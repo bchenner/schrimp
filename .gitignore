@@ -1,0 +1,31 @@
+# Build outputs
+/target/
+/dist/
+/build/
+/out/
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.o
+*.obj
+*.ptx
+*.cubin
+*.spv
+
+# Dependencies & environments
+/node_modules/
+/.venv/
+__pycache__/
+*.pyc
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+.env
+.env.*

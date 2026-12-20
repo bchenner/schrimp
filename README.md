@@ -1,0 +1,53 @@
+# Lacon (`.lc`)
+
+**Maximum meaning. Minimum tokens. Native CPU & GPU speed.**
+
+Lacon (from *laconic*) is an experimental programming language designed from the ground up for **AI coding agents**—optimized purely for **machine compactness**, **near-zero bug rates**, and **Rust/CUDA-class hardware speed**, with human readability treated as a non-factor.
+
+---
+
+## Why Lacon?
+
+For 70 years, every programming language was a compromise between **human brains** and **silicon chips**. Slow features like garbage collectors, loose dynamic typing, and wordy boilerplate exist mostly to spare human fingers and memory.
+
+Lacon asks a different question: **what should a language look like when off-the-shelf AI models write it and modern CPUs + GPUs execute it?**
+
+- **Machine-Compact for Off-the-Shelf AI:** Dense, unambiguous, brace-delimited syntax built around familiar single-token keywords—zero whitespace ceremony, zero formatting waste, and one canonical way to write every construct so agents use fewer tokens and make fewer edit mistakes.
+- **Rust-Class CPU & GPU Speed (Without Rust's Lifetime Tar Pit):** Simple "one writer at a time" ownership rules deliver full native compiler optimizations and zero garbage collection without forcing agents into lifetime-annotation loops or silent `.clone()` slowdowns.
+- **First-Class GPU Execution:** Unified host + GPU programming with progressive abstraction (safe high-level tiled operations by default, dropping down to explicit warp/hardware control only when needed) plus a deterministic CPU simulator so agents can test GPU code anywhere.
+- **Built-In Trust & Permissions:** Because humans don't hand-read generated code, Lacon enforces explicit capability permissions (no hidden filesystem, network, or secret access), sealed behavior specs, deterministic replay, and automated multi-tier verification.
+- **Real-World Interop:** Designed to call existing C, OS, CUDA/Vulkan, and Python/PyTorch libraries directly rather than living on an isolated island.
+
+---
+
+## Proving Ground
+
+Rather than stopping at toy algorithm benchmarks, Lacon's first real-world proving ground is **porting core engines of a forked desktop AI video studio (PatchWork)** slice-by-slice—benchmarking runtime speed, GPU throughput, RAM/VRAM usage, binary size, and AI token/error efficiency head-to-head against the original stack.
+
+---
+
+## Repository Contents
+
+- [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
+- [`research/`](research/) — 8-track foundational research dossier:
+  1. [`01-agent-failure-modes-and-benchmarks.md`](research/01-agent-failure-modes-and-benchmarks.md) — Why AI agents fail in Rust, C++, CUDA, and Triton + benchmark harness design
+  2. [`02-memory-ownership-and-concurrency.md`](research/02-memory-ownership-and-concurrency.md) — Zero-lifetime ownership, arenas, linear handles, and color-free concurrency
+  3. [`03-gpu-programming-and-compilation.md`](research/03-gpu-programming-and-compilation.md) — Cross-vendor GPU stacks, layered tile/SIMT models, and static GPU safety
+  4. [`04-compiler-architecture-and-tooling.md`](research/04-compiler-architecture-and-tooling.md) — Sub-50ms incremental compilers, phased backends, and agent-native CLI queries
+  5. [`05-verification-and-oracles.md`](research/05-verification-and-oracles.md) — Automated correctness oracles, contracts, fuzzing, and low-precision GPU math checks
+  6. [`06-pretraining-gravity-syntax-and-interop.md`](research/06-pretraining-gravity-syntax-and-interop.md) — Token economics, overcoming zero pretraining, constrained decoding, and FFI
+  7. [`07-prior-art-and-postmortems.md`](research/07-prior-art-and-postmortems.md) — Lessons from Mojo, MoonBit, Zig, Hylo, Roc, Triton, CubeCL, and AI-native experiments
+  8. [`08-structural-problems-of-existing-languages.md`](research/08-structural-problems-of-existing-languages.md) — Systemic language failures beyond raw speed (security, spec drift, builds, determinism)
+
+---
+
+## Status
+
+**Phase 0 — Research & Planning.** Next milestones:
+1. Audit target PatchWork fork and select Slice #1 for head-to-head benchmarking.
+2. Author compact v0.1 `SPEC.md` (`<4k` tokens) and `.lc` grammar.
+3. Build v0.1 compiler (fast checker + JSON diagnostics + native CPU/GPU codegen).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
