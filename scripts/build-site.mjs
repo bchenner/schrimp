@@ -757,7 +757,7 @@ function buildDocsSite(researchTracks) {
       slug: 'spec',
       url: '/docs/spec/',
       title: 'Schrimp v0.3 Language Specification (.smp)',
-      navLabel: 'v0.3 Language Spec',
+      navLabel: 'v0.4 Language Spec',
       section: 'spec',
       description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
@@ -770,7 +770,7 @@ function buildDocsSite(researchTracks) {
       title: 'Master Research-to-Execution Checklist',
       navLabel: 'Living Build Checklist',
       section: 'checklist',
-      description: 'Every task synthesized from all 10 research tracks + live engineering discoveries logged during implementation.',
+      description: 'Every task synthesized from all 11 research tracks + live engineering discoveries logged during implementation.',
       md: fs.readFileSync(path.join(ROOT, 'CHECKLIST.md'), 'utf8')
     },
     {
@@ -907,7 +907,7 @@ ${SEARCH_MODAL}
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
 
 ## Primary AI Agent Spec
-- [Schrimp v0.2 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, contextual keywords, capability manifests, WIT plugins, GPU model, and CLI.
+- [Schrimp v0.4 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, generics, generational arenas, @linear handles, DST, capability manifests, WIT plugins, GPU model, and CLI.
 
 ## Documentation
 - [Plain-English Introduction](https://schrimp.pages.dev/docs/)

@@ -36,7 +36,7 @@ pub fn run_cli() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("schrimp 0.3.0 (.smp)"),
+        "version" | "--version" | "-V" => println!("schrimp 0.4.0 (.smp)"),
         "check" => cmd_check(&args[1..]),
         "fix" => cmd_fix(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
@@ -53,13 +53,13 @@ pub fn run_cli() {
 
 fn print_help() {
     println!(
-        "schrimp 0.3.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
+        "schrimp 0.4.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
          USAGE:\n\
          \x20 schrimp check <file.smp> [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
          \x20 schrimp fmt <file.smp> [--compact|--human] [-w]\n\
          \x20 schrimp query <layout|graph|tokens> <file.smp>\n\
-         \x20 schrimp test <file.smp> [--json] [--gpu]\n\
+         \x20 schrimp test <file.smp> [--json] [--gpu] [--dst] [--seed=N]\n\
          \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]\n\
          \x20 schrimp run <file.smp> [--release]"
     );
@@ -366,10 +366,15 @@ fn find_schrimp_gpu() -> Option<PathBuf> {
 
 fn cmd_test(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp test <file.smp> [--json] [--gpu]");
+        eprintln!("usage: schrimp test <file.smp> [--json] [--gpu] [--dst] [--seed=N]");
         exit(2);
     });
     let run_gpu = args.iter().any(|a| a == "--gpu");
+    let run_dst = args.iter().any(|a| a == "--dst");
+    let dst_seed: u64 = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--seed=").and_then(|v| v.parse::<u64>().ok()))
+        .unwrap_or(42);
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
     let (prog, diags) = parse_and_check(file, &src, &manifest);
@@ -407,8 +412,15 @@ fn cmd_test(args: &[String]) {
         exit(1);
     }
 
-    let run_status = Command::new(&bin_path).status().expect("run tests");
+    let mut run_cmd = Command::new(&bin_path);
+    if run_dst {
+        run_cmd.env("SCHRIMP_DST_SEED", dst_seed.to_string());
+    }
+    let run_status = run_cmd.status().expect("run tests");
     if !run_status.success() {
+        if run_dst {
+            eprintln!("reproduce deterministically: schrimp test {} --dst --seed={}", file, dst_seed);
+        }
         exit(1);
     }
 

@@ -25,10 +25,13 @@ Replacing a bundled Electron 43 shell with a thin native window + `wgpu` GPU sur
 
 | Metric | Bundled Electron 43 Shell | Schrimp Stage 2 Native GPU Shell | Difference |
 | :--- | :--- | :--- | :--- |
-| **Runtime binary / dist size** | 224.6 MB exe / 356.9 MB dist (75 files) | **4.68 MB** (single native binary!) | **76.3× smaller** |
+| **Runtime binary / dist size** | 224.6 MB exe / 356.9 MB dist (75 files) | **4.75 MB** (single native binary!) | **75.1× smaller** |
 | **1080p Schrimp 1D crossfade + fullscreen blit** | ~20.9 ms JS + browser IPC | **2.354 ms median (`424.8 FPS`)** | **~8.9× faster** |
-| **1080p Schrimp v0.3 2D Color Grade + blit** | — | **2.512 ms median (`398.1 FPS`)** | Exposure, contrast, Rec.709 sat & vignette on GPU |
-| **Live 1080p H.264 MP4 decode → GPU grade → blit** | Multi-process Chromium decode + IPC | **85.2 FPS end-to-end** (`4.11 ms` upload+grade) | Nearly 3× real-time 30fps on integrated Intel UHD |
+| **1080p Schrimp v0.3 2D RGBA Color Grade + blit** | — | **2.399 ms median (`416.8 FPS`)** (`4.22 ms` w/ upload) | Exposure, contrast, Rec.709 sat & vignette on GPU |
+| **Live 1080p H.264 MP4 RGBA decode → GPU grade → blit** | Multi-process Chromium decode + IPC | **126.2 FPS** (8.29 MB/frame) | ~4.2× real-time 30fps |
+| **Live 1080p H.264 MP4 NV12 → Schrimp v0.4 Fused BT.709 GPU Grade → blit** | Multi-process Chromium decode + IPC | **207.6 FPS** (`3.11 MB/frame`, `3.11 ms` upload+grade, **`115.22 dB` SQNR!**) | **+64.5% faster than RGBA, 6.9× real-time 30fps!** |
+| **Live 4K UHD (3840×2160) H.264 MP4 RGBA → GPU grade → blit** | — | **26.8 FPS** (`33.18 MB/frame` — stutters below 30fps) | Bandwidth-bound baseline |
+| **Live 4K UHD (3840×2160) H.264 MP4 NV12 → Schrimp v0.4 Fused BT.709 GPU Grade → blit** | — | **67.0 FPS** (`12.44 MB/frame`, `8.65 ms` upload+grade, **`106.32 dB` SQNR!**) | **2.50× faster than RGBA — exceeds full real-time 4K60 on integrated Intel UHD!** |
 | **Compiled `.wasm` modules** | — | **18.7–23.5 KB** (`+simd128`) | Instant load |
 
 ---

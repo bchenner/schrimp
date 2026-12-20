@@ -1,4 +1,4 @@
-# Schrimp v0.3 Language Specification (`.smp`)
+# Schrimp v0.4 Language Specification (`.smp`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -128,13 +128,17 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-- **Working v0.3 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary):**
+  - **Working v0.4 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary):**
+  - **Generics & trait bounds:** `struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T` (zero turbofish, monomorphized zero-cost).
+  - **Generational `Arena[T]` + `Id[T]`:** 8-byte `NonZeroU32`-generation handles (`Option[Id[T]]` niche-optimized to 8 bytes), O(1) slot reuse, permanent slot retirement on generation exhaustion, and epoch-bumped `clear()` ABA safety.
+  - **Opt-in `@linear` resources:** Static exact-once consumption (`LIN001` drop leak, `LIN002` branch imbalance, `LIN003` loop consumption, `LIN004` `?` early-return guard) with `consume(move x)`.
+  - **Deterministic Simulation Testing (`schrimp test <file.smp> --dst --seed=N`):** Virtualized seeded `Clock` (`.now_ms()`, `.advance_ms()`) and SplitMix64 `Rng` (`.next_u64()`, `.range_i64()`, `.next_f32()`) with reproducible replay output.
   - **Multi-file modules:** `use helper::{fn1, fn2};` resolves sibling `.smp` / `mod.smp` files with cycle detection (`MOD001`) and `pub` visibility checks (`IMP002`/`IMP003`).
-  - **2D GPU compute & shared helpers:** `@workgroup(16, 16)` exposes `gid_x`/`gid_y` on GPU + CPU simulator; `@gpu_helper` pure functions compile identically to both CPU and WGSL.
-  - `schrimp check <file.smp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–003`, `DEP001`) + `MachineApplicable` spans.
+  - **2D GPU compute, `@shared` workgroup tiles & NV12:** `@workgroup(16, 16)` exposes `gid_x`/`gid_y` + `lid_x`/`lid_y`; `@shared(tile, f32, 256)` lowers to WGSL `var<workgroup>` with compile-time 16 KB floor enforcement (`GPU004`); `@gpu_helper` pure functions compile identically to both CPU and WGSL.
+  - `schrimp check <file.smp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `LIN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–004`, `DEP001`) + `MachineApplicable` spans.
   - `schrimp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003` missing `mut`, `@fix_inline` call-site migration).
-  - `schrimp query layout|graph|tokens <file.smp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment, capability graph, and BPE wire-token counts.
-  - `schrimp test <file.smp> [--gpu]` — Native test runner + hardware WGSL validation/differential oracle (`schrimp-gpu` over DX12/Vulkan/Metal).
+  - `schrimp query layout|graph|tokens <file.smp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment & `Vec3` padding alerts, capability graph, and BPE wire-token counts.
+  - `schrimp test <file.smp> [--gpu] [--dst] [--seed=N]` — Native test runner, deterministic simulation replay, and hardware WGSL validation/differential oracle (`schrimp-gpu` over DX12/Vulkan/Metal).
   - `schrimp fmt <file.smp> [--compact|--human] [-w]` — Lossless canonical formatting.
   - `schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]` — Compiles to native executables, `lib*.{dll,dylib,so}` + `.py`, WebAssembly (`+simd128` + static bounds-check hoisting), standalone `@group(0)` WGSL compute kernels, and WebAssembly Component Model `.wit` plugin interfaces.
   - `schrimp run <file.smp> [--release]` — Compile and execute immediately.

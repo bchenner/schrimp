@@ -311,9 +311,42 @@ impl Parser {
         }
     }
 
+    fn parse_type_params(&mut self) -> Vec<TypeParam> {
+        let mut params = Vec::new();
+        if !self.eat(&TokenKind::LBracket) {
+            return params;
+        }
+        while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+            let (name, start) = self.expect_ident();
+            let mut end = start;
+            let mut bounds = Vec::new();
+            if self.eat(&TokenKind::Colon) {
+                loop {
+                    let (b, bsp) = self.expect_ident();
+                    bounds.push(b);
+                    end = bsp;
+                    if !self.eat(&TokenKind::Plus) {
+                        break;
+                    }
+                }
+            }
+            params.push(TypeParam {
+                name,
+                bounds,
+                span: start.merge(end),
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBracket, "`]`");
+        params
+    }
+
     fn parse_struct(&mut self, attrs: Vec<Attr>, is_pub: bool) -> StructDecl {
         let start = self.expect(&TokenKind::Struct, "`struct`");
         let (name, _) = self.expect_ident();
+        let type_params = self.parse_type_params();
         self.expect(&TokenKind::LBrace, "`{`");
         let mut fields = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
@@ -335,6 +368,7 @@ impl Parser {
             attrs,
             is_pub,
             name,
+            type_params,
             fields,
             span: start.merge(end),
         }
@@ -343,6 +377,7 @@ impl Parser {
     fn parse_enum(&mut self, attrs: Vec<Attr>, is_pub: bool) -> EnumDecl {
         let start = self.expect(&TokenKind::Enum, "`enum`");
         let (name, _) = self.expect_ident();
+        let type_params = self.parse_type_params();
         self.expect(&TokenKind::LBrace, "`{`");
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
@@ -369,6 +404,7 @@ impl Parser {
             attrs,
             is_pub,
             name,
+            type_params,
             variants,
             span: start.merge(end),
         }
@@ -435,6 +471,7 @@ impl Parser {
         let is_gpu = self.eat(&TokenKind::Gpu);
         self.expect(&TokenKind::Fn, "`fn`");
         let (name, _) = self.expect_ident();
+        let type_params = self.parse_type_params();
         self.expect(&TokenKind::LParen, "`(`");
         let mut params = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
@@ -524,6 +561,7 @@ impl Parser {
             is_gpu,
             is_unsafe,
             name,
+            type_params,
             params,
             ret,
             contracts,

@@ -1,0 +1,47 @@
+mod bad_v04_safety;
+
+@linear
+struct GpuFence {
+  handle: u64
+}
+
+fn release_fence(move f: GpuFence) {
+  consume(move f);
+}
+
+// 1. LIN001: linear value dropped without consumption
+fn leak_fence() u64 {
+  let f = GpuFence { handle: 1 };
+  ret 0;
+}
+
+// 2. LIN002: branch-imbalanced linear consumption
+fn imbalanced_fence(flag: bool) {
+  let f = GpuFence { handle: 2 };
+  if flag {
+    release_fence(move f);
+  }
+}
+
+// 3. LIN003: consuming outer linear handle inside a loop
+fn loop_consume_fence() {
+  let f = GpuFence { handle: 3 };
+  for i in 0..3 {
+    release_fence(move f);
+  }
+}
+
+// 4. LIN004: `?` early-return while linear value is live
+fn try_leak_fence(opt: i64?) i64? {
+  let f = GpuFence { handle: 4 };
+  let v = opt?;
+  release_fence(move f);
+  ret some(v);
+}
+
+// 5. GPU004: @shared workgroup tile exceeding 16 KB WebGPU portable limit
+@workgroup(16, 16)
+@shared(huge_tile, Vec4, 2048)
+gpu fn oversized_shared_gpu(mut dst: []f32, width: u32, height: u32) {
+  dst[tid] = huge_tile[0].x;
+}

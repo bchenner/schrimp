@@ -166,6 +166,33 @@ impl Formatter {
         }
     }
 
+    fn write_type_params(&mut self, tps: &[TypeParam]) {
+        if tps.is_empty() {
+            return;
+        }
+        self.out.push('[');
+        for (i, tp) in tps.iter().enumerate() {
+            if i > 0 {
+                self.out.push(',');
+                self.sp();
+            }
+            self.out.push_str(&tp.name);
+            if !tp.bounds.is_empty() {
+                self.out.push(':');
+                self.sp();
+                for (bi, b) in tp.bounds.iter().enumerate() {
+                    if bi > 0 {
+                        self.sp();
+                        self.out.push('+');
+                        self.sp();
+                    }
+                    self.out.push_str(b);
+                }
+            }
+        }
+        self.out.push(']');
+    }
+
     fn write_item(&mut self, item: &Item) {
         match item {
             Item::Const(c) => {
@@ -190,6 +217,7 @@ impl Formatter {
                 }
                 self.out.push_str("struct ");
                 self.out.push_str(&s.name);
+                self.write_type_params(&s.type_params);
                 self.sp();
                 self.out.push('{');
                 if self.mode == FmtMode::Human {
@@ -222,6 +250,7 @@ impl Formatter {
                 }
                 self.out.push_str("enum ");
                 self.out.push_str(&e.name);
+                self.write_type_params(&e.type_params);
                 self.sp();
                 self.out.push('{');
                 for (i, v) in e.variants.iter().enumerate() {
@@ -313,6 +342,7 @@ impl Formatter {
         }
         self.out.push_str("fn ");
         self.out.push_str(&sig.name);
+        self.write_type_params(&sig.type_params);
         self.out.push('(');
         for (i, p) in sig.params.iter().enumerate() {
             if i > 0 {

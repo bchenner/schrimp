@@ -44,22 +44,34 @@ jobs:
           "$SCHRIMP" check examples/hello_mvs.smp --json
           "$SCHRIMP" check examples/v02_features.smp --json
           "$SCHRIMP" check examples/v03_video_fx.smp --json
+          "$SCHRIMP" check examples/v04_systems.smp --json
+          "$SCHRIMP" check examples/v04_nv12_grade.smp --json
           if "$SCHRIMP" check examples/bad_safety.smp --json; then
             echo "ERROR: bad_safety.smp should have failed!"
             exit 1
           fi
+          if "$SCHRIMP" check examples/bad_v04_safety.smp --json; then
+            echo "ERROR: bad_v04_safety.smp should have failed with LIN001..004 + GPU004!"
+            exit 1
+          fi
           "$SCHRIMP" query tokens examples/hello_mvs.smp
+          "$SCHRIMP" query layout examples/v04_systems.smp
           "$SCHRIMP" query graph examples/v02_features.smp
 
-      - name: Run native Schrimp tests & verify v0.2 auto-fix + WIT + Schrimp.toml CAP003
+      - name: Run native Schrimp tests & verify v0.2-v0.4 auto-fix + DST + NV12 WGSL + WIT + CAP003
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
           "$SCHRIMP" test examples/hello_mvs.smp
           "$SCHRIMP" test examples/v02_features.smp
           "$SCHRIMP" test examples/v03_video_fx.smp
+          "$SCHRIMP" test examples/v04_systems.smp --dst --seed=42
+          "$SCHRIMP" test examples/v04_nv12_grade.smp
           "$SCHRIMP" build examples/v03_video_fx.smp --target=wgsl -o out/ci
           test -s out/ci/v03_video_fx_grade_frame_2d_gpu.wgsl
+          "$SCHRIMP" build examples/v04_nv12_grade.smp --target=wgsl -o out/ci
+          test -s out/ci/v04_nv12_grade_nv12_grade_2d_gpu.wgsl
+          test -s out/ci/v04_nv12_grade_tile_luma_preview_gpu.wgsl
           "$SCHRIMP" build examples/v02_features.smp --target=wit -o out/ci
           test -s out/ci/v02_features.wit
           cp Schrimp.toml out/ci/Schrimp.toml

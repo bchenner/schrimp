@@ -56,10 +56,18 @@ pub struct ConstDecl {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeParam {
+    pub name: String,
+    pub bounds: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct StructDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
@@ -76,6 +84,7 @@ pub struct EnumDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -147,6 +156,7 @@ pub struct FnSig {
     pub is_gpu: bool,
     pub is_unsafe: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: TypeExpr,
     pub contracts: Vec<Contract>,

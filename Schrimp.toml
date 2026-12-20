@@ -5,4 +5,4 @@ edition = "2027-preview"
 [caps]
 # Zero Ambient Authority at the package boundary:
 # Only capabilities listed here may be requested by functions in this package.
-allow = ["Io", "Gpu", "Clock", "Fs"]
+allow = ["Io", "Gpu", "Clock", "Rng", "Fs"]

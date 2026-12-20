@@ -1,6 +1,6 @@
 # Schrimp (`.smp`) — Master Research-to-Execution Checklist
 
-> **Living document:** Synthesized directly from all 10 foundational research tracks (`research/01..10`) and our real-world desktop AI video studio proving ground. Whenever we discover a new compiler edge case, hardware quirk, OS linking requirement, or architectural gap during implementation, it gets logged directly into **Section 8 (Discovered During Build)** and promoted into active tasks.
+> **Living document:** Synthesized directly from all 11 foundational research tracks (`research/01..11`) and our real-world desktop AI video studio proving ground. Whenever we discover a new compiler edge case, hardware quirk, OS linking requirement, competitor insight, or architectural gap during implementation, it gets logged directly into **Section 8 (Discovered During Build)** and promoted into active tasks.
 >
 > **Legend:** `[x]` Done & Verified · `[-]` In Progress · `[ ]` Planned
 
@@ -13,11 +13,13 @@
 - [x] **Strict ≤35 hard-keyword budget with contextual keywords** (`out`, `cap`, `req`, `ens`, `inv`, `spec`, `sealed`, `plugin`, `interface`, `supervise`, `type`, `trait`, `impl`, `extern`, `comptime`, `loop`)
 - [x] **Dual CLI binary names (`schrimp` + 3-letter alias `smp`)** sharing one `lib.rs` crate (zero warnings)
 - [x] **Multi-file module resolution (`use mod::{sym1, sym2};`)** with cycle detection (`MOD001`) and `pub` visibility enforcement (`IMP002`, `IMP003`) *(verified in v0.3)*
-- [ ] **Generics & trait-bounded polymorphism** (`fn sort[T: Ord](mut xs: []T)`) without C++ template errors
+- [x] **Generics & trait-bounded polymorphism** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T`) without C++ template errors or turbofish *(verified in v0.4)*
+- [ ] **Outline-first `declare` spec skeletons** for multi-agent planning *(Track 11 — MoonBit 1.0 pattern)*
+- [ ] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** *(Track 11 — MoonBit 1.0 pattern)*
 - [ ] **Pure sandboxed `comptime`** (zero I/O, replacing all procedural macros)
 - [ ] **Structural open records (`struct Msg { role: str, ..rest }`)** for shifting AI/JSON API payloads (Track 9)
 - [ ] **Zero-copy multidimensional stride slicing (`a[1..5, ::2]`)** & broadcasting (Track 9)
-- [ ] **XGrammar 2 / Type-Constrained Decoding grammar export (`schrimp query grammar --ebnf`)** for code-span-only constrained LLM generation (Track 6)
+- [ ] **XGrammar 2 / Semantics- & Type-Aware Token Pruning (`schrimp query grammar --ebnf`)** for code-span-only constrained LLM generation (Tracks 6, 11)
 
 ---
 
@@ -28,10 +30,12 @@
 - [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam)
 - [x] **Built-in reactive `Signal[T]` primitive** (`.get()`, `.set()`, `.version()`) for borrow-free UI/graph state (Track 9)
 - [x] **Crash-isolated fault boundary (`supervise { ... } on_err { ... }`)** inspired by Erlang/Elixir (Track 9)
-- [ ] **Generational `Arena[T]` + `Id[T]` handles** with runtime ABA generation checks and O(1) teardown
-- [ ] **Opt-in `@linear` handles** (`Fence`, `GpuGraph`, `Scope`, `Cap`) enforcing must-consume drop safety
+- [x] **Generational `Arena[T]` + `Id[T]` handles** (`NonZeroU32` 8-byte niche-optimized keys, permanent slot retirement on exhaustion, epoch-bumped `clear()` ABA protection) *(verified in v0.4)*
+- [x] **Opt-in `@linear` handles** (`LIN001` drop leak, `LIN002` branch imbalance, `LIN003` loop consume, `LIN004` `?` early-return guard + `consume(move x)`) *(verified in v0.4)*
+- [x] **Deterministic Simulation Testing runtime (`schrimp test --dst --seed=N`)** swapping `Clock` & SplitMix64 `Rng` capabilities for 100% reproducible replay *(verified in v0.4)*
+- [ ] **Dense swap-remove `DenseArena[T]` (GPU-uploadable contiguous storage) + debug cross-arena ID guard** *(Track 11 — Vale/Thunderdome pattern)*
+- [ ] **Full DST fault-injection suite:** deterministic map hashing (`FxHash`/ordered maps), strict IEEE-754 mode, `buggify()` swarm profiles, and Zig-style `DebugAllocator` leak trap *(Track 11)*
 - [ ] **Zero-color concurrency (`cap io: Io` / `cpu.scope`)** monomorphized across OS threads, `io_uring`, and single-threaded DST without `async`/`await` coloring or `Send`/`Sync` bounds
-- [ ] **Deterministic Simulation Testing runtime (`schrimp test --dst --seed=N`)** swapping OS clocks, RNG, and I/O for 100% reproducible replay
 
 ---
 
@@ -43,13 +47,16 @@
 - [x] **Differential CPU `@ref` vs. Hardware GPU precision oracle** measuring max channel error (LSB/ULP), SQNR (dB), and exact pixel diff counts
 - [x] **`schrimp test --gpu`** validating every `gpu fn` directly against real GPU drivers
 - [x] **Built-in `Vec2`/`Vec3`/`Vec4` + trig/sqrt/smoothstep math stdlib + `@gpu_helper` shared CPU/GPU functions** with 1:1 CPU & GPU WGSL parity *(verified in v0.3)*
-- [x] **2D compute workgroups (`@workgroup(16, 16)` + `gid_x`/`gid_y`)** for image/video/SDF kernels *(verified in v0.3 on Intel UHD Vulkan)*
-- [ ] **GPU 2D/3D texture & sampler types (`Tex2D`, `Tex3D`, `StorageTex2D`)** for render graphs & 3D SDF volumes
-- [ ] **Tier-1 `Tile` / swizzled `SharedTile` (`var<workgroup>`)** with automatic bank-conflict-free shared memory & Descend-style disjoint `View` splitting
+- [x] **2D compute workgroups (`@workgroup(16, 16)` + `gid_x`/`gid_y`/`lid_x`/`lid_y`)** for image/video/SDF kernels *(verified in v0.3–v0.4 on Intel UHD Vulkan)*
+- [x] **Workgroup shared memory (`@shared(tile, T, N)` → WGSL `var<workgroup>`)** with compile-time **16 KB WebGPU portable floor check (`GPU004`)** & uniform barrier guard *(verified on Intel UHD Vulkan in v0.4)*
+- [ ] **Auto `+1` bank-conflict-free `SharedTile` stride padding (`32 → 33`)** & Descend-style disjoint `View` splitting *(Tracks 3, 11)*
+- [ ] **GPU 2D/3D texture & sampler types (`Tex2D`, `Tex3D`, `StorageTex2D`)** (`R8Unorm`/`Rg8Unorm` hardware bilinear NV12 & 3D SDF volumes)
+- [ ] **First-class `SoaVec[T]` (`@soa`) & vector swizzling (`.xy`, `.rgb`, `.zyx`)** *(Track 11 — Odin pattern)*
+- [ ] **Shader automatic differentiation (`@diff` forward/reverse AD on `gpu fn`)** *(Track 11 — Khronos Slang / Mojo pattern)*
 - [ ] **Tier-2 `plane` warp/subgroup collectives** (`plane::shuffle`, `plane::reduce_sum`, `plane::ballot`)
 - [ ] **Tier-3 `unsafe gpu` + direct PTX/NVVM, AMDGPU, and Metal 4 `MTLTensor` lowering** (Tensor Core `tile::mma`)
 - [ ] **Host–Device `gpu.graph(|g| ...)` DAG capture** lowering to CUDA Graphs / Metal 4 / Vulkan command buffers
-- [ ] **GPU sanitizers & formal DRF:** adversarial shape fuzzing (`TILE±1`, primes, `NaN`/`Inf`), Faial static DRF check, and Kani-style BMC (`schrimp verify --gpu`)
+- [ ] **Static GPU Proof-Gate (`@verify(drf, uniform, bounds)` → SMT / Lean 4 export)** + adversarial shape fuzzing (`TILE±1`, primes, `NaN`/`Inf`) *(Tracks 5, 11 — NVIDIA `cuda-oxide` 0.5 / Bend 2)*
 
 ---
 
@@ -94,9 +101,9 @@
 - [x] **Slice B wired live into PatchWork headless EDL (`video-editor/core/render_edl.py`)** — 75.9× faster `remap_words`, 0.0 diff vs Python
 - [x] **Stage 2 Native `wgpu` + `winit` Desktop Viewport Prototype (`4.59 MB` binary vs `356.9 MB` Electron 43 dist)** — running Schrimp `.wgsl` at `424.8 FPS` (1080p) with zero CPU pixel readback
 - [x] **Stage 2 Upgrade: Live FFmpeg 1080p MP4 decode → GPU upload → Schrimp v0.3 2D Color-Grading WGSL shader → GPU Blit + Studio Control Bridge** *(verified: `4.68 MB` binary, `398.1 FPS` GPU color-grade+blit, `243.3 FPS` with 8.3 MB frame upload, `85.2 FPS` full end-to-end live 1080p H.264 MP4 decode+grade+blit!)*
-- [ ] **NV12 YUV upload + Schrimp WGSL YUV→RGB shader + `-hwaccel d3d11va`/`videotoolbox`** (cuts upload bandwidth 2.67× from 8.3 MB → 3.1 MB/frame and removes CPU H.264 decode bottleneck for 4K60 scrubbing)
-- [ ] **Embed OS-native WebView (`wry` WebView2 / macOS WKWebView) inside same native window** alongside `wgpu` sub-surface (with bundled `WebView2Loader.dll` on Windows GNU or MSVC CI build)
-- [ ] **Hardware video decode zero-copy surface interop** (D3D11/DXVA2 on Windows, VideoToolbox `CVPixelBuffer` on macOS Metal, VA-API on Linux — eliminating CPU RGBA pipe transfer entirely)
+- [x] **NV12 YUV upload + Schrimp v0.4 Fused BT.709 YUV→RGB + 2D Color Grade WGSL shader + `--hwaccel` flag** *(verified on Intel UHD Vulkan: 2.67× smaller frame transfer; **1080p 207.6 FPS** (+64.5% vs RGBA), **4K UHD 67.0 FPS** (+2.50× vs 26.8 FPS RGBA — real-time 4K60+!), `106–115 dB` SQNR differential oracle PASS)*
+- [ ] **Airspace-safe embedded OS-native WebView (`wry` WebView2 / macOS `WKWebView`)** using **disjoint non-overlapping split-pane child surfaces** + in-`wgpu` HUD/gizmos + 16 ms resize debounce *(Track 11 — Tauri 2 / Zed GPUI pattern)*
+- [ ] **In-process `libavcodec` + zero-copy `wgpu-hal` hardware decode surface interop** (`ID3D11Texture2D` on Windows, VideoToolbox `CVPixelBuffer`/`IOSurface` on macOS Metal, `DMA-BUF` VA-API on Linux — eliminating the pipe readback stall we measured for 4K120!)
 - [ ] **Port PatchWork Slice C:** real-time timeline scrubber + multi-track compositor graph + audio mixer in Schrimp
 
 ---
@@ -111,7 +118,13 @@ Real issues and architectural lessons uncovered while building Schrimp & Stage 2
 5. **[Resolved — v0.2] PatchWork `render_edl.py` half-open `[a, b)` cut semantics:** Caught a subtle boundary mismatch (`<=` vs `<`) during live equivalence testing. **Rule added:** Always run differential equivalence tests against real boundary values (`t == a`, `t == b`), not only interior points.
 6. **[Resolved — v0.2] PatchWork Stage-1 boot script diet:** Adding scripts directly to `editor.html` increases Stage-1 boot weight; lazy-loading `js/schrimp-accel.js` inside `js/pw-load.js`'s `canvas` stage adds zero cold-boot cost.
 7. **[Open — Tracked for Stage 2] `wry` WebView2 on Windows GNU needs `WebView2Loader.dll`:** Unlike MSVC static linking, `x86_64-pc-windows-gnu`/`gnullvm` requires shipping `WebView2Loader.dll` beside the `.exe` (or building Windows release installers on GitHub Actions `windows-latest` which has MSVC preinstalled!).
-8. **[Open — Tracked for v0.3+] `Vec3` 12-byte vs 16-byte WGSL storage alignment trap:** In WGSL, `vec3<f32>` inside storage buffers has **16-byte alignment** (padded to 16 bytes), whereas Rust `#[repr(C)]` 3-float struct is 12 bytes. **Fix:** `schrimp query layout` must flag `Vec3` in GPU structs and prefer `Vec4` or explicit padding for host↔GPU buffer sharing!
-9. **[Measured — Stage 2] Exact 1080p MP4 Streaming Cost Breakdown:** Measured on real 1080p H.264 MP4 (90 frames, Intel UHD Vulkan): pure GPU 2D Color Grade + Blit = **`2.51 ms` (398 FPS)**; adding 8.3 MB RGBA upload = **`4.11 ms` (243 FPS)** (+1.60 ms); CPU H.264 decode + pipe read = **`~7.6 ms/frame`** (total end-to-end **`85.2 FPS`**). **Next upgrade queued:** switch FFmpeg pipe to NV12 (`-pix_fmt nv12`, 3.1 MB/frame) + `-hwaccel d3d11va`/`videotoolbox` and perform YUV→RGB inside a Schrimp WGSL shader.
+8. **[Resolved — v0.4] `Vec3` 12-byte vs 16-byte WGSL storage alignment trap:** In WGSL, `vec3<f32>` inside storage buffers has **16-byte alignment**, whereas Rust `#[repr(C)]` 3-float struct is 12 bytes. **Fix:** `schrimp query layout` now emits `vec3_gpu_padding_warning: true` and marks `gpu_16b_aligned: false` whenever a struct contains `Vec3`.
+9. **[Measured — Stage 2 v0.3] Exact 1080p MP4 RGBA Streaming Cost Breakdown:** Measured on real 1080p H.264 MP4 (90 frames, Intel UHD Vulkan): pure GPU 2D Color Grade + Blit = **`2.51 ms` (398 FPS)**; adding 8.3 MB RGBA upload = **`4.11 ms` (243 FPS)**; CPU H.264 decode + `swscale` + pipe read = **`~7.6 ms/frame`**.
 10. **[Resolved — v0.3] Dual CLI Binary Warning (`schrimp` + `smp`):** Sharing `src/main.rs` across two `[[bin]]` targets triggers a Cargo manifest warning and doubles compile time. **Fix:** Move compiler logic to `src/lib.rs` (`pub fn run_cli()`) and keep 1-line `src/main.rs` + `src/bin/smp.rs` wrappers (zero warnings, single compilation).
 11. **[Resolved — v0.3] Multi-File Shared CPU+GPU Helpers (`@gpu_helper`):** Real video shaders reuse color-science helpers (`luma_rec709`, `grade_pixel_v3`) across CPU tests and GPU kernels. Tagging pure helpers `@gpu_helper` lets `resolver.rs` + `codegen_wgsl.rs` emit them into both Rust and standalone WGSL automatically.
+12. **[Measured — Stage 2 v0.4] FFmpeg HW-Decode Stdout Pipe Readback Trap (`d3d11va`/`qsv` slower than CPU NV12 over pipe!):** Empirical benchmarks on Intel UHD Vulkan proved that piping `-hwaccel d3d11va` (`126.9 FPS` @ 1080p) or `-c:v h264_qsv` (`57.6 FPS` @ 4K) through stdout is *slower* than CPU NV12 (`207.6 FPS` @ 1080p, **`67.0 FPS` @ 4K**) because FFmpeg must perform a GPU VRAM → CPU RAM staging download before the shell uploads it back to GPU! **Rule:** Use CPU NV12 over pipes; move to in-process `libavcodec` + `wgpu-hal` zero-copy external textures (`D3D11Texture2D` / `IOSurface` / `DMA-BUF`) to unlock true HW-decoded 4K120.
+13. **[Resolved — v0.4] NV12 BT.709 Double-Scaling & `128/255` Neutral Chroma Trap:** Using `0.5` instead of `128.0 / 255.0` (`0.50196078`) tints neutral grey green/magenta, and double-scaling studio luma blows out highlights by +16.4%. **Fix:** Verified exact ITU-R BT.709 limited-range math (`115.22 dB` SQNR @ 1080p — only 1/2.07M px off by 1 LSB; `106.32 dB` SQNR @ 4K — 99.9996% bit-exact!).
+14. **[Resolved — v0.4] 1080p `COPY_BYTES_PER_ROW_ALIGNMENT = 256` Trap Bypassed via Packed `[]u32` NV12 Buffers:** `1920 % 256 = 128` requires padding Y/UV texture rows to `2048 B` in `copy_buffer_to_texture`. Reading packed `y_plane: []u32` + `uv_plane: []u32` directly in Schrimp WGSL uploads contiguous NV12 frames via `queue.write_buffer` with zero CPU row-repack overhead (future `R8Unorm`/`Rg8Unorm` texture path will use `queue.write_texture` or 256B-padded staging).
+15. **[Resolved — v0.4] WGSL Early-Return Uniformity Hazard with `@shared` + `workgroupBarrier()`:** Auto-emitting `if (gid_x >= width) { return; }` before a kernel containing `workgroupBarrier()` fails strict Naga/Tint uniformity analysis. **Fix:** `codegen_wgsl.rs` omits early return on `@shared` kernels so edge threads participate uniformly in barriers and guard only global memory reads/writes.
+16. **[Resolved — v0.4] Linear Resource Leak on `?` Early-Return (`LIN004`) & `NonZeroU32` Slot Retirement:** Added compile-time `LIN004` forbidding `?` while `@linear` bindings are live, upgraded `Id[T]` to 8-byte `NonZeroU32` niche-optimized keys, and retired exhausted Arena slots permanently instead of wrapping (zero ABA collisions).
+17. **[Open — Tracked for Stage 2] Windows WebView2 HWND Airspace & macOS `WKWebView` Stale-Frame Freeze (Track 11):** Win32 child `HWND` WebView2 punches through `wgpu` swapchains and tears on async divider resizes; macOS `WKWebView` + `CAMetalLayer` can freeze on rapid toggles. **Prescription:** Use strict disjoint split-pane child surfaces, render video HUD/gizmos directly inside `wgpu`, and debounce divider resizes at 16 ms.

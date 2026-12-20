@@ -8,6 +8,8 @@ use crate::span::{Applicability, Diagnostic, Span, json_str};
 struct BindingInfo {
     is_mut: bool,
     is_cap: bool,
+    is_linear: bool,
+    linear_type: Option<String>,
     moved_at: Option<Span>,
     decl_span: Span,
     insert_mut_at: Option<usize>,
@@ -30,7 +32,7 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
 
     // 0. Manifest edition check
     if let Some(ed) = &manifest.edition {
-        if !matches!(ed.as_str(), "2027-preview" | "2027" | "0.1" | "0.2") {
+        if !matches!(ed.as_str(), "2027-preview" | "2027" | "0.1" | "0.2" | "0.3" | "0.4") {
             diags.push(Diagnostic::warning(
                 "MAN001",
                 format!("unknown Schrimp edition `{}` in Schrimp.toml (supported: 2027-preview)", ed),
@@ -52,8 +54,9 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
         }
     }
 
-    // Collect top-level structs, enums, specs, and functions
+    // Collect top-level structs, enums, specs, linear types, and functions
     let mut structs: HashMap<String, &StructDecl> = HashMap::new();
+    let mut linear_structs: HashSet<String> = HashSet::new();
     let mut enums: HashMap<String, &EnumDecl> = HashMap::new();
     let mut fns: HashMap<String, FnMeta> = HashMap::new();
     let mut specs: Vec<&SpecDecl> = Vec::new();
@@ -61,6 +64,9 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
     for item in &prog.items {
         match item {
             Item::Struct(s) => {
+                if s.attrs.iter().any(|a| a.name == "linear") {
+                    linear_structs.insert(s.name.clone());
+                }
                 // Enforce second-class borrows: struct fields cannot store raw borrowed slices `[]T`
                 for field in &s.fields {
                     if matches!(field.ty, TypeExpr::Slice(_)) {
@@ -302,24 +308,59 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
         }
     }
 
-    // 3. Per-function MVS ownership, capability, and GPU Tier 1 checks
+    // 3. Per-function MVS ownership, @linear resource, capability, and GPU Tier 1 checks
     for item in &prog.items {
         if let Item::Fn(f) = item {
-            check_fn(f, &fns, &structs, &enums, &mut diags);
+            check_fn(f, &fns, &structs, &linear_structs, &enums, &mut diags);
         } else if let Item::Test(t) = item {
             let mut env: HashMap<String, BindingInfo> = HashMap::new();
-            let empty_caps = HashSet::new();
-            check_block(&t.body, false, false, &mut env, &empty_caps, &fns, &mut diags);
+            let mut test_caps = HashSet::new();
+            test_caps.insert("Clock".to_string());
+            test_caps.insert("Rng".to_string());
+            test_caps.insert("Io".to_string());
+            test_caps.insert("Gpu".to_string());
+            check_block(&t.body, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
         }
     }
 
     diags
 }
 
+fn type_linear_name(ty: &TypeExpr, linear_structs: &HashSet<String>) -> Option<String> {
+    if let TypeExpr::Named(n, _) = ty {
+        if linear_structs.contains(n) {
+            return Some(n.clone());
+        }
+    }
+    None
+}
+
+fn infer_linear_expr(
+    expr: &Expr,
+    env: &HashMap<String, BindingInfo>,
+    fns: &HashMap<String, FnMeta>,
+    linear_structs: &HashSet<String>,
+) -> Option<String> {
+    match &expr.kind {
+        ExprKind::StructLit { name, .. } if linear_structs.contains(name) => Some(name.clone()),
+        ExprKind::Call { callee, .. } => {
+            if let ExprKind::Ident(fn_name) = &callee.kind {
+                if let Some(meta) = fns.get(fn_name) {
+                    return type_linear_name(&meta.sig.ret, linear_structs);
+                }
+            }
+            None
+        }
+        ExprKind::Ident(n) => env.get(n).and_then(|b| if b.is_linear { b.linear_type.clone() } else { None }),
+        _ => None,
+    }
+}
+
 fn check_fn(
     f: &FnDecl,
     fns: &HashMap<String, FnMeta>,
     _structs: &HashMap<String, &StructDecl>,
+    linear_structs: &HashSet<String>,
     _enums: &HashMap<String, &EnumDecl>,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -340,6 +381,30 @@ fn check_fn(
                     p.span,
                     "GPU kernels cannot perform host I/O, Fs, or Net operations",
                 ));
+            }
+        }
+        // Check @shared workgroup memory total <= 16 KB portable WebGPU floor (GPU004)
+        let mut shared_bytes: usize = 0;
+        for attr in &f.sig.attrs {
+            if attr.name == "shared" && attr.args.len() >= 3 {
+                let elem_sz: usize = match attr.args[1].value.as_str() {
+                    "Vec2" => 8,
+                    "Vec3" | "Vec4" => 16,
+                    _ => 4,
+                };
+                let count: usize = attr.args[2].value.parse().unwrap_or(0);
+                shared_bytes = shared_bytes.saturating_add(elem_sz.saturating_mul(count));
+                if shared_bytes > 16_384 {
+                    diags.push(Diagnostic::error(
+                        "GPU004",
+                        format!(
+                            "gpu fn `{}` @shared workgroup memory ({} bytes) exceeds 16384-byte portable WebGPU floor",
+                            f.sig.name, shared_bytes
+                        ),
+                        attr.span,
+                        "reduce @shared tile size to <= 16 KB for guaranteed DX12/Vulkan/Metal/WebGPU portability",
+                    ));
+                }
             }
         }
         // Check @ref attribute points to an existing CPU reference function
@@ -366,11 +431,18 @@ fn check_fn(
         if p.mode == ParamMode::Cap {
             active_caps.insert(p.ty.format());
         }
+        let lin_ty = if p.mode == ParamMode::Move {
+            type_linear_name(&p.ty, linear_structs)
+        } else {
+            None
+        };
         env.insert(
             p.name.clone(),
             BindingInfo {
                 is_mut: matches!(p.mode, ParamMode::Mut | ParamMode::Out | ParamMode::Move),
                 is_cap: p.mode == ParamMode::Cap,
+                is_linear: lin_ty.is_some(),
+                linear_type: lin_ty,
                 moved_at: None,
                 decl_span: p.span,
                 insert_mut_at: None,
@@ -379,15 +451,36 @@ fn check_fn(
         );
     }
 
-    check_block(
+    let diverged = check_block(
         &f.body,
         f.sig.is_gpu,
         false,
+        true,
         &mut env,
         &active_caps,
         fns,
+        linear_structs,
         diags,
     );
+    if !diverged {
+        for p in &f.sig.params {
+            if let Some(info) = env.get(&p.name) {
+                if info.is_linear && info.moved_at.is_none() {
+                    diags.push(Diagnostic::error(
+                        "LIN001",
+                        format!(
+                            "linear parameter `{}` of type `{}` must be explicitly consumed before returning from `{}`",
+                            p.name,
+                            info.linear_type.as_deref().unwrap_or("?"),
+                            f.sig.name
+                        ),
+                        p.span,
+                        "pass via `move` to a consumer, call `consume(move x)`, or return it",
+                    ));
+                }
+            }
+        }
+    }
 }
 
 fn root_ident(expr: &Expr) -> Option<String> {
@@ -401,7 +494,7 @@ fn root_ident(expr: &Expr) -> Option<String> {
 fn expr_mentions_thread(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => {
-            s == "tid" || s == "gid_x" || s == "gid_y" || s == "thread_id" || s == "lane_id"
+            matches!(s.as_str(), "tid" | "gid_x" | "gid_y" | "lid_x" | "lid_y" | "thread_id" | "lane_id")
         }
         ExprKind::Binary(_, l, r) => expr_mentions_thread(l) || expr_mentions_thread(r),
         ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Cast(e, _) => {
@@ -418,12 +511,15 @@ fn check_block(
     blk: &Block,
     in_gpu: bool,
     non_uniform_gpu_branch: bool,
+    consume_tail: bool,
     env: &mut HashMap<String, BindingInfo>,
     active_caps: &HashSet<String>,
     fns: &HashMap<String, FnMeta>,
+    linear_structs: &HashSet<String>,
     diags: &mut Vec<Diagnostic>,
-) {
+) -> bool {
     let mut local_names: Vec<String> = Vec::new();
+    let mut diverged = false;
     for st in &blk.stmts {
         match st {
             Stmt::Let {
@@ -434,12 +530,27 @@ fn check_block(
                 value,
                 span,
             } => {
-                check_expr(value, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                let lin_ty = ty
+                    .as_ref()
+                    .and_then(|t| type_linear_name(t, linear_structs))
+                    .or_else(|| infer_linear_expr(value, env, fns, linear_structs));
+                check_expr(value, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                if lin_ty.is_some() {
+                    if let ExprKind::Ident(src_name) = &value.kind {
+                        if let Some(src_info) = env.get_mut(src_name) {
+                            if src_info.is_linear {
+                                src_info.moved_at = Some(value.span);
+                            }
+                        }
+                    }
+                }
                 env.insert(
                     name.clone(),
                     BindingInfo {
                         is_mut: *is_mut,
                         is_cap: false,
+                        is_linear: lin_ty.is_some(),
+                        linear_type: lin_ty,
                         moved_at: None,
                         decl_span: *span,
                         insert_mut_at: if *is_mut { None } else { Some(name_span.start) },
@@ -454,7 +565,7 @@ fn check_block(
                 span,
                 ..
             } => {
-                check_expr(value, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(value, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 if let Some(root) = root_ident(target) {
                     if let Some(info) = env.get(&root) {
                         if let Some(mv) = info.moved_at {
@@ -487,28 +598,97 @@ fn check_block(
                         }
                     }
                 }
-                check_expr(target, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(target, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             Stmt::If {
                 cond,
                 then_blk,
                 else_blk,
-                ..
+                span,
             } => {
-                check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let live_linear_before: Vec<(String, String)> = env
+                    .iter()
+                    .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
+                    .map(|(k, b)| (k.clone(), b.linear_type.clone().unwrap_or_default()))
+                    .collect();
                 let nu = non_uniform_gpu_branch || (in_gpu && expr_mentions_thread(cond));
                 let mut then_env = env.clone();
-                check_block(then_blk, in_gpu, nu, &mut then_env, active_caps, fns, diags);
+                let then_div = check_block(then_blk, in_gpu, nu, false, &mut then_env, active_caps, fns, linear_structs, diags);
                 if let Some(eb) = else_blk {
                     let mut else_env = env.clone();
-                    check_block(eb, in_gpu, nu, &mut else_env, active_caps, fns, diags);
+                    let else_div = check_block(eb, in_gpu, nu, false, &mut else_env, active_caps, fns, linear_structs, diags);
+                    for (lname, lty) in &live_linear_before {
+                        let t_cons = then_div || then_env.get(lname).is_some_and(|b| b.moved_at.is_some());
+                        let e_cons = else_div || else_env.get(lname).is_some_and(|b| b.moved_at.is_some());
+                        if t_cons && e_cons {
+                            if let Some(b) = env.get_mut(lname) {
+                                b.moved_at = Some(*span);
+                            }
+                        } else if t_cons != e_cons {
+                            diags.push(Diagnostic::error(
+                                "LIN002",
+                                format!(
+                                    "linear value `{}` (`{}`) is consumed on one branch of `if` but left unconsumed on the other",
+                                    lname, lty
+                                ),
+                                *span,
+                                "consume linear values identically along every control-flow branch",
+                            ));
+                            if let Some(b) = env.get_mut(lname) {
+                                b.moved_at = Some(*span);
+                            }
+                        }
+                    }
+                    if then_div && else_div {
+                        diverged = true;
+                    }
+                } else {
+                    for (lname, lty) in &live_linear_before {
+                        let t_cons = !then_div && then_env.get(lname).is_some_and(|b| b.moved_at.is_some());
+                        if t_cons {
+                            diags.push(Diagnostic::error(
+                                "LIN002",
+                                format!(
+                                    "linear value `{}` (`{}`) is conditionally consumed inside `if` without an `else` branch",
+                                    lname, lty
+                                ),
+                                *span,
+                                "add an `else` branch that also consumes the linear value",
+                            ));
+                            if let Some(b) = env.get_mut(lname) {
+                                b.moved_at = Some(*span);
+                            }
+                        }
+                    }
                 }
             }
-            Stmt::While { cond, body, .. } => {
-                check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            Stmt::While { cond, body, span } => {
+                check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let live_linear_before: Vec<(String, String)> = env
+                    .iter()
+                    .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
+                    .map(|(k, b)| (k.clone(), b.linear_type.clone().unwrap_or_default()))
+                    .collect();
                 let nu = non_uniform_gpu_branch || (in_gpu && expr_mentions_thread(cond));
                 let mut loop_env = env.clone();
-                check_block(body, in_gpu, nu, &mut loop_env, active_caps, fns, diags);
+                check_block(body, in_gpu, nu, false, &mut loop_env, active_caps, fns, linear_structs, diags);
+                for (lname, lty) in &live_linear_before {
+                    if loop_env.get(lname).is_some_and(|b| b.moved_at.is_some()) {
+                        diags.push(Diagnostic::error(
+                            "LIN003",
+                            format!(
+                                "cannot consume outer linear value `{}` (`{}`) inside a `while` loop",
+                                lname, lty
+                            ),
+                            *span,
+                            "linear values must be consumed exactly once, outside loops",
+                        ));
+                        if let Some(b) = env.get_mut(lname) {
+                            b.moved_at = Some(*span);
+                        }
+                    }
+                }
             }
             Stmt::ForRange {
                 var,
@@ -518,39 +698,115 @@ fn check_block(
                 span,
                 ..
             } => {
-                check_expr(start, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
-                check_expr(end, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(start, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(end, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let live_linear_before: Vec<(String, String)> = env
+                    .iter()
+                    .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
+                    .map(|(k, b)| (k.clone(), b.linear_type.clone().unwrap_or_default()))
+                    .collect();
                 let mut loop_env = env.clone();
                 loop_env.insert(
                     var.clone(),
                     BindingInfo {
                         is_mut: false,
                         is_cap: false,
+                        is_linear: false,
+                        linear_type: None,
                         moved_at: None,
                         decl_span: *span,
                         insert_mut_at: None,
                         ty: Some(TypeExpr::Named("usize".to_string(), vec![])),
                     },
                 );
-                check_block(body, in_gpu, non_uniform_gpu_branch, &mut loop_env, active_caps, fns, diags);
-            }
-            Stmt::Ret { value, .. } => {
-                if let Some(v) = value {
-                    check_expr(v, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_block(body, in_gpu, non_uniform_gpu_branch, false, &mut loop_env, active_caps, fns, linear_structs, diags);
+                for (lname, lty) in &live_linear_before {
+                    if loop_env.get(lname).is_some_and(|b| b.moved_at.is_some()) {
+                        diags.push(Diagnostic::error(
+                            "LIN003",
+                            format!(
+                                "cannot consume outer linear value `{}` (`{}`) inside a `for` loop",
+                                lname, lty
+                            ),
+                            *span,
+                            "linear values must be consumed exactly once, outside loops",
+                        ));
+                        if let Some(b) = env.get_mut(lname) {
+                            b.moved_at = Some(*span);
+                        }
+                    }
                 }
             }
+            Stmt::Ret { value, span } => {
+                if let Some(v) = value {
+                    check_expr(v, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                    if let ExprKind::Ident(n) = &v.kind {
+                        if let Some(b) = env.get_mut(n) {
+                            if b.is_linear {
+                                b.moved_at = Some(v.span);
+                            }
+                        }
+                    }
+                }
+                for (lname, info) in env.iter() {
+                    if info.is_linear && info.moved_at.is_none() {
+                        diags.push(
+                            Diagnostic::error(
+                                "LIN001",
+                                format!(
+                                    "linear value `{}` of type `{}` leaked on `ret` without being consumed",
+                                    lname,
+                                    info.linear_type.as_deref().unwrap_or("?")
+                                ),
+                                *span,
+                                "consume all @linear values before returning",
+                            )
+                            .with_secondary(info.decl_span, "linear value created here"),
+                        );
+                    }
+                }
+                diverged = true;
+            }
             Stmt::Expr(e) => {
-                check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             Stmt::Break(_) | Stmt::Cont(_) => {}
         }
     }
     if let Some(tail) = &blk.tail {
-        check_expr(tail, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+        check_expr(tail, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        if consume_tail {
+            if let ExprKind::Ident(n) = &tail.kind {
+                if let Some(b) = env.get_mut(n) {
+                    if b.is_linear {
+                        b.moved_at = Some(tail.span);
+                    }
+                }
+            }
+        }
+    }
+    if !diverged {
+        for n in &local_names {
+            if let Some(info) = env.get(n) {
+                if info.is_linear && info.moved_at.is_none() {
+                    diags.push(Diagnostic::error(
+                        "LIN001",
+                        format!(
+                            "linear value `{}` of type `{}` dropped at scope end without being consumed",
+                            n,
+                            info.linear_type.as_deref().unwrap_or("?")
+                        ),
+                        info.decl_span,
+                        "pass via `move` to a consumer, call `consume(move x)`, or return it",
+                    ));
+                }
+            }
+        }
     }
     for n in local_names {
         env.remove(&n);
     }
+    diverged
 }
 
 fn check_expr(
@@ -560,6 +816,7 @@ fn check_expr(
     env: &mut HashMap<String, BindingInfo>,
     active_caps: &HashSet<String>,
     fns: &HashMap<String, FnMeta>,
+    linear_structs: &HashSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     match &expr.kind {
@@ -704,9 +961,16 @@ fn check_expr(
             }
 
             // Evaluate argument expressions and record `move` invalidations
-            for arg in args {
-                check_expr(&arg.expr, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
-                if arg.mode == ParamMode::Move {
+            let callee_sig = match &callee.kind {
+                ExprKind::Ident(fn_name) => fns.get(fn_name).map(|m| &m.sig),
+                _ => None,
+            };
+            for (idx, arg) in args.iter().enumerate() {
+                check_expr(&arg.expr, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let param_moves = callee_sig
+                    .and_then(|s| s.params.get(idx))
+                    .is_some_and(|p| p.mode == ParamMode::Move);
+                if arg.mode == ParamMode::Move || param_moves {
                     if let ExprKind::Ident(name) = &arg.expr.kind {
                         if let Some(info) = env.get_mut(name) {
                             if !info.is_cap {
@@ -718,33 +982,52 @@ fn check_expr(
             }
         }
         ExprKind::MethodCall { receiver, args, .. } => {
-            check_expr(receiver, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            check_expr(receiver, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for a in args {
-                check_expr(&a.expr, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(&a.expr, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::Binary(_, l, r) => {
-            check_expr(l, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
-            check_expr(r, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            check_expr(l, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(r, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Unary(_, e)
         | ExprKind::Field(e, _)
-        | ExprKind::Cast(e, _)
-        | ExprKind::Try(e) => {
-            check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+        | ExprKind::Cast(e, _) => {
+            check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        }
+        ExprKind::Try(e) => {
+            check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            for (lname, info) in env.iter() {
+                if info.is_linear && info.moved_at.is_none() {
+                    diags.push(
+                        Diagnostic::error(
+                            "LIN004",
+                            format!(
+                                "cannot use `?` early-return while linear value `{}` (`{}`) is still live",
+                                lname,
+                                info.linear_type.as_deref().unwrap_or("?")
+                            ),
+                            expr.span,
+                            "consume all @linear values before `?` or handle the error via `match`",
+                        )
+                        .with_secondary(info.decl_span, "linear value still live here"),
+                    );
+                }
+            }
         }
         ExprKind::Index(base, idx) => {
-            check_expr(base, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
-            check_expr(idx, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            check_expr(base, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(idx, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::StructLit { fields, .. } => {
             for (_, v) in fields {
-                check_expr(v, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(v, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::ArrayLit(elems) => {
             for e in elems {
-                check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::IfExpr {
@@ -752,31 +1035,31 @@ fn check_expr(
             then_blk,
             else_blk,
         } => {
-            check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             let mut t_env = env.clone();
             let mut e_env = env.clone();
-            check_block(then_blk, in_gpu, non_uniform_gpu_branch, &mut t_env, active_caps, fns, diags);
-            check_block(else_blk, in_gpu, non_uniform_gpu_branch, &mut e_env, active_caps, fns, diags);
+            check_block(then_blk, in_gpu, non_uniform_gpu_branch, true, &mut t_env, active_caps, fns, linear_structs, diags);
+            check_block(else_blk, in_gpu, non_uniform_gpu_branch, true, &mut e_env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Match { scrutinee, arms } => {
-            check_expr(scrutinee, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            check_expr(scrutinee, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for a in arms {
-                check_expr(&a.body, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+                check_expr(&a.body, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::Supervise { body, on_err } => {
             let mut b_env = env.clone();
-            check_block(body, in_gpu, non_uniform_gpu_branch, &mut b_env, active_caps, fns, diags);
+            check_block(body, in_gpu, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
             if let Some(fb) = on_err {
                 let mut f_env = env.clone();
-                check_block(fb, in_gpu, non_uniform_gpu_branch, &mut f_env, active_caps, fns, diags);
+                check_block(fb, in_gpu, non_uniform_gpu_branch, true, &mut f_env, active_caps, fns, linear_structs, diags);
             }
         }
         _ => {}
     }
 }
 
-/// Compiler-as-Oracle: `lacon query layout` returns exact C-ABI sizes, alignments & GPU 16-byte warnings.
+/// Compiler-as-Oracle: `schrimp query layout` returns exact C-ABI sizes, alignments & GPU 16-byte / Vec3 warnings.
 pub fn query_layout_json(prog: &Program) -> String {
     let mut out = String::from("{\"structs\":[");
     let mut first = true;
@@ -788,8 +1071,12 @@ pub fn query_layout_json(prog: &Program) -> String {
             first = false;
             let mut offset = 0usize;
             let mut max_align = 1usize;
+            let mut has_vec3 = false;
             let mut fields_json = String::from("[");
             for (i, f) in s.fields.iter().enumerate() {
+                if matches!(&f.ty, TypeExpr::Named(n, _) if n == "Vec3") {
+                    has_vec3 = true;
+                }
                 let (sz, al) = type_size_align(&f.ty);
                 max_align = max_align.max(al);
                 let aligned = (offset + al - 1) / al * al;
@@ -810,13 +1097,16 @@ pub fn query_layout_json(prog: &Program) -> String {
             }
             fields_json.push(']');
             let total_size = (offset + max_align - 1) / max_align * max_align;
-            let gpu_16b_aligned = total_size % 16 == 0;
+            let gpu_16b_aligned = total_size % 16 == 0 && !has_vec3;
+            let is_linear = s.attrs.iter().any(|a| a.name == "linear");
             out.push_str(&format!(
-                "{{\"name\":{},\"size\":{},\"align\":{},\"gpu_16b_aligned\":{},\"fields\":{}}}",
+                "{{\"name\":{},\"linear\":{},\"size\":{},\"align\":{},\"gpu_16b_aligned\":{},\"vec3_gpu_padding_warning\":{},\"fields\":{}}}",
                 json_str(&s.name),
+                is_linear,
                 total_size,
                 max_align,
                 gpu_16b_aligned,
+                has_vec3,
                 fields_json
             ));
         }
@@ -831,11 +1121,13 @@ fn type_size_align(ty: &TypeExpr) -> (usize, usize) {
             "u8" | "i8" | "bool" | "f8e4" | "f8e5" => (1, 1),
             "u16" | "i16" | "f16" | "bf16" => (2, 2),
             "u32" | "i32" | "f32" => (4, 4),
+            "Id" => (8, 4),
             "u64" | "i64" | "f64" | "usize" | "isize" | "Vec2" => (8, 8),
             "Vec3" => (12, 4),
             "Vec4" => (16, 16),
             "str" => (16, 8),
             "Vec" | "Buf" => (24, 8),
+            "Arena" => (48, 8),
             _ => (8, 8),
         },
         TypeExpr::Slice(_) => (16, 8),
@@ -844,7 +1136,7 @@ fn type_size_align(ty: &TypeExpr) -> (usize, usize) {
     }
 }
 
-/// Compiler-as-Oracle: `lacon query graph` returns module symbol outline, capabilities, contracts & GPU kernels.
+/// Compiler-as-Oracle: `schrimp query graph` returns module symbol outline, capabilities, contracts & GPU kernels.
 pub fn query_graph_json(prog: &Program) -> String {
     let mut out = String::from("{");
     out.push_str(&format!(

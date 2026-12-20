@@ -33,11 +33,11 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 
 ## Repository Contents
 
-- [`SPEC.md`](SPEC.md) — Compact v0.3 `.SMP` language specification for off-the-shelf AI models
+- [`SPEC.md`](SPEC.md) — Compact v0.4 `.SMP` language specification for off-the-shelf AI models
 - [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist + real engineering discoveries log
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
 - [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator
-- [`research/`](research/) — 10-track foundational research dossier:
+- [`research/`](research/) — 11-track foundational & competitive research dossier:
   1. [`01-agent-failure-modes-and-benchmarks.md`](research/01-agent-failure-modes-and-benchmarks.md) — Why AI agents fail in Rust, C++, CUDA, and Triton + benchmark harness design
   2. [`02-memory-ownership-and-concurrency.md`](research/02-memory-ownership-and-concurrency.md) — Zero-lifetime ownership, arenas, linear handles, and color-free concurrency
   3. [`03-gpu-programming-and-compilation.md`](research/03-gpu-programming-and-compilation.md) — Cross-vendor GPU stacks, layered tile/SIMT models, and static GPU safety
@@ -48,16 +48,18 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
   8. [`08-structural-problems-of-existing-languages.md`](research/08-structural-problems-of-existing-languages.md) — Systemic language failures beyond raw speed (security, spec drift, builds, determinism)
   9. [`09-rust-limitations-and-polyglot-superpowers.md`](research/09-rust-limitations-and-polyglot-superpowers.md) — Why Rust hurts creative/GUI apps like PatchWork + superpowers from JS/TS, Python, C#, Go, Swift & Elixir
   10. [`10-language-evolution-and-update-patterns.md`](research/10-language-evolution-and-update-patterns.md) — 30-year evolution audit across 8 major languages & Schrimp's 5-year non-breaking roadmap
+  11. [`11-v04-and-competitors.md`](research/11-v04-and-competitors.md) — 2025–2026 competitor analysis (MoonBit 1.0, Mojo 1.0 OSS, NVIDIA `cuda-oxide` 0.5, Slang, Bend 2, Zig 0.15, Vale/Valen, Austral, Odin) & Stage 2 native video shell architecture
 
 ---
 
 ## Status
 
-**Schrimp v0.3.0 — Working Multi-File Compiler (`schrimp` / `smp`), 3-OS CI & Real Hardware GPU Benchmarks.**
+**Schrimp v0.4.0 — Generics, Generational Arenas, `@linear` Handles, Deterministic Simulation Testing, `@shared` GPU Tiles & 4K60+ NV12 Video.**
 
-What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, ~750 KB binary, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
-- **~1–4 ms `smp check --json`** with multi-file `use mod::{sym}` resolution (`MOD001` cycle check, `IMP002`/`IMP003` visibility), Mutable Value Semantics (`OWN001–004`), zero ambient authority (`CAP001–003` with `Schrimp.toml` package capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–003`), and contextual keywords.
-- **Built-in `Vec2`/`Vec3`/`Vec4` + trig/math stdlib + `@gpu_helper` + 2D `@workgroup(16, 16)` GPU shaders** running identically across CPU/Wasm and real Vulkan/DX12/Metal GPUs.
+What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, ~760 KB binary, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
+- **~1–2 ms `smp check --json`** with multi-file `use mod::{sym}` resolution (`MOD001` cycle check, `IMP002`/`IMP003` visibility), **trait-bounded generics** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy]`), Mutable Value Semantics (`OWN001–004`), **opt-in `@linear` resource safety (`LIN001–004`)**, zero ambient authority (`CAP001–003` with `Schrimp.toml` capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–004` including 16 KB portable `@shared` floor), and contextual keywords.
+- **Generational `Arena[T]` + `Id[T]` & Deterministic Simulation Testing (`smp test --dst --seed=N`):** 8-byte `NonZeroU32` niche-optimized handles with ABA retirement + virtualized seeded `Clock` & SplitMix64 `Rng` capabilities for 100% reproducible replay.
+- **Built-in `Vec2`/`Vec3`/`Vec4` + trig/math stdlib + `@gpu_helper` + 2D `@workgroup(16, 16)` + `@shared` workgroup tiles** running identically across CPU/Wasm and real Vulkan/DX12/Metal GPUs—powering a fused NV12 BT.709→RGB color-grading kernel hitting **207.6 FPS @ 1080p** and **67.0 FPS @ 4K UHD** on integrated Intel UHD Graphics!
 - **Deterministic zero-LLM `schrimp fix --apply-safe --json`** repairing `MachineApplicable` spans (`OWN003` missing `mut`, Go 1.26-inspired `@fix_inline` API migrations).
 - **Multi-target compilation from one `.smp` file:** native binaries, Python `ctypes` + `lib*.{dll,dylib,so}` (`--target=py`), WebAssembly with `+simd128` & static bounds-check hoisting (`--target=wasm --release`), portable WGSL compute shaders (`--target=wgsl`), and stable WebAssembly Component Model plugin interfaces (`--target=wit`).
 - **Polyglot app superpowers:** built-in reactive `Signal[T]` state, Erlang/Elixir-inspired `supervise { ... } on_err { ... }` crash-isolation boundaries, and companion native `wgpu` (`compiler/gpu-runner/`) DX12/Vulkan/Metal GPU runner with `@ref` differential precision oracle.

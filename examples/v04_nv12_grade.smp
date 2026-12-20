@@ -1,0 +1,159 @@
+mod v04_nv12_grade;
+use math_helpers::{luma_rec709, grade_pixel_v3};
+
+// Exact BT.709 limited-range NV12 (Y in [16,235], U/V neutral at 128/255 = 0.50196078)
+// Shared between CPU reference oracle and GPU 2D compute kernel!
+@gpu_helper
+pub fn yuv_bt709_to_rgb(y8: f32, u8_val: f32, v8_val: f32) Vec3 {
+  let y_lin = 1.16438356 * (y8 / 255.0 - 0.06274510);
+  let cb = u8_val / 255.0 - 0.50196078;
+  let cr = v8_val / 255.0 - 0.50196078;
+  let r = y_lin + 1.79274107 * cr;
+  let g = y_lin - 0.21324861 * cb - 0.53290933 * cr;
+  let b = y_lin + 2.11240179 * cb;
+  ret clamp_v3(vec3(r, g, b), 0.0, 1.0);
+}
+
+sealed spec Nv12GradeSpec {
+  pub fn nv12_grade_cpu(
+    y_plane: []u32,
+    uv_plane: []u32,
+    mut dst: []u32,
+    width: u32,
+    height: u32,
+    exposure: f32,
+    contrast: f32,
+    saturation: f32,
+    vignette: f32
+  ) usize req width > 0 && height > 0
+}
+
+pub fn nv12_grade_cpu(
+  y_plane: []u32,
+  uv_plane: []u32,
+  mut dst: []u32,
+  width: u32,
+  height: u32,
+  exposure: f32,
+  contrast: f32,
+  saturation: f32,
+  vignette: f32
+) usize req width > 0 && height > 0 {
+  let inv_w = 1.0 / (width as f32);
+  let inv_h = 1.0 / (height as f32);
+
+  for gy in 0..height {
+    let ny = ((gy as f32) + 0.5) * inv_h - 0.5;
+    let y_row = gy * width;
+    let uv_row = shr_u32(gy, 1) * width;
+    for gx in 0..width {
+      let nx = ((gx as f32) + 0.5) * inv_w - 0.5;
+      let dist = len2(vec2(nx, ny));
+      let vig = 1.0 - vignette * smoothstep_f32(0.25, 0.78, dist);
+
+      let y_byte = y_row + gx;
+      let y_word = y_plane[shr_u32(y_byte, 2)];
+      let y_shift = shl_u32(y_byte & 3, 3);
+      let y_val = (shr_u32(y_word, y_shift) & 255) as f32;
+
+      let uv_byte = uv_row + shl_u32(shr_u32(gx, 1), 1);
+      let uv_word = uv_plane[shr_u32(uv_byte, 2)];
+      let uv_shift = shl_u32(uv_byte & 2, 3);
+      let u_val = (shr_u32(uv_word, uv_shift) & 255) as f32;
+      let v_val = (shr_u32(uv_word, uv_shift + 8) & 255) as f32;
+
+      let rgb = yuv_bt709_to_rgb(y_val, u_val, v_val);
+      let g = grade_pixel_v3(rgb, exposure, contrast, saturation, vig);
+      let r8 = (g.x * 255.0 + 0.5) as u32;
+      let g8 = (g.y * 255.0 + 0.5) as u32;
+      let b8 = (g.z * 255.0 + 0.5) as u32;
+      dst[y_byte] = r8 | shl_u32(g8, 8) | shl_u32(b8, 16) | shl_u32(255, 24);
+    }
+  }
+  ret (width as usize) * (height as usize);
+}
+
+// Fused 2D GPU Compute Kernel: Packed NV12 (2.67x smaller upload!) -> BT.709 RGB -> Color Grade -> RGBA8888
+@workgroup(16, 16)
+@ref(nv12_grade_cpu)
+@prec(ulp <= 1)
+gpu fn nv12_grade_2d_gpu(
+  y_plane: []u32,
+  uv_plane: []u32,
+  mut dst: []u32,
+  width: u32,
+  height: u32,
+  exposure: f32,
+  contrast: f32,
+  saturation: f32,
+  vignette: f32
+) {
+  let nx = ((gid_x as f32) + 0.5) / (width as f32) - 0.5;
+  let ny = ((gid_y as f32) + 0.5) / (height as f32) - 0.5;
+  let dist = len2(vec2(nx, ny));
+  let vig = 1.0 - vignette * smoothstep_f32(0.25, 0.78, dist);
+
+  let y_byte = gid_y * width + gid_x;
+  let y_word = y_plane[shr_u32(y_byte, 2)];
+  let y_shift = shl_u32(y_byte & 3, 3);
+  let y_val = (shr_u32(y_word, y_shift) & 255) as f32;
+
+  let uv_byte = shr_u32(gid_y, 1) * width + shl_u32(shr_u32(gid_x, 1), 1);
+  let uv_word = uv_plane[shr_u32(uv_byte, 2)];
+  let uv_shift = shl_u32(uv_byte & 2, 3);
+  let u_val = (shr_u32(uv_word, uv_shift) & 255) as f32;
+  let v_val = (shr_u32(uv_word, uv_shift + 8) & 255) as f32;
+
+  let rgb = yuv_bt709_to_rgb(y_val, u_val, v_val);
+  let g = grade_pixel_v3(rgb, exposure, contrast, saturation, vig);
+  let r8 = (g.x * 255.0 + 0.5) as u32;
+  let g8 = (g.y * 255.0 + 0.5) as u32;
+  let b8 = (g.z * 255.0 + 0.5) as u32;
+  dst[tid] = r8 | shl_u32(g8, 8) | shl_u32(b8, 16) | shl_u32(255, 24);
+}
+
+// Tier-1 @shared workgroup memory tile example (<= 16 KB guaranteed portable floor)
+@workgroup(16, 16)
+@shared(tile_luma, f32, 256)
+gpu fn tile_luma_preview_gpu(
+  src: []u32,
+  mut dst: []f32,
+  width: u32,
+  height: u32
+) {
+  let in_bounds = gid_x < width && gid_y < height;
+  let local_idx = lid_y * 16 + lid_x;
+  let mut lum = 0.0;
+  if in_bounds {
+    let px = src[tid];
+    let rgb = vec3(
+      ((px & 255) as f32) / 255.0,
+      ((shr_u32(px, 8) & 255) as f32) / 255.0,
+      ((shr_u32(px, 16) & 255) as f32) / 255.0
+    );
+    lum = luma_rec709(rgb);
+  }
+  tile_luma[local_idx] = lum;
+  sync_block();
+  if in_bounds {
+    dst[tid] = tile_luma[local_idx];
+  }
+}
+
+test v04_nv12_exact_match_and_neutral_grey {
+  // Neutral limited-range grey (Y=126, U=128, V=128) must have R == G == B (no green tint!)
+  let grey = yuv_bt709_to_rgb(126.0, 128.0, 128.0);
+  assert(abs_f32(grey.x - grey.y) < 0.0001 && abs_f32(grey.y - grey.z) < 0.0001, "neutral chroma 128/255 must be pure grey");
+
+  // 4x2 NV12 frame: 8 Y bytes (2 u32 words) + 4 UV bytes (1 u32 word)
+  let y_plane: Vec[u32] = [0xEB805010, 0xD0A06020];
+  let uv_plane: Vec[u32] = [0x90708080];
+  let mut cpu_out: Vec[u32] = [0, 0, 0, 0, 0, 0, 0, 0];
+  let mut gpu_out: Vec[u32] = [0, 0, 0, 0, 0, 0, 0, 0];
+
+  nv12_grade_cpu(y_plane, uv_plane, mut cpu_out, 4, 2, 0.15, 1.12, 1.18, 0.3);
+  nv12_grade_2d_gpu(y_plane, uv_plane, mut gpu_out, 4, 2, 0.15, 1.12, 1.18, 0.3);
+  for i in 0..8 {
+    assert(cpu_out[i] == gpu_out[i], "NV12 GPU sim must match CPU @ref bit-for-bit");
+  }
+}
