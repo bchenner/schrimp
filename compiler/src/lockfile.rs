@@ -107,7 +107,7 @@ pub fn generate_lockfile(entry_file: &str, manifest: &SchrimpManifest, lock_path
 
     let lock = SchrimpLock {
         lock_version: 1,
-        compiler_version: "0.6.0".to_string(),
+        compiler_version: "0.7.0".to_string(),
         edition: manifest.edition.clone().unwrap_or_else(|| "2027-preview".to_string()),
         manifest_sha256,
         caps_allow,
@@ -433,6 +433,16 @@ pub fn cas_status_json() -> String {
                         }
                     }
                 }
+            }
+        }
+    }
+    // Also count v2 read-trace proof certificates under `.schrimp-cache/v2/proofs`
+    let v2_proofs = PathBuf::from(".schrimp-cache").join("v2").join("proofs");
+    if let Ok(pfiles) = fs::read_dir(&v2_proofs) {
+        for pf in pfiles.flatten() {
+            if pf.path().is_file() {
+                proof_entries += 1;
+                proof_bytes += pf.metadata().map(|m| m.len()).unwrap_or(0);
             }
         }
     }

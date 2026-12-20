@@ -1,4 +1,4 @@
-# Schrimp v0.6 Language Specification (`.smp`)
+# Schrimp v0.7 Language Specification (`.smp`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -15,7 +15,7 @@
 - **Grammar class:** Strictly **LL(1)** with explicit `{}` blocks (no indentation sensitivity, no `::<T>` turbofish, no preprocessor macros, no operator overloading).
 - **Keywords (strictly bounded, contextual wherever unambiguous):**
   - Core hard keywords: `mod` `use` `pub` `struct` `enum` `fn` `gpu` `let` `mut` `move` `if` `else` `match` `for` `in` `while` `ret` `break` `cont` `true` `false` `unsafe` `test` `as` `const`
-  - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
+  - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `decreases` `ghost` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
 - **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `schrimp fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 
@@ -30,7 +30,9 @@ GpuFn      := "gpu" "fn" Ident [ TypeParams ] "(" [ Params ] ")" { Clause } Bloc
 Spec       := [ "sealed" ] "spec" Ident "{" { FnSig | GpuSig } "}" ;
 Params     := Param { "," Param } ;
 Param      := [ "cap" | "mut" | "move" | "out" ] Ident ":" Type ;
-Clause     := ( "req" | "ens" | "inv" ) Expr ;
+Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { "," Expr } ;
+Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
+WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
 Type       := Prim | "[]" Type | "[" Type ";" Expr "]" | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
 Block      := "{" { Stmt } [ Expr ] "}" ;
@@ -111,12 +113,20 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 
 ---
 
-## 6. Contracts, Sealed Specs & Verification Oracles
+## 6. Contracts, Formal Verification Engine, Proof-Carrying Bundles & Oracles
 
-- **Pure contracts & Proof-Discharged Bounds/Totality (`@verify(bounds)`, `@total`):** `req` (precondition), `ens` (postcondition), `inv` (invariant) must be side-effect-free. Annotating a CPU `fn` with `@verify(bounds)` proves every `arr[idx]` statically via transitive `req`/loop/early-return guard/`Index[N]`/modulo range propagation (`BND001` on failure) and emits zero-overhead `get_unchecked` in `--release` (retaining a single sound entry `req` boundary assert whenever `req` was used — zero unsafe `--unproved` bypass). Annotating `@total` additionally forbids unbounded `while` loops, direct recursion, and panicking calls (`TOT001`).
-- **Opaque Declaration-Level Proof Cache (`.schrimp-cache/v1/proofs/`):** `smp verify` hashes each CPU/GPU proof unit using a span-free, comment-free canonical AST + opaque callee signature hashes (`sig_sha256`), yielding `<1.2 ms` warm hits across formatting, comment, and sibling-body edits while exporting `.smt2` and zero-Mathlib `.lean` certificates.
-- **Sealed specs:** `sealed spec S { ... }` locks interfaces, contracts, and capability ceilings in a human-owned file; CI/compiler reject agent edits that weaken a `sealed` spec.
-- **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `Schrimp test --gpu` auto-generates adversarial shapes (primes, `TILE±1` tails, non-contiguous strides, `±0`/`NaN`/`Inf`), runs memory/race/sync sanitizers, checks emulated bit-accurate ULP/SQNR, and shrinks failures to minimal JSON counterexamples.
+- **Pure Contracts, Loop/Struct Invariants, `decreases` & Ghost Specs (v0.7):**
+  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions).
+  - Zero-cost proof layer: `ghost let x = ...;`, `ghost { ... }` (`GHO001` strictly prevents ghost-to-runtime dataflow), `proof_assert(cond)` (`PAS001`), and pure `@total` `@lemma` functions (`LEM001`), all completely erased from runtime codegen.
+- **Embedded Zero-Dep `QF_UFLIA` + Interval + McCormick SMT Engine & `--solver=builtin|z3|both`:**
+  - Pure-Rust Dutertre–de Moura sparse Simplex (`ExactInt` `i128` + `BigInt` overflow promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + MVS Passive SSA VCGen (`BND001`, `OVF001`, `DIV001`, `REQ001`, `ENS001`, `INV001–002`, `DEC001–002`, `PAS001`, `VAC001`, `TOT001`).
+  - Parallel declaration verification (`std::thread::scope`) + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`, tracking transitive callee signatures, `struct inv`, `const`, and solver fingerprint).
+- **Witness-Gated Lowering (`TCB001`), Mid-IR Translation Validation (`TV001`) & Proof-Carrying Bundles (`.smp.cert.json`):**
+  - Every `--release` `unsafe` / `get_unchecked` site and verified internal fast-path call (`__smp_unchecked_<fn>`) requires a sealed `SiteWitness` referencing a real non-vacuous `.smt2` VC hash, audited after emission across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` targets (`TCB001`); external callers always hit sound entry `req` asserts.
+  - Alive2-style Mid-IR Translation Validation (`--tv`, `TV001`) proves `pre_opt_ir ⊑ post_opt_ir` (trap-preserving, zero new UB).
+  - `smp verify --tv --emit-bundle=DIR` emits cryptographic `.smp.cert.json` bundles (SHA-256 chain over source, witnessed Rust, non-vacuous CPU/GPU/TV `.smt2`, and zero-Mathlib Lean 4 `Int`+`omega` `.lean` files), independently checkable by zero-Schrimp `scripts/verify-cert.py` with Microsoft Z3 and Lean 4.
+- **Sealed specs:** `sealed spec S { ... }` locks interfaces, contracts, and capability ceilings in a human-owned file; CI/compiler reject agent edits that weaken a `sealed` spec (`SPEC001–006`).
+- **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `smp test --gpu` and `smp verify --gpu --fuzz` discharge pairwise DRF/bounds/barrier-uniformity VCs (`PRF001–003`) in SMT-LIB2 + Lean 4 and sweep adversarial shapes/edge floats.
 
 ---
 
@@ -129,7 +139,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-- **Working v0.6 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary, Salsa incremental DB + Typed Mid-IR + Register VM):**
+- **Working v0.7 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary, embedded `QF_UFLIA` SMT solver, Salsa incremental DB + Typed Mid-IR + Register VM):**
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
   - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (`comptime fn` / `comptime { ... }`, `sizeof`/`alignof`, zero I/O, `CMP001–005`).
@@ -141,9 +151,9 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - `smp check <file.smp> [--json] [--outline] [--locked]` — ~1–3 ms incremental Salsa-backed NDJSON diagnostics + `MachineApplicable` spans.
   - `smp dev <file.smp> --hot` — `<10 ms` Typed Mid-IR Register VM hot-reload preserving `@state`.
   - `smp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003`, `@fix_inline`).
-  - `smp query layout|graph|tokens|grammar <file.smp> [--ebnf --tag-dispatch --cursor=N]` — Compiler-as-oracle layout, capability graph, BPE token count, and XGrammar 2 / `llguidance` constrained-decoding grammar.
+  - `smp query layout|graph|tokens|grammar|goals <file.smp> [--fn=f] [--solver=builtin|z3|both] [--ebnf --tag-dispatch --cursor=N]` — Compiler-as-oracle layout, capability graph, BPE token count, XGrammar 2 / `llguidance` grammar, and per-obligation SMT proof goals + counterexamples.
   - `smp test <file.smp> [--gpu] [--dst --seed=N --runs=K] [--update]` — Native test runner, multi-seed DST swarm, snapshot updater, and live GPU oracle (`schrimp-gpu`).
-  - `smp verify <file.smp> [--gpu] [--no-cache] [--emit-dir=DIR] [--fuzz]` — Unified CPU `@verify(bounds)`/`@total` + GPU `@verify(drf, uniform, bounds)` proof-gate with opaque declaration-level SHA-256 caching and `.smt2`/`.lean` export.
+  - `smp verify <file.smp> [--gpu|--cpu] [--solver=builtin|z3|both] [--tv] [--no-cache] [--emit-dir=DIR] [--emit-bundle=DIR] [--fuzz]` — Parallel CPU `@verify(bounds, arith)`/`@total` + GPU `@verify(drf, uniform, bounds)` proof-gate + Mid-IR TV + Read-Trace Proof Cache v2 + `.smp.cert.json` bundles.
   - `smp lock <file.smp>` & `smp cache status|clean` — Cryptographic FIPS 180-4 SHA-256 `Schrimp.lock` (`LOCK001–004`) + hermetic `.schrimp-cache/v1/` CAS build & proof cache.
   - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|llvm|mlir|wit|rust> [-o <dir>] [--release] [--native-cpu] [--verify-export]` — Full multi-target compiler from one `.smp` source.
   - `smp run <file.smp> [--release]` & `smp fmt <file.smp> [--compact|--human] [-w]`.

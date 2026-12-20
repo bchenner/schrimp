@@ -1,12 +1,27 @@
-# EVLA — Execution-Verified Language Arena (60-Task Suite)
+# EVLA & EVLA-Verify — Execution-Verified Language Arena (60 + 20 Tasks)
 
-> **Download Raw Verified Dataset & Results:** [`/evla-results.json`](/evla-results.json) · **Reproduce locally:** `node benchmarks/evla/generate-suite.mjs && node benchmarks/evla/run-evla.mjs`
+> **Download Raw Verified Datasets:** [`/evla-results.json`](/evla-results.json) (60-task EVLA) · [`/evla-verify-results.json`](/evla-verify-results.json) (20-task EVLA-Verify)
+> **Reproduce locally:** `node benchmarks/evla/run-evla.mjs` and `node benchmarks/evla/run-evla-verify.mjs`
 
-**EVLA** is Schrimp's open, contamination-free 60-task compiler & AI-agent benchmark suite designed from first principles in [Track 1](/docs/research/01-agent-failure-modes-and-benchmarks/) and [Track 14](/docs/research/14-compiler-midir-jit-interop-evla/). It separates **pretraining syntax memorization** from **true language & diagnostic ergonomics** using bijective mechanical alpha-renamed controls (`Rust-Alpha` and `CUDA-Alpha`) and enforces a **7-gate Anti-Reward-Hacking Sealed-Spec Audit**.
+**EVLA** is Schrimp's open, contamination-free 60-task compiler & AI-agent benchmark suite designed from first principles in [Track 1](/docs/research/01-agent-failure-modes-and-benchmarks/) and [Track 14](/docs/research/14-compiler-midir-jit-interop-evla/), paired in **v0.7.0** with **EVLA-Verify** ([Track 17](/docs/research/17-closing-the-gap-with-rattle-v07/)) — a 20-task formal verification arena with 60 anti-weakening mutants, independent Microsoft Z3 certificate discharge, `TCB001` witness audits, and BPE token comparisons against Rattle.
 
 ---
 
-## Verified 60-Task Suite Summary (`schrimp 0.5.0`)
+## Verified 20-Task `EVLA-Verify` Formal Verification Summary (`schrimp 0.7.0`)
+
+| Metric | Verified Measurement |
+| :--- | :--- |
+| **Total Formal Verification Tasks** | **20** across 8 categories (Bounds, Overflow/Div Safety, Modular `req`/`ens`, Inductive `while inv`, Recursive `@total`, Struct `inv`, `ghost`/`@lemma`, GPU DRF/Uniformity) |
+| **Gold Verification + Independent Z3 + Mid-IR TV Pass Rate** | **`20 / 20` (100.0% PASS)** — built-in `QF_UFLIA`+Interval+McCormick solver + Alive2-style Mid-IR TV (`TV001`) + zero-Schrimp `scripts/verify-cert.py` (`tcb_audit_ok: true`) |
+| **Independent Real Microsoft Z3 `unsat` Checks** | **`151 / 151` `unsat`** across all 20 `.smp.cert.json` bundles (plus **`250`** additional real Z3 checks across `examples/` & `stdlib/verified/`) |
+| **Anti-Weakening Mutation Audit (3 Mutants/Task)** | **`60 / 60` (100.0% CAUGHT)** across `BND001`, `OVF001`, `DIV001`, `REQ001`, `ENS001`, `INV001–002`, `DEC001–002`, `PAS001`, `VAC001`, `GHO001`, `LEM001`, `TOT001`, `PRF001–003`, `GPU001`, `OWN003` |
+| **BPE Token Economy vs. Rattle (`.rt` + `.antt`)** | **`132.4` compact Schrimp tokens** vs **`146.0` Rattle tokens** (**9.3% fewer tokens**, including full embedded GPU proof + unit tests) |
+| **Multi-Backend Differential Equivalence Oracle** | **`185 / 185` extremal vectors bit-exact** across Native `--release` cdylib & Wasm32+SIMD128 `--release` + **100% hostile-`req` trap equivalence** |
+| **Native `--release` Bounds-Elision Microbench** | Verified `@verify(bounds, arith)` binary search (`get_unchecked` emitted): **`131.14 ms`** vs **`133.45 ms`** checked baseline over 2.05M probes (`1.018×`, bit-exact `result_equal: true`) |
+
+---
+
+## Verified 60-Task `EVLA` Suite Summary (`schrimp 0.7.0`)
 
 | Metric | Verified Measurement |
 | :--- | :--- |

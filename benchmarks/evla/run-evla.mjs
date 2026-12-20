@@ -150,7 +150,7 @@ for (const tier of ['cpu_systems', 'concurrency_dst_linear', 'gpu_kernels']) {
 const results = {
   schema_version: 'evla-1.0',
   generated_at: new Date().toISOString(),
-  compiler: { name: 'schrimp', version: '0.5.0' },
+  compiler: { name: 'schrimp', version: '0.7.0' },
   hardware: { os: process.platform, arch: process.arch, cpu: os.cpus()[0]?.model || 'unknown' },
   controls_bijection_verified: { rust_alpha: rustBijectionOk, cuda_alpha: cudaBijectionOk },
   summary: {

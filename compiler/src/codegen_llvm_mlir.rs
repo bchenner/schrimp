@@ -126,6 +126,13 @@ fn emit_llvm_func(out: &mut String, mf: &MidFunc) {
                         }
                     }
                 }
+                MidOp::SliceLen(pi) => {
+                    if let Some(p) = mf.params.get(*pi) {
+                        out.push_str(&format!("  %v{} = add i64 %{}_len, 0\n", iid, p.name));
+                    } else {
+                        out.push_str(&format!("  %v{} = add i64 0, 0\n", iid));
+                    }
+                }
                 MidOp::Add(a, b) => out.push_str(&format!("  %v{} = add i64 %v{}, %v{}\n", iid, a, b)),
                 MidOp::Sub(a, b) => out.push_str(&format!("  %v{} = sub i64 %v{}, %v{}\n", iid, a, b)),
                 MidOp::Mul(a, b) => out.push_str(&format!("  %v{} = mul i64 %v{}, %v{}\n", iid, a, b)),

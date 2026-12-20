@@ -17,13 +17,21 @@ mod lexer;
 mod lockfile;
 mod manifest;
 mod mid_ir;
+mod mid_tv;
 mod parser;
+mod proof_witness;
 mod resolver;
 mod runtime_prelude;
 mod sha256;
 mod span;
+mod verify_arith;
 mod verify_bounds;
+mod verify_cert;
+mod verify_engine;
+mod verify_euf;
 mod verify_gpu;
+mod verify_ir;
+mod verify_smt;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -41,7 +49,8 @@ use crate::check::{
 use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
 use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
 use crate::codegen_rust::{
-    EmitKind, emit_python_wrapper, emit_rust, emit_rust_with_file, emit_wasm_js_wrapper,
+    EmitKind, emit_python_wrapper, emit_rust_with_file, emit_rust_with_source,
+    emit_wasm_js_wrapper,
 };
 use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
 use crate::codegen_wheel::emit_python_wheel_package;
@@ -57,17 +66,20 @@ use crate::lockfile::{
 };
 use crate::manifest::{SchrimpManifest, load_nearest_manifest};
 use crate::mid_ir::{lower_program_to_midir, run_dev_hot};
+use crate::mid_tv::validate_mid_ir_module;
 use crate::parser::Parser;
+use crate::proof_witness::{audit_emitted_rust, write_cert_bundle};
 use crate::resolver::resolve_program;
 use crate::sha256::self_test_nist_vectors;
 use crate::span::{Applicability, Diagnostic, Severity, TextEdit, json_str};
-use crate::verify_bounds::{
-    check_cpu_bounds_and_totality, format_combined_verify_json, verify_all_cached,
-    write_cpu_proof_certificates,
+use crate::verify_engine::{
+    check_cpu_verification_v2, format_query_goals_json, format_v2_verify_json,
+    verify_program_v2, write_v2_cpu_certificates,
 };
 use crate::verify_gpu::{
     run_adversarial_shape_fuzz, write_proof_certificates,
 };
+use crate::verify_smt::SolverBackend;
 
 pub fn run_cli() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -77,7 +89,7 @@ pub fn run_cli() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("schrimp 0.6.0 (.smp)"),
+        "version" | "--version" | "-V" => println!("schrimp 0.7.0 (.smp)"),
         "init" => cmd_init(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "fix" => cmd_fix(&args[1..]),
@@ -101,15 +113,15 @@ pub fn run_cli() {
 
 fn print_help() {
     println!(
-        "schrimp 0.6.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
+        "schrimp 0.7.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
          USAGE:\n\
          \x20 schrimp init [--agent] [dir]\n\
          \x20 schrimp check <file.smp> [--outline] [--locked] [--lockfile=<path>] [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
          \x20 schrimp fmt <file.smp> [--compact|--human] [-w]\n\
-         \x20 schrimp query <layout|graph|tokens|grammar> [file.smp] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
+         \x20 schrimp query <layout|graph|tokens|grammar|goals> [file.smp] [--fn=<name>] [--solver=builtin|z3|both] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
          \x20 schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--fuzz] [--dst] [--seed=N] [--runs=K]\n\
-         \x20 schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--fuzz] [--no-cache]\n\
+         \x20 schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--emit-bundle=<dir>] [--solver=builtin|z3|both] [--tv] [--fuzz] [--no-cache]\n\
          \x20 schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]\n\
          \x20 schrimp lock <file.smp> [-o Schrimp.lock]\n\
          \x20 schrimp cache <status|clean>\n\
@@ -159,7 +171,7 @@ fn parse_and_check_mode(
     let sem_diags = check_program_with_options(&prog, manifest, mode);
     diags.extend(sem_diags);
     if mode == CheckMode::Strict {
-        let _ = check_cpu_bounds_and_totality(&prog, &mut diags);
+        check_cpu_verification_v2(&prog, src, &mut diags);
     }
     (prog, diags)
 }
@@ -393,8 +405,27 @@ fn cmd_query(args: &[String]) {
         return;
     }
 
+    if sub == "goals" {
+        let rest = &args[1..];
+        let file = rest.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
+            eprintln!("usage: schrimp query goals <file.smp> [--fn=<name>] [--solver=builtin|z3|both] [--json]");
+            exit(2);
+        });
+        let fn_filter = rest.iter().find_map(|a| a.strip_prefix("--fn="));
+        let backend = parse_solver_backend(rest);
+        let src = read_source(file);
+        let (tokens, _) = lex(&src);
+        let mut parser = Parser::new(tokens);
+        let raw_prog = parser.parse_program();
+        let (mut prog, _) = resolve_program(file, raw_prog);
+        let mut tmp_diags = Vec::new();
+        evaluate_program(&mut prog, &mut tmp_diags);
+        println!("{}", format_query_goals_json(&prog, file, &src, fn_filter, backend));
+        return;
+    }
+
     if args.len() < 2 {
-        eprintln!("usage: schrimp query <layout|graph|tokens|grammar> <file.smp>");
+        eprintln!("usage: schrimp query <layout|graph|tokens|grammar|goals> <file.smp>");
         exit(2);
     }
     let file = &args[1];
@@ -715,18 +746,31 @@ fn cmd_test(args: &[String]) {
     }
 }
 
+fn parse_solver_backend(args: &[String]) -> SolverBackend {
+    match args.iter().find_map(|a| a.strip_prefix("--solver=")) {
+        Some("z3") => SolverBackend::Z3,
+        Some("both") => SolverBackend::Both,
+        _ => SolverBackend::Builtin,
+    }
+}
+
 fn cmd_verify(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--fuzz] [--no-cache]");
+        eprintln!("usage: schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--emit-bundle=<dir>] [--solver=builtin|z3|both] [--tv] [--fuzz] [--no-cache]");
         exit(2);
     });
     let emit_dir = args
         .iter()
         .find_map(|a| a.strip_prefix("--emit-dir="))
         .map(PathBuf::from);
+    let emit_bundle = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--emit-bundle="))
+        .map(PathBuf::from);
     let run_fuzz = args.iter().any(|a| a == "--fuzz");
-    let no_cache = args.iter().any(|a| a == "--no-cache");
-    let t0 = Instant::now();
+    let run_tv = args.iter().any(|a| a == "--tv") || emit_bundle.is_some();
+    let no_cache = args.iter().any(|a| a == "--no-cache") || emit_bundle.is_some();
+    let backend = parse_solver_backend(args);
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
     let (tokens, mut diags) = lex(&src);
@@ -738,39 +782,83 @@ fn cmd_verify(args: &[String]) {
     evaluate_program(&mut prog, &mut diags);
     diags.extend(check_program_with_options(&prog, &manifest, CheckMode::Strict));
 
-    let (cpu_reports, gpu_reports, cache_hits, cache_misses) =
-        verify_all_cached(&prog, &mut diags, !no_cache);
+    let rep = verify_program_v2(&prog, &src, &mut diags, !no_cache, backend);
+    let tv_reports = if run_tv {
+        validate_mid_ir_module(&prog, backend)
+    } else {
+        Vec::new()
+    };
+    let tv_all_ok = tv_reports.iter().all(|t| t.ok);
 
     if let Some(dir) = emit_dir {
-        let raw_gpu: Vec<_> = gpu_reports.iter().map(|g| g.report.clone()).collect();
+        let raw_gpu: Vec<_> = rep.gpu_reports.iter().map(|g| g.report.clone()).collect();
         let _ = write_proof_certificates(&dir, &raw_gpu);
-        write_cpu_proof_certificates(&dir, &cpu_reports);
+        write_v2_cpu_certificates(&dir, &rep.cpu_reports);
     }
+
+    let mut bundle_info: Option<(String, String, bool, usize)> = None;
+    if let Some(bdir) = emit_bundle {
+        let stem = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("mod");
+        let release_rs = emit_rust_with_source(&prog, EmitKind::NativeExe, true, file, &src);
+        let audit = audit_emitted_rust(&release_rs);
+        if !audit.ok {
+            for (ln, msg) in &audit.untagged_violations {
+                eprintln!("TCB001 violation at emitted line {}: {}", ln, msg);
+            }
+        }
+        match write_cert_bundle(&bdir, stem, file, &src, &rep, &tv_reports, &release_rs, &audit) {
+            Ok((cpath, croot)) => {
+                bundle_info = Some((cpath, croot, audit.ok, audit.witnessed_sites.len()));
+            }
+            Err(e) => {
+                eprintln!("failed to write cert bundle: {}", e);
+                exit(1);
+            }
+        }
+    }
+
     let fuzz_json = if run_fuzz {
         Some(run_adversarial_shape_fuzz(&prog))
     } else {
         None
     };
-    let elapsed_us = t0.elapsed().as_micros();
-    println!(
-        "{}",
-        format_combined_verify_json(
-            file,
-            &cpu_reports,
-            &gpu_reports,
-            cache_hits,
-            cache_misses,
-            elapsed_us,
-            fuzz_json.as_deref()
-        )
-    );
-    let all_cpu_ok = cpu_reports
-        .iter()
-        .all(|c| c.bounds_proved() && (!c.wants_total || c.total_proved()));
-    let all_gpu_ok = gpu_reports
-        .iter()
-        .all(|g| g.report.drf_proved && g.report.bounds_proved && g.report.uniform_proved);
-    if !all_cpu_ok || !all_gpu_ok || has_errors(&diags) {
+    let mut base_json = format_v2_verify_json(file, &rep, fuzz_json.as_deref());
+    if run_tv || bundle_info.is_some() {
+        base_json.pop(); // remove trailing `}`
+        if run_tv {
+            let tvs: Vec<String> = tv_reports
+                .iter()
+                .map(|t| {
+                    format!(
+                        "{{\"fn\":{},\"ok\":{},\"pre_insts\":{},\"post_insts\":{},\"bounds_elided\":{},\"detail\":{}}}",
+                        json_str(&t.fn_name),
+                        t.ok,
+                        t.pre_insts,
+                        t.post_insts,
+                        t.bounds_elided,
+                        json_str(&t.detail)
+                    )
+                })
+                .collect();
+            base_json.push_str(&format!(",\"mid_ir_tv\":{{\"ok\":{},\"functions\":[{}]}}", tv_all_ok, tvs.join(",")));
+        }
+        if let Some((cpath, croot, tcb_ok, w_cnt)) = &bundle_info {
+            base_json.push_str(&format!(
+                ",\"cert_bundle\":{{\"manifest\":{},\"cert_root_sha256\":{},\"tcb_audit_ok\":{},\"witnessed_unsafe_sites\":{}}}",
+                json_str(cpath),
+                json_str(croot),
+                tcb_ok,
+                w_cnt
+            ));
+        }
+        base_json.push('}');
+    }
+    println!("{}", base_json);
+    let tcb_ok = bundle_info.as_ref().map_or(true, |b| b.2);
+    if !rep.all_ok() || !tv_all_ok || !tcb_ok || has_errors(&diags) {
         exit(1);
     }
 }
@@ -864,10 +952,22 @@ fn cmd_build(args: &[String]) {
 
     match target.as_str() {
         "rust" => {
-            let rs = emit_rust(&prog, EmitKind::NativeExe, release);
+            let rs = emit_rust_with_source(&prog, EmitKind::NativeExe, release, file, &src);
+            let audit = audit_emitted_rust(&rs);
+            if !audit.ok {
+                for (ln, msg) in &audit.untagged_violations {
+                    eprintln!("TCB001 at line {}: {}", ln, msg);
+                }
+                exit(1);
+            }
             let p = out_dir.join(format!("{}.rs", stem));
             fs::write(&p, rs).expect("write rs");
-            println!("{{\"ok\":true,\"target\":\"rust\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
+            println!(
+                "{{\"ok\":true,\"target\":\"rust\",\"out\":{},\"tcb_audit_ok\":true,\"witnessed_unsafe_sites\":{},\"ms\":{}}}",
+                json_str(&p.display().to_string()),
+                audit.witnessed_sites.len(),
+                t0.elapsed().as_millis()
+            );
         }
         "wit" => {
             let wit = emit_wit(&prog);
@@ -936,7 +1036,16 @@ fn cmd_build(args: &[String]) {
                     return;
                 }
             }
-            let rs = emit_rust(&prog, EmitKind::NativeExe, release);
+            let rs = emit_rust_with_source(&prog, EmitKind::NativeExe, release, file, &src);
+            if release {
+                let audit = audit_emitted_rust(&rs);
+                if !audit.ok {
+                    for (ln, msg) in &audit.untagged_violations {
+                        eprintln!("TCB001 at line {}: {}", ln, msg);
+                    }
+                    exit(1);
+                }
+            }
             let rs_p = out_dir.join(format!("{}.rs", stem));
             fs::write(&rs_p, rs).expect("write rs");
             let mut cmd = Command::new(find_rustc());
@@ -957,7 +1066,16 @@ fn cmd_build(args: &[String]) {
             println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":false,\"ms\":{}}}", json_str(&bin_p.display().to_string()), t0.elapsed().as_millis());
         }
         "cdylib" | "py" | "wheel" => {
-            let rs = emit_rust(&prog, EmitKind::Cdylib, release);
+            let rs = emit_rust_with_source(&prog, EmitKind::Cdylib, release, file, &src);
+            if release {
+                let audit = audit_emitted_rust(&rs);
+                if !audit.ok {
+                    for (ln, msg) in &audit.untagged_violations {
+                        eprintln!("TCB001 at line {}: {}", ln, msg);
+                    }
+                    exit(1);
+                }
+            }
             let rs_p = out_dir.join(format!("{}_ffi.rs", stem));
             let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
             let lib_name = format!("lib{}.{}", stem, ext);
@@ -1010,7 +1128,16 @@ fn cmd_build(args: &[String]) {
             }
         }
         "wasm" => {
-            let rs = emit_rust(&prog, EmitKind::Wasm, release);
+            let rs = emit_rust_with_source(&prog, EmitKind::Wasm, release, file, &src);
+            if release {
+                let audit = audit_emitted_rust(&rs);
+                if !audit.ok {
+                    for (ln, msg) in &audit.untagged_violations {
+                        eprintln!("TCB001 at line {}: {}", ln, msg);
+                    }
+                    exit(1);
+                }
+            }
             let rs_p = out_dir.join(format!("{}_wasm.rs", stem));
             let wasm_name = format!("{}.wasm", stem);
             let wasm_p = out_dir.join(&wasm_name);

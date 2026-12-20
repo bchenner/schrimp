@@ -1,0 +1,114 @@
+mod std_verified_checked_math;
+
+/// Pure `@lemma` proving midpoint sits cleanly inside `[lo, hi)`.
+@lemma
+pub fn lemma_mid_in_bounds(lo: u64, hi: u64)
+  req lo < hi
+  ens ge_lo: lo + (hi - lo) / 2 >= lo
+  ens lt_hi: lo + (hi - lo) / 2 < hi
+{
+  let d: u64 = hi - lo;
+  proof_assert(d >= 1);
+  let h: u64 = d / 2;
+  proof_assert(h < d);
+}
+
+/// `@total` recursive Euclidean GCD proved terminating via `decreases b` and zero div-by-zero!
+@verify(bounds, arith)
+@total
+pub fn gcd_total(a: u64, b: u64) u64
+  req pos_a: a > 0
+  decreases b
+  ens pos_gcd: result > 0
+{
+  if b == 0 {
+    ret a;
+  }
+  let r: u64 = a % b;
+  proof_assert(r < b);
+  ret gcd_total(b, r);
+}
+
+/// `@total` floor(log2(n)) via `while inv` + `decreases cur`, 100% overflow-free.
+@verify(bounds, arith)
+@total
+pub fn ilog2_floor(n: u64) u32
+  req pos_n: n >= 1
+  ens bounded_bits: result <= 64
+{
+  let mut cur: u64 = n;
+  let mut bits: u32 = 0;
+  while cur > 1
+    inv cur_pos: cur >= 1
+    inv bits_bound: bits <= 63
+    decreases cur
+  {
+    let next: u64 = cur / 2;
+    proof_assert(next >= 1 && next < cur);
+    cur = next;
+    if bits < 63 {
+      bits = bits + 1;
+    }
+  }
+  ret bits;
+}
+
+/// `@total` closed-interval clamp with proved `ens` postcondition.
+@verify(bounds, arith)
+@total
+pub fn clamp_i64_total(x: i64, lo: i64, hi: i64) i64
+  req valid_range: lo <= hi
+  ens clamped: result >= lo && result <= hi
+{
+  if x < lo {
+    ret lo;
+  }
+  if x > hi {
+    ret hi;
+  }
+  ret x;
+}
+
+/// `@total` overflow-free ceiling division `ceil(a / d)`.
+@verify(bounds, arith)
+@total
+pub fn div_ceil_u64(a: u64, d: u64) u64
+  req nonzero_d: d > 0
+  req no_ovf_a: a <= 1000000000000
+  req no_ovf_d: d <= 1000000000000
+  ens nonneg: result >= 0
+{
+  if a == 0 {
+    ret 0;
+  }
+  ret (a - 1) / d + 1;
+}
+
+/// `@total` Q16 fixed-point linear blend proved 100% overflow-free and div-safe.
+@verify(bounds, arith)
+@total
+pub fn lerp_q16(a: u32, b: u32, t: u32) u32
+  req a_bound: a <= 65535
+  req b_bound: b <= 65535
+  req t_bound: t <= 65536
+  ens res_bound: result <= 65535
+{
+  let inv_t: u32 = 65536 - t;
+  let term_a: u64 = (a as u64) * (inv_t as u64);
+  let term_b: u64 = (b as u64) * (t as u64);
+  let blended: u64 = (term_a + term_b) / 65536;
+  ret blended as u32;
+}
+
+test verified_checked_math {
+  assert(gcd_total(48, 18) == 6, "gcd(48, 18) == 6");
+  assert(gcd_total(17, 0) == 17, "gcd(17, 0) == 17");
+  assert(ilog2_floor(1) == 0, "ilog2(1) == 0");
+  assert(ilog2_floor(1024) == 10, "ilog2(1024) == 10");
+  assert(clamp_i64_total(-5, 0, 100) == 0, "clamp low");
+  assert(clamp_i64_total(42, 0, 100) == 42, "clamp mid");
+  assert(clamp_i64_total(999, 0, 100) == 100, "clamp high");
+  assert(div_ceil_u64(10, 3) == 4, "ceil(10/3) == 4");
+  assert(div_ceil_u64(9, 3) == 3, "ceil(9/3) == 3");
+  assert(lerp_q16(100, 200, 32768) == 150, "lerp midpoint == 150");
+}

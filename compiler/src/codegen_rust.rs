@@ -1,9 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
+use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
+use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
+use crate::verify_smt::SolverBackend;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitKind {
@@ -14,10 +17,36 @@ pub enum EmitKind {
 }
 
 pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
-    emit_rust_with_file(prog, kind, release, "")
+    emit_rust_with_source(prog, kind, release, "", "")
 }
 
 pub fn emit_rust_with_file(prog: &Program, kind: EmitKind, release: bool, source_file: &str) -> String {
+    emit_rust_with_source(prog, kind, release, source_file, "")
+}
+
+pub fn emit_rust_with_source(
+    prog: &Program,
+    kind: EmitKind,
+    release: bool,
+    source_file: &str,
+    source_text: &str,
+) -> String {
+    let mut verify_reports: HashMap<String, FnVerificationReport> = HashMap::new();
+    let mut unchecked_entry_fns: HashSet<String> = HashSet::new();
+    if release {
+        let p_idx = ProgramIndex::build(prog);
+        for item in &prog.items {
+            if let Item::Fn(f) = item {
+                if !f.sig.is_gpu && fn_needs_verification(f) && !f.sig.attrs.iter().any(|a| a.name == "lemma") {
+                    let rep = verify_cpu_fn(f, &p_idx, source_text, SolverBackend::Builtin);
+                    if rep.all_proved() && rep.used_req_for_bounds_proof && f.sig.type_params.is_empty() {
+                        unchecked_entry_fns.insert(f.sig.name.clone());
+                    }
+                    verify_reports.insert(f.sig.name.clone(), rep);
+                }
+            }
+        }
+    }
     let mut g = RustGen {
         out: String::new(),
         indent: 0,
@@ -28,15 +57,23 @@ pub fn emit_rust_with_file(prog: &Program, kind: EmitKind, release: bool, source
         fn_type_params: HashMap::new(),
         fn_rets: HashMap::new(),
         exported_fns: HashSet::new(),
+        lemma_fns: HashSet::new(),
         open_rest_fields: HashMap::new(),
         mut_params: HashSet::new(),
         slice_params: HashSet::new(),
         unchecked_slices: HashSet::new(),
         proved_index_spans: HashSet::new(),
+        proved_witnesses: BTreeMap::new(),
+        proved_fast_calls: BTreeMap::new(),
+        verify_reports,
+        unchecked_entry_fns,
+        current_fn_name: String::new(),
         current_type_params: HashSet::new(),
         current_fn_ret: TypeExpr::Void,
         vec_vars: HashMap::new(),
         tile_strides: HashMap::new(),
+        structs_with_len_field: HashSet::new(),
+        struct_len_vars: HashSet::new(),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -127,6 +164,35 @@ pub fn emit_python_wrapper(prog: &Program, lib_filename: &str) -> String {
     s
 }
 
+fn is_erased_proof_expr(e: &Expr, lemma_fns: &HashSet<String>) -> bool {
+    if let ExprKind::Call { callee, .. } = &e.kind {
+        if let ExprKind::Ident(name) = &callee.kind {
+            return name == "proof_assert" || lemma_fns.contains(name);
+        }
+    }
+    false
+}
+
+fn expr_mentions_spec_only(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(n) = &callee.kind {
+                if n == "old" {
+                    return true;
+                }
+            }
+            expr_mentions_spec_only(callee) || args.iter().any(|a| expr_mentions_spec_only(&a.expr))
+        }
+        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+            expr_mentions_spec_only(l) || expr_mentions_spec_only(r)
+        }
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Cast(x, _) | ExprKind::Try(x) => {
+            expr_mentions_spec_only(x)
+        }
+        _ => false,
+    }
+}
+
 fn is_scalar_type(ty: &TypeExpr) -> bool {
     matches!(
         ty,
@@ -156,6 +222,7 @@ fn is_copy_value_type(ty: &TypeExpr) -> bool {
 
 fn is_ffi_scalar_sig(sig: &FnSig) -> bool {
     sig.type_params.is_empty()
+        && !sig.attrs.iter().any(|a| a.name == "lemma")
         && is_scalar_type(&sig.ret)
         && sig
             .params
@@ -226,15 +293,23 @@ struct RustGen {
     fn_type_params: HashMap<String, HashSet<String>>,
     fn_rets: HashMap<String, TypeExpr>,
     exported_fns: HashSet<String>,
+    lemma_fns: HashSet<String>,
     open_rest_fields: HashMap<String, (String, bool)>, // struct_name -> (rest_field_name, is_str_map)
     mut_params: HashSet<String>,
     slice_params: HashSet<String>,
     unchecked_slices: HashSet<String>,
     proved_index_spans: HashSet<(usize, usize)>,
+    proved_witnesses: BTreeMap<(usize, usize), (String, String, bool)>,
+    proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
+    verify_reports: HashMap<String, FnVerificationReport>,
+    unchecked_entry_fns: HashSet<String>,
+    current_fn_name: String,
     current_type_params: HashSet<String>,
     current_fn_ret: TypeExpr,
     vec_vars: HashMap<String, u8>,
     tile_strides: HashMap<String, usize>,
+    structs_with_len_field: HashSet<String>,
+    struct_len_vars: HashSet<String>,
 }
 
 impl RustGen {
@@ -249,11 +324,16 @@ impl RustGen {
                         f.sig.type_params.iter().map(|tp| tp.name.clone()).collect(),
                     );
                     self.fn_rets.insert(f.sig.name.clone(), f.sig.ret.clone());
-                    if f.sig.is_pub && !f.sig.is_gpu && is_ffi_exportable(&f.sig) {
+                    if f.sig.attrs.iter().any(|a| a.name == "lemma") {
+                        self.lemma_fns.insert(f.sig.name.clone());
+                    } else if f.sig.is_pub && !f.sig.is_gpu && is_ffi_exportable(&f.sig) {
                         self.exported_fns.insert(f.sig.name.clone());
                     }
                 }
                 Item::Struct(s) => {
+                    if s.fields.iter().any(|f| f.name == "len") {
+                        self.structs_with_len_field.insert(s.name.clone());
+                    }
                     if let Some(rest) = &s.open_rest {
                         let is_str = matches!(&rest.val_ty, Some(TypeExpr::Named(n, _)) if n == "str");
                         self.open_rest_fields
@@ -274,19 +354,12 @@ impl RustGen {
     }
 
     fn emit_program(&mut self, prog: &Program) {
-        self.line("#![allow(unused_variables, unused_mut, dead_code, unused_parens, non_snake_case, non_camel_case_types, unused_assignments, unused_unsafe)]");
-        self.line("// Generated by Schrimp v0.6 compiler (Mid-IR -> Rust native/Wasm-SIMD/FFI)");
+        self.line("#![allow(unused_variables, unused_mut, dead_code, unused_parens, non_snake_case, non_camel_case_types, unused_assignments, unused_unsafe, unused_comparisons)]");
+        self.line("// Generated by Schrimp v0.7 compiler (Mid-IR -> Witnessed Rust native/Wasm-SIMD/FFI)");
         self.line("");
 
-        // Minimal zero-dependency Schrimp runtime helpers
+        // Minimal zero-dependency Schrimp runtime helpers + FFI allocator/DLPack prelude
         self.emit_runtime_prelude();
-
-        // Emit @diff CPU Dual + d_<fn> + grad_<fn> if any @diff functions exist
-        let ad_rs = emit_rust_autodiff(prog);
-        if !ad_rs.is_empty() {
-            self.out.push_str(&ad_rs);
-            self.out.push('\n');
-        }
 
         // FFI allocator for Wasm / Cdylib (+ Zero-Copy DLPack C ABI for Cdylib/Wheel)
         if matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib) {
@@ -310,6 +383,16 @@ impl RustGen {
                 self.out.push_str(DLPACK_RUST_FFI_SHIM);
                 self.out.push('\n');
             }
+        }
+
+        self.line(GENERATED_USER_CODE_MARKER);
+        self.line("");
+
+        // Emit @diff CPU Dual + d_<fn> + grad_<fn> if any @diff functions exist
+        let ad_rs = emit_rust_autodiff(prog);
+        if !ad_rs.is_empty() {
+            self.out.push_str(&ad_rs);
+            self.out.push('\n');
         }
 
         for item in &prog.items {
@@ -579,6 +662,10 @@ impl RustGen {
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
+        // Erase `@lemma` proof helpers completely from runtime codegen (zero runtime overhead!)
+        if f.sig.attrs.iter().any(|a| a.name == "lemma") {
+            return;
+        }
         let is_export_conflict = matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib)
             && f.sig.is_pub
             && !f.sig.is_gpu
@@ -592,18 +679,37 @@ impl RustGen {
         self.mut_params.clear();
         self.slice_params.clear();
         self.proved_index_spans.clear();
+        self.proved_witnesses.clear();
+        self.proved_fast_calls.clear();
         self.vec_vars.clear();
         self.tile_strides.clear();
-        let cpu_bounds = if self.release && !f.sig.is_gpu {
-            let b = crate::verify_bounds::analyze_cpu_fn_bounds(f);
-            self.proved_index_spans = b.proved_spans.clone();
-            Some(b)
+        self.struct_len_vars.clear();
+        self.current_fn_name = f.sig.name.clone();
+
+        let used_req_for_proof = if self.release && !f.sig.is_gpu {
+            if let Some(rep) = self.verify_reports.get(&f.sig.name).cloned() {
+                if rep.all_proved() {
+                    self.proved_witnesses = rep.proved_bounds_witnesses.clone();
+                    self.proved_index_spans = rep.proved_bounds_witnesses.keys().copied().collect();
+                    self.proved_fast_calls = rep.proved_fast_calls.clone();
+                    rep.used_req_for_bounds_proof
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         } else {
-            None
+            false
         };
         for p in &f.sig.params {
             if let Some(rank) = vec_rank_of_type(&p.ty) {
                 self.vec_vars.insert(p.name.clone(), rank);
+            }
+            if let TypeExpr::Named(sn, _) = &p.ty {
+                if self.structs_with_len_field.contains(sn) {
+                    self.struct_len_vars.insert(p.name.clone());
+                }
             }
         }
         self.current_type_params = f.sig.type_params.iter().map(|tp| tp.name.clone()).collect();
@@ -645,9 +751,11 @@ impl RustGen {
         self.indent += 1;
 
         // Enforce `req` preconditions in debug/test builds, AND always retain entry `req`
-        // checks in `--release` when proof-discharged bounds elision relied on `req` (sound FFI boundary!)
-        let retain_req_entry = !self.release
-            || cpu_bounds.as_ref().is_some_and(|b| b.used_req_for_proof);
+        // checks in `--release` when proof-discharged bounds elision relied on `req` (sound FFI boundary!).
+        // If `unchecked_entry_fns` contains this fn, `pub fn` checks `req` once and delegates to
+        // internal `__smp_unchecked_<fn>` so verified callers pay ZERO duplicate runtime asserts!
+        let has_fast_internal = self.release && self.unchecked_entry_fns.contains(&f.sig.name);
+        let retain_req_entry = !self.release || used_req_for_proof;
         if retain_req_entry {
             for c in &f.sig.contracts {
                 if c.kind == ContractKind::Req {
@@ -659,13 +767,33 @@ impl RustGen {
                 }
             }
         }
+        if has_fast_internal {
+            let fwd_args: Vec<String> = f.sig.params.iter().map(|p| p.name.clone()).collect();
+            self.line(&format!(
+                "/* @smp-entry-guard-forward */ __smp_unchecked_{}({})",
+                f.sig.name,
+                fwd_args.join(", ")
+            ));
+            self.indent -= 1;
+            self.line("}");
+            self.line("");
+            self.line("#[inline(always)]");
+            self.line(&format!(
+                "fn __smp_unchecked_{}{}({}){} {{",
+                f.sig.name,
+                tps,
+                params_str.join(", "),
+                ret_str
+            ));
+            self.indent += 1;
+        }
 
-        // Check if we have `ens` postconditions
+        // Check if we have runtime-checkable `ens` postconditions (skip `old(...)` / spec-only clauses)
         let ens_list: Vec<&Contract> = if !self.release {
             f.sig
                 .contracts
                 .iter()
-                .filter(|c| c.kind == ContractKind::Ens)
+                .filter(|c| c.kind == ContractKind::Ens && !expr_mentions_spec_only(&c.expr))
                 .collect()
         } else {
             Vec::new()
@@ -750,7 +878,7 @@ impl RustGen {
                 self.emit_block_body(&f.body);
             }
         } else {
-            self.line("let __smp_res = (|| {");
+            self.line("let result = (|| {");
             self.indent += 1;
             self.emit_block_body(&f.body);
             self.indent -= 1;
@@ -763,7 +891,7 @@ impl RustGen {
                 ));
             }
             if f.sig.ret != TypeExpr::Void {
-                self.line("__smp_res");
+                self.line("result");
             }
         }
 
@@ -793,13 +921,13 @@ impl RustGen {
                 c_params.push(format!("{}_len: usize", p.name));
                 if matches!(p.mode, ParamMode::Mut | ParamMode::Out) {
                     prep_lines.push(format!(
-                        "let {} = if {}_len == 0 {{ &mut [] }} else {{ unsafe {{ std::slice::from_raw_parts_mut({}_ptr, {}_len) }} }};",
-                        p.name, p.name, p.name, p.name
+                        "let {} = if {}_len == 0 {{ &mut [] }} else {{ assert!(!{}_ptr.is_null() && ({}_ptr as usize) % std::mem::align_of::<{}>() == 0 && {}_len <= (isize::MAX as usize) / std::mem::size_of::<{}>().max(1), \"Schrimp FFI null/align/len violation\"); /* @smp-witness id=ffi_{} kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe {{ std::slice::from_raw_parts_mut({}_ptr, {}_len) }} }};",
+                        p.name, p.name, p.name, p.name, elem, p.name, elem, p.name, p.name, p.name
                     ));
                 } else {
                     prep_lines.push(format!(
-                        "let {} = if {}_len == 0 {{ &[] }} else {{ unsafe {{ std::slice::from_raw_parts({}_ptr, {}_len) }} }};",
-                        p.name, p.name, p.name, p.name
+                        "let {} = if {}_len == 0 {{ &[] }} else {{ assert!(!{}_ptr.is_null() && ({}_ptr as usize) % std::mem::align_of::<{}>() == 0 && {}_len <= (isize::MAX as usize) / std::mem::size_of::<{}>().max(1), \"Schrimp FFI null/align/len violation\"); /* @smp-witness id=ffi_{} kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe {{ std::slice::from_raw_parts({}_ptr, {}_len) }} }};",
+                        p.name, p.name, p.name, p.name, elem, p.name, elem, p.name, p.name, p.name
                     ));
                 }
                 call_args.push(p.name.clone());
@@ -922,11 +1050,15 @@ impl RustGen {
         match st {
             Stmt::Let {
                 is_mut,
+                is_ghost,
                 name,
                 ty,
                 value,
                 ..
             } => {
+                if *is_ghost {
+                    return;
+                }
                 let mut_kw = if *is_mut { "mut " } else { "" };
                 if let Some(rank) = ty
                     .as_ref()
@@ -934,6 +1066,9 @@ impl RustGen {
                     .or_else(|| self.infer_vec_rank(value))
                 {
                     self.vec_vars.insert(name.clone(), rank);
+                }
+                if self.expr_or_ty_has_len_field(ty.as_ref(), value) {
+                    self.struct_len_vars.insert(name.clone());
                 }
                 let ty_str = ty
                     .as_ref()
@@ -969,12 +1104,25 @@ impl RustGen {
                 }
                 if let ExprKind::Index(base, idx) = &target.kind {
                     if let ExprKind::Ident(s) = &base.kind {
-                        if self.unchecked_slices.contains(s)
-                            || self.proved_index_spans.contains(&(target.span.start, target.span.end))
-                        {
+                        let span_key = (target.span.start, target.span.end);
+                        if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
+                            let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                             let i = self.expr_str(idx);
                             self.line(&format!(
-                                "unsafe {{ *{}.get_unchecked_mut(({}) as usize) {} {}; }}",
+                                "{} unsafe {{ *{}.get_unchecked_mut(({}) as usize) {} {}; }}",
+                                w.inline_tag(),
+                                s,
+                                i,
+                                op.as_str(),
+                                v
+                            ));
+                            return;
+                        } else if self.unchecked_slices.contains(s) {
+                            let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), s.clone(), span_key);
+                            let i = self.expr_str(idx);
+                            self.line(&format!(
+                                "{} unsafe {{ *{}.get_unchecked_mut(({}) as usize) {} {}; }}",
+                                w.inline_tag(),
                                 s,
                                 i,
                                 op.as_str(),
@@ -1053,8 +1201,8 @@ impl RustGen {
                             }
                             HoistPattern::OffsetPlusVar(base_expr) => {
                                 self.line(&format!(
-                                    "assert!((({}) as usize).checked_add(__smp_end as usize).is_some_and(|hi| hi <= {}.len()), \"schrimp hoisted bounds check\");",
-                                    base_expr, slice_name
+                                    "assert!(({}) >= 0 && (({}) as usize).checked_add(__smp_end as usize).is_some_and(|hi| hi <= {}.len()), \"schrimp hoisted bounds check\");",
+                                    base_expr, base_expr, slice_name
                                 ));
                             }
                         }
@@ -1088,7 +1236,14 @@ impl RustGen {
             }
             Stmt::Break(_) => self.line("break;"),
             Stmt::Cont(_) => self.line("continue;"),
+            Stmt::GhostBlock { .. } => {
+                // Erased completely at runtime!
+            }
             Stmt::Expr(e) => {
+                // Erase `proof_assert(...)` and `@lemma` calls completely at runtime!
+                if is_erased_proof_expr(e, &self.lemma_fns) {
+                    return;
+                }
                 let s = self.expr_str(e);
                 self.line(&format!("{};", s));
             }
@@ -1255,7 +1410,15 @@ impl RustGen {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "()".to_string());
                         return format!("Err({})", a0);
                     }
-                    let target_name = if matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib)
+                    let call_span = (expr.span.start, expr.span.end);
+                    let fast_witness = self
+                        .proved_fast_calls
+                        .get(&call_span)
+                        .filter(|(cn, _)| cn == name && self.unchecked_entry_fns.contains(name))
+                        .cloned();
+                    let target_name = if fast_witness.is_some() {
+                        format!("__smp_unchecked_{}", name)
+                    } else if matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib)
                         && self.fn_params.get(name).is_some()
                         && self.is_exported_fn(name)
                     {
@@ -1269,6 +1432,10 @@ impl RustGen {
                     for (idx, arg) in args.iter().enumerate() {
                         let expected_param = sig_params.and_then(|ps| ps.get(idx));
                         rendered_args.push(self.emit_call_arg(arg, expected_param, callee_tps));
+                    }
+                    if let Some((cn, vc_sha)) = fast_witness {
+                        let w = SiteWitness::mint_fast_call(self.current_fn_name.clone(), cn, call_span, vc_sha);
+                        return format!("({} {}({}))", w.inline_tag(), target_name, rendered_args.join(", "));
                     }
                     return format!("{}({})", target_name, rendered_args.join(", "));
                 }
@@ -1311,7 +1478,7 @@ impl RustGen {
             }
             ExprKind::Field(base, f) => {
                 let b = self.expr_str_raw_ident(base);
-                if f == "len" {
+                if f == "len" && !self.is_struct_with_len_field(base) {
                     format!("{}.len()", b)
                 } else if self.infer_vec_rank(base).is_some() {
                     if let Some(lanes) = parse_swizzle_lanes(f) {
@@ -1333,10 +1500,13 @@ impl RustGen {
                 let b = self.expr_str_raw_ident(base);
                 let i = self.expr_str(idx);
                 if let ExprKind::Ident(s) = &base.kind {
-                    if self.unchecked_slices.contains(s)
-                        || self.proved_index_spans.contains(&(expr.span.start, expr.span.end))
-                    {
-                        return format!("(*unsafe {{ {}.get_unchecked(({}) as usize) }})", b, i);
+                    let span_key = (expr.span.start, expr.span.end);
+                    if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
+                        let w = SiteWitness::mint_bounds(wid.clone(), false, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
+                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, i);
+                    } else if self.unchecked_slices.contains(s) {
+                        let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), s.clone(), span_key);
+                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, i);
                     }
                 }
                 format!("{}[({}) as usize]", b, i)
@@ -1512,16 +1682,49 @@ impl RustGen {
             fn_type_params: self.fn_type_params.clone(),
             fn_rets: self.fn_rets.clone(),
             exported_fns: self.exported_fns.clone(),
+            lemma_fns: self.lemma_fns.clone(),
             open_rest_fields: self.open_rest_fields.clone(),
             mut_params: self.mut_params.clone(),
             slice_params: self.slice_params.clone(),
             unchecked_slices: self.unchecked_slices.clone(),
             proved_index_spans: self.proved_index_spans.clone(),
+            proved_witnesses: self.proved_witnesses.clone(),
+            proved_fast_calls: self.proved_fast_calls.clone(),
+            verify_reports: HashMap::new(),
+            unchecked_entry_fns: self.unchecked_entry_fns.clone(),
+            current_fn_name: self.current_fn_name.clone(),
             current_type_params: self.current_type_params.clone(),
             current_fn_ret: self.current_fn_ret.clone(),
             vec_vars: self.vec_vars.clone(),
             tile_strides: self.tile_strides.clone(),
+            structs_with_len_field: self.structs_with_len_field.clone(),
+            struct_len_vars: self.struct_len_vars.clone(),
         }
+    }
+
+    fn is_struct_with_len_field(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(n) => self.struct_len_vars.contains(n),
+            ExprKind::StructLit { name, .. } => self.structs_with_len_field.contains(name),
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(fn_name) = &callee.kind {
+                    if let Some(TypeExpr::Named(sn, _)) = self.fn_rets.get(fn_name) {
+                        return self.structs_with_len_field.contains(sn);
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_or_ty_has_len_field(&self, ty: Option<&TypeExpr>, val: &Expr) -> bool {
+        if let Some(TypeExpr::Named(sn, _)) = ty {
+            if self.structs_with_len_field.contains(sn) {
+                return true;
+            }
+        }
+        self.is_struct_with_len_field(val)
     }
 
     fn infer_vec_rank(&self, expr: &Expr) -> Option<u8> {

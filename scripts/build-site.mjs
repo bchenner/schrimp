@@ -478,16 +478,16 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.6.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI &amp; PREBUILT RELEASES · .SMP</div>
+      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.7.0 LIVE · EMBEDDED SMT + Z3 &amp; LEAN 4 PROOFS · 3-OS CI · .SMP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
-        <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
+        <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, formal SMT/Lean 4 proofs, and built-in capability security.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
-        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.6 AI Spec (&lt;4k tokens)</a>
+        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.7 AI Spec (&lt;4k tokens)</a>
         <a class="btn btn-secondary" href="/agents.md">AGENTS.md / Skills</a>
-        <a class="btn btn-secondary" href="/docs/evla/">EVLA 60-Task Arena →</a>
+        <a class="btn btn-secondary" href="/docs/evla/">EVLA + EVLA-Verify →</a>
         <a class="btn btn-ghost" href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
       </div>
 
@@ -601,7 +601,7 @@ ${renderTopbar('home', false)}
     <div class="container">
       <div class="section-label">03 / Architecture</div>
       <h2 class="section-title">Six orthogonal primitives. Zero kitchen-sink bloat.</h2>
-      <p class="section-sub">Designed so the complete v0.6 specification fits in under 4,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
+      <p class="section-sub">Designed so the complete v0.7 specification fits in under 4,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
       <div class="grid-3">
         <a class="card card-link" href="/docs/spec/">
           <span class="card-icon">SYNTAX</span>
@@ -690,9 +690,9 @@ ${renderTopbar('home', false)}
         <span class="pill pill-green">Complete</span>
       </div>
       <div class="phase-row current">
-        <div class="phase-tag">PHASE 1–4 · LIVE</div>
-        <div><strong>v0.5.0 Complete Compiler, 3-Tier GPU Stack, Proof-Gate &amp; 4K120 Stage 2 Shell</strong><div style="font-size:0.86rem;color:var(--text-muted);">Salsa 3.1 ms incremental DB, 1.05 ms Register VM hot-reload, CAS lockfile cache (120×), XGrammar 2 token pruning, @shared_tile / Tex2D / @soa / @diff / plane_* / PTX / AMDGPU / MSL / Metal 4 / LLVM / MLIR, zero-copy PyTorch DLPack wheels, EVLA 60/60 + 180/180 audit, and 4.88 MB 4K120 Stage 2 native GPU shell.</div></div>
-        <span class="pill pill-green">v0.5.0 Shipped</span>
+        <div class="phase-tag">PHASE 1–5 · LIVE</div>
+        <div><strong>v0.7.0 Formal SMT/Z3/Lean 4 Verification, Witnessed Lowering, 3-Tier GPU &amp; 4K120 Stage 2 Shell</strong><div style="font-size:0.86rem;color:var(--text-muted);">Pure-Rust zero-dep QF_UFLIA+Interval+McCormick SMT engine + MVS Passive SSA VCGen (<code>req</code>/<code>ens</code>/<code>while inv</code>/<code>struct inv</code>/<code>decreases</code>/<code>ghost</code>/<code>@lemma</code>), Alive2-style Mid-IR TV (<code>TV001</code>), witness-gated <code>TCB001</code> lowering + <code>.smp.cert.json</code> bundles audited by real Z3 &amp; zero-Mathlib Lean 4 in 4-job 3-OS CI, Read-Trace Proof Cache v2, 3-tier GPU (WGSL/PTX/AMDGPU/MSL/Metal 4), EVLA 60/60 + EVLA-Verify 20/20, and 4.88 MB 4K120 Stage 2 native GPU shell.</div></div>
+        <span class="pill pill-green">v0.7.0 Shipped</span>
       </div>
       <div style="margin-top:24px;display:flex;flex-wrap:wrap;gap:12px;">
         <a class="btn btn-primary" href="/docs/checklist/">View 100% Completed Checklist →</a>
@@ -757,10 +757,10 @@ function buildDocsSite(researchTracks) {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Schrimp v0.6 Language Specification (.smp)',
-      navLabel: 'v0.6 Language Spec',
+      title: 'Schrimp v0.7 Language Specification (.smp)',
+      navLabel: 'v0.7 Language Spec',
       section: 'spec',
-      description: 'Compact <4k-token formal grammar, type system, ownership, static CPU bounds & totality, GPU model, opaque proof cache, and ACI specification.',
+      description: 'Compact <4k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
     },
@@ -928,18 +928,23 @@ ${SEARCH_MODAL}
   if (fs.existsSync(evlaJson)) {
     fs.copyFileSync(evlaJson, path.join(DIST, 'evla-results.json'));
   }
+  const evlaVerifyJson = path.join(ROOT, 'benchmarks', 'evla', 'evla-verify-results.json');
+  if (fs.existsSync(evlaVerifyJson)) {
+    fs.copyFileSync(evlaVerifyJson, path.join(DIST, 'evla-verify-results.json'));
+  }
   fs.writeFileSync(path.join(DIST, 'favicon.svg'), FAVICON_SVG, 'utf8');
 
   const llmsTxt = `# Schrimp (.SMP)
 
-> A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
+> A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, embedded SMT/Z3/Lean 4 formal verification, and built-in capability security.
 
 ## Primary AI Agent Endpoints
-- [Schrimp v0.6 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, static CPU @verify(bounds)/@total bounds-check elision, opaque declaration-level proof cache, declare outlines, comptime, open records, strided views, DenseArena, @linear handles, full DST, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+- [Schrimp v0.7 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
 - [Universal Agent Operating Manual (AGENTS.md)](https://schrimp.pages.dev/agents.md): Turnkey inner loop, anti-reward-hacking guardrails, and CLI checklist for Claude, Codex, Gemini, and OpenCode.
-- [Core Schrimp Authoring Skill (SKILL.md)](https://schrimp.pages.dev/skill.md): On-demand MVS ownership, @verify(bounds)/@total, DST, FFI, and diagnostic repair guide.
+- [Core Schrimp Authoring Skill (SKILL.md)](https://schrimp.pages.dev/skill.md): On-demand MVS ownership, @verify(bounds, arith)/@total, while inv/decreases, ghost/@lemma, PCC bundles, DST, FFI, and diagnostic repair guide.
 - [3-Tier GPU Kernel Skill (skill-gpu.md)](https://schrimp.pages.dev/skill-gpu.md): @shared_tile, Tex2D, @soa, @diff AD, plane_* subgroups, gpu_graph, and PTX/MSL/WGSL guide.
 - [EVLA 60-Task Benchmark Results (JSON)](https://schrimp.pages.dev/evla-results.json): Reproducible 60-task pass telemetry, 180-mutant anti-reward-hacking audit, and BPE wire-token data.
+- [EVLA-Verify 20-Task Formal Verification Results (JSON)](https://schrimp.pages.dev/evla-verify-results.json): 20 verified tasks, 60 anti-weakening mutants, independent Microsoft Z3 unsat checks, native --release get_unchecked speedup microbenchmark, and token comparison vs Rattle.
 
 ## Documentation
 - [Plain-English Introduction](https://schrimp.pages.dev/docs/)
@@ -957,7 +962,7 @@ ${researchTracks.map((t) => `- [${t.title}](https://schrimp.pages.dev${t.url})`)
   fs.writeFileSync(path.join(DIST, 'robots.txt'), 'User-agent: *\nAllow: /\n', 'utf8');
   fs.writeFileSync(
     path.join(DIST, '_headers'),
-    `/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n\n/spec.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/agents.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/skill.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/skill-gpu.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/plain; charset=utf-8\n  Access-Control-Allow-Origin: *\n`,
+    `/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n\n/spec.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/agents.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/skill.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/skill-gpu.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/evla-results.json\n  Content-Type: application/json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/evla-verify-results.json\n  Content-Type: application/json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/plain; charset=utf-8\n  Access-Control-Allow-Origin: *\n`,
     'utf8'
   );
 

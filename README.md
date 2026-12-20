@@ -33,13 +33,15 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 
 ## Repository Contents
 
-- [`SPEC.md`](SPEC.md) — Compact v0.6 `.SMP` language specification for off-the-shelf AI models
+- [`SPEC.md`](SPEC.md) — Compact v0.7 `.SMP` language specification for off-the-shelf AI models
 - [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) / [`skills/`](skills/) — Turnkey AI agent operating manual & modular skills (`smp init --agent`)
-- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist (**100% complete**, 77/77 verified items across 16 research tracks + live engineering discoveries)
-- [`benchmarks/evla/`](benchmarks/evla/) — Reproducible 60-task Execution-Verified Language Arena (EVLA) harness, `Rust-Alpha`/`CUDA-Alpha` controls & 180-mutant anti-reward-hacking audit
+- [`stdlib/verified/`](stdlib/verified/) — Formally verified standard library modules (`search_sort.smp`, `checked_math.smp`, `ring_buffer.smp`, `gpu_verified.smp`) discharged by Schrimp's embedded SMT solver, Microsoft Z3, and zero-Mathlib Lean 4
+- [`scripts/verify-cert.py`](scripts/verify-cert.py) & [`scripts/verify-oracle.mjs`](scripts/verify-oracle.mjs) — Zero-Schrimp independent Proof-Carrying Bundle verifier (SHA-256 chain + Z3 + `TCB001`) and Native-vs-Wasm32 differential equivalence oracle
+- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist (**100% complete** across 17 research tracks + live engineering discoveries)
+- [`benchmarks/evla/`](benchmarks/evla/) — Reproducible 60-task `EVLA` + 20-task `EVLA-Verify` harnesses, `Rust-Alpha`/`CUDA-Alpha`/Rattle controls & 240-mutant anti-reward-hacking / anti-weakening audits
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
 - [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator
-- [`research/`](research/) — **16-track** foundational, compiler, GPU, verification, interop, Stage 2 & competitive research dossier:
+- [`research/`](research/) — **17-track** foundational, compiler, GPU, verification, interop, Stage 2 & competitive research dossier:
   1. [`01-agent-failure-modes-and-benchmarks.md`](research/01-agent-failure-modes-and-benchmarks.md) — Why AI agents fail in Rust, C++, CUDA, and Triton + benchmark harness design
   2. [`02-memory-ownership-and-concurrency.md`](research/02-memory-ownership-and-concurrency.md) — Zero-lifetime ownership, arenas, linear handles, and color-free concurrency
   3. [`03-gpu-programming-and-compilation.md`](research/03-gpu-programming-and-compilation.md) — Cross-vendor GPU stacks, layered tile/SIMT models, and static GPU safety
@@ -56,12 +58,13 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
   14. [`14-compiler-midir-jit-interop-evla.md`](research/14-compiler-midir-jit-interop-evla.md) — Salsa red-green incremental DB, Typed Mid-IR + Register VM hot-reload, LLVM/MLIR codegen, CAS lockfiles, bundled C99 parser, zero-copy DLPack wheels, FP8/SIMD, and EVLA 60-task methodology
   15. [`15-stage2-webview-zerocopy-slicec.md`](research/15-stage2-webview-zerocopy-slicec.md) — Airspace-safe `wry` + `wgpu` disjoint split-pane, in-`wgpu` SDF HUD, pure-Rust Windows Media Foundation + D3D11VA `wgpu-hal` zero-copy, and Slice C Flicks/compositor/48 kHz audio mixer
   16. [`16-rattle-comparison-and-v06-roadmap.md`](research/16-rattle-comparison-and-v06-roadmap.md) — Head-to-head audit of Anthropic's Rattle (`anthropics/rattle` + `AnTT`, Dec 2026) vs. Schrimp & the v0.6 post-Rattle upgrades
+  17. [`17-closing-the-gap-with-rattle-v07.md`](research/17-closing-the-gap-with-rattle-v07.md) — Closing every formal verification & TCB gap against Rattle: embedded `QF_UFLIA`+Interval+McCormick SMT solver, MVS Passive SSA VCGen, `while inv`/`struct inv`/`decreases`/`ghost`/`@lemma`, Mid-IR TV, witness-gated `TCB001` lowering, and Proof-Carrying Bundles verified by Z3 & zero-Mathlib Lean 4
 
 ---
 
 ## Status
 
-**Schrimp v0.6.0 — Post-Rattle Formal Bounds, Opaque Proof Caching & Agent Workflow Pack (100% Verified Across 3-OS CI, 3-Tier GPU, Proof-Gate, Interop, EVLA 60-Task Arena & 4K120 Stage 2 Proving Ground).**
+**Schrimp v0.7.0 — Embedded SMT Formal Verification, Witness-Gated Lowering, Mid-IR Translation Validation & Zero-Trust Proof-Carrying Bundles (100% Verified Across 4-Job 3-OS CI with Real Microsoft Z3 & Zero-Mathlib Lean 4).**
 
 Install prebuilt 3-OS release binaries (`schrimp`, `smp`, `schrimp-gpu` for macOS arm64, Linux x64, Windows x64):
 ```bash
@@ -73,8 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/bchenner/schrimp/main/scripts/insta
 irm https://raw.githubusercontent.com/bchenner/schrimp/main/scripts/install.ps1 | iex
 ```
 
-What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, 0 warnings, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
-- **Proof-Discharged CPU Bounds Elimination, `@total`, Opaque Proof Cache & Agent Pack (v0.6.0):** `@verify(bounds)` + `@total` (`BND001`/`TOT001`) statically discharge slice bounds via transitive `req`/loop/early-return guard/modulo proofs and emit sound `--release` `get_unchecked` (retaining entry `req` boundary asserts, zero `--unproved` UB bypass) + `.smt2`/`.lean` certificates; `AnTT`-inspired opaque declaration-level proof cache (`.schrimp-cache/v1/proofs/`) hits `~1.1 ms` warm proofs invariant to comment, whitespace, and sibling-body edits; `smp init --agent` scaffolds `AGENTS.md`, `CLAUDE.md`, and `skills/` in one command.
+What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, 0 warnings, tested across **macOS Apple Silicon, Windows, and Linux + independent Lean 4 kernel CI** in GitHub Actions):
+- **Embedded `QF_UFLIA`+Interval+McCormick SMT Engine, MVS Passive SSA VCGen & Proof-Carrying Bundles (v0.7.0):** Pure-Rust zero-dependency Dutertre–de Moura sparse Simplex (`ExactInt` `i128`+`BigInt` promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + optional `--solver=builtin|z3|both`; verifies modular `req`/`ens` (`REQ001`, `ENS001`, `old(x)`, `result`), arithmetic overflow/div (`OVF001`, `DIV001`), inductive `while`/`for`/`struct` `inv` (`INV001–002`), well-founded `decreases` for loops & recursive `@total` (`DEC001–002`), vacuous-`req` rejection (`VAC001`), zero-cost `ghost`/`proof_assert`/`@lemma` (`GHO001`, `PAS001`, `LEM001`), and `smp query goals`; parallel declaration checking + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`); Alive2-style Mid-IR Translation Validation (`--tv`, `TV001`); sealed `SiteWitness` & zero-bypass post-emission `TCB001` audit across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` + verified internal fast-path calls; cryptographic `.smp.cert.json` Proof-Carrying Bundles audited independently by zero-Schrimp `scripts/verify-cert.py` (real Z3 `unsat` + anti-tautology + `TCB001`) and stock zero-Mathlib Lean 4 (`lean <file>.lean`), plus Native-vs-Wasm32 differential equivalence oracle (`185/185` vectors + hostile-`req` trap equivalence).
 - **Incremental Salsa DB + `<10 ms` Register VM Hot-Reload:** `db.rs` verified on a 110,200-LOC 200-module DAG (`3.14 ms` p50 warm body edit with 199/199 downstream modules early-cut-off); `smp dev --hot` hot-reloads live edits in `1.05 ms` preserving `@state`; cryptographic `Schrimp.lock` (`LOCK001–004`) + `.schrimp-cache/v1/` CAS build cache (`1078 ms` cold → `9 ms` warm hit, **120× speedup**).
 - **Compact AI-Native Frontend & Constrained Decoding:** `declare` outlines (`--outline`), inline `inspect` snapshots + `smp test --update`, pure fuel-bounded `comptime`, open records `..rest`, zero-copy multidimensional `StridedView` (`a[0..3:2, 1..4:2]`, `[::-1]`), and `smp query grammar --ebnf --tag-dispatch --cursor=N` XGrammar 2 / `llguidance` token pruning.
 - **Zero-Lifetime Safety, `DenseArena`, `@linear` & Full DST:** Mutable Value Semantics (`OWN001–004`), `@linear` handles (`LIN001–004`), `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` concurrency.

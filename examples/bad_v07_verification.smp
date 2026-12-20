@@ -1,0 +1,64 @@
+mod bad_v07_verification;
+
+// 1. OVF001: naive `lo + hi` overflows usize!
+@verify(arith)
+pub fn bad_midpoint_overflow(lo: usize, hi: usize) usize
+  req lo < hi
+{
+  ret (lo + hi) / 2;
+}
+
+// 2. DIV001: division without proving divisor != 0!
+@verify(arith)
+pub fn bad_div_zero(a: u32, b: u32) u32 {
+  ret a / b;
+}
+
+// 3. ENS001: postcondition violated!
+@verify(arith)
+pub fn bad_postcondition(x: i64) i64
+  req x >= 0 && x <= 100
+  ens result > 10
+{
+  ret x;
+}
+
+// 4. REQ001: caller fails to satisfy callee's `req`!
+@verify(bounds)
+pub fn need_nonzero_idx(xs: []i64, idx: usize) i64
+  req idx < xs.len
+{
+  ret xs[idx];
+}
+
+@verify(bounds)
+pub fn bad_caller_req(xs: []i64, idx: usize) i64 {
+  ret need_nonzero_idx(xs, idx);
+}
+
+// 5. DEC002: `while` loop `decreases` does NOT strictly decrease!
+@total
+pub fn bad_while_decreases(n: usize) usize
+  req n <= 100
+{
+  let mut i: usize = 0;
+  while i < n
+    inv i <= n
+    decreases n - i
+  {
+    i = i;
+  }
+  ret i;
+}
+
+// 6. GHO001: non-ghost return leaks ghost variable!
+pub fn bad_ghost_leak(x: i64) i64 {
+  ghost let g: i64 = x + 1;
+  ret g;
+}
+
+// 7. LEM001: @lemma cannot take `mut` parameter!
+@lemma
+pub fn bad_impure_lemma(mut x: i64) {
+  x = 0;
+}

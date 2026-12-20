@@ -1,21 +1,23 @@
 ---
 name: schrimp
-description: Author, verify, fix, test, and compile Schrimp (.smp) CPU, Wasm, and polyglot systems code with zero-lifetime MVS, capability security, DST, and proof-discharged bounds elimination.
+description: Author, verify, fix, test, and compile Schrimp (.smp) CPU, Wasm, and polyglot systems code with zero-lifetime MVS, embedded QF_UFLIA SMT proofs, capability security, DST, and proof-carrying bundles.
 ---
 
-# Skill: Schrimp (`.smp`) Core Systems & Verification Loop
+# Skill: Schrimp (`.smp`) Core Systems & Formal Verification Loop (v0.7)
 
 Load this skill whenever writing or modifying `.smp` code, `Schrimp.toml`, or `Schrimp.lock`.
 
 ## 1. Fast Agent Edit-Verify Loop
-Run commands in this exact order — never guess fixes when the compiler gives structured JSON:
+Run commands in this exact order — never guess fixes when the compiler gives structured JSON + exact counterexamples:
 
 ```bash
-smp check <file.smp> --json                  # ~1-3 ms diagnostics + MachineApplicable spans
-smp fix <file.smp> --apply-safe --json       # Deterministic zero-LLM repair (OWN003, DEP001)
-smp test <file.smp>                          # Native test runner + inline inspect() snapshots
-smp test <file.smp> --dst --seed=42 --runs=5 # Seeded DST swarm + SmpDebugAllocator DST002
-smp verify <file.smp>                        # CPU @verify(bounds)/@total + GPU proof-gate (cached!)
+smp check <file.smp> --json                        # ~1-3 ms type, cap & embedded SMT check
+smp fix <file.smp> --apply-safe --json             # Deterministic zero-LLM repair (OWN003, DEP001)
+smp query goals <file.smp> [--fn=f] [--solver=both]# Per-obligation SMT status + concrete counterexamples
+smp test <file.smp>                                # Native test runner + inline inspect() snapshots
+smp test <file.smp> --dst --seed=42 --runs=5       # Seeded DST swarm + SmpDebugAllocator DST002
+smp verify <file.smp> --tv --emit-bundle=out/cert  # Parallel SMT + Mid-IR TV + PCC bundle + TCB001
+python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Schrimp Z3 + TCB audit
 ```
 
 ## 2. Diagnostic Playbook (Exact Fixes)
@@ -28,31 +30,52 @@ smp verify <file.smp>                        # CPU @verify(bounds)/@total + GPU 
 | `LIN001–004` | `@linear` leak / branch / `?` | Call `consume(move x)` on every exit path before returning or using `?` |
 | `CAP001–003` | Ambient I/O or manifest cap ceiling | Pass explicit `cap io: Io` / `cap c: Clock` / `cap r: Rng` within `Schrimp.toml` |
 | `SPEC001–006` | `sealed spec` mismatch | Fix implementation to match `sealed spec` — NEVER edit the sealed spec |
-| `BND001` | Unproved array/slice index under `@verify(bounds)` | Add `req idx < xs.len` (or `req a.len == b.len`), loop `for i in 0..xs.len`, or guard `if idx < xs.len { ... }` |
-| `TOT001` | Non-total construct under `@total` | Replace unbounded `while`/`loop` with bounded `for i in 0..n` and remove `panic`/`assert` |
+| `BND001` | Unproved array/slice index under `@verify(bounds)` | Add `req idx < xs.len`, `while inv hi <= xs.len`, `for i in 0..xs.len`, or `if idx < xs.len` |
+| `OVF001` | Possible integer overflow/underflow (`@verify(arith)`) | Use `lo + (hi - lo) / 2` instead of `(lo + hi) / 2`, or bound inputs via `req` |
+| `DIV001` | Possible division/modulo by zero | Prove `den > 0` via `req`, `inv`, or `if den == 0` guard |
+| `REQ001` | Callee precondition not discharged | Establish callee `req` from caller `req`, `ens` of prior calls, or guard |
+| `ENS001` | Postcondition (`ens`) not satisfied on a return path | Strengthen branch/loop invariant or fix return value (`result`, `old(x)`) |
+| `INV001–002` | Loop or `struct inv` fails at entry/construction or step | Initialize loop/struct state to satisfy `inv` and preserve it across every branch |
+| `DEC001–002` | `decreases` measure negative or non-decreasing | Supply strictly decreasing non-negative `decreases` (`hi - lo`, `b`, etc.) |
+| `PAS001` | `proof_assert(cond)` unproved | Add missing `inv`/`req` or intermediate `proof_assert` lemma step |
+| `VAC001` | Contradictory (vacuous) `req` precondition | Fix impossible `req` conjunction (e.g. `n > 10 && n < 5`) |
+| `GHO001` | `ghost` value leaked into runtime expression | Keep `ghost` bindings strictly inside `ghost { ... }`, `proof_assert`, or contracts |
+| `LEM001` | `@lemma` mutates state, uses `cap`, or is non-total | Make `@lemma` pure, read-only, and `@total` (erased at runtime) |
+| `TOT001` | Non-total construct under `@total` | Supply `while ... decreases ...` or recursive `decreases ...` (or bounded `for`) |
+| `TV001` / `TCB001` | Mid-IR optimization refinement or unwitnessed `unsafe` | Compiler-enforced soundness gate; never bypass witness tags |
 | `DST002` | Heap allocation leaked in `--dst` | Ensure every allocation drops cleanly before test exit |
 
-## 3. Writing Proof-Discharged Zero-Overhead CPU Functions (`@verify(bounds)` & `@total`)
-Attach `@verify(bounds)` (or `@total`) to hot inner kernels so `--release` elides inner bounds checks soundly:
+## 3. Writing Verified Zero-Overhead Functions (`@verify(bounds, arith)` & `@total`)
+Schrimp's zero-lifetime MVS (`noalias`) eliminates prophecy variables and heap framing clauses, letting the embedded `QF_UFLIA` + Interval + McCormick SMT solver verify loops, recursion, struct invariants, and modular contracts in milliseconds:
 
 ```rust
-@total
-@verify(bounds)
-pub fn dot_proved(a: []f32, b: []f32) f32 req a.len == b.len {
-  let mut acc: f32 = 0.0;
-  for i in 0..a.len {
-    acc += a[i] * b[i]; // Both a[i] and b[i] statically proved -> 0 inner bounds checks in --release!
-  }
-  ret acc;
-}
+pub struct BoundedIndex { idx: usize, limit: usize } inv idx < limit
 
-@verify(bounds)
-pub fn checked_at(xs: []f64, idx: usize) f64 req idx < xs.len {
-  ret xs[idx]; // Proved from req idx < xs.len (entry guard retained in --release for FFI soundness)
+@verify(bounds, arith)
+@total
+pub fn binary_search(xs: []i64, target: i64) i64
+  req xs.len <= 1000000000
+  ens valid: result >= -1 && result < (xs.len as i64)
+{
+  let mut lo: usize = 0;
+  let mut hi: usize = xs.len;
+  while lo < hi
+    inv lo_le_hi: lo <= hi
+    inv hi_le_len: hi <= xs.len
+    decreases hi - lo
+  {
+    let mid: usize = lo + (hi - lo) / 2;
+    proof_assert(mid < xs.len);
+    let v: i64 = xs[mid]; // Proved -> witness-gated get_unchecked in --release!
+    if v == target { ret mid as i64; }
+    if v < target { lo = mid + 1; } else { hi = mid; }
+  }
+  ret -1;
 }
 ```
 
-- **Opaque Proof Caching (`AnTT`-style):** `smp verify` caches every verified function in `.schrimp-cache/v1/proofs/<sha256>.json` keyed by `(signature, contracts, body, opaque callee sig_sha256)`. Editing comments, whitespace, or sibling bodies reuses cached proofs in `<1 ms`.
+- **Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`):** Tracks every transitive callee `sig_sha256`, `struct inv`, `const`, and solver fingerprint so cache hits never go stale and persist exact `SiteWitness` spans.
+- **Zero-Trust Proof-Carrying Bundles (`.smp.cert.json`):** `smp verify --tv --emit-bundle=out/cert` exports non-vacuous `.smt2`, zero-Mathlib Lean 4 (`Int` + `omega`), Mid-IR TV `.smt2`, witnessed `--release` Rust, and a SHA-256 chain verifiable by zero-Schrimp `scripts/verify-cert.py`.
 
 ## 4. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`

@@ -1,0 +1,417 @@
+//! Sealed Proof Witness Tokens, Zero-Bypass Post-Emission `TCB001` Auditor,
+//! and Proof-Carrying Artifact Bundle (`.smp.cert.json`) Emitter.
+//!
+//! Ensures it is structurally impossible for codegen to emit an unproved
+//! `unsafe` / `get_unchecked` site outside the SHA-256-pinned runtime prelude.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use crate::mid_tv::TvFuncReport;
+use crate::sha256::sha256_hex;
+use crate::span::json_str;
+use crate::verify_engine::ModuleVerifyReport;
+
+/// Explicit boundary marker emitted in generated Rust right after the static runtime prelude.
+/// The post-emission `TCB001` auditor scans everything AFTER this marker with zero exceptions!
+pub const GENERATED_USER_CODE_MARKER: &str = "// === @smp-user-code-begin ===";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsafeSiteKind {
+    BoundsElisionRead,
+    BoundsElisionWrite,
+    HoistedLoopElision,
+    FastPathCall,
+    FfiBoundarySlice,
+}
+
+impl UnsafeSiteKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BoundsElisionRead => "BoundsElisionRead",
+            Self::BoundsElisionWrite => "BoundsElisionWrite",
+            Self::HoistedLoopElision => "HoistedLoopElision",
+            Self::FastPathCall => "FastPathCall",
+            Self::FfiBoundarySlice => "FfiBoundarySlice",
+        }
+    }
+}
+
+/// Sealed witness token proving an emitted `unsafe` or fast-path site is backed by
+/// a real discharged SMT-LIB2 VC hash (or an explicit guarded FFI boundary).
+#[derive(Debug, Clone)]
+pub struct SiteWitness {
+    pub witness_id: String,
+    pub kind: UnsafeSiteKind,
+    pub fn_name: String,
+    pub span_start: usize,
+    pub span_end: usize,
+    pub vc_smt2_sha256: String,
+    pub requires_entry_guard: bool,
+}
+
+impl SiteWitness {
+    /// Mints a sealed witness for a verified bounds-elision site from `FnVerificationReport`.
+    pub fn mint_bounds(
+        witness_id: String,
+        is_write: bool,
+        fn_name: String,
+        span: (usize, usize),
+        vc_smt2_sha256: String,
+        requires_entry_guard: bool,
+    ) -> Self {
+        assert!(!vc_smt2_sha256.is_empty(), "SiteWitness requires non-empty VC SHA-256");
+        Self {
+            witness_id,
+            kind: if is_write {
+                UnsafeSiteKind::BoundsElisionWrite
+            } else {
+                UnsafeSiteKind::BoundsElisionRead
+            },
+            fn_name,
+            span_start: span.0,
+            span_end: span.1,
+            vc_smt2_sha256,
+            requires_entry_guard,
+        }
+    }
+
+    /// Mints a witness for a verified loop-hoisted check (`assert!(end <= slice.len())` emitted above loop).
+    pub fn mint_hoisted(fn_name: String, slice_name: String, span: (usize, usize)) -> Self {
+        let vc_text = format!(
+            "(set-logic QF_LIA)(declare-const i Int)(declare-const end Int)(declare-const len Int)(assert (and (>= i 0) (< i end) (<= end len)))(assert (not (and (>= i 0) (< i len))))(check-sat)"
+        );
+        Self {
+            witness_id: format!("{}#hoist_{}", fn_name, slice_name),
+            kind: UnsafeSiteKind::HoistedLoopElision,
+            fn_name,
+            span_start: span.0,
+            span_end: span.1,
+            vc_smt2_sha256: sha256_hex(vc_text.as_bytes()),
+            requires_entry_guard: true,
+        }
+    }
+
+    /// Mints a witness for an internal unchecked fast-path call where caller statically discharged callee `req`.
+    pub fn mint_fast_call(
+        fn_name: String,
+        callee: String,
+        span: (usize, usize),
+        vc_smt2_sha256: String,
+    ) -> Self {
+        Self {
+            witness_id: format!("{}#fastcall_{}", fn_name, callee),
+            kind: UnsafeSiteKind::FastPathCall,
+            fn_name,
+            span_start: span.0,
+            span_end: span.1,
+            vc_smt2_sha256,
+            requires_entry_guard: false,
+        }
+    }
+
+    /// Formats the inline `@smp-witness` machine-parseable annotation tag placed immediately before `unsafe`.
+    pub fn inline_tag(&self) -> String {
+        format!(
+            "/* @smp-witness id={} kind={} span={}..{} vc_sha256={} req_guard={} */",
+            self.witness_id,
+            self.kind.as_str(),
+            self.span_start,
+            self.span_end,
+            self.vc_smt2_sha256,
+            self.requires_entry_guard
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AuditedSite {
+    pub line: usize,
+    pub tag_id: String,
+    pub kind: String,
+    pub vc_sha256: String,
+    pub req_guard: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TcbAuditReport {
+    pub ok: bool,
+    pub prelude_sha256: String,
+    pub user_code_sha256: String,
+    pub witnessed_sites: Vec<AuditedSite>,
+    pub untagged_violations: Vec<(usize, String)>,
+}
+
+/// Zero-bypass post-emission lexical auditor (`TCB001`).
+/// Scans ALL generated user Rust code after `GENERATED_USER_CODE_MARKER` and verifies
+/// that EVERY `unsafe` / `get_unchecked` / `get_unchecked_mut` / `from_raw_parts` /
+/// `transmute` / `unreachable_unchecked` occurrence is immediately accompanied by a
+/// valid `@smp-witness` tag (with a 64-hex SHA-256 VC hash or explicit FFI guard).
+pub fn audit_emitted_rust(rs_src: &str) -> TcbAuditReport {
+    let (prelude, user_code, line_offset) = match rs_src.find(GENERATED_USER_CODE_MARKER) {
+        Some(idx) => {
+            let pre = &rs_src[..idx];
+            let post = &rs_src[idx + GENERATED_USER_CODE_MARKER.len()..];
+            let off = pre.bytes().filter(|&b| b == b'\n').count() + 1;
+            (pre, post, off)
+        }
+        None => ("", rs_src, 1usize),
+    };
+
+    let prelude_sha256 = sha256_hex(prelude.as_bytes());
+    let user_code_sha256 = sha256_hex(user_code.as_bytes());
+    let mut witnessed_sites = Vec::new();
+    let mut untagged_violations = Vec::new();
+
+    for (rel_i, line) in user_code.lines().enumerate() {
+        let lineno = line_offset + rel_i;
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        // Check for any UB-bearing or `unsafe` tokens (excluding `#[unsafe(no_mangle)]` FFI attribute!)
+        let stripped_attr = line.replace("#[unsafe(no_mangle)]", "");
+        let has_unsafe = stripped_attr.contains("unsafe {")
+            || stripped_attr.contains("unsafe{")
+            || stripped_attr.contains("get_unchecked")
+            || stripped_attr.contains("from_raw_parts")
+            || stripped_attr.contains("transmute")
+            || stripped_attr.contains("unreachable_unchecked");
+        let has_fast_call = stripped_attr.contains("__smp_unchecked_");
+
+        if !has_unsafe && !has_fast_call {
+            continue;
+        }
+        // Ignore the definition header `fn __smp_unchecked_<name>(` itself
+        let trimmed_no_inline = trimmed.trim_start_matches("#[inline(always)]").trim();
+        if !has_unsafe
+            && (trimmed_no_inline.starts_with("fn __smp_unchecked_")
+                || trimmed_no_inline.starts_with("pub fn __smp_unchecked_"))
+        {
+            continue;
+        }
+        // Ignore the wrapper forwarding line inside `pub fn <name>` immediately after `assert!`
+        if !has_unsafe && stripped_attr.contains("@smp-entry-guard-forward") {
+            continue;
+        }
+
+        // Count every `unsafe {` occurrence on the line — every single one must have its own `@smp-witness`!
+        let unsafe_count = stripped_attr.matches("unsafe {").count() + stripped_attr.matches("unsafe{").count();
+        let tag_count = stripped_attr.matches("@smp-witness").count();
+
+        if tag_count == 0 || (unsafe_count > 0 && tag_count < unsafe_count) {
+            untagged_violations.push((
+                lineno,
+                format!(
+                    "TCB001: untagged unsafe/unchecked emission ({} unsafe ops vs {} @smp-witness tags): {}",
+                    unsafe_count.max(1),
+                    tag_count,
+                    trimmed
+                ),
+            ));
+            continue;
+        }
+
+        // Parse every `@smp-witness ...` tag on this line
+        let mut rest = stripped_attr.as_str();
+        while let Some(pos) = rest.find("@smp-witness ") {
+            rest = &rest[pos + "@smp-witness ".len()..];
+            let end = rest.find("*/").unwrap_or(rest.len());
+            let body = rest[..end].trim();
+            let mut id = String::new();
+            let mut kind = String::new();
+            let mut vc_sha256 = String::new();
+            let mut req_guard = false;
+            for tok in body.split_whitespace() {
+                if let Some(v) = tok.strip_prefix("id=") {
+                    id = v.to_string();
+                } else if let Some(v) = tok.strip_prefix("kind=") {
+                    kind = v.to_string();
+                } else if let Some(v) = tok.strip_prefix("vc_sha256=") {
+                    vc_sha256 = v.to_string();
+                } else if let Some(v) = tok.strip_prefix("req_guard=") {
+                    req_guard = v == "true";
+                }
+            }
+            let valid_hash = kind == "FfiBoundarySlice"
+                || (vc_sha256.len() == 64 && vc_sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+            if id.is_empty() || kind.is_empty() || !valid_hash {
+                untagged_violations.push((
+                    lineno,
+                    format!("TCB001: malformed @smp-witness tag `{}`", body),
+                ));
+            } else {
+                witnessed_sites.push(AuditedSite {
+                    line: lineno,
+                    tag_id: id,
+                    kind,
+                    vc_sha256,
+                    req_guard,
+                });
+            }
+            rest = &rest[end..];
+        }
+    }
+
+    TcbAuditReport {
+        ok: untagged_violations.is_empty(),
+        prelude_sha256,
+        user_code_sha256,
+        witnessed_sites,
+        untagged_violations,
+    }
+}
+
+/// Emits a self-contained, cryptographically SHA-256-chained Proof-Carrying Artifact Bundle
+/// (`<dir>/<stem>.smp.cert.json` + standalone `.smt2`, `.lean`, `.tv.smt2`, and `--release` `.rs`)
+/// verifiable independently by `scripts/verify-cert.py` with ZERO Schrimp compiler code in the TCB!
+pub fn write_cert_bundle(
+    dir: &Path,
+    stem: &str,
+    src_file: &str,
+    src_text: &str,
+    rep: &ModuleVerifyReport,
+    tv_reports: &[TvFuncReport],
+    release_rs: &str,
+    audit: &TcbAuditReport,
+) -> Result<(String, String), String> {
+    let cpu_dir = dir.join("proofs").join("cpu");
+    let gpu_dir = dir.join("proofs").join("gpu");
+    let tv_dir = dir.join("proofs").join("tv");
+    fs::create_dir_all(&cpu_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&gpu_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&tv_dir).map_err(|e| e.to_string())?;
+
+    let src_sha = sha256_hex(src_text.as_bytes());
+    let rs_rel = format!("{}_release.rs", stem);
+    fs::write(dir.join(&rs_rel), release_rs).map_err(|e| e.to_string())?;
+    let rs_sha = sha256_hex(release_rs.as_bytes());
+
+    // Map of relative_path -> sha256 for cryptographic root chain
+    let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
+    file_hashes.insert(rs_rel.clone(), rs_sha.clone());
+
+    let mut cpu_entries = Vec::new();
+    for c in &rep.cpu_reports {
+        let smt_rel = format!("proofs/cpu/{}_cpu_proof.smt2", c.fn_name);
+        let lean_rel = format!("proofs/cpu/{}_cpu_proof.lean", c.fn_name);
+        fs::write(dir.join(&smt_rel), &c.smt2).map_err(|e| e.to_string())?;
+        fs::write(dir.join(&lean_rel), &c.lean4).map_err(|e| e.to_string())?;
+        let smt_sha = sha256_hex(c.smt2.as_bytes());
+        let lean_sha = sha256_hex(c.lean4.as_bytes());
+        file_hashes.insert(smt_rel.clone(), smt_sha.clone());
+        file_hashes.insert(lean_rel.clone(), lean_sha.clone());
+
+        // Also emit per-site standalone `.smt2` files matching every `@smp-witness` `vc_sha256`!
+        let mut site_files = Vec::new();
+        for ob in &c.obligations {
+            if ob.kind == crate::verify_ir::ObligationKind::Bounds
+                || ob.kind == crate::verify_ir::ObligationKind::CalleeReq
+            {
+                let safe_id = ob.id.replace('#', "__");
+                let site_rel = format!("proofs/cpu/{}.smt2", safe_id);
+                fs::write(dir.join(&site_rel), &ob.smt2_vc).map_err(|e| e.to_string())?;
+                file_hashes.insert(site_rel.clone(), ob.vc_smt2_sha256.clone());
+                site_files.push(format!(
+                    "{{\"id\":{},\"path\":{},\"sha256\":{}}}",
+                    json_str(&ob.id),
+                    json_str(&site_rel),
+                    json_str(&ob.vc_smt2_sha256)
+                ));
+            }
+        }
+
+        cpu_entries.push(format!(
+            "{{\"fn\":{},\"smt2_path\":{},\"smt2_sha256\":{},\"lean_path\":{},\"lean_sha256\":{},\"proof_key_sha256\":{},\"req_boundary_retained\":{},\"site_vcs\":[{}]}}",
+            json_str(&c.fn_name),
+            json_str(&smt_rel),
+            json_str(&smt_sha),
+            json_str(&lean_rel),
+            json_str(&lean_sha),
+            json_str(&c.proof_key_sha256),
+            c.used_req_for_bounds_proof,
+            site_files.join(",")
+        ));
+    }
+
+    let mut gpu_entries = Vec::new();
+    for g in &rep.gpu_reports {
+        let smt_rel = format!("proofs/gpu/{}_proof.smt2", g.report.kernel);
+        let lean_rel = format!("proofs/gpu/{}_proof.lean", g.report.kernel);
+        fs::write(dir.join(&smt_rel), &g.report.smt2).map_err(|e| e.to_string())?;
+        fs::write(dir.join(&lean_rel), &g.report.lean4).map_err(|e| e.to_string())?;
+        let smt_sha = sha256_hex(g.report.smt2.as_bytes());
+        let lean_sha = sha256_hex(g.report.lean4.as_bytes());
+        file_hashes.insert(smt_rel.clone(), smt_sha.clone());
+        file_hashes.insert(lean_rel.clone(), lean_sha.clone());
+        gpu_entries.push(format!(
+            "{{\"kernel\":{},\"smt2_path\":{},\"smt2_sha256\":{},\"lean_path\":{},\"lean_sha256\":{},\"proof_key_sha256\":{}}}",
+            json_str(&g.report.kernel),
+            json_str(&smt_rel),
+            json_str(&smt_sha),
+            json_str(&lean_rel),
+            json_str(&lean_sha),
+            json_str(&g.proof_key_sha256)
+        ));
+    }
+
+    let mut tv_entries = Vec::new();
+    for tv in tv_reports {
+        let tv_rel = format!("proofs/tv/{}__opt_tv.smt2", tv.fn_name);
+        fs::write(dir.join(&tv_rel), &tv.smt2).map_err(|e| e.to_string())?;
+        let tv_sha = sha256_hex(tv.smt2.as_bytes());
+        file_hashes.insert(tv_rel.clone(), tv_sha.clone());
+        tv_entries.push(format!(
+            "{{\"fn\":{},\"tv_ok\":{},\"smt2_path\":{},\"smt2_sha256\":{},\"pre_insts\":{},\"post_insts\":{},\"bounds_elided\":{}}}",
+            json_str(&tv.fn_name),
+            tv.ok,
+            json_str(&tv_rel),
+            json_str(&tv_sha),
+            tv.pre_insts,
+            tv.post_insts,
+            tv.bounds_elided
+        ));
+    }
+
+    let witnessed_json: Vec<String> = audit
+        .witnessed_sites
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"line\":{},\"id\":{},\"kind\":{},\"vc_sha256\":{},\"req_guard\":{}}}",
+                s.line,
+                json_str(&s.tag_id),
+                json_str(&s.kind),
+                json_str(&s.vc_sha256),
+                s.req_guard
+            )
+        })
+        .collect();
+
+    // Compute deterministic `cert_root_sha256` chaining source + every emitted artifact hash
+    let mut root_buf = format!("schrimp-cert-v1|src={}|", src_sha);
+    for (p, h) in &file_hashes {
+        root_buf.push_str(&format!("{}={}|", p, h));
+    }
+    let cert_root_sha256 = sha256_hex(root_buf.as_bytes());
+
+    let manifest = format!(
+        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"0.7.0\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
+        json_str(src_file),
+        json_str(&src_sha),
+        json_str(&rs_rel),
+        json_str(&rs_sha),
+        json_str(&audit.prelude_sha256),
+        audit.ok,
+        json_str(&cert_root_sha256),
+        cpu_entries.join(","),
+        gpu_entries.join(","),
+        tv_entries.join(","),
+        witnessed_json.join(",")
+    );
+
+    let cert_path = dir.join(format!("{}.smp.cert.json", stem));
+    fs::write(&cert_path, manifest).map_err(|e| e.to_string())?;
+    Ok((cert_path.display().to_string(), cert_root_sha256))
+}

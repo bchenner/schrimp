@@ -17,6 +17,7 @@ pub enum CheckMode {
 #[derive(Debug, Clone)]
 struct BindingInfo {
     is_mut: bool,
+    is_ghost: bool,
     is_cap: bool,
     is_linear: bool,
     linear_type: Option<String>,
@@ -735,6 +736,34 @@ fn check_fn(
     let mut env: HashMap<String, BindingInfo> = HashMap::new();
     let mut active_caps: HashSet<String> = HashSet::new();
 
+    // @lemma purity & totality signature gate (LEM001): lemmas MUST be pure (zero cap, zero mut/out, zero gpu/unsafe)
+    let is_lemma = f.sig.attrs.iter().any(|a| a.name == "lemma");
+    if is_lemma {
+        if f.sig.is_gpu || f.sig.is_unsafe {
+            diags.push(Diagnostic::error(
+                "LEM001",
+                format!("@lemma function `{}` cannot be `gpu` or `unsafe`", f.sig.name),
+                f.sig.span,
+                "@lemma functions must be pure and total proof helpers",
+            ));
+        }
+        for p in &f.sig.params {
+            if matches!(p.mode, ParamMode::Cap | ParamMode::Mut | ParamMode::Out) {
+                diags.push(Diagnostic::error(
+                    "LEM001",
+                    format!(
+                        "@lemma function `{}` cannot take `{}` parameter `{}` (must be pure & side-effect-free)",
+                        f.sig.name,
+                        p.mode.as_kw(),
+                        p.name
+                    ),
+                    p.span,
+                    "remove `cap`/`mut`/`out` from @lemma parameters",
+                ));
+            }
+        }
+    }
+
     // Pure sandboxed `comptime fn` signature checks (CMP001)
     if f.sig.is_comptime {
         if f.sig.is_unsafe || f.sig.is_gpu {
@@ -910,6 +939,7 @@ fn check_fn(
             p.name.clone(),
             BindingInfo {
                 is_mut: matches!(p.mode, ParamMode::Mut | ParamMode::Out | ParamMode::Move),
+                is_ghost: false,
                 is_cap: p.mode == ParamMode::Cap,
                 is_linear: lin_ty.is_some(),
                 linear_type: lin_ty,
@@ -921,10 +951,11 @@ fn check_fn(
         );
     }
 
-    let diverged = check_block(
+    let diverged = check_block_with_ghost(
         &f.body,
         f.sig.is_gpu,
         f.sig.is_comptime,
+        is_lemma,
         false,
         true,
         &mut env,
@@ -990,23 +1021,41 @@ fn check_block(
     linear_structs: &HashSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) -> bool {
+    check_block_with_ghost(blk, in_gpu, in_comptime, false, non_uniform_gpu_branch, consume_tail, env, active_caps, fns, linear_structs, diags)
+}
+
+fn check_block_with_ghost(
+    blk: &Block,
+    in_gpu: bool,
+    in_comptime: bool,
+    in_ghost: bool,
+    non_uniform_gpu_branch: bool,
+    consume_tail: bool,
+    env: &mut HashMap<String, BindingInfo>,
+    active_caps: &HashSet<String>,
+    fns: &HashMap<String, FnMeta>,
+    linear_structs: &HashSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) -> bool {
     let mut local_names: Vec<String> = Vec::new();
     let mut diverged = false;
     for st in &blk.stmts {
         match st {
             Stmt::Let {
                 is_mut,
+                is_ghost,
                 name,
                 name_span,
                 ty,
                 value,
                 span,
             } => {
+                let effective_ghost = in_ghost || *is_ghost;
                 let lin_ty = ty
                     .as_ref()
                     .and_then(|t| type_linear_name(t, linear_structs))
                     .or_else(|| infer_linear_expr(value, env, fns, linear_structs));
-                check_expr(value, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(value, in_gpu, in_comptime, effective_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 if lin_ty.is_some() {
                     if let ExprKind::Ident(src_name) = &value.kind {
                         if let Some(src_info) = env.get_mut(src_name) {
@@ -1020,6 +1069,7 @@ fn check_block(
                     name.clone(),
                     BindingInfo {
                         is_mut: *is_mut,
+                        is_ghost: effective_ghost,
                         is_cap: false,
                         is_linear: lin_ty.is_some(),
                         linear_type: lin_ty,
@@ -1031,15 +1081,34 @@ fn check_block(
                 );
                 local_names.push(name.clone());
             }
+            Stmt::GhostBlock { body, .. } => {
+                let mut g_env = env.clone();
+                check_block_with_ghost(body, in_gpu, in_comptime, true, non_uniform_gpu_branch, false, &mut g_env, active_caps, fns, linear_structs, diags);
+            }
             Stmt::Assign {
                 target,
                 value,
                 span,
                 ..
             } => {
-                check_expr(value, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let target_is_ghost = root_ident(target)
+                    .and_then(|r| env.get(&r))
+                    .is_some_and(|b| b.is_ghost);
+                if !in_ghost && !target_is_ghost {
+                    check_expr_with_ghost(value, in_gpu, in_comptime, false, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                } else {
+                    check_expr_with_ghost(value, in_gpu, in_comptime, true, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                }
                 if let Some(root) = root_ident(target) {
                     if let Some(info) = env.get(&root) {
+                        if in_ghost && !info.is_ghost {
+                            diags.push(Diagnostic::error(
+                                "GHO001",
+                                format!("ghost block cannot mutate non-ghost runtime variable `{}`", root),
+                                *span,
+                                "ghost code must not alter runtime state",
+                            ));
+                        }
                         if let Some(mv) = info.moved_at {
                             diags.push(
                                 Diagnostic::error(
@@ -1070,7 +1139,7 @@ fn check_block(
                         }
                     }
                 }
-                check_expr(target, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(target, in_gpu, in_comptime, in_ghost || target_is_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             Stmt::If {
                 cond,
@@ -1078,7 +1147,7 @@ fn check_block(
                 else_blk,
                 span,
             } => {
-                check_expr(cond, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(cond, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let live_linear_before: Vec<(String, String)> = env
                     .iter()
                     .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
@@ -1135,8 +1204,8 @@ fn check_block(
                     }
                 }
             }
-            Stmt::While { cond, body, span } => {
-                check_expr(cond, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            Stmt::While { cond, body, span, .. } => {
+                check_expr_with_ghost(cond, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let live_linear_before: Vec<(String, String)> = env
                     .iter()
                     .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
@@ -1144,7 +1213,7 @@ fn check_block(
                     .collect();
                 let nu = non_uniform_gpu_branch || (in_gpu && expr_mentions_thread(cond));
                 let mut loop_env = env.clone();
-                check_block(body, in_gpu, in_comptime, nu, false, &mut loop_env, active_caps, fns, linear_structs, diags);
+                check_block_with_ghost(body, in_gpu, in_comptime, in_ghost, nu, false, &mut loop_env, active_caps, fns, linear_structs, diags);
                 for (lname, lty) in &live_linear_before {
                     if loop_env.get(lname).is_some_and(|b| b.moved_at.is_some()) {
                         diags.push(Diagnostic::error(
@@ -1170,8 +1239,8 @@ fn check_block(
                 span,
                 ..
             } => {
-                check_expr(start, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
-                check_expr(end, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(start, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(end, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let live_linear_before: Vec<(String, String)> = env
                     .iter()
                     .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
@@ -1182,6 +1251,7 @@ fn check_block(
                     var.clone(),
                     BindingInfo {
                         is_mut: false,
+                        is_ghost: in_ghost,
                         is_cap: false,
                         is_linear: false,
                         linear_type: None,
@@ -1191,7 +1261,7 @@ fn check_block(
                         ty: Some(TypeExpr::Named("usize".to_string(), vec![])),
                     },
                 );
-                check_block(body, in_gpu, in_comptime, non_uniform_gpu_branch, false, &mut loop_env, active_caps, fns, linear_structs, diags);
+                check_block_with_ghost(body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, false, &mut loop_env, active_caps, fns, linear_structs, diags);
                 for (lname, lty) in &live_linear_before {
                     if loop_env.get(lname).is_some_and(|b| b.moved_at.is_some()) {
                         diags.push(Diagnostic::error(
@@ -1211,7 +1281,7 @@ fn check_block(
             }
             Stmt::Ret { value, span } => {
                 if let Some(v) = value {
-                    check_expr(v, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                    check_expr_with_ghost(v, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                     if let ExprKind::Ident(n) = &v.kind {
                         if let Some(b) = env.get_mut(n) {
                             if b.is_linear {
@@ -1240,13 +1310,13 @@ fn check_block(
                 diverged = true;
             }
             Stmt::Expr(e) => {
-                check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             Stmt::Break(_) | Stmt::Cont(_) => {}
         }
     }
     if let Some(tail) = &blk.tail {
-        check_expr(tail, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        check_expr_with_ghost(tail, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         if consume_tail {
             if let ExprKind::Ident(n) = &tail.kind {
                 if let Some(b) = env.get_mut(n) {
@@ -1419,6 +1489,55 @@ fn check_expr(
     linear_structs: &HashSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
+    check_expr_with_ghost(expr, in_gpu, in_comptime, false, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+}
+
+fn check_expr_with_ghost(
+    expr: &Expr,
+    in_gpu: bool,
+    in_comptime: bool,
+    in_ghost: bool,
+    non_uniform_gpu_branch: bool,
+    env: &mut HashMap<String, BindingInfo>,
+    active_caps: &HashSet<String>,
+    fns: &HashMap<String, FnMeta>,
+    linear_structs: &HashSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    // Allow `proof_assert(...)` and `@lemma` calls to read ghost bindings without GHO001!
+    if let ExprKind::Call { callee, args } = &expr.kind {
+        let is_proof_call = match &callee.kind {
+            ExprKind::Ident(s) => {
+                s == "proof_assert"
+                    || fns.get(s).is_some_and(|m| m.sig.attrs.iter().any(|a| a.name == "lemma"))
+            }
+            _ => false,
+        };
+        if is_proof_call {
+            for a in args {
+                check_expr_with_ghost(&a.expr, in_gpu, in_comptime, true, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            }
+            return;
+        }
+    }
+    if !in_ghost {
+        // Non-interference gate (GHO001): non-ghost expressions cannot read ghost bindings!
+        if let ExprKind::Ident(name) = &expr.kind {
+            if let Some(info) = env.get(name) {
+                if info.is_ghost {
+                    diags.push(
+                        Diagnostic::error(
+                            "GHO001",
+                            format!("non-ghost expression cannot read ghost binding `{}`", name),
+                            expr.span,
+                            "ghost bindings are erased at compile time; use only in `ghost`, `proof_assert`, `req`/`ens`/`inv`, or `@lemma`",
+                        )
+                        .with_secondary(info.decl_span, "declared `ghost` here"),
+                    );
+                }
+            }
+        }
+    }
     match &expr.kind {
         ExprKind::Ident(name) => {
             if let Some(info) = env.get(name) {
@@ -1631,7 +1750,7 @@ fn check_expr(
                 _ => None,
             };
             for (idx, arg) in args.iter().enumerate() {
-                check_expr(&arg.expr, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(&arg.expr, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let param_moves = callee_sig
                     .and_then(|s| s.params.get(idx))
                     .is_some_and(|p| p.mode == ParamMode::Move);
@@ -1647,7 +1766,7 @@ fn check_expr(
             }
         }
         ExprKind::MethodCall { receiver, method, args } => {
-            check_expr(receiver, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(receiver, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             // SOA001: forbid mutating a single SoaVec column's length independently (`ps.life.push(...)`)
             if matches!(method.as_str(), "push" | "pop" | "clear" | "swap_remove") {
                 if let ExprKind::Field(base, col) = &receiver.kind {
@@ -1683,7 +1802,7 @@ fn check_expr(
                 }
             }
             for a in args {
-                check_expr(&a.expr, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(&a.expr, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 if a.mode == ParamMode::Move {
                     if let ExprKind::Ident(aname) = &a.expr.kind {
                         if let Some(info) = env.get_mut(aname) {
@@ -1696,16 +1815,16 @@ fn check_expr(
             }
         }
         ExprKind::Binary(_, l, r) => {
-            check_expr(l, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
-            check_expr(r, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(l, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(r, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Unary(_, e)
         | ExprKind::Field(e, _)
         | ExprKind::Cast(e, _) => {
-            check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Try(e) => {
-            check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for (lname, info) in env.iter() {
                 if info.is_linear && info.moved_at.is_none() {
                     diags.push(
@@ -1725,22 +1844,22 @@ fn check_expr(
             }
         }
         ExprKind::Index(base, idx) => {
-            check_expr(base, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
-            check_expr(idx, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(base, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(idx, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::SliceIndex { base, args } => {
-            check_expr(base, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(base, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for a in args {
                 match a {
                     SliceArg::Index(e) => {
-                        check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                        check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                     }
                     SliceArg::Range { start, end, step, span, .. } => {
                         if let Some(s) = start {
-                            check_expr(s, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                            check_expr_with_ghost(s, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                         }
                         if let Some(e) = end {
-                            check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                            check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                         }
                         if let Some(st) = step {
                             if matches!(st.kind, ExprKind::Int(0)) {
@@ -1751,7 +1870,7 @@ fn check_expr(
                                     "use a non-zero positive or negative step",
                                 ));
                             }
-                            check_expr(st, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                            check_expr_with_ghost(st, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                         }
                     }
                 }
@@ -1759,15 +1878,15 @@ fn check_expr(
         }
         ExprKind::StructLit { fields, rest, .. } => {
             for (_, v) in fields {
-                check_expr(v, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(v, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             if let Some(r) = rest {
-                check_expr(r, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(r, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::ArrayLit(elems) => {
             for e in elems {
-                check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::IfExpr {
@@ -1775,16 +1894,16 @@ fn check_expr(
             then_blk,
             else_blk,
         } => {
-            check_expr(cond, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(cond, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             let mut t_env = env.clone();
             let mut e_env = env.clone();
-            check_block(then_blk, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut t_env, active_caps, fns, linear_structs, diags);
-            check_block(else_blk, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut e_env, active_caps, fns, linear_structs, diags);
+            check_block_with_ghost(then_blk, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, true, &mut t_env, active_caps, fns, linear_structs, diags);
+            check_block_with_ghost(else_blk, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, true, &mut e_env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Match { scrutinee, arms } => {
-            check_expr(scrutinee, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(scrutinee, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for a in arms {
-                check_expr(&a.body, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr_with_ghost(&a.body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::Supervise { body, on_err } => {
@@ -1797,10 +1916,10 @@ fn check_expr(
                 ));
             }
             let mut b_env = env.clone();
-            check_block(body, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
+            check_block_with_ghost(body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
             if let Some(fb) = on_err {
                 let mut f_env = env.clone();
-                check_block(fb, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut f_env, active_caps, fns, linear_structs, diags);
+                check_block_with_ghost(fb, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, true, &mut f_env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::Comptime(blk) => {
@@ -1810,7 +1929,7 @@ fn check_expr(
         }
         ExprKind::Block(blk) => {
             let mut b_env = env.clone();
-            check_block(blk, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
+            check_block_with_ghost(blk, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Closure { params, body } => {
             let mut cl_env = env.clone();
@@ -1819,6 +1938,7 @@ fn check_expr(
                     p.clone(),
                     BindingInfo {
                         is_mut: true,
+                        is_ghost: in_ghost,
                         is_cap: false,
                         is_linear: false,
                         linear_type: None,
@@ -1829,7 +1949,7 @@ fn check_expr(
                     },
                 );
             }
-            check_expr(body, in_gpu, in_comptime, non_uniform_gpu_branch, &mut cl_env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, &mut cl_env, active_caps, fns, linear_structs, diags);
         }
         _ => {}
     }

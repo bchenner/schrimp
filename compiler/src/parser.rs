@@ -497,7 +497,16 @@ impl Parser {
                 break;
             }
         }
-        let end = self.expect(&TokenKind::RBrace, "`}`");
+        let mut end = self.expect(&TokenKind::RBrace, "`}`");
+        let mut invariants = Vec::new();
+        while self.at(&TokenKind::Inv) {
+            if let Some(c) = self.parse_contract_clause() {
+                end = c.span;
+                invariants.push(c);
+            } else {
+                break;
+            }
+        }
         StructDecl {
             attrs,
             is_pub,
@@ -505,6 +514,7 @@ impl Parser {
             type_params,
             fields,
             open_rest,
+            invariants,
             span: start.merge(end),
         }
     }
@@ -641,22 +651,25 @@ impl Parser {
         }
         let mut end = self.expect(&TokenKind::RParen, "`)`");
 
-        // Optional return type (either `-> T` or compact direct `T` before `{`/`req`/`ens`/`@`/`;`)
+        // Optional return type (either `-> T` or compact direct `T` before `{`/`req`/`ens`/`inv`/`decreases`/`@`/`;`)
+        let is_decreases_here = matches!(&self.peek().kind, TokenKind::Ident(s) if s == "decreases");
         let ret = if self.eat(&TokenKind::Arrow) {
             let t = self.parse_type();
             end = self.tokens[self.pos.saturating_sub(1)].span;
             t
-        } else if !matches!(
-            self.peek().kind,
-            TokenKind::LBrace
-                | TokenKind::Req
-                | TokenKind::Ens
-                | TokenKind::Inv
-                | TokenKind::At
-                | TokenKind::Semi
-                | TokenKind::RBrace
-                | TokenKind::Eof
-        ) {
+        } else if !is_decreases_here
+            && !matches!(
+                self.peek().kind,
+                TokenKind::LBrace
+                    | TokenKind::Req
+                    | TokenKind::Ens
+                    | TokenKind::Inv
+                    | TokenKind::At
+                    | TokenKind::Semi
+                    | TokenKind::RBrace
+                    | TokenKind::Eof
+            )
+        {
             let t = self.parse_type();
             end = self.tokens[self.pos.saturating_sub(1)].span;
             t
@@ -666,20 +679,9 @@ impl Parser {
 
         let mut contracts = Vec::new();
         loop {
-            if self.at(&TokenKind::Req) || self.at(&TokenKind::Ens) || self.at(&TokenKind::Inv) {
-                let cstart = self.peek().span;
-                let kind = match self.advance().kind {
-                    TokenKind::Req => ContractKind::Req,
-                    TokenKind::Ens => ContractKind::Ens,
-                    _ => ContractKind::Inv,
-                };
-                let expr = self.parse_expr(false);
-                end = expr.span;
-                contracts.push(Contract {
-                    kind,
-                    expr,
-                    span: cstart.merge(end),
-                });
+            if let Some(c) = self.parse_contract_clause() {
+                end = c.span;
+                contracts.push(c);
             } else if self.at(&TokenKind::At) {
                 let mut trailing = self.parse_attrs();
                 if let Some(last) = trailing.last() {
@@ -704,6 +706,58 @@ impl Parser {
             contracts,
             span: start.merge(end),
         }
+    }
+
+    fn parse_contract_clause(&mut self) -> Option<Contract> {
+        let kind = if self.at(&TokenKind::Req) {
+            ContractKind::Req
+        } else if self.at(&TokenKind::Ens) {
+            ContractKind::Ens
+        } else if self.at(&TokenKind::Inv) {
+            ContractKind::Inv
+        } else if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "decreases") {
+            ContractKind::Decreases
+        } else {
+            return None;
+        };
+        let cstart = self.advance().span;
+        // Optional label: `ens bounded: result < xs.len` (only when Ident followed immediately by `:`)
+        let label = if kind != ContractKind::Decreases
+            && matches!(self.peek().kind, TokenKind::Ident(_))
+            && matches!(self.peek_at(1).kind, TokenKind::Colon)
+        {
+            let (lbl, _) = self.expect_ident();
+            self.advance(); // consume `:`
+            Some(lbl)
+        } else {
+            None
+        };
+
+        // Support lexicographic tuple `decreases (a, b)` cleanly without new ExprKind!
+        let mut extra_exprs = Vec::new();
+        let (expr, end) = if kind == ContractKind::Decreases && self.at(&TokenKind::LParen) {
+            self.advance(); // `(`
+            let first = self.parse_expr(false);
+            while self.eat(&TokenKind::Comma) {
+                if self.at(&TokenKind::RParen) {
+                    break;
+                }
+                extra_exprs.push(self.parse_expr(false));
+            }
+            let rp = self.expect(&TokenKind::RParen, "`)`");
+            (first, rp)
+        } else {
+            let e = self.parse_expr(false);
+            let sp = e.span;
+            (e, sp)
+        };
+        Some(Contract {
+            kind,
+            label,
+            expr,
+            extra_exprs,
+            span: cstart.merge(end),
+        })
     }
 
     fn parse_fn(&mut self, attrs: Vec<Attr>, is_pub: bool) -> FnDecl {
@@ -755,8 +809,18 @@ impl Parser {
             if self.eat(&TokenKind::Semi) {
                 continue;
             }
-            match self.peek().kind {
-                TokenKind::Let => stmts.push(self.parse_let()),
+            match &self.peek().kind {
+                TokenKind::Let => stmts.push(self.parse_let(false)),
+                TokenKind::Ident(s) if s == "ghost" && matches!(self.peek_at(1).kind, TokenKind::Let) => {
+                    self.advance(); // consume contextual `ghost`
+                    stmts.push(self.parse_let(true));
+                }
+                TokenKind::Ident(s) if s == "ghost" && matches!(self.peek_at(1).kind, TokenKind::LBrace) => {
+                    let gstart = self.advance().span;
+                    let body = self.parse_block();
+                    let span = gstart.merge(body.span);
+                    stmts.push(Stmt::GhostBlock { body, span });
+                }
                 TokenKind::While => stmts.push(self.parse_while()),
                 TokenKind::For => stmts.push(self.parse_for()),
                 TokenKind::Ret => stmts.push(self.parse_ret()),
@@ -814,7 +878,7 @@ impl Parser {
         }
     }
 
-    fn parse_let(&mut self) -> Stmt {
+    fn parse_let(&mut self, is_ghost: bool) -> Stmt {
         let start = self.expect(&TokenKind::Let, "`let`");
         let is_mut = self.eat(&TokenKind::Mut);
         let (name, name_span) = self.expect_ident();
@@ -829,6 +893,7 @@ impl Parser {
         self.eat(&TokenKind::Semi);
         Stmt::Let {
             is_mut,
+            is_ghost,
             name,
             name_span,
             ty,
@@ -874,10 +939,28 @@ impl Parser {
     fn parse_while(&mut self) -> Stmt {
         let start = self.expect(&TokenKind::While, "`while`");
         let cond = self.parse_expr(false);
+        let mut invariants = Vec::new();
+        let mut decreases = Vec::new();
+        while self.at(&TokenKind::Inv)
+            || matches!(&self.peek().kind, TokenKind::Ident(s) if s == "decreases")
+        {
+            if let Some(c) = self.parse_contract_clause() {
+                if c.kind == ContractKind::Decreases {
+                    decreases.push(c.expr);
+                    decreases.extend(c.extra_exprs);
+                } else {
+                    invariants.push(c);
+                }
+            } else {
+                break;
+            }
+        }
         let body = self.parse_block();
         let end = body.span;
         Stmt::While {
             cond,
+            invariants,
+            decreases,
             body,
             span: start.merge(end),
         }
@@ -895,6 +978,14 @@ impl Parser {
             false
         };
         let range_end = self.parse_expr(false);
+        let mut invariants = Vec::new();
+        while self.at(&TokenKind::Inv) {
+            if let Some(c) = self.parse_contract_clause() {
+                invariants.push(c);
+            } else {
+                break;
+            }
+        }
         let body = self.parse_block();
         let end = body.span;
         Stmt::ForRange {
@@ -902,6 +993,7 @@ impl Parser {
             start: range_start,
             end: range_end,
             inclusive,
+            invariants,
             body,
             span: start.merge(end),
         }

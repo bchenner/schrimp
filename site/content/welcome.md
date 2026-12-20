@@ -2,7 +2,7 @@
 
 **Schrimp** (compact, armored, and fast — `.smp` files with the `schrimp` / `smp` CLI) is an open-source programming language designed purely for **off-the-shelf AI coding models** to write and **modern CPUs + GPUs** to execute—with human readability treated as a non-factor.
 
-> **v0.2.0 Live:** The zero-dependency Schrimp compiler (`compiler/`), 3-OS CI (**macOS Apple Silicon, Windows, Linux**), deterministic auto-fixer (`schrimp fix --apply-safe`), `Schrimp.toml` capability manifests, WebAssembly (`+simd128` + static bounds-check hoisting), WIT plugins, reactive `Signal[T]`, `supervise` crash isolation, and native hardware GPU runner (`schrimp-gpu` over DX12/Vulkan/Metal) are live and benchmarked below.
+> **v0.7.0 Live:** Zero-dependency Schrimp compiler (`compiler/`), pure-Rust embedded `QF_UFLIA`+Interval+McCormick SMT solver (`--solver=builtin|z3|both`), MVS Passive SSA VCGen (`req`/`ens`/`while inv`/`struct inv`/`decreases`/`ghost`/`@lemma`), Alive2-style Mid-IR Translation Validation (`--tv`), witness-gated `TCB001` lowering + `.smp.cert.json` Proof-Carrying Bundles verified by real Microsoft Z3 & zero-Mathlib Lean 4 in 4-job 3-OS CI (**macOS Apple Silicon, Windows, Linux**), 3-tier GPU stack (`WGSL`/`PTX`/`AMDGPU`/`MSL`/`Metal 4`), WebAssembly (`+simd128`), and `EVLA` 60-task + `EVLA-Verify` 20-task arenas are live and verified!
 
 ---
 
@@ -26,10 +26,10 @@ Every programming language built over the last 70 years had to make painful comp
 
 ## Using Schrimp With Off-the-Shelf AI Models
 
-You don't need a custom-trained model to write Schrimp. The entire v0.2 specification fits in **under 3,500 tokens** and is hosted directly at [`/spec.md`](/spec.md) (and indexed at [`/llms.txt`](/llms.txt)):
+You don't need a custom-trained model to write Schrimp. The entire v0.7 specification fits in **under 4,000 tokens** and is hosted directly at [`/spec.md`](/spec.md) alongside [`/agents.md`](/agents.md), [`/skill.md`](/skill.md), and [`/llms.txt`](/llms.txt):
 
 ```bash
-# Fetch the complete machine-compact Schrimp v0.2 spec for any AI context window
+# Fetch the complete machine-compact Schrimp v0.7 spec for any AI context window
 curl -s https://schrimp.pages.dev/spec.md
 ```
 
@@ -44,6 +44,6 @@ Or click **Copy AI Spec** in the top navigation bar to paste the entire language
 | **[70 Years of Coding Languages](/docs/history/)** | Why Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly shaped Schrimp's exact design. |
 | **[Core Concepts (Plain English)](/docs/concepts/)** | How Schrimp gets Rust speed without lifetimes, built-in permissions, GPU safety, and dual wire modes. |
 | **[PatchWork Proving Ground](/docs/patchwork/)** | How we test Schrimp on a real desktop AI video studio instead of toy benchmarks. |
-| **[Schrimp v0.2 Spec (`SPEC.md`)](/docs/spec/)** | The complete compact `.smp` grammar, contextual keywords, capability manifests, GPU model, WIT plugins, and CLI interface. |
-| **[Master Plan & Benchmarks](/docs/roadmap/)** | The 5-phase compiler roadmap and 60-task Execution-Verified Language Arena (EVLA). |
-| **[10-Track Research Library](/docs/research/)** | Deep empirical research backing every architectural decision—including Rust's GUI/plugin limitations, JS/Python/C# superpowers, and 30-year PL evolution patterns. |
+| **[Schrimp v0.7 Spec (`SPEC.md`)](/docs/spec/)** | The complete compact `.smp` grammar, formal verification & SMT proof engine, capability manifests, GPU model, WIT plugins, and CLI interface. |
+| **[EVLA & EVLA-Verify Benchmarks](/docs/evla/)** | 60-task EVLA arena (`180/180` mutants) + 20-task `EVLA-Verify` formal verification arena (`60/60` anti-weakening mutants, real Z3 discharge, and speedup measurements). |
+| **[17-Track Research Library](/docs/research/)** | Deep empirical research backing every architectural decision—including Rust's GUI/plugin limitations, JS/Python/C# superpowers, 30-year PL evolution, and closing the verification gap with Anthropic's Rattle. |

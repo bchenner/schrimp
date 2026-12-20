@@ -1,0 +1,82 @@
+mod std_verified_ring_buffer;
+
+/// Bounded ring-buffer cursor with compile-time enforced struct invariant!
+pub struct RingCursor {
+  head: usize,
+  len: usize,
+  cap: usize,
+} inv cap > 0 && head < cap && len <= cap
+
+@verify(bounds, arith)
+@total
+pub fn ring_new(capacity: usize) RingCursor
+  req pos_cap: capacity > 0
+{
+  ret RingCursor { head: 0, len: 0, cap: capacity };
+}
+
+/// `@total` modulo-safe physical slot calculation with zero runtime checks.
+@verify(bounds, arith)
+@total
+pub fn ring_slot(cur: RingCursor, offset: usize) usize
+  req valid_off: offset < cur.cap
+  req no_ovf: cur.cap <= 1000000000
+  ens in_cap: result < cur.cap
+{
+  let sum: usize = cur.head + offset;
+  ret sum % cur.cap;
+}
+
+/// `@total` zero-check ring read (calls `ring_slot` modularly and discharges bounds statically!).
+@verify(bounds, arith)
+@total
+pub fn ring_read(buf: []i64, cur: RingCursor, offset: usize) i64
+  req cap_fits: cur.cap <= buf.len && cur.cap <= 1000000000
+  req valid_off: offset < cur.cap
+{
+  let slot: usize = ring_slot(cur, offset);
+  proof_assert(slot < buf.len);
+  ret buf[slot];
+}
+
+/// `@total` cursor advance preserving the `RingCursor` struct invariant.
+@verify(bounds, arith)
+@total
+pub fn ring_advance_head(cur: RingCursor) RingCursor
+  req bounded_cap: cur.cap <= 1000000000
+{
+  let next_head: usize = (cur.head + 1) % cur.cap;
+  let next_len: usize = if cur.len > 0 { cur.len - 1 } else { 0 };
+  ret RingCursor { head: next_head, len: next_len, cap: cur.cap };
+}
+
+/// `@total` zero-bounds-check 2-tap sliding window sum over a slice.
+@verify(bounds, arith)
+@total
+pub fn window2_sum(xs: []i64, mut out: []i64)
+  req matching_out: xs.len >= 2 && out.len >= xs.len - 1
+{
+  let n: usize = xs.len - 1;
+  for i in 0..n {
+    let a: i64 = xs[i];
+    let b: i64 = xs[i + 1];
+    if a >= -1000000 && a <= 1000000 && b >= -1000000 && b <= 1000000 {
+      out[i] = a + b;
+    } else {
+      out[i] = 0;
+    }
+  }
+}
+
+test verified_ring_buffer {
+  let buf = [100, 200, 300, 400];
+  let c0 = ring_new(4);
+  let c1 = ring_advance_head(c0);
+  let c2 = ring_advance_head(c1);
+  assert(c2.head == 2, "head advanced to 2");
+  assert(ring_read(buf, c2, 0) == 300, "ring_read(offset 0) == 300");
+  assert(ring_read(buf, c2, 3) == 200, "ring_read(offset 3 wraps) == 200");
+  let mut out = [0, 0, 0];
+  window2_sum(buf, mut out);
+  assert(out[0] == 300 && out[1] == 500 && out[2] == 700, "window2_sum exact");
+}

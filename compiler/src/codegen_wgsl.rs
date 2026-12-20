@@ -453,10 +453,14 @@ fn emit_wgsl_block(
         match st {
             Stmt::Let {
                 is_mut,
+                is_ghost,
                 name,
                 value,
                 ..
             } => {
+                if *is_ghost {
+                    continue;
+                }
                 let kw = if *is_mut { "var" } else { "let" };
                 out.push_str(&format!(
                     "{}{} {} = {};\n",
@@ -466,6 +470,7 @@ fn emit_wgsl_block(
                     wgsl_expr(value, renames, tiles)
                 ));
             }
+            Stmt::GhostBlock { .. } => {}
             Stmt::Assign {
                 target, op, value, ..
             } => {

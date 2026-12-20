@@ -109,6 +109,7 @@ pub struct StructDecl {
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<FieldDecl>,
     pub open_rest: Option<OpenRestField>,
+    pub invariants: Vec<Contract>,
     pub span: Span,
 }
 
@@ -168,7 +169,10 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct Contract {
     pub kind: ContractKind,
+    pub label: Option<String>,
     pub expr: Expr,
+    /// Additional components for lexicographic `decreases (a, b, ...)` tuples.
+    pub extra_exprs: Vec<Expr>,
     pub span: Span,
 }
 
@@ -177,6 +181,7 @@ pub enum ContractKind {
     Req,
     Ens,
     Inv,
+    Decreases,
 }
 
 impl ContractKind {
@@ -185,6 +190,7 @@ impl ContractKind {
             ContractKind::Req => "req",
             ContractKind::Ens => "ens",
             ContractKind::Inv => "inv",
+            ContractKind::Decreases => "decreases",
         }
     }
 }
@@ -266,10 +272,15 @@ pub struct Block {
 pub enum Stmt {
     Let {
         is_mut: bool,
+        is_ghost: bool,
         name: String,
         name_span: Span,
         ty: Option<TypeExpr>,
         value: Expr,
+        span: Span,
+    },
+    GhostBlock {
+        body: Block,
         span: Span,
     },
     Assign {
@@ -286,6 +297,8 @@ pub enum Stmt {
     },
     While {
         cond: Expr,
+        invariants: Vec<Contract>,
+        decreases: Vec<Expr>,
         body: Block,
         span: Span,
     },
@@ -294,6 +307,7 @@ pub enum Stmt {
         start: Expr,
         end: Expr,
         inclusive: bool,
+        invariants: Vec<Contract>,
         body: Block,
         span: Span,
     },

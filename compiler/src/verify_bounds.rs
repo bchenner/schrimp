@@ -624,7 +624,7 @@ fn check_block(
                     proved_spans, proved_sites, unproved_sites, totality_violations, used_req,
                 );
             }
-            Stmt::While { cond, body, span } => {
+            Stmt::While { cond, body, span, .. } => {
                 if wants_total {
                     totality_violations.push((
                         *span,
@@ -992,6 +992,7 @@ pub fn compute_opaque_fn_sig_hashes(prog: &Program) -> BTreeMap<String, String> 
                     ContractKind::Req => "req:",
                     ContractKind::Ens => "ens:",
                     ContractKind::Inv => "inv:",
+                    ContractKind::Decreases => "dec:",
                 });
                 canon_expr(&c.expr, &mut s);
             }
@@ -1126,6 +1127,10 @@ fn canon_block(blk: &Block, out: &mut String) {
                 out.push_str("wh(");
                 canon_expr(cond, out);
                 out.push(')');
+                canon_block(body, out);
+            }
+            Stmt::GhostBlock { body, .. } => {
+                out.push_str("gh");
                 canon_block(body, out);
             }
             Stmt::Ret { value, .. } => {

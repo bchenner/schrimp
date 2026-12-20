@@ -27,13 +27,18 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup Python
+      - name: Setup Python & Real Microsoft Z3
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Build schrimp compiler (release)
-        run: cargo build --release --manifest-path compiler/Cargo.toml
+      - name: Install Z3 verifier dependencies (z3-solver)
+        run: python -m pip install --upgrade pip && python -m pip install -r scripts/requirements-verify.txt
+
+      - name: Run compiler unit tests & build schrimp (release)
+        run: |
+          cargo test --manifest-path compiler/Cargo.toml
+          cargo build --release --manifest-path compiler/Cargo.toml
 
       - name: Check valid .smp + reject all 7 safety violations
         shell: bash
@@ -163,7 +168,7 @@ jobs:
             echo "ERROR: bad_v06_bounds.smp should have failed with BND001 + TOT001!"
             exit 1
           fi
-          rm -rf .schrimp-cache/v1/proofs out/ci_v06 out/ci_agent
+          rm -rf .schrimp-cache/v2/proofs out/ci_v06 out/ci_agent
           "$SCHRIMP" verify examples/v06_rattle_upgrades.smp --emit-dir=out/ci_v06
           test -s out/ci_v06/dot_proved_cpu_proof.smt2
           test -s out/ci_v06/dot_proved_cpu_proof.lean
@@ -171,7 +176,7 @@ jobs:
           test -s out/ci_v06/scale_gpu_proved_proof.lean
           WARM_OUT=$("$SCHRIMP" verify examples/v06_rattle_upgrades.smp)
           echo "$WARM_OUT"
-          echo "$WARM_OUT" | grep -q '"hits":6,"misses":0'
+          echo "$WARM_OUT" | grep -q '"version":2,"hits":6,"misses":0'
           "$SCHRIMP" build examples/v06_rattle_upgrades.smp --target=rust --release -o out/ci_v06
           grep -q 'get_unchecked' out/ci_v06/v06_rattle_upgrades.rs
           "$SCHRIMP" init --agent out/ci_agent
@@ -181,8 +186,104 @@ jobs:
           test -s out/ci_agent/skills/schrimp-gpu/SKILL.md
           rm -rf out/ci_v06 out/ci_agent
 
+      - name: Verify Schrimp v0.7 Formal Engine, Real Z3 PCC Bundles, Stdlib, Oracle & EVLA-Verify
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          PY=$(command -v python3 || command -v python)
+          "$SCHRIMP" check examples/v07_verified_rattle_parity.smp --json
+          "$SCHRIMP" test examples/v07_verified_rattle_parity.smp
+          "$SCHRIMP" query goals examples/v07_verified_rattle_parity.smp --solver=both
+          if "$SCHRIMP" check examples/bad_v07_verification.smp --json; then
+            echo "ERROR: bad_v07_verification.smp should have failed with OVF001/DIV001/ENS001/REQ001/DEC002/GHO001/LEM001!"
+            exit 1
+          fi
+          rm -rf out/ci_v07
+          for f in \
+            examples/v07_verified_rattle_parity.smp \
+            examples/v06_rattle_upgrades.smp \
+            examples/v06_gpu_full.smp \
+            stdlib/verified/search_sort.smp \
+            stdlib/verified/checked_math.smp \
+            stdlib/verified/ring_buffer.smp \
+            stdlib/verified/gpu_verified.smp
+          do
+            stem=$(basename "$f" .smp)
+            "$SCHRIMP" check "$f" --json > /dev/null
+            "$SCHRIMP" test "$f"
+            "$SCHRIMP" verify "$f" --tv --emit-bundle="out/ci_v07/$stem" > /dev/null
+            "$PY" scripts/verify-cert.py "out/ci_v07/$stem/$stem.smp.cert.json"
+          done
+          # Negative tamper check: verify-cert.py MUST reject an untagged unsafe injection!
+          cp -r out/ci_v07/v07_verified_rattle_parity out/ci_v07/tamper
+          printf '\nfn rogue() { unsafe { let _ = 1; } }\n' >> out/ci_v07/tamper/v07_verified_rattle_parity_release.rs
+          if "$PY" scripts/verify-cert.py out/ci_v07/tamper/v07_verified_rattle_parity.smp.cert.json 2>/dev/null; then
+            echo "ERROR: verify-cert.py failed to reject tampered Rust!"
+            exit 1
+          fi
+          rm -rf out/ci_v07
+          node scripts/verify-oracle.mjs
+          node benchmarks/evla/run-evla-verify.mjs
+
       - name: Run 60-Task EVLA Benchmark & 180-Mutant Anti-Reward-Hacking Audit
         run: node benchmarks/evla/run-evla.mjs
 
       - name: Build & verify static docs site
         run: node scripts/build-site.mjs
+
+  verify-lean4:
+    name: Independent Zero-Mathlib Lean 4 Kernel Audit (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build schrimp compiler (release)
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: Cache Lean 4 (elan)
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-lean-v4.16.0-linux
+
+      - name: Install pinned Lean 4 (v4.16.0, zero Mathlib)
+        shell: bash
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lean" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.16.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Kernel-check ALL exported CPU & GPU .lean certificates with real Lean 4
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          rm -rf out/ci_lean
+          for f in \
+            examples/v07_verified_rattle_parity.smp \
+            examples/v06_rattle_upgrades.smp \
+            examples/v06_gpu_full.smp \
+            stdlib/verified/search_sort.smp \
+            stdlib/verified/checked_math.smp \
+            stdlib/verified/ring_buffer.smp \
+            stdlib/verified/gpu_verified.smp
+          do
+            stem=$(basename "$f" .smp)
+            "$SCHRIMP" verify "$f" --emit-dir="out/ci_lean/$stem" > /dev/null
+          done
+          count=0
+          for lf in $(find out/ci_lean -name '*.lean' | sort); do
+            if grep -En '^[^-]*\b(sorry|admit|axiom|unsafe)\b' "$lf"; then
+              echo "ERROR: proof hole detected in $lf"
+              exit 1
+            fi
+            echo "lean $lf"
+            lean "$lf"
+            count=$((count + 1))
+          done
+          echo "Independent Lean 4 kernel verified $count zero-Mathlib certificate files (0 sorry, 0 axiom)!"
+          test "$count" -ge 30

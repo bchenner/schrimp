@@ -396,6 +396,7 @@ impl<'a> EvalCtx<'a> {
                 return None;
             }
             match st {
+                Stmt::GhostBlock { .. } => {}
                 Stmt::Let { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
                     env.insert(name.clone(), v);
@@ -466,7 +467,7 @@ impl<'a> EvalCtx<'a> {
                         }
                     }
                 }
-                Stmt::While { cond, body, span } => {
+                Stmt::While { cond, body, span, .. } => {
                     while matches!(self.eval_expr(cond, env)?, ComptimeVal::Bool(true)) {
                         if !self.tick(*span) {
                             return None;
@@ -486,6 +487,7 @@ impl<'a> EvalCtx<'a> {
                     inclusive,
                     body,
                     span,
+                    ..
                 } => {
                     let s = match self.eval_expr(start, env)? {
                         ComptimeVal::Int(n) => n,

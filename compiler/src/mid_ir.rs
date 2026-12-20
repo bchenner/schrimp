@@ -49,6 +49,7 @@ pub enum MidOp {
     ConstFloat(f64),
     ConstBool(bool),
     Param(usize),
+    SliceLen(usize),
     Add(u32, u32),
     Sub(u32, u32),
     Mul(u32, u32),
@@ -118,7 +119,7 @@ pub struct MidModule {
 /// 1. Constant Folding & Algebraic Identities
 /// 2. Bounds-Check Range Analysis (marks provably in-bounds `BoundsCheck.elided = true`)
 /// 3. Dead-Code Elimination (DCE)
-pub fn lower_program_to_midir(prog: &Program) -> MidModule {
+pub fn lower_to_mid_ir_unopt(prog: &Program) -> MidModule {
     let mut state_structs = BTreeMap::new();
     for item in &prog.items {
         if let Item::Struct(s) = item {
@@ -134,9 +135,10 @@ pub fn lower_program_to_midir(prog: &Program) -> MidModule {
     let mut funcs = Vec::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
-            let mut mf = lower_fn(f);
-            optimize_mid_func(&mut mf);
-            funcs.push(mf);
+            if f.sig.attrs.iter().any(|a| a.name == "lemma") {
+                continue;
+            }
+            funcs.push(lower_fn(f));
         }
     }
 
@@ -145,6 +147,14 @@ pub fn lower_program_to_midir(prog: &Program) -> MidModule {
         state_structs,
         funcs,
     }
+}
+
+pub fn lower_program_to_midir(prog: &Program) -> MidModule {
+    let mut m = lower_to_mid_ir_unopt(prog);
+    for mf in &mut m.funcs {
+        optimize_mid_func(mf);
+    }
+    m
 }
 
 fn map_mid_type(ty: &TypeExpr) -> MidType {
@@ -244,7 +254,7 @@ impl FnLower {
                         if let ExprKind::Ident(bname) = &base.kind {
                             if let Some(&pidx) = self.slice_params.get(bname) {
                                 let iv = self.lower_expr(idx);
-                                let len_v = self.emit(MidType::I64, MidOp::ConstInt(1024));
+                                let len_v = self.emit(MidType::I64, MidOp::SliceLen(pidx));
                                 self.emit(MidType::Void, MidOp::BoundsCheck { idx: iv, len: len_v, elided: false });
                                 self.emit(MidType::Void, MidOp::SliceStore { param_idx: pidx, idx: iv, val: rhs, elided: false });
                             }
@@ -347,7 +357,7 @@ impl FnLower {
                 if let ExprKind::Ident(bname) = &base.kind {
                     if let Some(&pidx) = self.slice_params.get(bname) {
                         let iv = self.lower_expr(idx);
-                        let len_v = self.emit(MidType::I64, MidOp::ConstInt(1024));
+                        let len_v = self.emit(MidType::I64, MidOp::SliceLen(pidx));
                         self.emit(MidType::Void, MidOp::BoundsCheck { idx: iv, len: len_v, elided: false });
                         return self.emit(MidType::F32, MidOp::SliceLoad { param_idx: pidx, idx: iv, elided: false });
                     }
@@ -461,8 +471,8 @@ fn lower_fn(f: &FnDecl) -> MidFunc {
     }
 }
 
-/// Runs Constant Folding, Bounds-Check Range Analysis, and Dead-Code Elimination on a `MidFunc`.
-fn optimize_mid_func(mf: &mut MidFunc) {
+/// Runs Constant Folding, Sound Bounds-Check Range Analysis, and Dead-Code Elimination on a `MidFunc`.
+pub fn optimize_mid_func(mf: &mut MidFunc) {
     // Pass 1: Constant Folding & Algebraic Identities
     let mut const_ints: HashMap<u32, i64> = HashMap::new();
     for inst in &mut mf.insts {
@@ -498,13 +508,8 @@ fn optimize_mid_func(mf: &mut MidFunc) {
         }
     }
 
-    // Pass 2: Bounds-Check Range Analysis (elide provably in-bounds checks)
-    let gpu_tids: HashSet<u32> = mf
-        .insts
-        .iter()
-        .filter(|x| matches!(x.op, MidOp::GpuGidX))
-        .map(|x| x.id)
-        .collect();
+    // Pass 2: Sound Bounds-Check Range Analysis (ONLY elide provably in-bounds constant checks;
+    // never unconditionally elide GPU `tid` without proving `tid < len`!)
     let mut elided_idxs: HashSet<u32> = HashSet::new();
     for inst in &mut mf.insts {
         if let MidOp::BoundsCheck { idx, len, ref mut elided } = inst.op {
@@ -512,8 +517,7 @@ fn optimize_mid_func(mf: &mut MidFunc) {
                 (Some(&i), Some(&l)) => i >= 0 && i < l,
                 _ => false,
             };
-            let is_gpu_tid = mf.is_gpu && gpu_tids.contains(&idx);
-            if in_const_range || is_gpu_tid {
+            if in_const_range {
                 *elided = true;
                 elided_idxs.insert(idx);
                 mf.stats_bounds_elided += 1;

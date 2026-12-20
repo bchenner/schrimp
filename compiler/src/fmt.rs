@@ -256,6 +256,14 @@ impl Formatter {
                     self.nl();
                 }
                 self.out.push('}');
+                for inv in &s.invariants {
+                    self.out.push_str(" inv ");
+                    if let Some(lbl) = &inv.label {
+                        self.out.push_str(lbl);
+                        self.out.push_str(": ");
+                    }
+                    self.write_expr(&inv.expr);
+                }
             }
             Item::Enum(e) => {
                 self.write_attrs(&e.attrs);
@@ -452,7 +460,22 @@ impl Formatter {
             self.out.push(' ');
             self.out.push_str(c.kind.as_kw());
             self.out.push(' ');
-            self.write_expr(&c.expr);
+            if let Some(lbl) = &c.label {
+                self.out.push_str(lbl);
+                self.out.push_str(": ");
+            }
+            if c.kind == ContractKind::Decreases && !c.extra_exprs.is_empty() {
+                self.out.push('(');
+                self.write_expr(&c.expr);
+                for ex in &c.extra_exprs {
+                    self.out.push(',');
+                    self.sp();
+                    self.write_expr(ex);
+                }
+                self.out.push(')');
+            } else {
+                self.write_expr(&c.expr);
+            }
         }
     }
 
@@ -485,11 +508,15 @@ impl Formatter {
         match st {
             Stmt::Let {
                 is_mut,
+                is_ghost,
                 name,
                 ty,
                 value,
                 ..
             } => {
+                if *is_ghost {
+                    self.out.push_str("ghost ");
+                }
                 self.out.push_str(if *is_mut { "let mut " } else { "let " });
                 self.out.push_str(name);
                 if let Some(t) = ty {
@@ -534,9 +561,34 @@ impl Formatter {
                     self.write_block(eb);
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::GhostBlock { body, .. } => {
+                self.out.push_str("ghost ");
+                self.write_block(body);
+            }
+            Stmt::While { cond, invariants, decreases, body, .. } => {
                 self.out.push_str("while ");
                 self.write_expr(cond);
+                for inv in invariants {
+                    self.out.push_str(" inv ");
+                    if let Some(lbl) = &inv.label {
+                        self.out.push_str(lbl);
+                        self.out.push_str(": ");
+                    }
+                    self.write_expr(&inv.expr);
+                }
+                if !decreases.is_empty() {
+                    self.out.push_str(" decreases ");
+                    if decreases.len() == 1 {
+                        self.write_expr(&decreases[0]);
+                    } else {
+                        self.out.push('(');
+                        for (i, d) in decreases.iter().enumerate() {
+                            if i > 0 { self.out.push(','); self.sp(); }
+                            self.write_expr(d);
+                        }
+                        self.out.push(')');
+                    }
+                }
                 self.sp();
                 self.write_block(body);
             }
@@ -545,6 +597,7 @@ impl Formatter {
                 start,
                 end,
                 inclusive,
+                invariants,
                 body,
                 ..
             } => {
@@ -554,6 +607,14 @@ impl Formatter {
                 self.write_expr(start);
                 self.out.push_str(if *inclusive { "..=" } else { ".." });
                 self.write_expr(end);
+                for inv in invariants {
+                    self.out.push_str(" inv ");
+                    if let Some(lbl) = &inv.label {
+                        self.out.push_str(lbl);
+                        self.out.push_str(": ");
+                    }
+                    self.write_expr(&inv.expr);
+                }
                 self.sp();
                 self.write_block(body);
             }

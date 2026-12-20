@@ -1,0 +1,150 @@
+mod v07_verified_rattle_parity;
+
+// 1. Verified struct type invariant (`struct inv`):
+pub struct BoundedIndex {
+  idx: usize,
+  limit: usize,
+} inv idx < limit
+
+@verify(bounds, arith)
+@total
+pub fn make_bounded(i: usize, n: usize) BoundedIndex
+  req i < n
+{
+  ret BoundedIndex { idx: i, limit: n };
+}
+
+@verify(bounds, arith)
+@total
+pub fn read_bounded(xs: []i64, bi: BoundedIndex) i64
+  req bi.limit <= xs.len
+{
+  ret xs[bi.idx];
+}
+
+// 2. Pure `@lemma` helper (erased completely at runtime, verified @total + pure!)
+@lemma
+pub fn lemma_midpoint_bounds(lo: usize, hi: usize)
+  req lo < hi
+  ens mid_ge_lo: lo + (hi - lo) / 2 >= lo
+  ens mid_lt_hi: lo + (hi - lo) / 2 < hi
+{
+  let diff: usize = hi - lo;
+  proof_assert(diff >= 1);
+  let half: usize = diff / 2;
+  proof_assert(half < diff);
+}
+
+// 3. Verified `@total` Binary Search with `while inv` + `decreases` + overflow-free midpoint
+//    + `ghost` + `proof_assert` + named `ens`!
+@verify(bounds, arith)
+@total
+pub fn binary_search_total(xs: []i64, target: i64) i64
+  req xs.len <= 1000000
+  ens valid_ret: result >= -1 && result < (xs.len as i64)
+{
+  let mut lo: usize = 0;
+  let mut hi: usize = xs.len;
+  ghost let orig_len: usize = xs.len;
+  while lo < hi
+    inv lo_le_hi: lo <= hi
+    inv hi_le_len: hi <= xs.len
+    decreases hi - lo
+  {
+    let mid: usize = lo + (hi - lo) / 2;
+    proof_assert(mid < xs.len);
+    let v: i64 = xs[mid];
+    if v == target {
+      ret mid as i64;
+    }
+    if v < target {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  ghost {
+    proof_assert(xs.len == orig_len);
+  }
+  ret -1;
+}
+
+// 4. Modular interprocedural `req`/`ens` (`old(x)` & `result` — zero prophecy variables!)
+@verify(bounds, arith)
+@total
+pub fn checked_slice_get(xs: []i64, idx: usize) i64
+  req in_bounds: idx < xs.len
+{
+  ret xs[idx];
+}
+
+@verify(bounds, arith)
+@total
+pub fn clamp_nonneg(x: i64, hi: i64) i64
+  req hi >= 0
+  ens in_range: result >= 0 && result <= hi
+{
+  if x < 0 {
+    ret 0;
+  }
+  if x > hi {
+    ret hi;
+  }
+  ret x;
+}
+
+// Verified caller statically discharges `checked_slice_get`'s `req` AND uses `clamp_nonneg`'s `ens` opaquely!
+@verify(bounds, arith)
+@total
+pub fn safe_clamped_lookup(xs: []i64, raw_idx: i64) i64
+  req non_empty: xs.len > 0 && xs.len <= 1000000
+{
+  let max_i: i64 = (xs.len as i64) - 1;
+  let clamped: i64 = clamp_nonneg(raw_idx, max_i);
+  proof_assert(clamped >= 0 && clamped < xs.len);
+  let u: usize = clamped as usize;
+  ret checked_slice_get(xs, u);
+}
+
+// 5. Verified `@total` Recursive Function with `decreases` termination + `ens`!
+@verify(bounds, arith)
+@total
+pub fn tri_sum_rec(n: u32) u32
+  req n <= 1000
+  decreases n
+  ens nonneg: result >= 0
+{
+  if n == 0 {
+    ret 0;
+  }
+  let sub: u32 = tri_sum_rec(n - 1);
+  if sub <= 1000000 {
+    ret sub + n;
+  }
+  ret 1000000;
+}
+
+// 6. Verified Division-Safe & Overflow-Safe Fixed-Point Normalization
+@verify(bounds, arith)
+@total
+pub fn safe_percent(num: u32, den: u32) u32
+  req den > 0 && num <= 1000000
+  ens bounded_pct: result <= 100000000
+{
+  let scaled: u32 = num * 100;
+  ret scaled / den;
+}
+
+test v07_verified_rattle_parity_exec {
+  let arr = [10, 20, 30, 40, 50];
+  let p1 = binary_search_total(arr, 30);
+  assert(p1 == 2, "binary_search found 30 at index 2");
+  let p2 = binary_search_total(arr, 99);
+  assert(p2 == -1, "binary_search returns -1 when missing");
+  let b = make_bounded(3, 5);
+  assert(read_bounded(arr, b) == 40, "read_bounded returns 40");
+  assert(safe_clamped_lookup(arr, -5) == 10, "clamped -5 -> 10");
+  assert(safe_clamped_lookup(arr, 999) == 50, "clamped 999 -> 50");
+  assert(tri_sum_rec(10) == 55, "tri_sum_rec(10) == 55");
+  assert(safe_percent(3, 4) == 75, "safe_percent(3, 4) == 75");
+}

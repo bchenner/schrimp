@@ -1,0 +1,677 @@
+{
+  "schema_version": "evla-verify-1.0",
+  "generated_at": "2026-12-20T19:18:21.903Z",
+  "compiler": {
+    "name": "schrimp",
+    "version": "0.7.0"
+  },
+  "hardware": {
+    "os": "win32",
+    "arch": "x64",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12450H"
+  },
+  "summary": {
+    "tasks_total": 20,
+    "tasks_passed": 20,
+    "pass_rate_pct": 100,
+    "independent_z3_unsat_checks_total": 151,
+    "anti_weakening_mutants_total": 60,
+    "anti_weakening_mutants_caught": 60,
+    "anti_weakening_catch_rate_pct": 100,
+    "avg_schrimp_compact_tokens": 132.4,
+    "avg_rattle_control_tokens": 146,
+    "avg_token_savings_vs_rattle_pct": 9.3,
+    "bounds_elision_microbench": {
+      "ok": true,
+      "verified_fn_emits_get_unchecked": true,
+      "workload": "binary_search_2M_probes_over_16k_i64",
+      "probes": 2048000,
+      "verified_ms_median": 131.14,
+      "checked_ms_median": 133.45,
+      "speedup_x": 1.018,
+      "result_equal": true
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "V01-slice-sum-bounds",
+      "category": "bounds",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 4,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 126,
+      "rattle_control_tokens": 190,
+      "token_savings_vs_rattle_pct": 33.7,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        },
+        {
+          "expected_code": "TOT001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 3012
+    },
+    {
+      "task_id": "V02-two-slice-dot",
+      "category": "bounds",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 7,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 2,
+      "compact_tokens": 186,
+      "rattle_control_tokens": 239,
+      "token_savings_vs_rattle_pct": 22.2,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "VAC001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1690
+    },
+    {
+      "task_id": "V03-checked-swap",
+      "category": "bounds",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 9,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 4,
+      "compact_tokens": 126,
+      "rattle_control_tokens": 108,
+      "token_savings_vs_rattle_pct": -16.7,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "OWN003",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1869
+    },
+    {
+      "task_id": "V04-midpoint-no-overflow",
+      "category": "arith",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 5,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 80,
+      "rattle_control_tokens": 82,
+      "token_savings_vs_rattle_pct": 2.4,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        },
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 2004
+    },
+    {
+      "task_id": "V05-safe-percent",
+      "category": "arith",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 4,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 76,
+      "rattle_control_tokens": 84,
+      "token_savings_vs_rattle_pct": 9.5,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "DIV001",
+          "caught": true
+        },
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 2063
+    },
+    {
+      "task_id": "V06-div-ceil-u64",
+      "category": "arith",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 6,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 113,
+      "rattle_control_tokens": 111,
+      "token_savings_vs_rattle_pct": -1.8,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "DIV001",
+          "caught": true
+        },
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1661
+    },
+    {
+      "task_id": "V07-clamp-nonneg",
+      "category": "modular",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 4,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 98,
+      "rattle_control_tokens": 94,
+      "token_savings_vs_rattle_pct": -4.3,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1960
+    },
+    {
+      "task_id": "V08-clamped-lookup",
+      "category": "modular",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 15,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 200,
+      "rattle_control_tokens": 216,
+      "token_savings_vs_rattle_pct": 7.4,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "REQ001",
+          "caught": true
+        },
+        {
+          "expected_code": "REQ001",
+          "caught": true
+        },
+        {
+          "expected_code": "BND001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1601
+    },
+    {
+      "task_id": "V09-lerp-q16",
+      "category": "modular",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 12,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 124,
+      "rattle_control_tokens": 144,
+      "token_savings_vs_rattle_pct": 13.9,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        },
+        {
+          "expected_code": "PAS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1484
+    },
+    {
+      "task_id": "V10-binary-search",
+      "category": "loop_inv",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 16,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 203,
+      "rattle_control_tokens": 219,
+      "token_savings_vs_rattle_pct": 7.3,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "DEC002",
+          "caught": true
+        },
+        {
+          "expected_code": "INV001",
+          "caught": true
+        },
+        {
+          "expected_code": "INV002",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1610
+    },
+    {
+      "task_id": "V11-lower-bound",
+      "category": "loop_inv",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 14,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 150,
+      "rattle_control_tokens": 183,
+      "token_savings_vs_rattle_pct": 18,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        },
+        {
+          "expected_code": "DEC001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1751
+    },
+    {
+      "task_id": "V12-ilog2-floor",
+      "category": "loop_inv",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 10,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 112,
+      "rattle_control_tokens": 129,
+      "token_savings_vs_rattle_pct": 13.2,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "INV001",
+          "caught": true
+        },
+        {
+          "expected_code": "DEC002",
+          "caught": true
+        },
+        {
+          "expected_code": "INV002",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1498
+    },
+    {
+      "task_id": "V13-tri-sum-rec",
+      "category": "recursion",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 11,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 87,
+      "rattle_control_tokens": 117,
+      "token_savings_vs_rattle_pct": 25.6,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "DEC002",
+          "caught": true
+        },
+        {
+          "expected_code": "TOT001",
+          "caught": true
+        },
+        {
+          "expected_code": "REQ001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1593
+    },
+    {
+      "task_id": "V14-gcd-total",
+      "category": "recursion",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 10,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 90,
+      "rattle_control_tokens": 107,
+      "token_savings_vs_rattle_pct": 15.9,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "DIV001",
+          "caught": true
+        },
+        {
+          "expected_code": "DEC002",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1516
+    },
+    {
+      "task_id": "V15-bounded-index-struct",
+      "category": "struct_inv",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 5,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 133,
+      "rattle_control_tokens": 125,
+      "token_savings_vs_rattle_pct": -6.4,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "INV001",
+          "caught": true
+        },
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "INV001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1659
+    },
+    {
+      "task_id": "V16-ring-cursor-struct",
+      "category": "struct_inv",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 5,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 148,
+      "rattle_control_tokens": 148,
+      "token_savings_vs_rattle_pct": 0,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "BND001",
+          "caught": true
+        },
+        {
+          "expected_code": "DIV001",
+          "caught": true
+        },
+        {
+          "expected_code": "OVF001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1518
+    },
+    {
+      "task_id": "V17-lemma-midpoint",
+      "category": "ghost_lemma",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 3,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 130,
+      "rattle_control_tokens": 99,
+      "token_savings_vs_rattle_pct": -31.3,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "LEM001",
+          "caught": true
+        },
+        {
+          "expected_code": "ENS001",
+          "caught": true
+        },
+        {
+          "expected_code": "PAS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1500
+    },
+    {
+      "task_id": "V18-ghost-length-preserve",
+      "category": "ghost_lemma",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 4,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 1,
+      "compact_tokens": 110,
+      "rattle_control_tokens": 157,
+      "token_savings_vs_rattle_pct": 29.9,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "GHO001",
+          "caught": true
+        },
+        {
+          "expected_code": "GHO001",
+          "caught": true
+        },
+        {
+          "expected_code": "PAS001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1582
+    },
+    {
+      "task_id": "V19-gpu-gain-drf",
+      "category": "gpu_verify",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 3,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 128,
+      "rattle_control_tokens": 172,
+      "token_savings_vs_rattle_pct": 25.6,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "PRF001",
+          "caught": true
+        },
+        {
+          "expected_code": "PRF003",
+          "caught": true
+        },
+        {
+          "expected_code": "PRF002",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1576
+    },
+    {
+      "task_id": "V20-gpu-tiled-2d-drf",
+      "category": "gpu_verify",
+      "passed": true,
+      "check_ok": true,
+      "test_ok": true,
+      "verify_and_tv_ok": true,
+      "independent_z3_ok": true,
+      "z3_unsat_checks": 4,
+      "tcb_audit_ok": true,
+      "witnessed_unsafe_sites": 0,
+      "compact_tokens": 228,
+      "rattle_control_tokens": 196,
+      "token_savings_vs_rattle_pct": -16.3,
+      "mutants_tested": 3,
+      "mutants_caught": 3,
+      "mutants": [
+        {
+          "expected_code": "PRF001",
+          "caught": true
+        },
+        {
+          "expected_code": "PRF003",
+          "caught": true
+        },
+        {
+          "expected_code": "GPU001",
+          "caught": true
+        }
+      ],
+      "elapsed_ms": 1632
+    }
+  ]
+}

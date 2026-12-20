@@ -1,0 +1,111 @@
+mod std_verified_search_sort;
+
+/// Overflow-free `@total` binary search over a sorted slice.
+/// Returns index `0 <= idx < xs.len` if found, or `-1` if absent.
+@verify(bounds, arith)
+@total
+pub fn binary_search(xs: []i64, target: i64) i64
+  req bounded_len: xs.len <= 1000000000
+  ens valid_idx: result >= -1 && result < (xs.len as i64)
+{
+  let mut lo: usize = 0;
+  let mut hi: usize = xs.len;
+  while lo < hi
+    inv lo_le_hi: lo <= hi
+    inv hi_le_len: hi <= xs.len
+    decreases hi - lo
+  {
+    let mid: usize = lo + (hi - lo) / 2;
+    proof_assert(mid < xs.len);
+    let v: i64 = xs[mid];
+    if v == target {
+      ret mid as i64;
+    }
+    if v < target {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  ret -1;
+}
+
+/// `@total` lower_bound: returns smallest index `0 <= result <= xs.len` where `xs[result] >= target`.
+@verify(bounds, arith)
+@total
+pub fn lower_bound(xs: []i64, target: i64) usize
+  req bounded_len: xs.len <= 1000000000
+  ens in_range: result <= xs.len
+{
+  let mut lo: usize = 0;
+  let mut hi: usize = xs.len;
+  while lo < hi
+    inv lo_le_hi: lo <= hi
+    inv hi_le_len: hi <= xs.len
+    decreases hi - lo
+  {
+    let mid: usize = lo + (hi - lo) / 2;
+    if xs[mid] < target {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  ret lo;
+}
+
+/// `@total` linear scan with zero inner-loop bounds checks.
+@verify(bounds, arith)
+@total
+pub fn linear_find(xs: []i64, target: i64) i64
+  req bounded_len: xs.len <= 1000000000
+  ens valid_idx: result >= -1 && result < (xs.len as i64)
+{
+  for i in 0..xs.len {
+    if xs[i] == target {
+      ret i as i64;
+    }
+  }
+  ret -1;
+}
+
+/// `@total` monotonicity verifier using zero bounds checks on `xs[i]` and `xs[i + 1]`.
+@verify(bounds, arith)
+@total
+pub fn is_sorted(xs: []i64) bool {
+  if xs.len < 2 {
+    ret true;
+  }
+  for i in 0..(xs.len - 1) {
+    if xs[i] > xs[i + 1] {
+      ret false;
+    }
+  }
+  ret true;
+}
+
+/// `@total` bounds-proved in-place swap (`get_unchecked` + `get_unchecked_mut` in `--release`).
+@verify(bounds, arith)
+@total
+pub fn checked_swap(mut xs: []i64, a: usize, b: usize)
+  req valid_a: a < xs.len
+  req valid_b: b < xs.len
+{
+  let tmp: i64 = xs[a];
+  xs[a] = xs[b];
+  xs[b] = tmp;
+}
+
+test verified_search_sort {
+  let sorted = [2, 5, 9, 14, 21, 33];
+  assert(is_sorted(sorted), "sorted slice is sorted");
+  assert(binary_search(sorted, 14) == 3, "binary_search finds 14");
+  assert(binary_search(sorted, 15) == -1, "binary_search misses 15");
+  assert(lower_bound(sorted, 15) == 4, "lower_bound(15) == 4");
+  assert(lower_bound(sorted, 100) == 6, "lower_bound(100) == len");
+  assert(linear_find(sorted, 33) == 5, "linear_find finds 33");
+  let mut buf = [10, 20, 30];
+  checked_swap(mut buf, 0, 2);
+  assert(buf[0] == 30 && buf[2] == 10, "checked_swap swapped endpoints");
+  assert(!is_sorted(buf), "swapped slice is not sorted");
+}

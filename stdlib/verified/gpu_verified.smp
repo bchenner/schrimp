@@ -1,0 +1,49 @@
+mod std_verified_gpu_kernels;
+
+/// CPU reference for 1D gain kernel (used for `@ref` differential oracle!).
+@verify(bounds, arith)
+@total
+pub fn gain_cpu_ref(inp: []f32, mut out: []f32, gain: f32)
+  req same_len: inp.len == out.len
+{
+  for i in 0..inp.len {
+    out[i] = inp[i] * gain;
+  }
+}
+
+/// Verified 1D GPU gain kernel (pairwise DRF + bounds proved in SMT-LIB2 & Lean 4).
+@workgroup(64)
+@ref(gain_cpu_ref)
+@verify(drf, uniform, bounds)
+pub gpu fn gain_gpu_verified(inp: []f32, mut out: []f32, gain: f32) {
+  out[tid] = inp[tid] * gain;
+}
+
+/// Verified 2D `@shared_tile` bank-conflict-free scale kernel
+/// (2D row-major injectivity + bounds + formal barrier uniformity proved in Z3 & Lean 4!).
+@workgroup(16, 16)
+@shared_tile(tile, f32, 16, 16)
+@verify(drf, uniform, bounds)
+pub gpu fn tiled_scale_2d_verified(src: []f32, mut dst: []f32, width: u32, height: u32, gain: f32) {
+  let cx = min_u32(gid_x, width - 1);
+  let cy = min_u32(gid_y, height - 1);
+  let v = src[cy * width + cx];
+  tile_set(tile, lid_y, lid_x, v);
+  sync_block();
+  if gid_x < width && gid_y < height {
+    let fetched = tile_get(tile, lid_y, lid_x);
+    dst[gid_y * width + gid_x] = fetched * gain;
+  }
+}
+
+test verified_gpu_kernels {
+  let inp = [1.0, 2.0, 3.0, 4.0];
+  let mut out_cpu = [0.0, 0.0, 0.0, 0.0];
+  let mut out_gpu = [0.0, 0.0, 0.0, 0.0];
+  let mut out_2d = [0.0, 0.0, 0.0, 0.0];
+  gain_cpu_ref(inp, mut out_cpu, 2.5);
+  gain_gpu_verified(inp, mut out_gpu, 2.5);
+  tiled_scale_2d_verified(inp, mut out_2d, 2, 2, 2.5);
+  assert(out_cpu[0] == out_gpu[0] && out_cpu[3] == out_gpu[3], "CPU ref matches 1D GPU sim");
+  assert(out_2d[0] == 2.5 && out_2d[3] == 10.0, "2D tiled GPU sim matches");
+}

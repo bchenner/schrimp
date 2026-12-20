@@ -1,0 +1,7 @@
+# Enforce deterministic LF line endings for proof certificates and source files
+# so cryptographic SHA-256 certificate chains match bit-for-bit across Windows, macOS, and Linux.
+*.smt2 text eol=lf
+*.lean text eol=lf
+*.smp text eol=lf
+*.cert.json text eol=lf
+*.sh text eol=lf
