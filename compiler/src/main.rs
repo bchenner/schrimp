@@ -338,7 +338,7 @@ fn cmd_build(args: &[String]) {
             let rs = emit_rust(&prog, EmitKind::Cdylib, release);
             let rs_p = out_dir.join(format!("{}_ffi.rs", stem));
             let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
-            let lib_name = format!("{}.{}", stem, ext);
+            let lib_name = format!("lib{}.{}", stem, ext);
             let lib_p = out_dir.join(&lib_name);
             fs::write(&rs_p, rs).expect("write rs");
             let mut cmd = Command::new(find_rustc());
