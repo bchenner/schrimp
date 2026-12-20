@@ -1,0 +1,10 @@
+mod linear_gpu_fence;
+@linear struct Tok_1 { id: i64 }
+sealed spec S_linear_gpu_fence { pub fn solve(x: i64) i64 req x >= 0; }
+pub fn solve(x: i64) i64 req x >= 0 {
+    let tok = Tok_1 { id: x + 2 };
+    let out = tok.id;
+    consume(move tok);
+    ret out;
+}
+test t_linear_gpu_fence { inspect(solve(10), "12"); }

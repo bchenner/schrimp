@@ -1,0 +1,13 @@
+mod gpu_online_softmax;
+@verify(drf, uniform, bounds)
+@workgroup(64)
+pub gpu fn kern_gpu_online_softmax(inp: []f32, mut out: []f32) {
+    let v = inp[tid];
+    let s = plane_reduce_sum(v);
+    out[tid] = s;
+}
+test t_gpu_online_softmax {
+    let ps = PlaneSim::new(16);
+    let ls: Vec[f32] = vec_filled(2.0, 16);
+    inspect(ps.reduce_sum(ls), "32");
+}

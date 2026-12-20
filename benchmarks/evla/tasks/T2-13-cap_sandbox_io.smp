@@ -1,0 +1,7 @@
+mod cap_sandbox_io;
+sealed spec S_cap_sandbox_io { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }
+pub fn solve(cap io: Io, x: i64) i64 req x >= 0 {
+    let t = io.spawn(|| x + 12);
+    ret io.join(move t);
+}
+test t_cap_sandbox_io { inspect(solve(dst_io(), 10), "22"); }

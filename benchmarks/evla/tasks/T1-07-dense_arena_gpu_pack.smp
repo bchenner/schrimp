@@ -1,0 +1,10 @@
+mod dense_arena_gpu_pack;
+sealed spec S_dense_arena_gpu_pack { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut da: DenseArena[i64] = DenseArena::new();
+    let h1 = da.insert(1);
+    let h2 = da.insert(n);
+    let _ = da.remove(h1);
+    ret da.get_or(h2, 0) + (da.as_slice().len() as i64);
+}
+test t_dense_arena_gpu_pack { inspect(solve(64), "65"); }

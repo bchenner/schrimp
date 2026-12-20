@@ -1,0 +1,9 @@
+mod signal_reactive_dag;
+sealed spec S_signal_reactive_dag { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }
+pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0 {
+    let mut sig = signal(x);
+    let _ = sig.set(x + 5);
+    let _ = clk.now_ms();
+    ret sig.get() + (sig.version() as i64);
+}
+test t_signal_reactive_dag { inspect(solve(dst_clock(), 10), "16"); }

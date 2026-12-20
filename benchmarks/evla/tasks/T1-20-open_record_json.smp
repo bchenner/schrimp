@@ -1,0 +1,12 @@
+mod open_record_json;
+pub struct EvlaMsg { role: str, ..rest }
+sealed spec S_open_record_json { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let raw = "{\"role\":\"agent\",\"trace\":99}";
+    let r = EvlaMsg::from_json(raw);
+    match r {
+        Ok(m) => { if m.has_extra("trace") { ret n + 1; } ret n; }
+        Err(_) => { ret 0; }
+    }
+}
+test t_open_record_json { inspect(solve(42), "43"); }

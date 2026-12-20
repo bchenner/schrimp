@@ -1,0 +1,10 @@
+mod strided_2d_subview;
+sealed spec S_strided_2d_subview { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut v: Vec[f32] = vec_new();
+    for i in 0..12 { v.push(i as f32); }
+    let m = view_2d(v, 3, 4);
+    let sub = m[0..3:2, 1..4:2];
+    ret (sub.at(1, 1) as i64) + n;
+}
+test t_strided_2d_subview { inspect(solve(12), "23"); }

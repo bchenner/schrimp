@@ -475,14 +475,15 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.3.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI GREEN · .SMP</div>
+      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.5.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI &amp; PREBUILT RELEASES · .SMP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
         <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
-        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.2 AI Spec (~3.2k tokens)</a>
+        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.5 AI Spec (&lt;4k tokens)</a>
+        <a class="btn btn-secondary" href="/docs/evla/">EVLA 60-Task Arena →</a>
         <a class="btn btn-ghost" href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
       </div>
 
@@ -496,8 +497,8 @@ ${renderTopbar('home', false)}
           <div class="stat-label">Full LLVM noalias &amp; PTX __restrict__ without 'a</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val green">&lt;50 ms</div>
-          <div class="stat-label">Target incremental JSON check loop</div>
+          <div class="stat-val green">3.14 ms</div>
+          <div class="stat-label">Measured Salsa incremental check (110k LOC DAG)</div>
         </div>
         <div class="stat-card">
           <div class="stat-val">${trackCount} Tracks</div>
@@ -596,7 +597,7 @@ ${renderTopbar('home', false)}
     <div class="container">
       <div class="section-label">03 / Architecture</div>
       <h2 class="section-title">Six orthogonal primitives. Zero kitchen-sink bloat.</h2>
-      <p class="section-sub">Designed so the complete v0.2 specification fits in under 3,500 tokens—small enough for any AI model to hold in full context on every turn.</p>
+      <p class="section-sub">Designed so the complete v0.5 specification fits in under 4,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
       <div class="grid-3">
         <a class="card card-link" href="/docs/spec/">
           <span class="card-icon">SYNTAX</span>
@@ -681,21 +682,17 @@ ${renderTopbar('home', false)}
       <p class="section-sub">Insulate the frontend behind our own Typed Mid-IR so v1 ships fast with real native speed, then graduates cleanly to Cranelift, LLVM, and MLIR.</p>
       <div class="phase-row">
         <div class="phase-tag">PHASE 0 · DONE</div>
-        <div><strong>Spec, 10-Track Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">Compact <code>.smp</code> spec, ${trackCount}-track research dossier, desktop studio audit, and benchmark harness.</div></div>
+        <div><strong>Spec, ${trackCount}-Track Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">Compact <code>.smp</code> spec, ${trackCount}-track research dossier, desktop studio audit, and EVLA 60-task benchmark harness.</div></div>
         <span class="pill pill-green">Complete</span>
       </div>
       <div class="phase-row current">
-        <div class="phase-tag">PHASE 1–2 · LIVE</div>
-        <div><strong>v0.2 Compiler + Native GPU Runner + Stage 2 Viewport</strong><div style="font-size:0.86rem;color:var(--text-muted);">~1 ms checker, MVS + Schrimp.toml capability allowlists, zero-LLM schrimp fix, Wasm +simd128 + bounds hoisting, WIT plugins, Signal/supervise, and real Vulkan/DX12/Metal wgpu execution.</div></div>
-        <span class="pill pill-amber">v0.2.0 Shipped</span>
-      </div>
-      <div class="phase-row">
-        <div class="phase-tag">PHASE 3–4</div>
-        <div><strong>Cranelift + LLVM Native Backends, MLIR Bridge &amp; Interop</strong><div style="font-size:0.86rem;color:var(--text-muted);">50–130ms debug tests, peak LLVM -O3 &amp; Tensor Core roofline, bundled C headers, one-command PyTorch/Rust exports.</div></div>
-        <span class="pill pill-green">95–100% Roofline</span>
+        <div class="phase-tag">PHASE 1–4 · LIVE</div>
+        <div><strong>v0.5.0 Complete Compiler, 3-Tier GPU Stack, Proof-Gate &amp; 4K120 Stage 2 Shell</strong><div style="font-size:0.86rem;color:var(--text-muted);">Salsa 3.1 ms incremental DB, 1.05 ms Register VM hot-reload, CAS lockfile cache (120×), XGrammar 2 token pruning, @shared_tile / Tex2D / @soa / @diff / plane_* / PTX / AMDGPU / MSL / Metal 4 / LLVM / MLIR, zero-copy PyTorch DLPack wheels, EVLA 60/60 + 180/180 audit, and 4.88 MB 4K120 Stage 2 native GPU shell.</div></div>
+        <span class="pill pill-green">v0.5.0 Shipped</span>
       </div>
       <div style="margin-top:24px;display:flex;flex-wrap:wrap;gap:12px;">
-        <a class="btn btn-primary" href="/docs/roadmap/">Read Full Master Plan →</a>
+        <a class="btn btn-primary" href="/docs/checklist/">View 100% Completed Checklist →</a>
+        <a class="btn btn-secondary" href="/docs/evla/">Explore EVLA 60-Task Benchmark</a>
         <a class="btn btn-secondary" href="/docs/research/">Browse All ${trackCount} Research Tracks</a>
       </div>
     </div>
@@ -756,12 +753,22 @@ function buildDocsSite(researchTracks) {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Schrimp v0.3 Language Specification (.smp)',
-      navLabel: 'v0.4 Language Spec',
+      title: 'Schrimp v0.5 Language Specification (.smp)',
+      navLabel: 'v0.5 Language Spec',
       section: 'spec',
       description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
+    },
+    {
+      group: 'Specification & Plan',
+      slug: 'evla',
+      url: '/docs/evla/',
+      title: 'EVLA — 60-Task Execution-Verified Language Arena',
+      navLabel: 'EVLA 60-Task Benchmark',
+      section: 'docs',
+      description: 'Reproducible 60-task benchmark suite, Rust-Alpha/CUDA-Alpha controls, 180-mutant anti-reward-hacking audit, and BPE token dataset.',
+      md: fs.readFileSync(path.join(CONTENT_DIR, 'evla.md'), 'utf8')
     },
     {
       group: 'Specification & Plan',
@@ -770,7 +777,7 @@ function buildDocsSite(researchTracks) {
       title: 'Master Research-to-Execution Checklist',
       navLabel: 'Living Build Checklist',
       section: 'checklist',
-      description: 'Every task synthesized from all 11 research tracks + live engineering discoveries logged during implementation.',
+      description: 'Every task synthesized from all 15 research tracks + live engineering discoveries logged during implementation.',
       md: fs.readFileSync(path.join(ROOT, 'CHECKLIST.md'), 'utf8')
     },
     {
@@ -900,6 +907,10 @@ ${SEARCH_MODAL}
   // Search index + machine-native endpoints (/spec.md, /llms.txt, /robots.txt, /_headers)
   fs.writeFileSync(path.join(DIST, 'search-index.json'), JSON.stringify(searchIndex), 'utf8');
   fs.copyFileSync(path.join(ROOT, 'SPEC.md'), path.join(DIST, 'spec.md'));
+  const evlaJson = path.join(ROOT, 'benchmarks', 'evla', 'evla-results.json');
+  if (fs.existsSync(evlaJson)) {
+    fs.copyFileSync(evlaJson, path.join(DIST, 'evla-results.json'));
+  }
   fs.writeFileSync(path.join(DIST, 'favicon.svg'), FAVICON_SVG, 'utf8');
 
   const llmsTxt = `# Schrimp (.SMP)
@@ -907,14 +918,17 @@ ${SEARCH_MODAL}
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
 
 ## Primary AI Agent Spec
-- [Schrimp v0.4 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, generics, generational arenas, @linear handles, DST, capability manifests, WIT plugins, GPU model, and CLI.
+- [Schrimp v0.5 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, declare outlines, comptime, open records, strided views, DenseArena, @linear handles, full DST, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+- [EVLA 60-Task Benchmark Results (JSON)](https://schrimp.pages.dev/evla-results.json): Reproducible 60-task pass telemetry, 180-mutant anti-reward-hacking audit, and BPE wire-token data.
 
 ## Documentation
 - [Plain-English Introduction](https://schrimp.pages.dev/docs/)
 - [70 Years of Coding Languages](https://schrimp.pages.dev/docs/history/)
 - [Core Concepts](https://schrimp.pages.dev/docs/concepts/)
 - [PatchWork Proving Ground](https://schrimp.pages.dev/docs/patchwork/)
-- [Master Plan & EVLA Benchmarks](https://schrimp.pages.dev/docs/roadmap/)
+- [EVLA 60-Task Benchmark](https://schrimp.pages.dev/docs/evla/)
+- [Master Research-to-Execution Checklist (100% Complete)](https://schrimp.pages.dev/docs/checklist/)
+- [Master Plan & Roadmap](https://schrimp.pages.dev/docs/roadmap/)
 
 ## Research Dossier
 ${researchTracks.map((t) => `- [${t.title}](https://schrimp.pages.dev${t.url})`).join('\n')}

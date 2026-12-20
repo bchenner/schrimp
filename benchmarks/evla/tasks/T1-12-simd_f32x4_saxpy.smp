@@ -1,0 +1,10 @@
+mod simd_f32x4_saxpy;
+sealed spec S_simd_f32x4_saxpy { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);
+    let b = F32x4::splat(2.0);
+    let c = F32x4::splat(0.0);
+    let s = a.fma(b, c).hsum() as i64;
+    ret s + n;
+}
+test t_simd_f32x4_saxpy { inspect(solve(64), "84"); }

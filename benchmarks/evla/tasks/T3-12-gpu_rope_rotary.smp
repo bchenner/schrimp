@@ -1,0 +1,13 @@
+mod gpu_rope_rotary;
+@verify(drf, uniform, bounds)
+@workgroup(64)
+pub gpu fn kern_gpu_rope_rotary(inp: []f32, mut out: []f32) {
+    let v = inp[tid];
+    out[tid] = v * 2.0 + 1.0;
+}
+test t_gpu_rope_rotary {
+    let inp: Vec[f32] = vec_filled(3.0, 8);
+    let mut out: Vec[f32] = vec_filled(0.0, 8);
+    kern_gpu_rope_rotary(inp, mut out);
+    inspect(out[0], "7");
+}

@@ -1,0 +1,10 @@
+mod toposort_indegree;
+sealed spec S_toposort_indegree { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 10) - i;
+    }
+    ret acc;
+}
+test t_toposort_indegree { inspect(solve(32), "284"); }

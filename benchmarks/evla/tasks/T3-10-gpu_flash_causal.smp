@@ -1,0 +1,21 @@
+mod gpu_flash_causal;
+@verify(drf, uniform, bounds)
+@workgroup(16, 16)
+@shared_tile(tile, f32, 16, 16)
+pub gpu fn kern_gpu_flash_causal(src: []f32, mut dst: []f32, width: u32, height: u32) {
+    let cx = min_u32(gid_x, width - 1);
+    let cy = min_u32(gid_y, height - 1);
+    let v = src[cy * width + cx];
+    tile_set(tile, lid_y, lid_x, v);
+    sync_block();
+    let out_v = tile_get(tile, lid_y, lid_x) * 0.5;
+    if gid_x < width && gid_y < height {
+        dst[gid_y * width + gid_x] = out_v;
+    }
+}
+test t_gpu_flash_causal {
+    let src: Vec[f32] = vec_filled(2.0, 16);
+    let mut dst: Vec[f32] = vec_filled(0.0, 16);
+    kern_gpu_flash_causal(src, mut dst, 4, 4);
+    assert(dst[0] > 0.5, "2D kernel produced output");
+}

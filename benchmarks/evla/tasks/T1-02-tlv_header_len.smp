@@ -1,0 +1,10 @@
+mod tlv_header_len;
+sealed spec S_tlv_header_len { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 2) - i;
+    }
+    ret acc;
+}
+test t_tlv_header_len { inspect(solve(128), "156"); }

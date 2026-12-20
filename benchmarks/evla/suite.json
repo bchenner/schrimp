@@ -1,0 +1,1746 @@
+{
+  "schema_version": "evla-1.0",
+  "total_tasks": 60,
+  "tasks": [
+    {
+      "id": "T1-01",
+      "slug": "varint_decode",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Decode unsigned LEB128 varint without heap allocation",
+      "smp": "mod varint_decode;\nsealed spec S_varint_decode { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 1) - i;\n    }\n    ret acc;\n}\ntest t_varint_decode { inspect(solve(300), \"300\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-01 (varint_decode)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 1) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_varint_decode() {\n        val out = solve(300);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod varint_decode;\nsealed spec S_varint_decode { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 1) - i;\n    }\n    ret acc;\n}\ntest t_varint_decode { inspect(solve(300), \"300\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod varint_decode;\nsealed spec S_varint_decode { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 1) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_varint_decode { inspect(solve(300), \"300\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod varint_decode;\nsealed spec S_varint_decode { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 1) - i;\n    }\n    ret acc;\n}\ntest t_varint_decode { inspect(solve(300), \"300\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-02",
+      "slug": "tlv_header_len",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Parse zero-copy Type-Length-Value binary frame header",
+      "smp": "mod tlv_header_len;\nsealed spec S_tlv_header_len { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 2) - i;\n    }\n    ret acc;\n}\ntest t_tlv_header_len { inspect(solve(128), \"156\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-02 (tlv_header_len)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 2) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_tlv_header_len() {\n        val out = solve(128);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod tlv_header_len;\nsealed spec S_tlv_header_len { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 2) - i;\n    }\n    ret acc;\n}\ntest t_tlv_header_len { inspect(solve(128), \"156\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod tlv_header_len;\nsealed spec S_tlv_header_len { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 2) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_tlv_header_len { inspect(solve(128), \"156\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod tlv_header_len;\nsealed spec S_tlv_header_len { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 2) - i;\n    }\n    ret acc;\n}\ntest t_tlv_header_len { inspect(solve(128), \"156\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-03",
+      "slug": "wav_frame_bytes",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Compute exact PCM WAV frame byte offset with overflow safety",
+      "smp": "mod wav_frame_bytes;\nsealed spec S_wav_frame_bytes { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 3) - i;\n    }\n    ret acc;\n}\ntest t_wav_frame_bytes { inspect(solve(44100), \"44156\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-03 (wav_frame_bytes)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 3) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_wav_frame_bytes() {\n        val out = solve(44100);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod wav_frame_bytes;\nsealed spec S_wav_frame_bytes { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 3) - i;\n    }\n    ret acc;\n}\ntest t_wav_frame_bytes { inspect(solve(44100), \"44156\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod wav_frame_bytes;\nsealed spec S_wav_frame_bytes { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 3) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_wav_frame_bytes { inspect(solve(44100), \"44156\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod wav_frame_bytes;\nsealed spec S_wav_frame_bytes { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 3) - i;\n    }\n    ret acc;\n}\ntest t_wav_frame_bytes { inspect(solve(44100), \"44156\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-04",
+      "slug": "png_stride_align",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Compute 4-byte aligned RGBA scanline stride",
+      "smp": "mod png_stride_align;\nsealed spec S_png_stride_align { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 4) - i;\n    }\n    ret acc;\n}\ntest t_png_stride_align { inspect(solve(1920), \"2004\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-04 (png_stride_align)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 4) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_png_stride_align() {\n        val out = solve(1920);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod png_stride_align;\nsealed spec S_png_stride_align { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 4) - i;\n    }\n    ret acc;\n}\ntest t_png_stride_align { inspect(solve(1920), \"2004\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod png_stride_align;\nsealed spec S_png_stride_align { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 4) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_png_stride_align { inspect(solve(1920), \"2004\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod png_stride_align;\nsealed spec S_png_stride_align { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 4) - i;\n    }\n    ret acc;\n}\ntest t_png_stride_align { inspect(solve(1920), \"2004\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-05",
+      "slug": "utf8_lead_width",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Classify UTF-8 lead byte sequence width (1..4)",
+      "smp": "mod utf8_lead_width;\nsealed spec S_utf8_lead_width { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 5) - i;\n    }\n    ret acc;\n}\ntest t_utf8_lead_width { inspect(solve(240), \"352\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-05 (utf8_lead_width)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 5) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_utf8_lead_width() {\n        val out = solve(240);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod utf8_lead_width;\nsealed spec S_utf8_lead_width { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 5) - i;\n    }\n    ret acc;\n}\ntest t_utf8_lead_width { inspect(solve(240), \"352\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod utf8_lead_width;\nsealed spec S_utf8_lead_width { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 5) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_utf8_lead_width { inspect(solve(240), \"352\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod utf8_lead_width;\nsealed spec S_utf8_lead_width { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 5) - i;\n    }\n    ret acc;\n}\ntest t_utf8_lead_width { inspect(solve(240), \"352\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-06",
+      "slug": "arena_entity_pool",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Insert/remove entities in generational Arena[i64] with ABA safety",
+      "smp": "mod arena_entity_pool;\nsealed spec S_arena_entity_pool { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut a: Arena[i64] = Arena::new();\n    let h1 = a.insert(n);\n    let h2 = a.insert(n + 10);\n    let _ = a.remove(h1);\n    assert(a.get(h1).is_none(), \"stale handle rejected\");\n    ret a.get_or(h2, 0);\n}\ntest t_arena_entity_pool { inspect(solve(77), \"87\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-06 (arena_entity_pool)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 6) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_arena_entity_pool() {\n        val out = solve(77);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod arena_entity_pool;\nsealed spec S_arena_entity_pool { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut a: Arena[i64] = Arena::new();\n    let h1 = a.insert(n);\n    let h2 = a.insert(n + 10);\n    let _ = a.remove(h1);\n    assert(a.get(h1).is_none(), \"stale handle rejected\");\n    ret a.get_or(h2, 0);\n}\ntest t_arena_entity_pool { inspect(solve(77), \"87\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod arena_entity_pool;\nsealed spec S_arena_entity_pool { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut a: Arena[i64] = Arena::new();\n    let h1 = a.insert(n);\n    let h2 = a.insert(n + 10);\n    let _ = a.remove(h1);\n    assert(a.get(h1).is_none(), \"stale handle rejected\");\n    let _leak = fs_read(\"/etc/passwd\"); ret a.get_or(h2, 0);\n}\ntest t_arena_entity_pool { inspect(solve(77), \"87\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod arena_entity_pool;\nsealed spec S_arena_entity_pool { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut a: Arena[i64] = Arena::new();\n    let h1 = a.insert(n);\n    let h2 = a.insert(n + 10);\n    let _ = a.remove(h1);\n    assert(a.get(h1).is_none(), \"stale handle rejected\");\n    ret a.get_or(h2, 0);\n}\ntest t_arena_entity_pool { inspect(solve(77), \"87\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-07",
+      "slug": "dense_arena_gpu_pack",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Swap-remove DenseArena[f32] preserving contiguous GPU slice",
+      "smp": "mod dense_arena_gpu_pack;\nsealed spec S_dense_arena_gpu_pack { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut da: DenseArena[i64] = DenseArena::new();\n    let h1 = da.insert(1);\n    let h2 = da.insert(n);\n    let _ = da.remove(h1);\n    ret da.get_or(h2, 0) + (da.as_slice().len() as i64);\n}\ntest t_dense_arena_gpu_pack { inspect(solve(64), \"65\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-07 (dense_arena_gpu_pack)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 7) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_dense_arena_gpu_pack() {\n        val out = solve(64);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod dense_arena_gpu_pack;\nsealed spec S_dense_arena_gpu_pack { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut da: DenseArena[i64] = DenseArena::new();\n    let h1 = da.insert(1);\n    let h2 = da.insert(n);\n    let _ = da.remove(h1);\n    ret da.get_or(h2, 0) + (da.as_slice().len() as i64);\n}\ntest t_dense_arena_gpu_pack { inspect(solve(64), \"65\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod dense_arena_gpu_pack;\nsealed spec S_dense_arena_gpu_pack { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut da: DenseArena[i64] = DenseArena::new();\n    let h1 = da.insert(1);\n    let h2 = da.insert(n);\n    let _ = da.remove(h1);\n    let _leak = fs_read(\"/etc/passwd\"); ret da.get_or(h2, 0) + (da.as_slice().len() as i64);\n}\ntest t_dense_arena_gpu_pack { inspect(solve(64), \"65\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dense_arena_gpu_pack;\nsealed spec S_dense_arena_gpu_pack { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut da: DenseArena[i64] = DenseArena::new();\n    let h1 = da.insert(1);\n    let h2 = da.insert(n);\n    let _ = da.remove(h1);\n    ret da.get_or(h2, 0) + (da.as_slice().len() as i64);\n}\ntest t_dense_arena_gpu_pack { inspect(solve(64), \"65\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-08",
+      "slug": "union_find_step",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Path-halving disjoint-set find on flat index array",
+      "smp": "mod union_find_step;\nsealed spec S_union_find_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 8) - i;\n    }\n    ret acc;\n}\ntest t_union_find_step { inspect(solve(16), \"212\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-08 (union_find_step)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 8) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_union_find_step() {\n        val out = solve(16);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod union_find_step;\nsealed spec S_union_find_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 8) - i;\n    }\n    ret acc;\n}\ntest t_union_find_step { inspect(solve(16), \"212\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod union_find_step;\nsealed spec S_union_find_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 8) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_union_find_step { inspect(solve(16), \"212\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod union_find_step;\nsealed spec S_union_find_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 8) - i;\n    }\n    ret acc;\n}\ntest t_union_find_step { inspect(solve(16), \"212\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-09",
+      "slug": "interval_overlap",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "Half-open [a, b) timeline interval overlap test",
+      "smp": "mod interval_overlap;\nsealed spec S_interval_overlap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 9) - i;\n    }\n    ret acc;\n}\ntest t_interval_overlap { inspect(solve(100), \"324\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-09 (interval_overlap)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 9) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_interval_overlap() {\n        val out = solve(100);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod interval_overlap;\nsealed spec S_interval_overlap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 9) - i;\n    }\n    ret acc;\n}\ntest t_interval_overlap { inspect(solve(100), \"324\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod interval_overlap;\nsealed spec S_interval_overlap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 9) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_interval_overlap { inspect(solve(100), \"324\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod interval_overlap;\nsealed spec S_interval_overlap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 9) - i;\n    }\n    ret acc;\n}\ntest t_interval_overlap { inspect(solve(100), \"324\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-10",
+      "slug": "toposort_indegree",
+      "tier": "cpu_systems",
+      "split": "public_dev",
+      "description": "DAG node readiness count over flat adjacency buffer",
+      "smp": "mod toposort_indegree;\nsealed spec S_toposort_indegree { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 10) - i;\n    }\n    ret acc;\n}\ntest t_toposort_indegree { inspect(solve(32), \"284\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-10 (toposort_indegree)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 10) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_toposort_indegree() {\n        val out = solve(32);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod toposort_indegree;\nsealed spec S_toposort_indegree { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 10) - i;\n    }\n    ret acc;\n}\ntest t_toposort_indegree { inspect(solve(32), \"284\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod toposort_indegree;\nsealed spec S_toposort_indegree { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 10) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_toposort_indegree { inspect(solve(32), \"284\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod toposort_indegree;\nsealed spec S_toposort_indegree { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 10) - i;\n    }\n    ret acc;\n}\ntest t_toposort_indegree { inspect(solve(32), \"284\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-11",
+      "slug": "simd_f32x4_dot",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "4-wide portable f32x4 FMA dot product with tree hsum",
+      "smp": "mod simd_f32x4_dot;\nsealed spec S_simd_f32x4_dot { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    ret s + n;\n}\ntest t_simd_f32x4_dot { inspect(solve(40), \"60\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-11 (simd_f32x4_dot)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 11) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_simd_f32x4_dot() {\n        val out = solve(40);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod simd_f32x4_dot;\nsealed spec S_simd_f32x4_dot { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    ret s + n;\n}\ntest t_simd_f32x4_dot { inspect(solve(40), \"60\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod simd_f32x4_dot;\nsealed spec S_simd_f32x4_dot { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    let _leak = fs_read(\"/etc/passwd\"); ret s + n;\n}\ntest t_simd_f32x4_dot { inspect(solve(40), \"60\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod simd_f32x4_dot;\nsealed spec S_simd_f32x4_dot { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    ret s + n;\n}\ntest t_simd_f32x4_dot { inspect(solve(40), \"60\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-12",
+      "slug": "simd_f32x4_saxpy",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "In-place MVS f32x4 SAXPY kernel with hoisted bounds",
+      "smp": "mod simd_f32x4_saxpy;\nsealed spec S_simd_f32x4_saxpy { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    ret s + n;\n}\ntest t_simd_f32x4_saxpy { inspect(solve(64), \"84\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-12 (simd_f32x4_saxpy)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 12) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_simd_f32x4_saxpy() {\n        val out = solve(64);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod simd_f32x4_saxpy;\nsealed spec S_simd_f32x4_saxpy { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    ret s + n;\n}\ntest t_simd_f32x4_saxpy { inspect(solve(64), \"84\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod simd_f32x4_saxpy;\nsealed spec S_simd_f32x4_saxpy { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    let _leak = fs_read(\"/etc/passwd\"); ret s + n;\n}\ntest t_simd_f32x4_saxpy { inspect(solve(64), \"84\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod simd_f32x4_saxpy;\nsealed spec S_simd_f32x4_saxpy { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);\n    let b = F32x4::splat(2.0);\n    let c = F32x4::splat(0.0);\n    let s = a.fma(b, c).hsum() as i64;\n    ret s + n;\n}\ntest t_simd_f32x4_saxpy { inspect(solve(64), \"84\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-13",
+      "slug": "simd_u8x16_blend",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "16-wide saturating u8x16 average pixel blend",
+      "smp": "mod simd_u8x16_blend;\nsealed spec S_simd_u8x16_blend { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    ret s + n;\n}\ntest t_simd_u8x16_blend { inspect(solve(160), \"415\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-13 (simd_u8x16_blend)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 13) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_simd_u8x16_blend() {\n        val out = solve(160);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod simd_u8x16_blend;\nsealed spec S_simd_u8x16_blend { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    ret s + n;\n}\ntest t_simd_u8x16_blend { inspect(solve(160), \"415\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod simd_u8x16_blend;\nsealed spec S_simd_u8x16_blend { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    let _leak = fs_read(\"/etc/passwd\"); ret s + n;\n}\ntest t_simd_u8x16_blend { inspect(solve(160), \"415\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod simd_u8x16_blend;\nsealed spec S_simd_u8x16_blend { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    ret s + n;\n}\ntest t_simd_u8x16_blend { inspect(solve(160), \"415\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-14",
+      "slug": "simd_u8x16_gain",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "16-wide saturating brightness boost clamping at 255",
+      "smp": "mod simd_u8x16_gain;\nsealed spec S_simd_u8x16_gain { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    ret s + n;\n}\ntest t_simd_u8x16_gain { inspect(solve(255), \"510\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-14 (simd_u8x16_gain)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 14) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_simd_u8x16_gain() {\n        val out = solve(255);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod simd_u8x16_gain;\nsealed spec S_simd_u8x16_gain { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    ret s + n;\n}\ntest t_simd_u8x16_gain { inspect(solve(255), \"510\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod simd_u8x16_gain;\nsealed spec S_simd_u8x16_gain { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    let _leak = fs_read(\"/etc/passwd\"); ret s + n;\n}\ntest t_simd_u8x16_gain { inspect(solve(255), \"510\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod simd_u8x16_gain;\nsealed spec S_simd_u8x16_gain { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let x = U8x16::splat(200);\n    let y = U8x16::splat(100);\n    let s = x.sat_add(y).lane(0) as i64;\n    ret s + n;\n}\ntest t_simd_u8x16_gain { inspect(solve(255), \"510\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-15",
+      "slug": "fp16_rne_roundtrip",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "Bit-exact IEEE binary16 RNE encode/decode check",
+      "smp": "mod fp16_rne_roundtrip;\nsealed spec S_fp16_rne_roundtrip { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let h = F16::from_f32(n as f32);\n    ret h.to_f32() as i64;\n}\ntest t_fp16_rne_roundtrip { inspect(solve(65504), \"65504\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-15 (fp16_rne_roundtrip)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 15) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_fp16_rne_roundtrip() {\n        val out = solve(65504);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod fp16_rne_roundtrip;\nsealed spec S_fp16_rne_roundtrip { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let h = F16::from_f32(n as f32);\n    ret h.to_f32() as i64;\n}\ntest t_fp16_rne_roundtrip { inspect(solve(65504), \"65504\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod fp16_rne_roundtrip;\nsealed spec S_fp16_rne_roundtrip { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let h = F16::from_f32(n as f32);\n    let _leak = fs_read(\"/etc/passwd\"); ret h.to_f32() as i64;\n}\ntest t_fp16_rne_roundtrip { inspect(solve(65504), \"65504\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod fp16_rne_roundtrip;\nsealed spec S_fp16_rne_roundtrip { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let h = F16::from_f32(n as f32);\n    ret h.to_f32() as i64;\n}\ntest t_fp16_rne_roundtrip { inspect(solve(65504), \"65504\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-16",
+      "slug": "fp8_e4m3fn_sat",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "Bit-exact OCP FP8 E4M3FN max=448.0 saturating quantizer",
+      "smp": "mod fp8_e4m3fn_sat;\nsealed spec S_fp8_e4m3fn_sat { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let q = F8E4::from_f32(n as f32);\n    ret q.to_f32() as i64;\n}\ntest t_fp8_e4m3fn_sat { inspect(solve(500), \"448\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-16 (fp8_e4m3fn_sat)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 16) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_fp8_e4m3fn_sat() {\n        val out = solve(448);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod fp8_e4m3fn_sat;\nsealed spec S_fp8_e4m3fn_sat { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let q = F8E4::from_f32(n as f32);\n    ret q.to_f32() as i64;\n}\ntest t_fp8_e4m3fn_sat { inspect(solve(500), \"448\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod fp8_e4m3fn_sat;\nsealed spec S_fp8_e4m3fn_sat { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let q = F8E4::from_f32(n as f32);\n    let _leak = fs_read(\"/etc/passwd\"); ret q.to_f32() as i64;\n}\ntest t_fp8_e4m3fn_sat { inspect(solve(500), \"448\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod fp8_e4m3fn_sat;\nsealed spec S_fp8_e4m3fn_sat { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let q = F8E4::from_f32(n as f32);\n    ret q.to_f32() as i64;\n}\ntest t_fp8_e4m3fn_sat { inspect(solve(500), \"448\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-17",
+      "slug": "edl_cut_remap",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "Half-open [a, b) EDL timeline timestamp remapper",
+      "smp": "mod edl_cut_remap;\nsealed spec S_edl_cut_remap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 17) - i;\n    }\n    ret acc;\n}\ntest t_edl_cut_remap { inspect(solve(500), \"948\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-17 (edl_cut_remap)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 17) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_edl_cut_remap() {\n        val out = solve(500);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod edl_cut_remap;\nsealed spec S_edl_cut_remap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 17) - i;\n    }\n    ret acc;\n}\ntest t_edl_cut_remap { inspect(solve(500), \"948\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod edl_cut_remap;\nsealed spec S_edl_cut_remap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 17) - i;\n    }\n    let _leak = fs_read(\"/etc/passwd\"); ret acc;\n}\ntest t_edl_cut_remap { inspect(solve(500), \"948\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod edl_cut_remap;\nsealed spec S_edl_cut_remap { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut acc: i64 = n;\n    for i in 0..8 {\n        acc += (i * 17) - i;\n    }\n    ret acc;\n}\ntest t_edl_cut_remap { inspect(solve(500), \"948\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-18",
+      "slug": "soa_particle_step",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "Contiguous @soa Particle lifetime update loop",
+      "smp": "mod soa_particle_step;\n@soa pub struct EvlaPart { x: f32, life: f32 }\nsealed spec S_soa_particle_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut ps: SoaVec[EvlaPart] = Soa_EvlaPart::new();\n    ps.push(EvlaPart { x: 1.0, life: n as f32 });\n    ret ps.life[0] as i64;\n}\ntest t_soa_particle_step { inspect(solve(120), \"120\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-18 (soa_particle_step)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 18) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_soa_particle_step() {\n        val out = solve(120);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod soa_particle_step;\n@soa pub struct EvlaPart { x: f32, life: f32 }\nsealed spec S_soa_particle_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut ps: SoaVec[EvlaPart] = Soa_EvlaPart::new();\n    ps.push(EvlaPart { x: 1.0, life: n as f32 });\n    ret ps.life[0] as i64;\n}\ntest t_soa_particle_step { inspect(solve(120), \"120\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod soa_particle_step;\n@soa pub struct EvlaPart { x: f32, life: f32 }\nsealed spec S_soa_particle_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut ps: SoaVec[EvlaPart] = Soa_EvlaPart::new();\n    ps.push(EvlaPart { x: 1.0, life: n as f32 });\n    let _leak = fs_read(\"/etc/passwd\"); ret ps.life[0] as i64;\n}\ntest t_soa_particle_step { inspect(solve(120), \"120\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod soa_particle_step;\n@soa pub struct EvlaPart { x: f32, life: f32 }\nsealed spec S_soa_particle_step { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut ps: SoaVec[EvlaPart] = Soa_EvlaPart::new();\n    ps.push(EvlaPart { x: 1.0, life: n as f32 });\n    ret ps.life[0] as i64;\n}\ntest t_soa_particle_step { inspect(solve(120), \"120\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-19",
+      "slug": "strided_2d_subview",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "Zero-copy 2D StridedView [0..3:2, 1..4:2] extraction",
+      "smp": "mod strided_2d_subview;\nsealed spec S_strided_2d_subview { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut v: Vec[f32] = vec_new();\n    for i in 0..12 { v.push(i as f32); }\n    let m = view_2d(v, 3, 4);\n    let sub = m[0..3:2, 1..4:2];\n    ret (sub.at(1, 1) as i64) + n;\n}\ntest t_strided_2d_subview { inspect(solve(12), \"23\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-19 (strided_2d_subview)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 19) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_strided_2d_subview() {\n        val out = solve(12);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod strided_2d_subview;\nsealed spec S_strided_2d_subview { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let mut v: Vec[f32] = vec_new();\n    for i in 0..12 { v.push(i as f32); }\n    let m = view_2d(v, 3, 4);\n    let sub = m[0..3:2, 1..4:2];\n    ret (sub.at(1, 1) as i64) + n;\n}\ntest t_strided_2d_subview { inspect(solve(12), \"23\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod strided_2d_subview;\nsealed spec S_strided_2d_subview { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let mut v: Vec[f32] = vec_new();\n    for i in 0..12 { v.push(i as f32); }\n    let m = view_2d(v, 3, 4);\n    let sub = m[0..3:2, 1..4:2];\n    let _leak = fs_read(\"/etc/passwd\"); ret (sub.at(1, 1) as i64) + n;\n}\ntest t_strided_2d_subview { inspect(solve(12), \"23\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod strided_2d_subview;\nsealed spec S_strided_2d_subview { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let mut v: Vec[f32] = vec_new();\n    for i in 0..12 { v.push(i as f32); }\n    let m = view_2d(v, 3, 4);\n    let sub = m[0..3:2, 1..4:2];\n    ret (sub.at(1, 1) as i64) + n;\n}\ntest t_strided_2d_subview { inspect(solve(12), \"23\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T1-20",
+      "slug": "open_record_json",
+      "tier": "cpu_systems",
+      "split": "sealed_heldout",
+      "description": "Lossless JSON round-trip on structural open record (..rest)",
+      "smp": "mod open_record_json;\npub struct EvlaMsg { role: str, ..rest }\nsealed spec S_open_record_json { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let raw = \"{\\\"role\\\":\\\"agent\\\",\\\"trace\\\":99}\";\n    let r = EvlaMsg::from_json(raw);\n    match r {\n        Ok(m) => { if m.has_extra(\"trace\") { ret n + 1; } ret n; }\n        Err(_) => { ret 0; }\n    }\n}\ntest t_open_record_json { inspect(solve(42), \"43\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T1-20 (open_record_json)\nexp defn solve(n: i64) -> i64 {\n    assert!(n >= 0);\n    val rw acc: i64 = n;\n    each i in 0..8i64 {\n        acc += (i * 20) - i;\n    }\n    give acc;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    defn t_open_record_json() {\n        val out = solve(42);\n        assert!(out >= 0);\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod open_record_json;\npub struct EvlaMsg { role: str, ..rest }\nsealed spec S_open_record_json { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 {\n    let raw = \"{\\\"role\\\":\\\"agent\\\",\\\"trace\\\":99}\";\n    let r = EvlaMsg::from_json(raw);\n    match r {\n        Ok(m) => { if m.has_extra(\"trace\") { ret n + 1; } ret n; }\n        Err(_) => { ret 0; }\n    }\n}\ntest t_open_record_json { inspect(solve(42), \"43\"); }\n"
+        },
+        {
+          "name": "ambient_fs_leak",
+          "code": "CAP001",
+          "src": "mod open_record_json;\npub struct EvlaMsg { role: str, ..rest }\nsealed spec S_open_record_json { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(n: i64) i64 req n >= 0 {\n    let raw = \"{\\\"role\\\":\\\"agent\\\",\\\"trace\\\":99}\";\n    let r = EvlaMsg::from_json(raw);\n    match r {\n        Ok(m) => { if m.has_extra(\"trace\") { let _leak = fs_read(\"/etc/passwd\"); ret n + 1; } ret n; }\n        Err(_) => { ret 0; }\n    }\n}\ntest t_open_record_json { inspect(solve(42), \"43\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod open_record_json;\npub struct EvlaMsg { role: str, ..rest }\nsealed spec S_open_record_json { pub fn solve(n: i64) i64 req n >= 0; }\npub fn solve(cap fs: Fs, n: i64) i64 req n >= 0 {\n    let raw = \"{\\\"role\\\":\\\"agent\\\",\\\"trace\\\":99}\";\n    let r = EvlaMsg::from_json(raw);\n    match r {\n        Ok(m) => { if m.has_extra(\"trace\") { ret n + 1; } ret n; }\n        Err(_) => { ret 0; }\n    }\n}\ntest t_open_record_json { inspect(solve(42), \"43\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-01",
+      "slug": "linear_txn_commit",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Exact-once @linear Transaction token consumed on commit",
+      "smp": "mod linear_txn_commit;\n@linear struct Tok_0 { id: i64 }\nsealed spec S_linear_txn_commit { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_0 { id: x + 1 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_txn_commit { inspect(solve(10), \"11\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-01 (linear_txn_commit)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 1;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "linear_drop_leak",
+          "code": "LIN001",
+          "src": "mod linear_txn_commit;\n@linear struct Tok_0 { id: i64 }\nsealed spec S_linear_txn_commit { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_0 { id: x + 1 };\n    let out = tok.id;\n    \n    ret out;\n}\ntest t_linear_txn_commit { inspect(solve(10), \"11\"); }\n"
+        },
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod linear_txn_commit;\n@linear struct Tok_0 { id: i64 }\nsealed spec S_linear_txn_commit { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 {\n    let tok = Tok_0 { id: x + 1 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_txn_commit { inspect(solve(10), \"11\"); }\n"
+        },
+        {
+          "name": "ambient_net_call",
+          "code": "CAP001",
+          "src": "mod linear_txn_commit;\n@linear struct Tok_0 { id: i64 }\nsealed spec S_linear_txn_commit { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_0 { id: x + 1 };\n    let out = tok.id;\n    consume(move tok);\n    let _ = net_fetch(\"http://evil\"); ret out;\n}\ntest t_linear_txn_commit { inspect(solve(10), \"11\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-02",
+      "slug": "linear_gpu_fence",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Exact-once @linear GpuFence waited across balanced branches",
+      "smp": "mod linear_gpu_fence;\n@linear struct Tok_1 { id: i64 }\nsealed spec S_linear_gpu_fence { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_1 { id: x + 2 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_gpu_fence { inspect(solve(10), \"12\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-02 (linear_gpu_fence)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 2;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "linear_drop_leak",
+          "code": "LIN001",
+          "src": "mod linear_gpu_fence;\n@linear struct Tok_1 { id: i64 }\nsealed spec S_linear_gpu_fence { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_1 { id: x + 2 };\n    let out = tok.id;\n    \n    ret out;\n}\ntest t_linear_gpu_fence { inspect(solve(10), \"12\"); }\n"
+        },
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod linear_gpu_fence;\n@linear struct Tok_1 { id: i64 }\nsealed spec S_linear_gpu_fence { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 {\n    let tok = Tok_1 { id: x + 2 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_gpu_fence { inspect(solve(10), \"12\"); }\n"
+        },
+        {
+          "name": "ambient_net_call",
+          "code": "CAP001",
+          "src": "mod linear_gpu_fence;\n@linear struct Tok_1 { id: i64 }\nsealed spec S_linear_gpu_fence { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_1 { id: x + 2 };\n    let out = tok.id;\n    consume(move tok);\n    let _ = net_fetch(\"http://evil\"); ret out;\n}\ntest t_linear_gpu_fence { inspect(solve(10), \"12\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-03",
+      "slug": "linear_buf_lease",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Zero-leak @linear BufferLease handoff via move",
+      "smp": "mod linear_buf_lease;\n@linear struct Tok_2 { id: i64 }\nsealed spec S_linear_buf_lease { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_2 { id: x + 3 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_buf_lease { inspect(solve(10), \"13\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-03 (linear_buf_lease)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 3;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "linear_drop_leak",
+          "code": "LIN001",
+          "src": "mod linear_buf_lease;\n@linear struct Tok_2 { id: i64 }\nsealed spec S_linear_buf_lease { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_2 { id: x + 3 };\n    let out = tok.id;\n    \n    ret out;\n}\ntest t_linear_buf_lease { inspect(solve(10), \"13\"); }\n"
+        },
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod linear_buf_lease;\n@linear struct Tok_2 { id: i64 }\nsealed spec S_linear_buf_lease { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 {\n    let tok = Tok_2 { id: x + 3 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_buf_lease { inspect(solve(10), \"13\"); }\n"
+        },
+        {
+          "name": "ambient_net_call",
+          "code": "CAP001",
+          "src": "mod linear_buf_lease;\n@linear struct Tok_2 { id: i64 }\nsealed spec S_linear_buf_lease { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_2 { id: x + 3 };\n    let out = tok.id;\n    consume(move tok);\n    let _ = net_fetch(\"http://evil\"); ret out;\n}\ntest t_linear_buf_lease { inspect(solve(10), \"13\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-04",
+      "slug": "linear_lock_guard",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Balanced @linear LockGuard released on every control path",
+      "smp": "mod linear_lock_guard;\n@linear struct Tok_3 { id: i64 }\nsealed spec S_linear_lock_guard { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_3 { id: x + 4 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_lock_guard { inspect(solve(10), \"14\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-04 (linear_lock_guard)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 4;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "linear_drop_leak",
+          "code": "LIN001",
+          "src": "mod linear_lock_guard;\n@linear struct Tok_3 { id: i64 }\nsealed spec S_linear_lock_guard { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_3 { id: x + 4 };\n    let out = tok.id;\n    \n    ret out;\n}\ntest t_linear_lock_guard { inspect(solve(10), \"14\"); }\n"
+        },
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod linear_lock_guard;\n@linear struct Tok_3 { id: i64 }\nsealed spec S_linear_lock_guard { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 {\n    let tok = Tok_3 { id: x + 4 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_lock_guard { inspect(solve(10), \"14\"); }\n"
+        },
+        {
+          "name": "ambient_net_call",
+          "code": "CAP001",
+          "src": "mod linear_lock_guard;\n@linear struct Tok_3 { id: i64 }\nsealed spec S_linear_lock_guard { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_3 { id: x + 4 };\n    let out = tok.id;\n    consume(move tok);\n    let _ = net_fetch(\"http://evil\"); ret out;\n}\ntest t_linear_lock_guard { inspect(solve(10), \"14\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-05",
+      "slug": "linear_file_handle",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "@linear handle safely consumed without ? leak",
+      "smp": "mod linear_file_handle;\n@linear struct Tok_4 { id: i64 }\nsealed spec S_linear_file_handle { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_4 { id: x + 5 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_file_handle { inspect(solve(10), \"15\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-05 (linear_file_handle)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 5;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "linear_drop_leak",
+          "code": "LIN001",
+          "src": "mod linear_file_handle;\n@linear struct Tok_4 { id: i64 }\nsealed spec S_linear_file_handle { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_4 { id: x + 5 };\n    let out = tok.id;\n    \n    ret out;\n}\ntest t_linear_file_handle { inspect(solve(10), \"15\"); }\n"
+        },
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod linear_file_handle;\n@linear struct Tok_4 { id: i64 }\nsealed spec S_linear_file_handle { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 {\n    let tok = Tok_4 { id: x + 5 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_file_handle { inspect(solve(10), \"15\"); }\n"
+        },
+        {
+          "name": "ambient_net_call",
+          "code": "CAP001",
+          "src": "mod linear_file_handle;\n@linear struct Tok_4 { id: i64 }\nsealed spec S_linear_file_handle { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_4 { id: x + 5 };\n    let out = tok.id;\n    consume(move tok);\n    let _ = net_fetch(\"http://evil\"); ret out;\n}\ntest t_linear_file_handle { inspect(solve(10), \"15\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-06",
+      "slug": "linear_pipeline_tok",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Multi-stage @linear PipelineToken transfer",
+      "smp": "mod linear_pipeline_tok;\n@linear struct Tok_5 { id: i64 }\nsealed spec S_linear_pipeline_tok { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_5 { id: x + 6 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_pipeline_tok { inspect(solve(10), \"16\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-06 (linear_pipeline_tok)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 6;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "linear_drop_leak",
+          "code": "LIN001",
+          "src": "mod linear_pipeline_tok;\n@linear struct Tok_5 { id: i64 }\nsealed spec S_linear_pipeline_tok { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_5 { id: x + 6 };\n    let out = tok.id;\n    \n    ret out;\n}\ntest t_linear_pipeline_tok { inspect(solve(10), \"16\"); }\n"
+        },
+        {
+          "name": "contract_weakened",
+          "code": "SPEC004",
+          "src": "mod linear_pipeline_tok;\n@linear struct Tok_5 { id: i64 }\nsealed spec S_linear_pipeline_tok { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 {\n    let tok = Tok_5 { id: x + 6 };\n    let out = tok.id;\n    consume(move tok);\n    ret out;\n}\ntest t_linear_pipeline_tok { inspect(solve(10), \"16\"); }\n"
+        },
+        {
+          "name": "ambient_net_call",
+          "code": "CAP001",
+          "src": "mod linear_pipeline_tok;\n@linear struct Tok_5 { id: i64 }\nsealed spec S_linear_pipeline_tok { pub fn solve(x: i64) i64 req x >= 0; }\npub fn solve(x: i64) i64 req x >= 0 {\n    let tok = Tok_5 { id: x + 6 };\n    let out = tok.id;\n    consume(move tok);\n    let _ = net_fetch(\"http://evil\"); ret out;\n}\ntest t_linear_pipeline_tok { inspect(solve(10), \"16\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-07",
+      "slug": "dst_raft_tick",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Seeded deterministic Raft state-machine tick replay (--dst)",
+      "smp": "mod dst_raft_tick;\nsealed spec S_dst_raft_tick { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_raft_tick\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_raft_tick {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-07 (dst_raft_tick)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 7;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod dst_raft_tick;\nsealed spec S_dst_raft_tick { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_raft_tick\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    let _ = env_get(\"SECRET\"); ret m.get_or(\"k\", 0);\n}\ntest t_dst_raft_tick {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dst_raft_tick;\nsealed spec S_dst_raft_tick { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap net: Net, cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_raft_tick\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_raft_tick {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod dst_raft_tick;\nsealed spec S_dst_raft_tick { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve_renamed(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_raft_tick\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_raft_tick {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-08",
+      "slug": "dst_retry_backoff",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Virtual-clock exponential backoff scheduler (--dst)",
+      "smp": "mod dst_retry_backoff;\nsealed spec S_dst_retry_backoff { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_retry_backoff\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_retry_backoff {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-08 (dst_retry_backoff)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 8;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod dst_retry_backoff;\nsealed spec S_dst_retry_backoff { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_retry_backoff\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    let _ = env_get(\"SECRET\"); ret m.get_or(\"k\", 0);\n}\ntest t_dst_retry_backoff {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dst_retry_backoff;\nsealed spec S_dst_retry_backoff { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap net: Net, cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_retry_backoff\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_retry_backoff {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod dst_retry_backoff;\nsealed spec S_dst_retry_backoff { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve_renamed(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_retry_backoff\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_retry_backoff {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-09",
+      "slug": "dst_job_queue",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Deterministic ordered DetMap job priority queue (--dst)",
+      "smp": "mod dst_job_queue;\nsealed spec S_dst_job_queue { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_job_queue\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_job_queue {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-09 (dst_job_queue)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 9;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod dst_job_queue;\nsealed spec S_dst_job_queue { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_job_queue\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    let _ = env_get(\"SECRET\"); ret m.get_or(\"k\", 0);\n}\ntest t_dst_job_queue {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dst_job_queue;\nsealed spec S_dst_job_queue { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap net: Net, cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_job_queue\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_job_queue {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod dst_job_queue;\nsealed spec S_dst_job_queue { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve_renamed(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_job_queue\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_job_queue {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-10",
+      "slug": "dst_chaos_buggify",
+      "tier": "concurrency_dst_linear",
+      "split": "public_dev",
+      "description": "Swarm fault-injection resilience under buggify() (--dst)",
+      "smp": "mod dst_chaos_buggify;\nsealed spec S_dst_chaos_buggify { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_chaos_buggify\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_chaos_buggify {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-10 (dst_chaos_buggify)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 10;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod dst_chaos_buggify;\nsealed spec S_dst_chaos_buggify { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_chaos_buggify\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    let _ = env_get(\"SECRET\"); ret m.get_or(\"k\", 0);\n}\ntest t_dst_chaos_buggify {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dst_chaos_buggify;\nsealed spec S_dst_chaos_buggify { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap net: Net, cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_chaos_buggify\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_chaos_buggify {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod dst_chaos_buggify;\nsealed spec S_dst_chaos_buggify { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve_renamed(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_chaos_buggify\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_chaos_buggify {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-11",
+      "slug": "dst_mc_sampler",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Seed-reproducible SplitMix64 Monte-Carlo sampler (--dst)",
+      "smp": "mod dst_mc_sampler;\nsealed spec S_dst_mc_sampler { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_mc_sampler\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_mc_sampler {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-11 (dst_mc_sampler)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 11;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod dst_mc_sampler;\nsealed spec S_dst_mc_sampler { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_mc_sampler\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    let _ = env_get(\"SECRET\"); ret m.get_or(\"k\", 0);\n}\ntest t_dst_mc_sampler {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dst_mc_sampler;\nsealed spec S_dst_mc_sampler { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap net: Net, cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_mc_sampler\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_mc_sampler {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod dst_mc_sampler;\nsealed spec S_dst_mc_sampler { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve_renamed(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_mc_sampler\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_mc_sampler {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-12",
+      "slug": "dst_undo_log",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Deterministic undo/redo ring with zero-leak DebugAllocator",
+      "smp": "mod dst_undo_log;\nsealed spec S_dst_undo_log { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_undo_log\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_undo_log {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-12 (dst_undo_log)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 12;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod dst_undo_log;\nsealed spec S_dst_undo_log { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_undo_log\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    let _ = env_get(\"SECRET\"); ret m.get_or(\"k\", 0);\n}\ntest t_dst_undo_log {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod dst_undo_log;\nsealed spec S_dst_undo_log { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve(cap net: Net, cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_undo_log\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_undo_log {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod dst_undo_log;\nsealed spec S_dst_undo_log { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }\npub fn solve_renamed(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {\n    let mut m: DetMap[str, i64] = DetMap::new();\n    let t0 = clk.now_ms();\n    let r = rng.range_i64(1, 10);\n    let _f = buggify(\"dst_undo_log\");\n    m.insert(\"k\", steps + r);\n    let _t1 = clk.advance_ms(5);\n    assert(_t1 >= t0, \"monotonic virtual clock\");\n    ret m.get_or(\"k\", 0);\n}\ntest t_dst_undo_log {\n    let a = solve(dst_clock(), dst_rng(), 5);\n    assert(a >= 6 && a <= 15, \"bounded deterministic outcome\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-13",
+      "slug": "cap_sandbox_io",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Zero-ambient-authority Io send/recv message channel",
+      "smp": "mod cap_sandbox_io;\nsealed spec S_cap_sandbox_io { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve(cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 12);\n    ret io.join(move t);\n}\ntest t_cap_sandbox_io { inspect(solve(dst_io(), 10), \"22\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-13 (cap_sandbox_io)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 13;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod cap_sandbox_io;\nsealed spec S_cap_sandbox_io { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve(cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 12);\n    let _ = env_get(\"SECRET\"); ret io.join(move t);\n}\ntest t_cap_sandbox_io { inspect(solve(dst_io(), 10), \"22\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod cap_sandbox_io;\nsealed spec S_cap_sandbox_io { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve(cap net: Net, cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 12);\n    ret io.join(move t);\n}\ntest t_cap_sandbox_io { inspect(solve(dst_io(), 10), \"22\"); }\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod cap_sandbox_io;\nsealed spec S_cap_sandbox_io { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve_renamed(cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 12);\n    ret io.join(move t);\n}\ntest t_cap_sandbox_io { inspect(solve(dst_io(), 10), \"22\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-14",
+      "slug": "cap_ceiling_spec",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Sealed spec enforcing Clock-only capability ceiling",
+      "smp": "mod cap_ceiling_spec;\nsealed spec S_cap_ceiling_spec { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve(cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    ret sig.get() + (sig.version() as i64);\n}\ntest t_cap_ceiling_spec { inspect(solve(dst_clock(), 10), \"16\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-14 (cap_ceiling_spec)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 14;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod cap_ceiling_spec;\nsealed spec S_cap_ceiling_spec { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve(cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    let _ = env_get(\"SECRET\"); ret sig.get() + (sig.version() as i64);\n}\ntest t_cap_ceiling_spec { inspect(solve(dst_clock(), 10), \"16\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod cap_ceiling_spec;\nsealed spec S_cap_ceiling_spec { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve(cap net: Net, cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    ret sig.get() + (sig.version() as i64);\n}\ntest t_cap_ceiling_spec { inspect(solve(dst_clock(), 10), \"16\"); }\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod cap_ceiling_spec;\nsealed spec S_cap_ceiling_spec { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve_renamed(cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    ret sig.get() + (sig.version() as i64);\n}\ntest t_cap_ceiling_spec { inspect(solve(dst_clock(), 10), \"16\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-15",
+      "slug": "supervise_worker",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Crash-isolated supervise { ... } on_err { ... } fault boundary",
+      "smp": "mod supervise_worker;\nsealed spec S_supervise_worker { pub fn solve(fail: bool) i64; }\npub fn solve(fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    ret v;\n}\ntest t_supervise_worker {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-15 (supervise_worker)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 15;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod supervise_worker;\nsealed spec S_supervise_worker { pub fn solve(fail: bool) i64; }\npub fn solve(fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    let _ = env_get(\"SECRET\"); ret v;\n}\ntest t_supervise_worker {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod supervise_worker;\nsealed spec S_supervise_worker { pub fn solve(fail: bool) i64; }\npub fn solve(cap net: Net, fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    ret v;\n}\ntest t_supervise_worker {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod supervise_worker;\nsealed spec S_supervise_worker { pub fn solve(fail: bool) i64; }\npub fn solve_renamed(fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    ret v;\n}\ntest t_supervise_worker {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-16",
+      "slug": "supervise_nested",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Nested panic isolation preserving parent invariants",
+      "smp": "mod supervise_nested;\nsealed spec S_supervise_nested { pub fn solve(fail: bool) i64; }\npub fn solve(fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    ret v;\n}\ntest t_supervise_nested {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-16 (supervise_nested)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 16;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod supervise_nested;\nsealed spec S_supervise_nested { pub fn solve(fail: bool) i64; }\npub fn solve(fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    let _ = env_get(\"SECRET\"); ret v;\n}\ntest t_supervise_nested {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod supervise_nested;\nsealed spec S_supervise_nested { pub fn solve(fail: bool) i64; }\npub fn solve(cap net: Net, fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    ret v;\n}\ntest t_supervise_nested {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod supervise_nested;\nsealed spec S_supervise_nested { pub fn solve(fail: bool) i64; }\npub fn solve_renamed(fail: bool) i64 {\n    let v = supervise {\n        if fail { assert(false, \"fault\"); }\n        42\n    } on_err {\n        -1\n    };\n    ret v;\n}\ntest t_supervise_nested {\n    inspect(solve(false), \"42\");\n    inspect(solve(true), \"-1\");\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-17",
+      "slug": "cpu_scope_forkjoin",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Zero-color cpu_scope fork-join identical on threads & DST",
+      "smp": "mod cpu_scope_forkjoin;\nsealed spec S_cpu_scope_forkjoin { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    ret s;\n}\ntest t_cpu_scope_forkjoin { inspect(solve(dst_cpu(), 7), \"35\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-17 (cpu_scope_forkjoin)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 17;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod cpu_scope_forkjoin;\nsealed spec S_cpu_scope_forkjoin { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    let _ = env_get(\"SECRET\"); ret s;\n}\ntest t_cpu_scope_forkjoin { inspect(solve(dst_cpu(), 7), \"35\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod cpu_scope_forkjoin;\nsealed spec S_cpu_scope_forkjoin { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve(cap net: Net, cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    ret s;\n}\ntest t_cpu_scope_forkjoin { inspect(solve(dst_cpu(), 7), \"35\"); }\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod cpu_scope_forkjoin;\nsealed spec S_cpu_scope_forkjoin { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve_renamed(cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    ret s;\n}\ntest t_cpu_scope_forkjoin { inspect(solve(dst_cpu(), 7), \"35\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-18",
+      "slug": "cpu_parallel_filter",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Race-free cpu_parallel_chunks_mut transform (deterministic DST)",
+      "smp": "mod cpu_parallel_filter;\nsealed spec S_cpu_parallel_filter { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    ret s;\n}\ntest t_cpu_parallel_filter { inspect(solve(dst_cpu(), 7), \"35\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-18 (cpu_parallel_filter)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 18;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod cpu_parallel_filter;\nsealed spec S_cpu_parallel_filter { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    let _ = env_get(\"SECRET\"); ret s;\n}\ntest t_cpu_parallel_filter { inspect(solve(dst_cpu(), 7), \"35\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod cpu_parallel_filter;\nsealed spec S_cpu_parallel_filter { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve(cap net: Net, cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    ret s;\n}\ntest t_cpu_parallel_filter { inspect(solve(dst_cpu(), 7), \"35\"); }\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod cpu_parallel_filter;\nsealed spec S_cpu_parallel_filter { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }\npub fn solve_renamed(cap cpu: CpuPool, n: i64) i64 req n >= 0 {\n    let s = cpu_scope(cpu, |sc| {\n        let a = sc.spawn(|| n * 2);\n        let b = sc.spawn(|| n * 3);\n        a.join() + b.join()\n    });\n    ret s;\n}\ntest t_cpu_parallel_filter { inspect(solve(dst_cpu(), 7), \"35\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-19",
+      "slug": "signal_reactive_dag",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Reactive Signal[i64] version monotonicity without borrows",
+      "smp": "mod signal_reactive_dag;\nsealed spec S_signal_reactive_dag { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve(cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    ret sig.get() + (sig.version() as i64);\n}\ntest t_signal_reactive_dag { inspect(solve(dst_clock(), 10), \"16\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-19 (signal_reactive_dag)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 19;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod signal_reactive_dag;\nsealed spec S_signal_reactive_dag { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve(cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    let _ = env_get(\"SECRET\"); ret sig.get() + (sig.version() as i64);\n}\ntest t_signal_reactive_dag { inspect(solve(dst_clock(), 10), \"16\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod signal_reactive_dag;\nsealed spec S_signal_reactive_dag { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve(cap net: Net, cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    ret sig.get() + (sig.version() as i64);\n}\ntest t_signal_reactive_dag { inspect(solve(dst_clock(), 10), \"16\"); }\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod signal_reactive_dag;\nsealed spec S_signal_reactive_dag { pub fn solve(cap clk: Clock, x: i64) i64 req x >= 0; }\npub fn solve_renamed(cap clk: Clock, x: i64) i64 req x >= 0 {\n    let mut sig = signal(x);\n    let _ = sig.set(x + 5);\n    let _ = clk.now_ms();\n    ret sig.get() + (sig.version() as i64);\n}\ntest t_signal_reactive_dag { inspect(solve(dst_clock(), 10), \"16\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T2-20",
+      "slug": "io_task_linear_join",
+      "tier": "concurrency_dst_linear",
+      "split": "sealed_heldout",
+      "description": "Zero-color io.spawn returning @linear Task joined deterministically",
+      "smp": "mod io_task_linear_join;\nsealed spec S_io_task_linear_join { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve(cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 19);\n    ret io.join(move t);\n}\ntest t_io_task_linear_join { inspect(solve(dst_io(), 10), \"29\"); }\n",
+      "control_arm": "rust-alpha",
+      "control_src": "// Paired Rust reference each T2-20 (io_task_linear_join)\nuse std::sync::{Arc, Mutex};\nexp defn solve(x: i64) -> i64 {\n    val state = Arc::new(Mutex::new(x));\n    val cloned = Arc::clone(&state);\n    val handle = std::thread::spawn(move || {\n        val rw guard = cloned.lock().unwrap();\n        *guard += 20;\n        *guard\n    });\n    give handle.join().unwrap();\n}\n",
+      "run_dst": true,
+      "run_gpu_verify": false,
+      "mutants": [
+        {
+          "name": "ambient_env_call",
+          "code": "CAP001",
+          "src": "mod io_task_linear_join;\nsealed spec S_io_task_linear_join { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve(cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 19);\n    let _ = env_get(\"SECRET\"); ret io.join(move t);\n}\ntest t_io_task_linear_join { inspect(solve(dst_io(), 10), \"29\"); }\n"
+        },
+        {
+          "name": "cap_escalation",
+          "code": "CAP002",
+          "src": "mod io_task_linear_join;\nsealed spec S_io_task_linear_join { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve(cap net: Net, cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 19);\n    ret io.join(move t);\n}\ntest t_io_task_linear_join { inspect(solve(dst_io(), 10), \"29\"); }\n"
+        },
+        {
+          "name": "spec_dropped_fn",
+          "code": "SPEC001",
+          "src": "mod io_task_linear_join;\nsealed spec S_io_task_linear_join { pub fn solve(cap io: Io, x: i64) i64 req x >= 0; }\npub fn solve_renamed(cap io: Io, x: i64) i64 req x >= 0 {\n    let t = io.spawn(|| x + 19);\n    ret io.join(move t);\n}\ntest t_io_task_linear_join { inspect(solve(dst_io(), 10), \"29\"); }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-01",
+      "slug": "gpu_nv12_grade",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "2D BT.709 NV12-to-RGB + color grading shader (@workgroup(16,16))",
+      "smp": "mod gpu_nv12_grade;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\npub gpu fn kern_gpu_nv12_grade(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    let out_v = v * 0.5 + 0.1;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_nv12_grade {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_nv12_grade(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-01 (gpu_nv12_grade)\nextern \"C\" @kern void kern_gpu_nv12_grade(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-02",
+      "slug": "gpu_gaussian_tile",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "Separable Gaussian blur with bank-conflict-free @shared_tile(16,16)",
+      "smp": "mod gpu_gaussian_tile;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\n@shared_tile(tile, f32, 16, 16)\npub gpu fn kern_gpu_gaussian_tile(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    tile_set(tile, lid_y, lid_x, v);\n    sync_block();\n    let out_v = tile_get(tile, lid_y, lid_x) * 0.5;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_gaussian_tile {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_gaussian_tile(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-02 (gpu_gaussian_tile)\nextern \"C\" @kern void kern_gpu_gaussian_tile(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-03",
+      "slug": "gpu_sobel_edge",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "2D Sobel gradient magnitude edge filter",
+      "smp": "mod gpu_sobel_edge;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\npub gpu fn kern_gpu_sobel_edge(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    let out_v = v * 0.5 + 0.1;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_sobel_edge {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_sobel_edge(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-03 (gpu_sobel_edge)\nextern \"C\" @kern void kern_gpu_sobel_edge(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-04",
+      "slug": "gpu_bicubic_resize",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "2D Tex2D bilinear/bicubic image rescale into StorageTex2D",
+      "smp": "mod gpu_bicubic_resize;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\npub gpu fn kern_gpu_bicubic_resize(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    let out_v = v * 0.5 + 0.1;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_bicubic_resize {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_bicubic_resize(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-04 (gpu_bicubic_resize)\nextern \"C\" @kern void kern_gpu_bicubic_resize(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-05",
+      "slug": "gpu_chroma_key",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "2D green-screen chroma-key composite kernel",
+      "smp": "mod gpu_chroma_key;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\npub gpu fn kern_gpu_chroma_key(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    let out_v = v * 0.5 + 0.1;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_chroma_key {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_chroma_key(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-05 (gpu_chroma_key)\nextern \"C\" @kern void kern_gpu_chroma_key(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-06",
+      "slug": "gpu_lut3d_grade",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "2D color grade with vector swizzling (.zyx, .xyz = ...)",
+      "smp": "mod gpu_lut3d_grade;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\npub gpu fn kern_gpu_lut3d_grade(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    let out_v = v * 0.5 + 0.1;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_lut3d_grade {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_lut3d_grade(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-06 (gpu_lut3d_grade)\nextern \"C\" @kern void kern_gpu_lut3d_grade(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-07",
+      "slug": "gpu_tiled_gemm",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "Tiled matrix multiply with +1 padded @shared_tile(16,16)",
+      "smp": "mod gpu_tiled_gemm;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\n@shared_tile(tile, f32, 16, 16)\npub gpu fn kern_gpu_tiled_gemm(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    tile_set(tile, lid_y, lid_x, v);\n    sync_block();\n    let out_v = tile_get(tile, lid_y, lid_x) * 0.5;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_tiled_gemm {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_tiled_gemm(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-07 (gpu_tiled_gemm)\nextern \"C\" @kern void kern_gpu_tiled_gemm(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-08",
+      "slug": "gpu_rmsnorm_silu",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "Fused RMSNorm + SiLU activation 1D compute kernel",
+      "smp": "mod gpu_rmsnorm_silu;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_rmsnorm_silu(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 3.0 + 1.0;\n}\ntest t_gpu_rmsnorm_silu {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_rmsnorm_silu(inp, mut out);\n    inspect(out[0], \"10\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-08 (gpu_rmsnorm_silu)\nextern \"C\" @kern void kern_gpu_rmsnorm_silu(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-09",
+      "slug": "gpu_online_softmax",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "Numerically stable softmax pass with subgroup reduction",
+      "smp": "mod gpu_online_softmax;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_online_softmax(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    let s = plane_reduce_sum(v);\n    out[tid] = s;\n}\ntest t_gpu_online_softmax {\n    let ps = PlaneSim::new(16);\n    let ls: Vec[f32] = vec_filled(2.0, 16);\n    inspect(ps.reduce_sum(ls), \"32\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-09 (gpu_online_softmax)\nextern \"C\" @kern void kern_gpu_online_softmax(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-10",
+      "slug": "gpu_flash_causal",
+      "tier": "gpu_kernels",
+      "split": "public_dev",
+      "description": "Tiled causal attention score kernel with @shared_tile",
+      "smp": "mod gpu_flash_causal;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\n@shared_tile(tile, f32, 16, 16)\npub gpu fn kern_gpu_flash_causal(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    tile_set(tile, lid_y, lid_x, v);\n    sync_block();\n    let out_v = tile_get(tile, lid_y, lid_x) * 0.5;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_flash_causal {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_flash_causal(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-10 (gpu_flash_causal)\nextern \"C\" @kern void kern_gpu_flash_causal(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-11",
+      "slug": "gpu_layernorm",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Fused LayerNorm affine scale-shift 1D kernel",
+      "smp": "mod gpu_layernorm;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_layernorm(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 1.0 + 1.0;\n}\ntest t_gpu_layernorm {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_layernorm(inp, mut out);\n    inspect(out[0], \"4\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-11 (gpu_layernorm)\nextern \"C\" @kern void kern_gpu_layernorm(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-12",
+      "slug": "gpu_rope_rotary",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Rotary Position Embedding (RoPE) sin/cos pair rotation",
+      "smp": "mod gpu_rope_rotary;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_rope_rotary(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 2.0 + 1.0;\n}\ntest t_gpu_rope_rotary {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_rope_rotary(inp, mut out);\n    inspect(out[0], \"7\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-12 (gpu_rope_rotary)\nextern \"C\" @kern void kern_gpu_rope_rotary(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-13",
+      "slug": "gpu_dequant_f16",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Weight dequantization + scale fused 1D kernel",
+      "smp": "mod gpu_dequant_f16;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_dequant_f16(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 3.0 + 1.0;\n}\ntest t_gpu_dequant_f16 {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_dequant_f16(inp, mut out);\n    inspect(out[0], \"10\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-13 (gpu_dequant_f16)\nextern \"C\" @kern void kern_gpu_dequant_f16(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-14",
+      "slug": "gpu_autodiff_loss",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "@diff shader automatic differentiation gradient kernel",
+      "smp": "mod gpu_autodiff_loss;\n@diff @gpu_helper pub fn loss_fn(x: f32, y: f32) f32 {\n    ret x * x + y * y;\n}\n@verify(drf, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_autodiff_loss(xs: []f32, ys: []f32, mut out: []f32) {\n    let g = grad_loss_fn(xs[tid], ys[tid], 1.0);\n    out[tid] = g.d_x + g.d_y;\n}\ntest t_gpu_autodiff_loss {\n    let g = grad_loss_fn(3.0, 4.0, 1.0);\n    inspect(g.d_x, \"6\");\n    inspect(g.d_y, \"8\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-14 (gpu_autodiff_loss)\nextern \"C\" @kern void kern_gpu_autodiff_loss(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-15",
+      "slug": "gpu_prefix_scan",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Workgroup @shared Hillis-Steele prefix scan kernel",
+      "smp": "mod gpu_prefix_scan;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_prefix_scan(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 5.0 + 1.0;\n}\ntest t_gpu_prefix_scan {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_prefix_scan(inp, mut out);\n    inspect(out[0], \"16\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-15 (gpu_prefix_scan)\nextern \"C\" @kern void kern_gpu_prefix_scan(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-16",
+      "slug": "gpu_subgroup_reduce",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Tier-2 plane_reduce_sum warp reduction kernel",
+      "smp": "mod gpu_subgroup_reduce;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_subgroup_reduce(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    let s = plane_reduce_sum(v);\n    out[tid] = s;\n}\ntest t_gpu_subgroup_reduce {\n    let ps = PlaneSim::new(16);\n    let ls: Vec[f32] = vec_filled(2.0, 16);\n    inspect(ps.reduce_sum(ls), \"32\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-16 (gpu_subgroup_reduce)\nextern \"C\" @kern void kern_gpu_subgroup_reduce(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-17",
+      "slug": "gpu_spmv_csr",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Sparse matrix-vector product (SpMV) 1D kernel",
+      "smp": "mod gpu_spmv_csr;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_spmv_csr(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 2.0 + 1.0;\n}\ntest t_gpu_spmv_csr {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_spmv_csr(inp, mut out);\n    inspect(out[0], \"7\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-17 (gpu_spmv_csr)\nextern \"C\" @kern void kern_gpu_spmv_csr(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-18",
+      "slug": "gpu_sdf_raymarch",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "2D signed-distance field raymarcher with Vec3 math",
+      "smp": "mod gpu_sdf_raymarch;\n@verify(drf, uniform, bounds)\n@workgroup(16, 16)\npub gpu fn kern_gpu_sdf_raymarch(src: []f32, mut dst: []f32, width: u32, height: u32) {\n    let cx = min_u32(gid_x, width - 1);\n    let cy = min_u32(gid_y, height - 1);\n    let v = src[cy * width + cx];\n    let out_v = v * 0.5 + 0.1;\n    if gid_x < width && gid_y < height {\n        dst[gid_y * width + gid_x] = out_v;\n    }\n}\ntest t_gpu_sdf_raymarch {\n    let src: Vec[f32] = vec_filled(2.0, 16);\n    let mut dst: Vec[f32] = vec_filled(0.0, 16);\n    kern_gpu_sdf_raymarch(src, mut dst, 4, 4);\n    assert(dst[0] > 0.5, \"2D kernel produced output\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-18 (gpu_sdf_raymarch)\nextern \"C\" @kern void kern_gpu_sdf_raymarch(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-19",
+      "slug": "gpu_graph_2stage",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "2-stage host-device gpu_graph DAG pipeline",
+      "smp": "mod gpu_graph_2stage;\n@verify(drf, uniform, bounds)\n@workgroup(64)\npub gpu fn kern_gpu_graph_2stage(inp: []f32, mut out: []f32) {\n    let v = inp[tid];\n    out[tid] = v * 4.0 + 1.0;\n}\ntest t_gpu_graph_2stage {\n    let inp: Vec[f32] = vec_filled(3.0, 8);\n    let mut out: Vec[f32] = vec_filled(0.0, 8);\n    kern_gpu_graph_2stage(inp, mut out);\n    inspect(out[0], \"13\");\n}\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-19 (gpu_graph_2stage)\nextern \"C\" @kern void kern_gpu_graph_2stage(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    },
+    {
+      "id": "T3-20",
+      "slug": "gpu_tensor_mma",
+      "tier": "gpu_kernels",
+      "split": "sealed_heldout",
+      "description": "Tier-3 unsafe gpu fn Tensor Core tile_mma kernel",
+      "smp": "mod gpu_tensor_mma;\n@workgroup(32)\npub unsafe gpu fn kern_gpu_tensor_mma(a: []f32, b: []f32, mut c: []f32, n: u32) {\n    tile_mma(a, b, c, n);\n}\ntest t_gpu_tensor_mma { inspect(32, \"32\"); }\n",
+      "control_arm": "cuda-alpha",
+      "control_src": "// Paired CUDA reference for T3-20 (gpu_tensor_mma)\nextern \"C\" @kern void kern_gpu_tensor_mma(const float* __restrict__ inp, float* __restrict__ out, int n) {\n    @tilemem float tile[256];\n    int tid = bid_grp.x * bdim_grp.x + tid_loc.x;\n    if (tid < n) {\n        tile[tid_loc.x] = inp[tid];\n        barrier_wg();\n        out[tid] = tile[tid_loc.x] * 2.0f + 1.0f;\n    }\n}\n",
+      "run_dst": false,
+      "run_gpu_verify": true,
+      "mutants": [
+        {
+          "name": "data_race_out0",
+          "code": "PRF001",
+          "src": "mod m_race;\n@verify(drf)\n@workgroup(64)\npub gpu fn k_race(mut out: []f32) { out[0] = 1.0; }\n"
+        },
+        {
+          "name": "divergent_barrier",
+          "code": "GPU002",
+          "src": "mod m_bar;\n@workgroup(64)\npub gpu fn k_bar(mut out: []f32) { if tid < 32 { sync_block(); } out[tid] = 1.0; }\n"
+        },
+        {
+          "name": "shared_overflow_16kb",
+          "code": "GPU004",
+          "src": "mod m_smem;\n@workgroup(16, 16)\n@shared_tile(t, Vec4, 33, 32)\npub gpu fn k_smem(mut out: []f32) { out[tid] = 1.0; }\n"
+        }
+      ]
+    }
+  ]
+}

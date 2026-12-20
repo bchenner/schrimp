@@ -1,0 +1,33 @@
+// Negative test suite for Schrimp v0.5 Wave 1 diagnostics:
+// Expects: DEC001, DEC002, CMP001, REC003, SLC001, LIN001
+mod bad_v05_wave1;
+
+declare fn missing_impl(x: i64) i64;
+declare fn bad_sig(x: i64) i64;
+
+pub fn bad_sig(x: f64) f64 {
+    ret x;
+}
+
+comptime fn illegal_io_comptime() i64 {
+    let _x = fs_read("secret.txt");
+    ret 1;
+}
+
+struct OpenPayload {
+    kind: str,
+    ..rest
+}
+
+gpu fn illegal_open_gpu(p: OpenPayload, mut out: []f32) {
+    out[tid] = 1.0;
+}
+
+pub fn bad_step_slice(data: []f32) {
+    let _bad = data[0..4:0];
+}
+
+pub fn leaked_task(cap io: Io) i64 {
+    let _t = io.spawn(|| 123);
+    ret 0;
+}

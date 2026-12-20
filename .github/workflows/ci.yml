@@ -104,5 +104,56 @@ jobs:
 
           python3 -c "import sys, ctypes; sys.path.insert(0, 'out/ci'); import hello_mvs; arr = (ctypes.c_double * 4)(1.0, 2.0, 3.0, 4.0); res = hello_mvs.sum_scaled(arr, 4, 2.5); print('PY native sum_scaled =', res); assert abs(res - 25.0) < 1e-9"
 
+      - name: Verify Schrimp v0.5 Wave 1-4 (DST swarm, GPU backends, Proof-Gate, LLVM/MLIR, C FFI, DLPack Wheel, CAS)
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          # Wave 1: declare outlines, inspect, comptime, open records, strided views, XGrammar 2, DenseArena, DST swarm, zero-color concurrency
+          "$SCHRIMP" check examples/v05_wave1.smp --json
+          "$SCHRIMP" test examples/v05_wave1.smp
+          "$SCHRIMP" test examples/v05_wave1.smp --dst --seed=100 --runs=5
+          "$SCHRIMP" query grammar examples/v05_wave1.smp --ebnf --tag-dispatch --json
+          if "$SCHRIMP" check examples/bad_v05_wave1.smp --json; then
+            echo "ERROR: bad_v05_wave1.smp should have failed!"
+            exit 1
+          fi
+
+          # Wave 2: @shared_tile, Tex2D/Sampler, @soa + swizzles, @diff AD, plane_* subgroups, PTX/AMDGPU/MSL/Metal 4, gpu_graph, @verify proof-gate
+          "$SCHRIMP" check examples/v06_gpu_full.smp --json
+          "$SCHRIMP" test examples/v06_gpu_full.smp
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=wgsl -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=ptx -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=amdgpu -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=msl -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=msl4 -o out/ci_v05
+          "$SCHRIMP" verify --gpu examples/v06_gpu_full.smp --emit-dir=out/ci_v05 --fuzz
+          test -s out/ci_v05/v06_gpu_full.ptx
+          test -s out/ci_v05/v06_gpu_full_amdgpu.ll
+          test -s out/ci_v05/v06_gpu_full.metal
+          test -s out/ci_v05/v06_gpu_full_m4.metal
+          test -s out/ci_v05/tiled_transpose_blur_proof.smt2
+          test -s out/ci_v05/tiled_transpose_blur_proof.lean
+          if "$SCHRIMP" check examples/bad_v06_gpu.smp --json; then
+            echo "ERROR: bad_v06_gpu.smp should have failed!"
+            exit 1
+          fi
+
+          # Wave 3-4: Direct LLVM/MLIR, C99 header import, FP16/BF16/FP8, SIMD, parallel, DLPack wheel, lockfile & CAS cache
+          "$SCHRIMP" check examples/v07_wave4_interop_simd_fp.smp --json
+          "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp
+          "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp --dst --seed=7
+          "$SCHRIMP" import-c examples/sample_codec.h --json
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=llvm -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=mlir -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=wheel -o out/ci_v05
+          test -s out/ci_v05/v07_wave4_interop_simd_fp.ll
+          test -s out/ci_v05/v07_wave4_interop_simd_fp.mlir
+          "$SCHRIMP" lock examples/v05_wave1.smp
+          "$SCHRIMP" check examples/v05_wave1.smp --locked --json
+          "$SCHRIMP" cache status
+
+      - name: Run 60-Task EVLA Benchmark & 180-Mutant Anti-Reward-Hacking Audit
+        run: node benchmarks/evla/run-evla.mjs
+
       - name: Build & verify static docs site
         run: node scripts/build-site.mjs

@@ -1,0 +1,10 @@
+mod wav_frame_bytes;
+sealed spec S_wav_frame_bytes { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 3) - i;
+    }
+    ret acc;
+}
+test t_wav_frame_bytes { inspect(solve(44100), "44156"); }

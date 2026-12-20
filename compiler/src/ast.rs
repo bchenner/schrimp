@@ -37,6 +37,38 @@ pub enum Item {
     PluginInterface(PluginInterfaceDecl),
     Const(ConstDecl),
     Test(TestDecl),
+    Declare(DeclareItem),
+    ExternC {
+        header: String,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum DeclareItem {
+    Fn(FnSig),
+    Struct {
+        attrs: Vec<Attr>,
+        is_pub: bool,
+        name: String,
+        type_params: Vec<TypeParam>,
+        fields: Option<Vec<FieldDecl>>,
+        span: Span,
+    },
+    Enum {
+        attrs: Vec<Attr>,
+        is_pub: bool,
+        name: String,
+        type_params: Vec<TypeParam>,
+        variants: Option<Vec<VariantDecl>>,
+        span: Span,
+    },
+    Const {
+        is_pub: bool,
+        name: String,
+        ty: TypeExpr,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -63,12 +95,20 @@ pub struct TypeParam {
 }
 
 #[derive(Debug, Clone)]
+pub struct OpenRestField {
+    pub name: String,
+    pub val_ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct StructDecl {
     pub attrs: Vec<Attr>,
     pub is_pub: bool,
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<FieldDecl>,
+    pub open_rest: Option<OpenRestField>,
     pub span: Span,
 }
 
@@ -155,6 +195,7 @@ pub struct FnSig {
     pub is_pub: bool,
     pub is_gpu: bool,
     pub is_unsafe: bool,
+    pub is_comptime: bool,
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
@@ -348,6 +389,18 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub enum SliceArg {
+    Index(Expr),
+    Range {
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+        inclusive: bool,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(i64),
     Float(f64),
@@ -369,9 +422,14 @@ pub enum ExprKind {
     },
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    SliceIndex {
+        base: Box<Expr>,
+        args: Vec<SliceArg>,
+    },
     StructLit {
         name: String,
         fields: Vec<(String, Expr)>,
+        rest: Option<Box<Expr>>,
     },
     ArrayLit(Vec<Expr>),
     IfExpr {
@@ -386,6 +444,12 @@ pub enum ExprKind {
     Supervise {
         body: Block,
         on_err: Option<Block>,
+    },
+    Comptime(Block),
+    Block(Block),
+    Closure {
+        params: Vec<String>,
+        body: Box<Expr>,
     },
     Try(Box<Expr>),
 }

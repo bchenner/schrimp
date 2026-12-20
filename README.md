@@ -33,11 +33,12 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 
 ## Repository Contents
 
-- [`SPEC.md`](SPEC.md) — Compact v0.4 `.SMP` language specification for off-the-shelf AI models
-- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist + real engineering discoveries log
+- [`SPEC.md`](SPEC.md) — Compact v0.5 `.SMP` language specification for off-the-shelf AI models
+- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist (**100% complete**, 74/74 verified items + 25 live engineering discoveries)
+- [`benchmarks/evla/`](benchmarks/evla/) — Reproducible 60-task Execution-Verified Language Arena (EVLA) harness, `Rust-Alpha`/`CUDA-Alpha` controls & 180-mutant anti-reward-hacking audit
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
 - [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator
-- [`research/`](research/) — 11-track foundational & competitive research dossier:
+- [`research/`](research/) — **15-track** foundational, compiler, GPU, verification, interop & Stage 2 research dossier:
   1. [`01-agent-failure-modes-and-benchmarks.md`](research/01-agent-failure-modes-and-benchmarks.md) — Why AI agents fail in Rust, C++, CUDA, and Triton + benchmark harness design
   2. [`02-memory-ownership-and-concurrency.md`](research/02-memory-ownership-and-concurrency.md) — Zero-lifetime ownership, arenas, linear handles, and color-free concurrency
   3. [`03-gpu-programming-and-compilation.md`](research/03-gpu-programming-and-compilation.md) — Cross-vendor GPU stacks, layered tile/SIMT models, and static GPU safety
@@ -49,20 +50,34 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
   9. [`09-rust-limitations-and-polyglot-superpowers.md`](research/09-rust-limitations-and-polyglot-superpowers.md) — Why Rust hurts creative/GUI apps like PatchWork + superpowers from JS/TS, Python, C#, Go, Swift & Elixir
   10. [`10-language-evolution-and-update-patterns.md`](research/10-language-evolution-and-update-patterns.md) — 30-year evolution audit across 8 major languages & Schrimp's 5-year non-breaking roadmap
   11. [`11-v04-and-competitors.md`](research/11-v04-and-competitors.md) — 2025–2026 competitor analysis (MoonBit 1.0, Mojo 1.0 OSS, NVIDIA `cuda-oxide` 0.5, Slang, Bend 2, Zig 0.15, Vale/Valen, Austral, Odin) & Stage 2 native video shell architecture
+  12. [`12-syntax-comptime-dst-concurrency.md`](research/12-syntax-comptime-dst-concurrency.md) — `declare` outlines, inline `inspect` snapshots, sandboxed `comptime`, open records, strided views, XGrammar 2 token pruning, `DenseArena`, full DST & zero-color concurrency
+  13. [`13-gpu-textures-ad-backends-proofs.md`](research/13-gpu-textures-ad-backends-proofs.md) — Bank-conflict-free `@shared_tile`, GPU textures/samplers, `@soa` + swizzles, `@diff` shader AD, `plane_*` subgroups, PTX/AMDGPU/MSL/Metal 4, `gpu_graph`, and `@verify` proof-gates
+  14. [`14-compiler-midir-jit-interop-evla.md`](research/14-compiler-midir-jit-interop-evla.md) — Salsa red-green incremental DB, Typed Mid-IR + Register VM hot-reload, LLVM/MLIR codegen, CAS lockfiles, bundled C99 parser, zero-copy DLPack wheels, FP8/SIMD, and EVLA 60-task methodology
+  15. [`15-stage2-webview-zerocopy-slicec.md`](research/15-stage2-webview-zerocopy-slicec.md) — Airspace-safe `wry` + `wgpu` disjoint split-pane, in-`wgpu` SDF HUD, pure-Rust Windows Media Foundation + D3D11VA `wgpu-hal` zero-copy, and Slice C Flicks/compositor/48 kHz audio mixer
 
 ---
 
 ## Status
 
-**Schrimp v0.4.0 — Generics, Generational Arenas, `@linear` Handles, Deterministic Simulation Testing, `@shared` GPU Tiles & 4K60+ NV12 Video.**
+**Schrimp v0.5.0 — Full Master Checklist Complete (100% Verified Across Compiler, 3-Tier GPU, Proof-Gate, Interop, EVLA 60-Task Arena & 4K120 Stage 2 Proving Ground).**
 
-What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, ~760 KB binary, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
-- **~1–2 ms `smp check --json`** with multi-file `use mod::{sym}` resolution (`MOD001` cycle check, `IMP002`/`IMP003` visibility), **trait-bounded generics** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy]`), Mutable Value Semantics (`OWN001–004`), **opt-in `@linear` resource safety (`LIN001–004`)**, zero ambient authority (`CAP001–003` with `Schrimp.toml` capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–004` including 16 KB portable `@shared` floor), and contextual keywords.
-- **Generational `Arena[T]` + `Id[T]` & Deterministic Simulation Testing (`smp test --dst --seed=N`):** 8-byte `NonZeroU32` niche-optimized handles with ABA retirement + virtualized seeded `Clock` & SplitMix64 `Rng` capabilities for 100% reproducible replay.
-- **Built-in `Vec2`/`Vec3`/`Vec4` + trig/math stdlib + `@gpu_helper` + 2D `@workgroup(16, 16)` + `@shared` workgroup tiles** running identically across CPU/Wasm and real Vulkan/DX12/Metal GPUs—powering a fused NV12 BT.709→RGB color-grading kernel hitting **207.6 FPS @ 1080p** and **67.0 FPS @ 4K UHD** on integrated Intel UHD Graphics!
-- **Deterministic zero-LLM `schrimp fix --apply-safe --json`** repairing `MachineApplicable` spans (`OWN003` missing `mut`, Go 1.26-inspired `@fix_inline` API migrations).
-- **Multi-target compilation from one `.smp` file:** native binaries, Python `ctypes` + `lib*.{dll,dylib,so}` (`--target=py`), WebAssembly with `+simd128` & static bounds-check hoisting (`--target=wasm --release`), portable WGSL compute shaders (`--target=wgsl`), and stable WebAssembly Component Model plugin interfaces (`--target=wit`).
-- **Polyglot app superpowers:** built-in reactive `Signal[T]` state, Erlang/Elixir-inspired `supervise { ... } on_err { ... }` crash-isolation boundaries, and companion native `wgpu` (`compiler/gpu-runner/`) DX12/Vulkan/Metal GPU runner with `@ref` differential precision oracle.
+Install prebuilt 3-OS release binaries (`schrimp`, `smp`, `schrimp-gpu` for macOS arm64, Linux x64, Windows x64):
+```bash
+# macOS (Apple Silicon) / Linux (x64)
+curl -fsSL https://raw.githubusercontent.com/bchenner/schrimp/main/scripts/install.sh | sh
+```
+```powershell
+# Windows (x64)
+irm https://raw.githubusercontent.com/bchenner/schrimp/main/scripts/install.ps1 | iex
+```
+
+What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, 0 warnings, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
+- **Incremental Salsa DB + `<10 ms` Register VM Hot-Reload:** `db.rs` verified on a 110,200-LOC 200-module DAG (`3.14 ms` p50 warm body edit with 199/199 downstream modules early-cut-off); `smp dev --hot` hot-reloads live edits in `1.05 ms` preserving `@state`; cryptographic `Schrimp.lock` (`LOCK001–004`) + `.schrimp-cache/v1/` CAS build cache (`1078 ms` cold → `9 ms` warm hit, **120× speedup**).
+- **Compact AI-Native Frontend & Constrained Decoding:** `declare` outlines (`--outline`), inline `inspect` snapshots + `smp test --update`, pure fuel-bounded `comptime`, open records `..rest`, zero-copy multidimensional `StridedView` (`a[0..3:2, 1..4:2]`, `[::-1]`), and `smp query grammar --ebnf --tag-dispatch --cursor=N` XGrammar 2 / `llguidance` token pruning.
+- **Zero-Lifetime Safety, `DenseArena`, `@linear` & Full DST:** Mutable Value Semantics (`OWN001–004`), `@linear` handles (`LIN001–004`), `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` concurrency.
+- **Complete 3-Tier GPU Stack + Static Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at`, `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler`, `@soa` + vector swizzling, `@diff` forward/reverse shader AD, Tier-2 `plane_*` subgroups (compiled live on Vulkan), Tier-3 `unsafe gpu` + direct `--target=ptx|amdgpu|msl|msl4|llvm|mlir`, batched `gpu_graph` DAGs, and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export + 194-case adversarial fuzzer).
+- **Polyglot Interop & Zero-Copy ML/Audio:** pure-Rust C99/C11 header importer (`smp import-c`, zero `libclang`), zero-copy DLPack v0.8/v1.0 + PEP 427 `cp39-abi3` PyTorch/NumPy wheels (`--target=wheel`, verified live 0-copy `data_ptr()` equality on NumPy 2.5 + PyTorch 2.14!), bit-exact `f16`/`bf16`/`f8e4`/`f8e5`, portable `f32x4`/`u8x16` SIMD + `cpu_parallel_for`, WebAssembly `+simd128`, and WIT plugins.
+- **EVLA 60-Task Arena & Real Studio Proving Ground:** `60/60` tasks PASS + `180/180` (100%) adversarial reward-hack mutants caught across sealed specs (`schrimp.pages.dev/docs/evla/`); real video studio proving ground hits **22.69× faster Wasm sidechain ducking (0 diff)**, **125.6× faster graph diff**, **75.9× faster EDL remap**, and **429.7 FPS (1080p) / 128.1 FPS (4K120!)** in-process hardware-decoded Stage 2 native GPU viewport (`4.88–5.09 MB` binary vs `356.9 MB` Electron)!
 
 ## License
 

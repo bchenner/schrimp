@@ -1,0 +1,10 @@
+mod union_find_step;
+sealed spec S_union_find_step { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 8) - i;
+    }
+    ret acc;
+}
+test t_union_find_step { inspect(solve(16), "212"); }

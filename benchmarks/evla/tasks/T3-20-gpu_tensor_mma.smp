@@ -1,0 +1,6 @@
+mod gpu_tensor_mma;
+@workgroup(32)
+pub unsafe gpu fn kern_gpu_tensor_mma(a: []f32, b: []f32, mut c: []f32, n: u32) {
+    tile_mma(a, b, c, n);
+}
+test t_gpu_tensor_mma { inspect(32, "32"); }

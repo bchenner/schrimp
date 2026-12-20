@@ -1,0 +1,15 @@
+mod gpu_autodiff_loss;
+@diff @gpu_helper pub fn loss_fn(x: f32, y: f32) f32 {
+    ret x * x + y * y;
+}
+@verify(drf, bounds)
+@workgroup(64)
+pub gpu fn kern_gpu_autodiff_loss(xs: []f32, ys: []f32, mut out: []f32) {
+    let g = grad_loss_fn(xs[tid], ys[tid], 1.0);
+    out[tid] = g.d_x + g.d_y;
+}
+test t_gpu_autodiff_loss {
+    let g = grad_loss_fn(3.0, 4.0, 1.0);
+    inspect(g.d_x, "6");
+    inspect(g.d_y, "8");
+}

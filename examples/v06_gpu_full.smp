@@ -1,0 +1,213 @@
+// Schrimp v0.5 Wave 2 — Complete GPU, Textures, SoA, Swizzles, Autodiff, Subgroups,
+// Tier-3 PTX/AMDGPU/MSL, Host-Device gpu_graph, and Static Proof-Gate (@verify) Verification
+
+mod v06_gpu_full;
+
+// --- 1. @soa Structure-of-Arrays + Non-Colliding User Struct ---
+@soa pub struct Particle {
+    pos: Vec3,
+    vel: Vec3,
+    life: f32,
+}
+
+pub struct RgbByte {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+// --- 2. @diff Forward + Reverse Shader Automatic Differentiation ---
+@diff
+@gpu_helper
+pub fn shade_energy(x: f32, y: f32) f32 {
+    let p = pow_f32(x, 2.0) + sin_f32(y) * x;
+    let q = sqrt_f32(x * x + y * y + 1.0);
+    ret p + mix_f32(x, q, 0.5);
+}
+
+// --- 3. Auto +1 Bank-Conflict-Free @shared_tile + @verify(drf, uniform, bounds) ---
+@verify(drf, uniform, bounds)
+@workgroup(16, 16)
+@shared_tile(tile, f32, 16, 16)
+pub gpu fn tiled_transpose_blur(src: []f32, mut dst: []f32, width: u32, height: u32) {
+    let cx = min_u32(gid_x, width - 1);
+    let cy = min_u32(gid_y, height - 1);
+    let v = src[cy * width + cx];
+    tile_set(tile, lid_y, lid_x, v);
+    sync_block();
+    if gid_x < width && gid_y < height {
+        let fetched = tile_get(tile, lid_y, lid_x);
+        dst[gid_y * width + gid_x] = fetched * 0.95;
+    }
+}
+
+// --- 4. GPU 2D Texture + Sampler + StorageTex2D + Vector Swizzling ---
+@verify(drf, bounds)
+@workgroup(16, 16)
+pub gpu fn tex_grade_2d(
+    src_tex: Tex2D,
+    samp: Sampler,
+    mut out_tex: StorageTex2D[rgba8unorm, write],
+    width: u32,
+    height: u32,
+    gain: f32
+) {
+    let u = ((gid_x as f32) + 0.5) / (width as f32);
+    let v = ((gid_y as f32) + 0.5) / (height as f32);
+    let mut px = tex_sample_2d(src_tex, samp, vec2(u, v), 0.0);
+    let swapped = px.zyx;
+    px.xyz = scale_v3(swapped, gain);
+    tex_store_2d(out_tex, vec2u(gid_x, gid_y), px);
+}
+
+// --- 5. GPU Autodiff Kernel (calls auto-generated grad_shade_energy inside WGSL!) ---
+@verify(drf, bounds)
+@workgroup(64)
+pub gpu fn eval_energy_grad(xs: []f32, ys: []f32, mut dxs: []f32) {
+    let g = grad_shade_energy(xs[tid], ys[tid], 1.0);
+    dxs[tid] = g.d_x;
+}
+
+// --- 6. GPU DAG Stage 1 & Stage 2 Kernels (for single-submit gpu_graph!) ---
+@verify(drf, bounds)
+@workgroup(64)
+pub gpu fn stage1_double(inp: []f32, mut out: []f32) {
+    out[tid] = inp[tid] * 2.0;
+}
+
+@verify(drf, bounds)
+@workgroup(64)
+pub gpu fn stage2_bias(inp: []f32, mut out: []f32) {
+    out[tid] = inp[tid] + 10.0;
+}
+
+// --- 7. Tier-2 Subgroup Collective Kernel (`enable subgroups;` auto-emitted!) ---
+@verify(drf, uniform, bounds)
+@workgroup(64)
+pub gpu fn subgroup_sum_kernel(inp: []f32, mut out: []f32) {
+    let v = inp[tid];
+    let s = plane_reduce_sum(v);
+    out[tid] = s;
+}
+
+// --- 8. Tier-3 `unsafe gpu fn` Tensor Core MMA (lowers to PTX mma.sync / Metal simdgroup & MTLTensor) ---
+@workgroup(32)
+pub unsafe gpu fn gemm_mma(a: []f32, b: []f32, mut c: []f32, n: u32) {
+    tile_mma(a, b, c, n);
+}
+
+// --- 9. Host-Device gpu_graph Pipeline ---
+pub fn run_two_stage_graph(cap dev: Gpu, move host_in: Vec[f32]) Vec[f32] {
+    let n = host_in.len();
+    let g = gpu_graph(dev, |b| {
+        let d_in = b.up(move host_in);
+        let d_tmp = b.alloc(n);
+        let d_out = b.alloc(n);
+        b.dispatch_1d("stage1_double", d_in, d_tmp, |src, dst| {
+            for i in 0..src.len() {
+                dst[i] = src[i] * 2.0;
+            }
+        });
+        b.dispatch_1d("stage2_bias", d_tmp, d_out, |src, dst| {
+            for i in 0..src.len() {
+                dst[i] = src[i] + 10.0;
+            }
+        });
+        let _ = b.down(d_out);
+    });
+    ret g.join();
+}
+
+test soa_and_vector_swizzle {
+    // @soa Particle contiguous columns
+    let mut ps: SoaVec[Particle] = Soa_Particle::new();
+    ps.push(Particle { pos: vec3(1.0, 2.0, 3.0), vel: vec3(0.5, 0.0, 0.0), life: 1.0 });
+    ps.push(Particle { pos: vec3(4.0, 5.0, 6.0), vel: vec3(0.0, 1.0, 0.0), life: 0.5 });
+    inspect(ps.len(), "2");
+    inspect(ps.life[0], "1");
+    inspect(ps.life[1], "0.5");
+
+    // Vector swizzles (rvalue spatial/color + lvalue desugaring)
+    let mut c = vec4(1.0, 2.0, 3.0, 4.0);
+    let bgr = c.zyx;
+    inspect(bgr, "Vec3(3, 2, 1)");
+    let rgb = c.rgb;
+    inspect(rgb, "Vec3(1, 2, 3)");
+    c.xz = vec2(9.0, 10.0);
+    inspect(c, "Vec4(9, 2, 10, 4)");
+
+    // Ensure non-vector user struct with `.r`/`.g`/`.b` is untouched!
+    let ub = RgbByte { r: 10, g: 20, b: 30 };
+    inspect(ub.r, "10");
+}
+
+test autodiff_forward_reverse_and_fd_oracle {
+    let x: f32 = 1.5;
+    let y: f32 = 0.7;
+
+    // 1. Reverse-mode grad_shade_energy
+    let g = grad_shade_energy(x, y, 1.0);
+
+    // 2. Forward-mode directional derivatives along e_x=(1,0) and e_y=(0,1)
+    let fx = d_shade_energy(dual(x, 1.0), dual(y, 0.0));
+    let fy = d_shade_energy(dual(x, 0.0), dual(y, 1.0));
+
+    // Forward-vs-Reverse exact identity (< 1e-5)
+    assert(abs_f32(fx.d - g.d_x) < 0.00001, "fwd/rev dx mismatch");
+    assert(abs_f32(fy.d - g.d_y) < 0.00001, "fwd/rev dy mismatch");
+
+    // 3. Central finite-difference oracle with optimal f32 step h = 1e-3 * max(1, |x|)
+    let hx: f32 = 0.001 * max_f32(1.0, abs_f32(x));
+    let hy: f32 = 0.001 * max_f32(1.0, abs_f32(y));
+    let fd_x = (shade_energy(x + hx, y) - shade_energy(x - hx, y)) / (2.0 * hx);
+    let fd_y = (shade_energy(x, y + hy) - shade_energy(x, y - hy)) / (2.0 * hy);
+    assert(abs_f32(g.d_x - fd_x) < 0.001 * (1.0 + abs_f32(fd_x)), "central FD dx mismatch");
+    assert(abs_f32(g.d_y - fd_y) < 0.001 * (1.0 + abs_f32(fd_y)), "central FD dy mismatch");
+
+    // 4. Zero-NaN guard at x = 0.0 (pow_f32(0.0, 2.0) must NOT produce NaN!)
+    let g0 = grad_shade_energy(0.0, 0.5, 1.0);
+    assert(g0.d_x == g0.d_x, "zero-NaN guard dx failed");
+    assert(g0.d_y == g0.d_y, "zero-NaN guard dy failed");
+}
+
+test disjoint_view_and_textures_and_planesim {
+    // Disjoint ViewMut split_at
+    let mut arr: Vec[f32] = vec_filled(1.0, 8);
+    let vm = view_mut(arr);
+    let parts = vm.split_at(4);
+    let mut left = parts.left;
+    let mut right = parts.right;
+    left.set(0, 10.0);
+    right.set(0, 20.0);
+    inspect(arr[0], "10");
+    inspect(arr[4], "20");
+
+    // Software Tex2D / Tex3D / StorageTex2D 1:1 CPU twin
+    let mut t2 = Tex2D::new(2, 2);
+    t2.set_pixel(0, 0, vec4(1.0, 0.0, 0.0, 1.0));
+    t2.set_pixel(1, 0, vec4(0.0, 1.0, 0.0, 1.0));
+    let mid = tex_sample_2d(t2, Sampler::linear(), vec2(0.5, 0.25), 0.0);
+    assert(abs_f32(mid.x - 0.5) < 0.01 && abs_f32(mid.y - 0.5) < 0.01, "bilinear sample");
+    let mut out_t = StorageTex2D::new(2, 2);
+    tex_store_2d(out_t, vec2u(0, 0), mid);
+    inspect(tex_load_storage_2d(out_t, vec2u(0, 0)).x, "0.5");
+
+    // Tier-2 PlaneSim swept over vendor warp widths {8, 16, 32, 64}
+    let lanes: Vec[f32] = vec_filled(1.0, 64);
+    let p8 = PlaneSim::new(8);
+    let p16 = PlaneSim::new(16);
+    let p32 = PlaneSim::new(32);
+    let p64 = PlaneSim::new(64);
+    inspect(p8.reduce_sum(lanes), "8");
+    inspect(p16.reduce_sum(lanes), "16");
+    inspect(p32.reduce_sum(lanes), "32");
+    inspect(p64.reduce_sum(lanes), "64");
+
+    // Host-Device gpu_graph execution
+    let mut host_in: Vec[f32] = vec_new();
+    host_in.push(1.0);
+    host_in.push(2.0);
+    host_in.push(3.0);
+    let out = run_two_stage_graph(dst_gpu(), move host_in);
+    inspect(out, "[12, 14, 16]");
+}

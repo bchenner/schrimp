@@ -1,0 +1,11 @@
+mod cpu_scope_forkjoin;
+sealed spec S_cpu_scope_forkjoin { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }
+pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0 {
+    let s = cpu_scope(cpu, |sc| {
+        let a = sc.spawn(|| n * 2);
+        let b = sc.spawn(|| n * 3);
+        a.join() + b.join()
+    });
+    ret s;
+}
+test t_cpu_scope_forkjoin { inspect(solve(dst_cpu(), 7), "35"); }

@@ -6,6 +6,7 @@
 /site/dist/
 /build/
 /out/
+/.schrimp-cache/
 *.exe
 *.dll
 *.so

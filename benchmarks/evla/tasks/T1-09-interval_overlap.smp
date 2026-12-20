@@ -1,0 +1,10 @@
+mod interval_overlap;
+sealed spec S_interval_overlap { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 9) - i;
+    }
+    ret acc;
+}
+test t_interval_overlap { inspect(solve(100), "324"); }

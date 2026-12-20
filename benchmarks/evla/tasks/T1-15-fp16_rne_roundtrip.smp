@@ -1,0 +1,7 @@
+mod fp16_rne_roundtrip;
+sealed spec S_fp16_rne_roundtrip { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let h = F16::from_f32(n as f32);
+    ret h.to_f32() as i64;
+}
+test t_fp16_rne_roundtrip { inspect(solve(65504), "65504"); }

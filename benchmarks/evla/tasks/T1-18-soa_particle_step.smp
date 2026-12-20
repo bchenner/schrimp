@@ -1,0 +1,9 @@
+mod soa_particle_step;
+@soa pub struct EvlaPart { x: f32, life: f32 }
+sealed spec S_soa_particle_step { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut ps: SoaVec[EvlaPart] = Soa_EvlaPart::new();
+    ps.push(EvlaPart { x: 1.0, life: n as f32 });
+    ret ps.life[0] as i64;
+}
+test t_soa_particle_step { inspect(solve(120), "120"); }

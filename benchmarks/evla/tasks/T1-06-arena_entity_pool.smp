@@ -1,0 +1,11 @@
+mod arena_entity_pool;
+sealed spec S_arena_entity_pool { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut a: Arena[i64] = Arena::new();
+    let h1 = a.insert(n);
+    let h2 = a.insert(n + 10);
+    let _ = a.remove(h1);
+    assert(a.get(h1).is_none(), "stale handle rejected");
+    ret a.get_or(h2, 0);
+}
+test t_arena_entity_pool { inspect(solve(77), "87"); }

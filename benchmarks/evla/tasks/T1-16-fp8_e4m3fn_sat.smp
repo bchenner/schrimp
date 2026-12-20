@@ -1,0 +1,7 @@
+mod fp8_e4m3fn_sat;
+sealed spec S_fp8_e4m3fn_sat { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let q = F8E4::from_f32(n as f32);
+    ret q.to_f32() as i64;
+}
+test t_fp8_e4m3fn_sat { inspect(solve(500), "448"); }

@@ -1,0 +1,110 @@
+name: Release Prebuilt Binaries (3-OS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build schrimp + smp release binaries
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: Build schrimp-gpu release binary
+        run: cargo build --release --manifest-path compiler/gpu-runner/Cargo.toml
+
+      - name: Ad-hoc codesign stripped Apple Silicon binaries (macOS Gatekeeper requirement)
+        if: runner.os == 'macOS'
+        run: |
+          codesign -s - --force compiler/target/release/schrimp
+          codesign -s - --force compiler/target/release/smp
+          codesign -s - --force compiler/gpu-runner/target/release/schrimp-gpu
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist/schrimp-${{ matrix.target }}
+          cp compiler/target/release/schrimp dist/schrimp-${{ matrix.target }}/
+          cp compiler/target/release/smp dist/schrimp-${{ matrix.target }}/
+          cp compiler/gpu-runner/target/release/schrimp-gpu dist/schrimp-${{ matrix.target }}/
+          cp LICENSE README.md dist/schrimp-${{ matrix.target }}/
+          tar -czf dist/schrimp-${{ matrix.target }}.tar.gz -C dist schrimp-${{ matrix.target }}
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum dist/schrimp-${{ matrix.target }}.tar.gz > dist/schrimp-${{ matrix.target }}.sha256
+          else
+            shasum -a 256 dist/schrimp-${{ matrix.target }}.tar.gz > dist/schrimp-${{ matrix.target }}.sha256
+          fi
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/schrimp-${{ matrix.target }}" | Out-Null
+          Copy-Item compiler/target/release/schrimp.exe "dist/schrimp-${{ matrix.target }}/"
+          Copy-Item compiler/target/release/smp.exe "dist/schrimp-${{ matrix.target }}/"
+          Copy-Item compiler/gpu-runner/target/release/schrimp-gpu.exe "dist/schrimp-${{ matrix.target }}/"
+          Copy-Item LICENSE, README.md "dist/schrimp-${{ matrix.target }}/"
+          Compress-Archive -Path "dist/schrimp-${{ matrix.target }}/*" -DestinationPath "dist/schrimp-${{ matrix.target }}.zip" -Force
+          $h = (Get-FileHash "dist/schrimp-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower()
+          "$h  schrimp-${{ matrix.target }}.zip" | Set-Content "dist/schrimp-${{ matrix.target }}.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: schrimp-${{ matrix.target }}
+          path: |
+            dist/schrimp-${{ matrix.target }}.${{ matrix.archive }}
+            dist/schrimp-${{ matrix.target }}.sha256
+
+  publish-release:
+    needs: build-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build master SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/*.tar.gz release-assets/*.zip release-assets/SHA256SUMS.txt \
+            --title "Schrimp ${GITHUB_REF_NAME}" \
+            --notes "Prebuilt zero-dependency Schrimp (\`schrimp\`, \`smp\`, \`schrimp-gpu\`) binaries for macOS arm64, Linux x64 (Ubuntu 22.04 glibc 2.35+), and Windows x64."

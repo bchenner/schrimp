@@ -1,0 +1,10 @@
+mod linear_pipeline_tok;
+@linear struct Tok_5 { id: i64 }
+sealed spec S_linear_pipeline_tok { pub fn solve(x: i64) i64 req x >= 0; }
+pub fn solve(x: i64) i64 req x >= 0 {
+    let tok = Tok_5 { id: x + 6 };
+    let out = tok.id;
+    consume(move tok);
+    ret out;
+}
+test t_linear_pipeline_tok { inspect(solve(10), "16"); }

@@ -1,0 +1,10 @@
+mod edl_cut_remap;
+sealed spec S_edl_cut_remap { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 17) - i;
+    }
+    ret acc;
+}
+test t_edl_cut_remap { inspect(solve(500), "948"); }

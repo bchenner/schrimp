@@ -1,0 +1,203 @@
+// Schrimp v0.5 Wave 1 — Comprehensive verification of all 9 Wave 1 features:
+// 1. Outline-first `declare` skeletons
+// 2. Inline snapshot `inspect(...)` + `--update`
+// 3. Pure sandboxed `comptime` functions & blocks
+// 4. Structural open records (`..rest`) with lossless JSON round-trip
+// 5. Zero-copy multidimensional strided slicing (`[1..5, ::2]`, `[.., ::-1]`) & broadcasting
+// 6. DenseArena[T] contiguous swap-remove + cross-arena ID guard
+// 7. Full DST suite: DetMap, FastDetMap, strict FP, buggify(), SmpDebugAllocator leak check
+// 8. Zero-color concurrency: cpu_scope + cap io: Io + @linear Task
+
+mod v05_wave1;
+
+// --- 1. Outline-first `declare` skeletons ---
+declare pub struct ChatMsg;
+declare pub fn score_tokens(n: i64, bonus: i64) i64;
+
+// --- 3. Pure sandboxed `comptime` ---
+comptime fn build_lut_sum(n: i64) i64 {
+    let mut acc: i64 = 0;
+    for i in 0..n {
+        acc += i * i;
+    }
+    ret acc;
+}
+
+const SQ_SUM_10: i64 = comptime { build_lut_sum(10) };
+const VEC4_BYTES: i64 = comptime { sizeof("Vec4") };
+
+pub fn score_tokens(n: i64, bonus: i64) i64 {
+    ret n * 2 + bonus;
+}
+
+// --- 4. Structural open record (`..rest`) ---
+pub struct ChatMsg {
+    role: str,
+    content: str,
+    ..rest
+}
+
+// --- 8. Zero-color concurrency (works identically on OS threads & single-threaded DST) ---
+pub fn parallel_sum(cap cpu: CpuPool, a: i64, b: i64) i64 {
+    let total = cpu_scope(cpu, |s| {
+        let h1 = s.spawn(|| a * 10);
+        let h2 = s.spawn(|| b * 10);
+        h1.join() + h2.join()
+    });
+    ret total;
+}
+
+pub fn ping_pong_io(cap io: Io, msg: str) str {
+    io.sleep_ms(12);
+    let sent = io.send("inbox", msg);
+    if !sent {
+        ret "dropped";
+    }
+    let got = io.recv("inbox", 100);
+    match got {
+        Ok(v) => v,
+        Err(_) => "timeout",
+    }
+}
+
+pub fn spawn_and_join_task(cap io: Io, x: i64) i64 {
+    let t = io.spawn(|| x + 41);
+    ret io.join(move t);
+}
+
+test comptime_and_declare {
+    // 0^2 + 1^2 + ... + 9^2 = 285
+    inspect(SQ_SUM_10, "285");
+    inspect(VEC4_BYTES, "16");
+    inspect(score_tokens(21, 5), "47");
+}
+
+test open_records_json_roundtrip {
+    let raw = "{\"role\":\"assistant\",\"content\":\"hello\",\"model\":\"gpt-next\",\"temp\":0.25,\"cached\":true}";
+    let parsed = ChatMsg::from_json(raw);
+    match parsed {
+        Ok(m) => {
+            inspect(m.role, "assistant");
+            inspect(m.content, "hello");
+            let re_encoded = m.to_json();
+            let reparsed = ChatMsg::from_json(re_encoded);
+            match reparsed {
+                Ok(m2) => {
+                    assert(m2.has_extra("model"), "unknown field `model` preserved");
+                    assert(m2.has_extra("temp"), "unknown field `temp` preserved");
+                    assert(m2.has_extra("cached"), "unknown field `cached` preserved");
+                }
+                Err(_) => {
+                    assert(false, "reparse failed");
+                }
+            }
+        }
+        Err(_) => {
+            assert(false, "initial parse failed");
+        }
+    }
+}
+
+test strided_slicing_and_broadcast {
+    let mut data: Vec[f32] = vec_new();
+    for i in 0..12 {
+        data.push(i as f32);
+    }
+    // 1D stride & negative reverse (Python/NumPy semantics: chained [::-1] & inclusive 4..=0:-1)
+    let evens = data[0..10:2];
+    inspect(evens, "[0, 2, 4, 6, 8]");
+    let rev = data[0..5][::-1];
+    inspect(rev, "[4, 3, 2, 1, 0]");
+    let rev2 = data[4..=0:-1];
+    inspect(rev2, "[4, 3, 2, 1, 0]");
+
+    // 2D zero-copy matrix view (3x4) & stride slicing
+    let mat = view_2d(data, 3, 4);
+    let sub = mat[0..3:2, 1..4:2];
+    // row 0: cols 1,3 -> 1, 3; row 2: cols 1,3 -> 9, 11
+    inspect(sub, "View2(2x2, [1, 3, 9, 11])");
+
+    // 2D broadcasting (zero allocation broadcast view + add)
+    let mut bias: Vec[f32] = vec_new();
+    bias.push(10.0);
+    bias.push(20.0);
+    bias.push(30.0);
+    bias.push(40.0);
+    let bview = broadcast_2d(bias, 3, 4);
+    let sum2d = broadcast_add_2d(mat, bview);
+    inspect(sum2d[0], "10");
+    inspect(sum2d[5], "25");
+    inspect(sum2d[11], "51");
+}
+
+test dense_arena_and_cross_arena_guard {
+    let mut a1: DenseArena[i64] = DenseArena::new();
+    let mut a2: DenseArena[i64] = DenseArena::new();
+
+    let id1 = a1.insert(100);
+    let id2 = a1.insert(200);
+    let id3 = a1.insert(300);
+    let foreign_id = a2.insert(999);
+
+    // Cross-arena ID guard: foreign_id from a2 MUST trap immediately!
+    let trapped_a1 = supervise {
+        let _x = a1.get(foreign_id);
+        0
+    } on_err {
+        1
+    };
+    inspect(trapped_a1, "1");
+    let trapped_a2 = supervise {
+        let _x = a2.get(id1);
+        0
+    } on_err {
+        1
+    };
+    inspect(trapped_a2, "1");
+
+    // Dense swap-remove preserves contiguous slice and valid handle remapping
+    let removed = a1.remove(id1);
+    inspect(removed, "Some(100)");
+    assert(a1.get(id1).is_none(), "stale id1 rejected");
+    inspect(a1.get(id3), "Some(300)");
+    inspect(a1.get(id2), "Some(200)");
+    inspect(a1.len(), "2");
+
+    // Contiguous GPU-uploadable backing slice has exactly 2 live elements
+    let sl = a1.as_slice();
+    inspect(sl.len(), "2");
+}
+
+test deterministic_maps_and_dst_swarm {
+    let mut dm: DetMap[str, i64] = DetMap::new();
+    dm.insert("zeta", 3);
+    dm.insert("alpha", 1);
+    dm.insert("mid", 2);
+    // BTreeMap guarantees identical sorted order on every OS/seed
+    inspect(dm, "{alpha: 1, mid: 2, zeta: 3}");
+
+    let mut fm: FastDetMap[str, i64] = FastDetMap::new();
+    fm.insert("k1", 10);
+    fm.insert("k2", 20);
+    inspect(fm.get("k1"), "Some(10)");
+    inspect(fm.len(), "2");
+
+    // Deterministic strict sin/cos & buggify swarm
+    let s1 = sin_f32(1.0);
+    let s2 = sin_f32(1.0);
+    assert(s1 == s2, "deterministic trig");
+    let _faulted = buggify("disk_slow");
+}
+
+test zero_color_concurrency_and_io {
+    let cpu = dst_cpu();
+    let io = dst_io();
+    let psum = parallel_sum(cpu, 3, 4);
+    inspect(psum, "70");
+
+    let joined = spawn_and_join_task(io, 1);
+    inspect(joined, "42");
+
+    let reply = ping_pong_io(io, "hello-dst");
+    assert(reply == "hello-dst" || reply == "dropped", "valid io outcome");
+}

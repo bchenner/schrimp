@@ -44,6 +44,7 @@ pub enum TokenKind {
     Plugin,
     Interface,
     Supervise,
+    Declare,
 
     // Identifiers & Literals
     Ident(String),
@@ -301,6 +302,7 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 "plugin" => TokenKind::Plugin,
                 "interface" => TokenKind::Interface,
                 "supervise" => TokenKind::Supervise,
+                "declare" => TokenKind::Declare,
                 _ => TokenKind::Ident(word.to_string()),
             };
             tokens.push(Token {

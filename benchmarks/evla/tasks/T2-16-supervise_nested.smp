@@ -1,0 +1,15 @@
+mod supervise_nested;
+sealed spec S_supervise_nested { pub fn solve(fail: bool) i64; }
+pub fn solve(fail: bool) i64 {
+    let v = supervise {
+        if fail { assert(false, "fault"); }
+        42
+    } on_err {
+        -1
+    };
+    ret v;
+}
+test t_supervise_nested {
+    inspect(solve(false), "42");
+    inspect(solve(true), "-1");
+}

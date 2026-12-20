@@ -1,32 +1,69 @@
 #![allow(dead_code)]
 mod ast;
+mod autodiff;
+mod c_header;
 mod check;
+mod codegen_gpu_native;
+mod codegen_llvm_mlir;
 mod codegen_rust;
 mod codegen_wgsl;
+mod codegen_wheel;
 mod codegen_wit;
+mod comptime_eval;
+mod db;
 mod fmt;
+mod grammar;
 mod lexer;
+mod lockfile;
 mod manifest;
+mod mid_ir;
 mod parser;
 mod resolver;
+mod runtime_prelude;
+mod sha256;
 mod span;
+mod verify_gpu;
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::time::Instant;
 
-use crate::check::{check_program_with_manifest, query_graph_json, query_layout_json};
-use crate::codegen_rust::{EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper};
+use crate::c_header::{
+    emit_schrimp_bindings_from_c, format_c_header_json, parse_c_header_file,
+};
+use crate::check::{
+    CheckMode, check_program_with_options, query_graph_json, query_layout_json,
+};
+use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
+use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
+use crate::codegen_rust::{
+    EmitKind, emit_python_wrapper, emit_rust, emit_rust_with_file, emit_wasm_js_wrapper,
+};
 use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
+use crate::codegen_wheel::emit_python_wheel_package;
 use crate::codegen_wit::emit_wit;
+use crate::comptime_eval::evaluate_program;
+use crate::db::run_incremental_benchmark;
 use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program};
+use crate::grammar::{GrammarFormat, emit_grammar};
 use crate::lexer::lex;
+use crate::lockfile::{
+    cache_root_dir, cas_status_json, cas_store, cas_try_restore, compute_cas_key,
+    generate_lockfile, verify_locked,
+};
 use crate::manifest::{SchrimpManifest, load_nearest_manifest};
+use crate::mid_ir::{lower_program_to_midir, run_dev_hot};
 use crate::parser::Parser;
 use crate::resolver::resolve_program;
+use crate::sha256::self_test_nist_vectors;
 use crate::span::{Applicability, Diagnostic, Severity, TextEdit, json_str};
+use crate::verify_gpu::{
+    format_proof_reports_json, run_adversarial_shape_fuzz, verify_gpu_program,
+    write_proof_certificates,
+};
 
 pub fn run_cli() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -36,12 +73,18 @@ pub fn run_cli() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("schrimp 0.4.0 (.smp)"),
+        "version" | "--version" | "-V" => println!("schrimp 0.5.0 (.smp)"),
         "check" => cmd_check(&args[1..]),
         "fix" => cmd_fix(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
         "query" => cmd_query(&args[1..]),
         "test" => cmd_test(&args[1..]),
+        "verify" => cmd_verify(&args[1..]),
+        "dev" => cmd_dev(&args[1..]),
+        "lock" => cmd_lock(&args[1..]),
+        "cache" => cmd_cache(&args[1..]),
+        "bench" => cmd_bench(&args[1..]),
+        "import-c" => cmd_import_c(&args[1..]),
         "build" => cmd_build(&args[1..]),
         "run" => cmd_run(&args[1..]),
         other => {
@@ -53,14 +96,20 @@ pub fn run_cli() {
 
 fn print_help() {
     println!(
-        "schrimp 0.4.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
+        "schrimp 0.5.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
          USAGE:\n\
-         \x20 schrimp check <file.smp> [--json]\n\
+         \x20 schrimp check <file.smp> [--outline] [--locked] [--lockfile=<path>] [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
          \x20 schrimp fmt <file.smp> [--compact|--human] [-w]\n\
-         \x20 schrimp query <layout|graph|tokens> <file.smp>\n\
-         \x20 schrimp test <file.smp> [--json] [--gpu] [--dst] [--seed=N]\n\
-         \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]\n\
+         \x20 schrimp query <layout|graph|tokens|grammar> [file.smp] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
+         \x20 schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--fuzz] [--dst] [--seed=N] [--runs=K]\n\
+         \x20 schrimp verify --gpu <file.smp> [--emit-dir=<dir>] [--fuzz]\n\
+         \x20 schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]\n\
+         \x20 schrimp lock <file.smp> [-o Schrimp.lock]\n\
+         \x20 schrimp cache <status|clean>\n\
+         \x20 schrimp bench --incremental [--loc=100000]\n\
+         \x20 schrimp import-c <header.h> [--json]\n\
+         \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust> [-o <dir>] [--release] [--native-cpu] [--locked]\n\
          \x20 schrimp run <file.smp> [--release]"
     );
 }
@@ -75,14 +124,33 @@ fn read_source(file: &str) -> String {
     }
 }
 
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 fn parse_and_check(file: &str, src: &str, manifest: &SchrimpManifest) -> (ast::Program, Vec<Diagnostic>) {
+    parse_and_check_mode(file, src, manifest, CheckMode::Strict)
+}
+
+fn parse_and_check_mode(
+    file: &str,
+    src: &str,
+    manifest: &SchrimpManifest,
+    mode: CheckMode,
+) -> (ast::Program, Vec<Diagnostic>) {
     let (tokens, mut diags) = lex(src);
     let mut parser = Parser::new(tokens);
     let raw_prog = parser.parse_program();
     diags.extend(parser.diags);
-    let (prog, res_diags) = resolve_program(file, raw_prog);
+    let (mut prog, res_diags) = resolve_program(file, raw_prog);
     diags.extend(res_diags);
-    let sem_diags = check_program_with_manifest(&prog, manifest);
+    evaluate_program(&mut prog, &mut diags);
+    let sem_diags = check_program_with_options(&prog, manifest, mode);
     diags.extend(sem_diags);
     (prog, diags)
 }
@@ -93,14 +161,29 @@ fn has_errors(diags: &[Diagnostic]) -> bool {
 
 fn cmd_check(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp check <file.smp> [--json]");
+        eprintln!("usage: schrimp check <file.smp> [--outline] [--json]");
         exit(2);
     });
     let json_mode = args.iter().any(|a| a == "--json");
+    let outline_mode = args.iter().any(|a| a == "--outline");
+    let locked_mode = args.iter().any(|a| a == "--locked");
+    let lock_path = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--lockfile="))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("Schrimp.lock"));
+    let mode = if outline_mode {
+        CheckMode::Outline
+    } else {
+        CheckMode::Strict
+    };
     let t0 = Instant::now();
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (_prog, diags) = parse_and_check(file, &src, &manifest);
+    let (_prog, mut diags) = parse_and_check_mode(file, &src, &manifest, mode);
+    if locked_mode {
+        diags.extend(verify_locked(file, &manifest, &lock_path));
+    }
     let elapsed_us = t0.elapsed().as_micros();
     let err_count = diags.iter().filter(|d| d.severity == Severity::Error).count();
 
@@ -112,9 +195,10 @@ fn cmd_check(args: &[String]) {
             .map(json_str)
             .unwrap_or_else(|| "null".to_string());
         println!(
-            "{{\"ok\":{},\"file\":{},\"edition\":{},\"elapsed_us\":{},\"errors\":{},\"diagnostics\":[{}]}}",
+            "{{\"ok\":{},\"file\":{},\"mode\":{},\"edition\":{},\"elapsed_us\":{},\"errors\":{},\"diagnostics\":[{}]}}",
             err_count == 0,
             json_str(file),
+            json_str(if outline_mode { "outline" } else { "strict" }),
             edition_json,
             elapsed_us,
             err_count,
@@ -268,11 +352,42 @@ fn cmd_fmt(args: &[String]) {
 }
 
 fn cmd_query(args: &[String]) {
-    if args.len() < 2 {
-        eprintln!("usage: schrimp query <layout|graph|tokens> <file.smp>");
+    if args.is_empty() {
+        eprintln!("usage: schrimp query <layout|graph|tokens|grammar> [file.smp]");
         exit(2);
     }
     let sub = args[0].as_str();
+    if sub == "grammar" {
+        let rest = &args[1..];
+        let file = rest.iter().find(|a| !a.starts_with('-'));
+        let fmt = if rest.iter().any(|a| a == "--llguidance") {
+            GrammarFormat::LlGuidance
+        } else {
+            GrammarFormat::XGrammar2
+        };
+        let tag_dispatch = rest.iter().any(|a| a == "--tag-dispatch");
+        let json_mode = rest.iter().any(|a| a == "--json");
+        let cursor = rest.iter().find_map(|a| {
+            a.strip_prefix("--cursor=")
+                .and_then(|v| v.parse::<usize>().ok())
+        });
+        if let Some(f) = file {
+            let src = read_source(f);
+            let (tokens, _) = lex(&src);
+            let mut parser = Parser::new(tokens);
+            let raw_prog = parser.parse_program();
+            let (prog, _) = resolve_program(f, raw_prog);
+            println!("{}", emit_grammar(Some(&prog), fmt, tag_dispatch, cursor, json_mode));
+        } else {
+            println!("{}", emit_grammar(None, fmt, tag_dispatch, cursor, json_mode));
+        }
+        return;
+    }
+
+    if args.len() < 2 {
+        eprintln!("usage: schrimp query <layout|graph|tokens|grammar> <file.smp>");
+        exit(2);
+    }
     let file = &args[1];
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
@@ -310,7 +425,7 @@ fn cmd_query(args: &[String]) {
             );
         }
         other => {
-            eprintln!("unknown query `{}` (expected layout|graph|tokens)", other);
+            eprintln!("unknown query `{}` (expected layout|graph|tokens|grammar)", other);
             exit(2);
         }
     }
@@ -364,18 +479,83 @@ fn find_schrimp_gpu() -> Option<PathBuf> {
     None
 }
 
+fn parse_inspect_patch_line(line: &str) -> Option<(String, usize, usize, bool, String)> {
+    fn extract_str(s: &str, key: &str) -> Option<String> {
+        let pat = format!("\"{}\":\"", key);
+        let start = s.find(&pat)? + pat.len();
+        let bytes = s.as_bytes();
+        let mut i = start;
+        let mut out = String::new();
+        while i < bytes.len() {
+            let b = bytes[i];
+            i += 1;
+            if b == b'"' {
+                return Some(out);
+            }
+            if b == b'\\' && i < bytes.len() {
+                let esc = bytes[i];
+                i += 1;
+                match esc {
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    other => out.push(other as char),
+                }
+            } else {
+                out.push(b as char);
+            }
+        }
+        None
+    }
+    fn extract_usize(s: &str, key: &str) -> Option<usize> {
+        let pat = format!("\"{}\":", key);
+        let start = s.find(&pat)? + pat.len();
+        let rest = &s[start..];
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        rest[..end].parse::<usize>().ok()
+    }
+    fn extract_bool(s: &str, key: &str) -> Option<bool> {
+        let pat = format!("\"{}\":", key);
+        let start = s.find(&pat)? + pat.len();
+        let rest = &s[start..];
+        if rest.starts_with("true") {
+            Some(true)
+        } else if rest.starts_with("false") {
+            Some(false)
+        } else {
+            None
+        }
+    }
+    Some((
+        extract_str(line, "file")?,
+        extract_usize(line, "start")?,
+        extract_usize(line, "end")?,
+        extract_bool(line, "has_arg")?,
+        extract_str(line, "actual")?,
+    ))
+}
+
 fn cmd_test(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp test <file.smp> [--json] [--gpu] [--dst] [--seed=N]");
+        eprintln!("usage: schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--dst] [--seed=N] [--runs=K]");
         exit(2);
     });
     let run_gpu = args.iter().any(|a| a == "--gpu");
     let run_dst = args.iter().any(|a| a == "--dst");
+    let update_inspect = args.iter().any(|a| a == "--update" || a == "-u");
     let dst_seed: u64 = args
         .iter()
         .find_map(|a| a.strip_prefix("--seed=").and_then(|v| v.parse::<u64>().ok()))
         .unwrap_or(42);
+    let dst_runs: u64 = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--runs=").and_then(|v| v.parse::<u64>().ok()))
+        .unwrap_or(1)
+        .max(1);
     let src = read_source(file);
+    let orig_hash = fnv1a64(src.as_bytes());
     let manifest = load_nearest_manifest(file);
     let (prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
@@ -384,7 +564,7 @@ fn cmd_test(args: &[String]) {
         }
         exit(1);
     }
-    let rs = emit_rust(&prog, EmitKind::TestRunner, false);
+    let rs = emit_rust_with_file(&prog, EmitKind::TestRunner, false, file);
     let tmp_dir = env::temp_dir().join("schrimp-test");
     let _ = fs::create_dir_all(&tmp_dir);
     let stem = Path::new(file)
@@ -397,11 +577,17 @@ fn cmd_test(args: &[String]) {
         stem,
         if cfg!(windows) { ".exe" } else { "" }
     ));
+    let patch_path = tmp_dir.join(format!("{}_inspect_patches.jsonl", stem));
+    let _ = fs::remove_file(&patch_path);
     fs::write(&rs_path, &rs).expect("write temp rust");
 
-    let status = Command::new(find_rustc())
-        .arg("--edition=2024")
-        .arg("-O")
+    let mut rc = Command::new(find_rustc());
+    rc.arg("--edition=2024").arg("-O");
+    if run_dst && cfg!(target_arch = "x86_64") {
+        // Strict deterministic IEEE-754 mode under --dst: prevent x86_64 FMA contraction drift
+        rc.args(["-C", "target-feature=-fma"]);
+    }
+    let status = rc
         .arg(&rs_path)
         .arg("-o")
         .arg(&bin_path)
@@ -412,19 +598,88 @@ fn cmd_test(args: &[String]) {
         exit(1);
     }
 
-    let mut run_cmd = Command::new(&bin_path);
-    if run_dst {
-        run_cmd.env("SCHRIMP_DST_SEED", dst_seed.to_string());
-    }
-    let run_status = run_cmd.status().expect("run tests");
-    if !run_status.success() {
+    let total_runs = if run_dst { dst_runs } else { 1 };
+    for r in 0..total_runs {
+        let seed_i = dst_seed.wrapping_add(r);
+        let mut run_cmd = Command::new(&bin_path);
         if run_dst {
-            eprintln!("reproduce deterministically: schrimp test {} --dst --seed={}", file, dst_seed);
+            run_cmd.env("SCHRIMP_DST_SEED", seed_i.to_string());
         }
-        exit(1);
+        if update_inspect {
+            run_cmd.env("SCHRIMP_UPDATE_INSPECT", &patch_path);
+        }
+        let run_status = run_cmd.status().expect("run tests");
+        if !run_status.success() {
+            if run_dst {
+                eprintln!(
+                    "reproduce deterministically: schrimp test {} --dst --seed={}",
+                    file, seed_i
+                );
+            }
+            exit(1);
+        }
+    }
+
+    if update_inspect && patch_path.exists() {
+        let raw_patches = fs::read_to_string(&patch_path).unwrap_or_default();
+        let _ = fs::remove_file(&patch_path);
+        let mut by_file: BTreeMap<String, BTreeMap<(usize, usize), (bool, String)>> = BTreeMap::new();
+        for line in raw_patches.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some((pfile, start, end, has_arg, actual)) = parse_inspect_patch_line(line) {
+                let entry = by_file.entry(pfile.clone()).or_default();
+                if let Some((_, prev_actual)) = entry.get(&(start, end)) {
+                    if prev_actual != &actual {
+                        eprintln!(
+                            "error[TST002]: conflicting `inspect` snapshot updates at {} ({}..{}): {:?} vs {:?} (snapshot inside loop or non-deterministic test)",
+                            pfile, start, end, prev_actual, actual
+                        );
+                        exit(1);
+                    }
+                } else {
+                    entry.insert((start, end), (has_arg, actual));
+                }
+            }
+        }
+        let mut total_updated = 0usize;
+        for (pfile, edits) in by_file {
+            let cur_src = read_source(&pfile);
+            if pfile == *file && fnv1a64(cur_src.as_bytes()) != orig_hash {
+                eprintln!(
+                    "error[TST002]: `{}` changed on disk while running `test --update`; aborting patch",
+                    pfile
+                );
+                exit(1);
+            }
+            let mut next_src = cur_src;
+            // Apply in reverse byte-offset order so earlier spans stay exact
+            for ((start, end), (has_arg, actual)) in edits.into_iter().rev() {
+                if start <= end && end <= next_src.len() {
+                    let repl = if has_arg {
+                        json_str(&actual)
+                    } else {
+                        format!(", {}", json_str(&actual))
+                    };
+                    next_src.replace_range(start..end, &repl);
+                    total_updated += 1;
+                }
+            }
+            fs::write(&pfile, &next_src).unwrap_or_else(|e| {
+                eprintln!("failed to write updated snapshots to `{}`: {}", pfile, e);
+                exit(1);
+            });
+        }
+        println!(
+            "{{\"inspect_updated\":{},\"file\":{}}}",
+            total_updated,
+            json_str(file)
+        );
     }
 
     if run_gpu {
+        let run_fuzz = args.iter().any(|a| a == "--fuzz");
         let kernels = emit_wgsl_per_kernel(&prog);
         if kernels.is_empty() {
             println!("{{\"gpu_tests\":0,\"note\":\"no gpu fn kernels in module\"}}");
@@ -445,6 +700,38 @@ fn cmd_test(args: &[String]) {
                 exit(1);
             }
         }
+        if run_fuzz {
+            println!("{}", run_adversarial_shape_fuzz(&prog));
+        }
+    }
+}
+
+fn cmd_verify(args: &[String]) {
+    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
+        eprintln!("usage: schrimp verify --gpu <file.smp> [--emit-dir=<dir>] [--fuzz]");
+        exit(2);
+    });
+    let emit_dir = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--emit-dir="))
+        .map(PathBuf::from);
+    let run_fuzz = args.iter().any(|a| a == "--fuzz");
+    let src = read_source(file);
+    let manifest = load_nearest_manifest(file);
+    let (prog, mut diags) = parse_and_check(file, &src, &manifest);
+    let reports = verify_gpu_program(&prog, &mut diags);
+    if let Some(dir) = emit_dir {
+        let _ = write_proof_certificates(&dir, &reports);
+    }
+    let fuzz_json = if run_fuzz {
+        Some(run_adversarial_shape_fuzz(&prog))
+    } else {
+        None
+    };
+    println!("{}", format_proof_reports_json(file, &reports, fuzz_json.as_deref()));
+    let all_ok = reports.iter().all(|r| r.drf_proved && r.bounds_proved && r.uniform_proved);
+    if !all_ok || has_errors(&diags) {
+        exit(1);
     }
 }
 
@@ -520,10 +807,51 @@ fn cmd_build(args: &[String]) {
                 t0.elapsed().as_millis()
             );
         }
+        "ptx" => {
+            let ptx = emit_ptx(&prog);
+            let p = out_dir.join(format!("{}.ptx", stem));
+            fs::write(&p, ptx).expect("write ptx");
+            println!("{{\"ok\":true,\"target\":\"ptx\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
+        }
+        "amdgpu" => {
+            let ll = emit_amdgpu_ir(&prog);
+            let p = out_dir.join(format!("{}_amdgpu.ll", stem));
+            fs::write(&p, ll).expect("write amdgpu ll");
+            println!("{{\"ok\":true,\"target\":\"amdgpu\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
+        }
+        "msl" | "msl4" => {
+            let m4 = target == "msl4";
+            let msl = emit_msl(&prog, m4);
+            let p = out_dir.join(format!("{}{}.metal", stem, if m4 { "_m4" } else { "" }));
+            fs::write(&p, msl).expect("write metal");
+            println!("{{\"ok\":true,\"target\":{},\"out\":{},\"ms\":{}}}", json_str(&target), json_str(&p.display().to_string()), t0.elapsed().as_millis());
+        }
+        "llvm" => {
+            let mid = lower_program_to_midir(&prog);
+            let ll = emit_llvm_ir(&mid, file);
+            let p = out_dir.join(format!("{}.ll", stem));
+            fs::write(&p, ll).expect("write llvm ir");
+            println!("{{\"ok\":true,\"target\":\"llvm\",\"out\":{},\"funcs\":{},\"ms\":{}}}", json_str(&p.display().to_string()), mid.funcs.len(), t0.elapsed().as_millis());
+        }
+        "mlir" => {
+            let mid = lower_program_to_midir(&prog);
+            let mlir = emit_mlir_gpu(&mid);
+            let p = out_dir.join(format!("{}.mlir", stem));
+            fs::write(&p, mlir).expect("write mlir");
+            println!("{{\"ok\":true,\"target\":\"mlir\",\"out\":{},\"funcs\":{},\"ms\":{}}}", json_str(&p.display().to_string()), mid.funcs.len(), t0.elapsed().as_millis());
+        }
         "native" => {
+            let bin_name = format!("{}{}", stem, if cfg!(windows) { ".exe" } else { "" });
+            let bin_p = out_dir.join(&bin_name);
+            let cas_key = compute_cas_key("native", release, native_cpu, &manifest, file);
+            if let Some(ref k) = cas_key {
+                if cas_try_restore(k, &out_dir, &[bin_name.as_str()]) {
+                    println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":true,\"cas_key\":{},\"ms\":{}}}", json_str(&bin_p.display().to_string()), json_str(&k[..16]), t0.elapsed().as_millis());
+                    return;
+                }
+            }
             let rs = emit_rust(&prog, EmitKind::NativeExe, release);
             let rs_p = out_dir.join(format!("{}.rs", stem));
-            let bin_p = out_dir.join(format!("{}{}", stem, if cfg!(windows) { ".exe" } else { "" }));
             fs::write(&rs_p, rs).expect("write rs");
             let mut cmd = Command::new(find_rustc());
             cmd.arg("--edition=2024");
@@ -537,9 +865,12 @@ fn cmd_build(args: &[String]) {
             if !st.success() {
                 exit(1);
             }
-            println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"ms\":{}}}", json_str(&bin_p.display().to_string()), t0.elapsed().as_millis());
+            if let Some(ref k) = cas_key {
+                cas_store(k, &out_dir, &[bin_name.as_str()]);
+            }
+            println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":false,\"ms\":{}}}", json_str(&bin_p.display().to_string()), t0.elapsed().as_millis());
         }
-        "cdylib" | "py" => {
+        "cdylib" | "py" | "wheel" => {
             let rs = emit_rust(&prog, EmitKind::Cdylib, release);
             let rs_p = out_dir.join(format!("{}_ffi.rs", stem));
             let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
@@ -558,7 +889,23 @@ fn cmd_build(args: &[String]) {
             if !st.success() {
                 exit(1);
             }
-            if target == "py" {
+            if target == "wheel" {
+                match emit_python_wheel_package(&prog, stem, &lib_name, &lib_p, &out_dir) {
+                    Ok((pkg_dir, wheel_tag)) => {
+                        println!(
+                            "{{\"ok\":true,\"target\":\"wheel\",\"pkg_dir\":{},\"wheel_tag\":{},\"lib\":{},\"dlpack\":true,\"abi3\":true,\"ms\":{}}}",
+                            json_str(&pkg_dir),
+                            json_str(&wheel_tag),
+                            json_str(&lib_p.display().to_string()),
+                            t0.elapsed().as_millis()
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("wheel packaging error: {}", e);
+                        exit(1);
+                    }
+                }
+            } else if target == "py" {
                 let py_code = emit_python_wrapper(&prog, &lib_name);
                 let py_p = out_dir.join(format!("{}.py", stem));
                 fs::write(&py_p, py_code).expect("write py");
@@ -649,5 +996,97 @@ fn cmd_run(args: &[String]) {
     let st = Command::new(bin).status().expect("run binary");
     if !st.success() {
         exit(st.code().unwrap_or(1));
+    }
+}
+
+fn cmd_dev(args: &[String]) {
+    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
+        eprintln!("usage: schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]");
+        exit(2);
+    });
+    let max_ticks = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--ticks=").and_then(|v| v.parse::<usize>().ok()));
+    let interval_ms = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--interval-ms=").and_then(|v| v.parse::<u64>().ok()))
+        .unwrap_or(50);
+    run_dev_hot(file, max_ticks, interval_ms);
+}
+
+fn cmd_lock(args: &[String]) {
+    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
+        eprintln!("usage: schrimp lock <file.smp> [-o Schrimp.lock]");
+        exit(2);
+    });
+    let mut out_path = PathBuf::from("Schrimp.lock");
+    for i in 0..args.len() {
+        if args[i] == "-o" && i + 1 < args.len() {
+            out_path = PathBuf::from(&args[i + 1]);
+        }
+    }
+    let manifest = load_nearest_manifest(file);
+    match generate_lockfile(file, &manifest, &out_path) {
+        Ok(lock) => {
+            println!(
+                "{{\"ok\":true,\"lockfile\":{},\"modules\":{},\"caps_allow\":{},\"nist_sha256_ok\":{}}}",
+                json_str(&out_path.display().to_string()),
+                lock.modules.len(),
+                lock.caps_allow.len(),
+                self_test_nist_vectors()
+            );
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_cache(args: &[String]) {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    match sub {
+        "status" => println!("{}", cas_status_json()),
+        "clean" => {
+            let root = cache_root_dir();
+            let _ = fs::remove_dir_all(&root);
+            println!("{{\"ok\":true,\"cleaned\":{}}}", json_str(&root.display().to_string()));
+        }
+        other => {
+            eprintln!("unknown cache subcommand `{}` (expected status|clean)", other);
+            exit(2);
+        }
+    }
+}
+
+fn cmd_bench(args: &[String]) {
+    let loc: usize = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--loc=").and_then(|v| v.parse::<usize>().ok()))
+        .unwrap_or(100_000);
+    println!("{}", run_incremental_benchmark(loc));
+}
+
+fn cmd_import_c(args: &[String]) {
+    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
+        eprintln!("usage: schrimp import-c <header.h> [--json]");
+        exit(2);
+    });
+    let json_mode = args.iter().any(|a| a == "--json");
+    match parse_c_header_file(Path::new(file)) {
+        Ok(hdr) => {
+            if json_mode {
+                println!("{}", format_c_header_json(&hdr));
+            } else {
+                println!("{}", emit_schrimp_bindings_from_c(&hdr));
+            }
+            if hdr.diagnostics.iter().any(|d| d.severity == Severity::Error) {
+                exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {}", e);
+            exit(1);
+        }
     }
 }

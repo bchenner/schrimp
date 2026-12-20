@@ -1,0 +1,9 @@
+mod simd_u8x16_gain;
+sealed spec S_simd_u8x16_gain { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let x = U8x16::splat(200);
+    let y = U8x16::splat(100);
+    let s = x.sat_add(y).lane(0) as i64;
+    ret s + n;
+}
+test t_simd_u8x16_gain { inspect(solve(255), "510"); }

@@ -1,0 +1,61 @@
+// Negative test suite for Schrimp Wave 2 GPU diagnostics:
+// Expects: GPU004 (512B 32x32 Vec4 cliff), GPU006 (illegal storage format & textureSample),
+// GPU007 (divergent plane_reduce_sum), GPU008 (tile_mma without unsafe gpu),
+// SOA001 (mutating SoaVec column length), SOA002 (recursive @soa),
+// AD001 (floor_f32 inside @diff), AD002 (while loop inside @diff),
+// PRF001 (data race on out[0] inside @verify(drf))
+
+mod bad_v06_gpu;
+
+@soa struct BadRecSoa {
+    next: BadRecSoa,
+    x: f32,
+}
+
+@soa struct GoodPart {
+    life: f32,
+}
+
+pub fn bad_soa_push(mut ps: SoaVec[GoodPart]) {
+    ps.life.push(1.0);
+}
+
+// 32x32 Vec4 unpadded = 16384 B, 32x33 Vec4 = 16896 B (XOR swizzle is 16384 B, so use 33x32 to trigger > 16KB!)
+@workgroup(16, 16)
+@shared_tile(huge, Vec4, 33, 32)
+pub gpu fn overflow_shared_tile(mut out: []f32) {
+    out[tid] = 1.0;
+}
+
+@workgroup(16, 16)
+pub gpu fn illegal_tex(t: Tex2D, s: Sampler, mut st: StorageTex2D[r8unorm, write]) {
+    let _c = textureSample(t, s, vec2(0.5, 0.5));
+}
+
+@workgroup(64)
+pub gpu fn divergent_plane(inp: []f32, mut out: []f32) {
+    if tid < 16 {
+        let s = plane_reduce_sum(inp[tid]);
+        out[tid] = s;
+    }
+}
+
+@workgroup(32)
+pub gpu fn safe_calling_mma(a: []f32, b: []f32, mut c: []f32, n: u32) {
+    tile_mma(a, b, c, n);
+}
+
+@diff
+pub fn bad_diff_ops(x: f32) f32 {
+    let mut k = 0;
+    while k < 3 {
+        k += 1;
+    }
+    ret floor_f32(x);
+}
+
+@verify(drf, bounds)
+@workgroup(64)
+pub gpu fn racy_kernel(mut out: []f32) {
+    out[0] = 1.0;
+}

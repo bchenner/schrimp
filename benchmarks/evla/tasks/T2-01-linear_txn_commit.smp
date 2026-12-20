@@ -1,0 +1,10 @@
+mod linear_txn_commit;
+@linear struct Tok_0 { id: i64 }
+sealed spec S_linear_txn_commit { pub fn solve(x: i64) i64 req x >= 0; }
+pub fn solve(x: i64) i64 req x >= 0 {
+    let tok = Tok_0 { id: x + 1 };
+    let out = tok.id;
+    consume(move tok);
+    ret out;
+}
+test t_linear_txn_commit { inspect(solve(10), "11"); }

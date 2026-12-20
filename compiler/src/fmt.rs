@@ -237,6 +237,20 @@ impl Formatter {
                         self.out.push(',');
                     }
                 }
+                if let Some(rest) = &s.open_rest {
+                    if self.mode == FmtMode::Human {
+                        self.nl();
+                    } else if !s.fields.is_empty() {
+                        self.out.push(',');
+                    }
+                    self.out.push_str("..");
+                    self.out.push_str(&rest.name);
+                    if let Some(vt) = &rest.val_ty {
+                        self.out.push(':');
+                        self.sp();
+                        self.out.push_str(&vt.format());
+                    }
+                }
                 if self.mode == FmtMode::Human {
                     self.indent -= 1;
                     self.nl();
@@ -326,6 +340,72 @@ impl Formatter {
                 self.sp();
                 self.write_block(&t.body);
             }
+            Item::ExternC { header, .. } => {
+                self.out.push_str(&format!("extern \"c\" {:?};", header));
+            }
+            Item::Declare(d) => match d {
+                DeclareItem::Fn(sig) => {
+                    self.out.push_str("declare ");
+                    self.write_fn_sig(sig);
+                    self.out.push(';');
+                }
+                DeclareItem::Struct { attrs, is_pub, name, type_params, fields, .. } => {
+                    self.write_attrs(attrs);
+                    self.out.push_str("declare ");
+                    if *is_pub { self.out.push_str("pub "); }
+                    self.out.push_str("struct ");
+                    self.out.push_str(name);
+                    self.write_type_params(type_params);
+                    if let Some(fs) = fields {
+                        self.sp();
+                        self.out.push('{');
+                        for (i, field) in fs.iter().enumerate() {
+                            if i > 0 { self.out.push(','); self.sp(); }
+                            self.out.push_str(&field.name);
+                            self.out.push(':');
+                            self.sp();
+                            self.out.push_str(&field.ty.format());
+                        }
+                        self.out.push('}');
+                    } else {
+                        self.out.push(';');
+                    }
+                }
+                DeclareItem::Enum { attrs, is_pub, name, type_params, variants, .. } => {
+                    self.write_attrs(attrs);
+                    self.out.push_str("declare ");
+                    if *is_pub { self.out.push_str("pub "); }
+                    self.out.push_str("enum ");
+                    self.out.push_str(name);
+                    self.write_type_params(type_params);
+                    if let Some(vs) = variants {
+                        self.sp();
+                        self.out.push('{');
+                        for (i, v) in vs.iter().enumerate() {
+                            if i > 0 { self.out.push(','); self.sp(); }
+                            self.out.push_str(&v.name);
+                            if let Some(p) = &v.payload {
+                                self.out.push('(');
+                                self.out.push_str(&p.format());
+                                self.out.push(')');
+                            }
+                        }
+                        self.out.push('}');
+                    } else {
+                        self.out.push(';');
+                    }
+                }
+                DeclareItem::Const { is_pub, name, ty, .. } => {
+                    self.out.push_str("declare ");
+                    if *is_pub { self.out.push_str("pub "); }
+                    self.out.push_str("const ");
+                    self.out.push_str(name);
+                    self.out.push(':');
+                    self.sp();
+                    self.out.push_str(&ty.format());
+                    self.out.push(';');
+                }
+            },
         }
     }
 
@@ -333,6 +413,9 @@ impl Formatter {
         self.write_attrs(&sig.attrs);
         if sig.is_pub {
             self.out.push_str("pub ");
+        }
+        if sig.is_comptime {
+            self.out.push_str("comptime ");
         }
         if sig.is_unsafe {
             self.out.push_str("unsafe ");
@@ -589,7 +672,32 @@ impl Formatter {
                 self.write_expr(idx);
                 self.out.push(']');
             }
-            ExprKind::StructLit { name, fields } => {
+            ExprKind::SliceIndex { base, args } => {
+                self.write_expr(base);
+                self.out.push('[');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 { self.out.push(','); self.sp(); }
+                    match a {
+                        SliceArg::Index(e) => self.write_expr(e),
+                        SliceArg::Range { start, end, step, inclusive, .. } => {
+                            if let Some(s) = start { self.write_expr(s); }
+                            if start.is_none() && end.is_none() && step.is_some() {
+                                self.out.push_str("::");
+                                self.write_expr(step.as_ref().unwrap());
+                            } else {
+                                self.out.push_str(if *inclusive { "..=" } else { ".." });
+                                if let Some(e) = end { self.write_expr(e); }
+                                if let Some(st) = step {
+                                    self.out.push(':');
+                                    self.write_expr(st);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.out.push(']');
+            }
+            ExprKind::StructLit { name, fields, rest } => {
                 self.out.push_str(name);
                 self.out.push('{');
                 for (i, (k, v)) in fields.iter().enumerate() {
@@ -601,6 +709,14 @@ impl Formatter {
                     self.out.push(':');
                     self.sp();
                     self.write_expr(v);
+                }
+                if let Some(r) = rest {
+                    if !fields.is_empty() {
+                        self.out.push(',');
+                        self.sp();
+                    }
+                    self.out.push_str("..");
+                    self.write_expr(r);
                 }
                 self.out.push('}');
             }
@@ -681,6 +797,21 @@ impl Formatter {
                     self.sp();
                     self.write_block(fb);
                 }
+            }
+            ExprKind::Comptime(blk) => {
+                self.out.push_str("comptime");
+                self.sp();
+                self.write_block(blk);
+            }
+            ExprKind::Block(blk) => {
+                self.write_block(blk);
+            }
+            ExprKind::Closure { params, body } => {
+                self.out.push('|');
+                self.out.push_str(&params.join(if self.mode == FmtMode::Compact { "," } else { ", " }));
+                self.out.push('|');
+                self.sp();
+                self.write_expr(body);
             }
             ExprKind::Try(inner) => {
                 self.write_expr(inner);

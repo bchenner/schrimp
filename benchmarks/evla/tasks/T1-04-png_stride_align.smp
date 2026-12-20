@@ -1,0 +1,10 @@
+mod png_stride_align;
+sealed spec S_png_stride_align { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 4) - i;
+    }
+    ret acc;
+}
+test t_png_stride_align { inspect(solve(1920), "2004"); }

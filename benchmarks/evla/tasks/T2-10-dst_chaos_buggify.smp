@@ -1,0 +1,16 @@
+mod dst_chaos_buggify;
+sealed spec S_dst_chaos_buggify { pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0; }
+pub fn solve(cap clk: Clock, cap rng: Rng, steps: i64) i64 req steps > 0 {
+    let mut m: DetMap[str, i64] = DetMap::new();
+    let t0 = clk.now_ms();
+    let r = rng.range_i64(1, 10);
+    let _f = buggify("dst_chaos_buggify");
+    m.insert("k", steps + r);
+    let _t1 = clk.advance_ms(5);
+    assert(_t1 >= t0, "monotonic virtual clock");
+    ret m.get_or("k", 0);
+}
+test t_dst_chaos_buggify {
+    let a = solve(dst_clock(), dst_rng(), 5);
+    assert(a >= 6 && a <= 15, "bounded deterministic outcome");
+}

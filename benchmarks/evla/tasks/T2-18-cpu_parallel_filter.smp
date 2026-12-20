@@ -1,0 +1,11 @@
+mod cpu_parallel_filter;
+sealed spec S_cpu_parallel_filter { pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0; }
+pub fn solve(cap cpu: CpuPool, n: i64) i64 req n >= 0 {
+    let s = cpu_scope(cpu, |sc| {
+        let a = sc.spawn(|| n * 2);
+        let b = sc.spawn(|| n * 3);
+        a.join() + b.join()
+    });
+    ret s;
+}
+test t_cpu_parallel_filter { inspect(solve(dst_cpu(), 7), "35"); }

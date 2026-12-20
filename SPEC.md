@@ -1,4 +1,4 @@
-# Schrimp v0.4 Language Specification (`.smp`)
+# Schrimp v0.5 Language Specification (`.smp`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -128,20 +128,22 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-  - **Working v0.4 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary):**
-  - **Generics & trait bounds:** `struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T` (zero turbofish, monomorphized zero-cost).
-  - **Generational `Arena[T]` + `Id[T]`:** 8-byte `NonZeroU32`-generation handles (`Option[Id[T]]` niche-optimized to 8 bytes), O(1) slot reuse, permanent slot retirement on generation exhaustion, and epoch-bumped `clear()` ABA safety.
-  - **Opt-in `@linear` resources:** Static exact-once consumption (`LIN001` drop leak, `LIN002` branch imbalance, `LIN003` loop consumption, `LIN004` `?` early-return guard) with `consume(move x)`.
-  - **Deterministic Simulation Testing (`schrimp test <file.smp> --dst --seed=N`):** Virtualized seeded `Clock` (`.now_ms()`, `.advance_ms()`) and SplitMix64 `Rng` (`.next_u64()`, `.range_i64()`, `.next_f32()`) with reproducible replay output.
-  - **Multi-file modules:** `use helper::{fn1, fn2};` resolves sibling `.smp` / `mod.smp` files with cycle detection (`MOD001`) and `pub` visibility checks (`IMP002`/`IMP003`).
-  - **2D GPU compute, `@shared` workgroup tiles & NV12:** `@workgroup(16, 16)` exposes `gid_x`/`gid_y` + `lid_x`/`lid_y`; `@shared(tile, f32, 256)` lowers to WGSL `var<workgroup>` with compile-time 16 KB floor enforcement (`GPU004`); `@gpu_helper` pure functions compile identically to both CPU and WGSL.
-  - `schrimp check <file.smp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `LIN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–004`, `DEP001`) + `MachineApplicable` spans.
-  - `schrimp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003` missing `mut`, `@fix_inline` call-site migration).
-  - `schrimp query layout|graph|tokens <file.smp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment & `Vec3` padding alerts, capability graph, and BPE wire-token counts.
-  - `schrimp test <file.smp> [--gpu] [--dst] [--seed=N]` — Native test runner, deterministic simulation replay, and hardware WGSL validation/differential oracle (`schrimp-gpu` over DX12/Vulkan/Metal).
-  - `schrimp fmt <file.smp> [--compact|--human] [-w]` — Lossless canonical formatting.
-  - `schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]` — Compiles to native executables, `lib*.{dll,dylib,so}` + `.py`, WebAssembly (`+simd128` + static bounds-check hoisting), standalone `@group(0)` WGSL compute kernels, and WebAssembly Component Model `.wit` plugin interfaces.
-  - `schrimp run <file.smp> [--release]` — Compile and execute immediately.
+- **Working v0.5 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary, Salsa incremental DB + Typed Mid-IR + Register VM):**
+  - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
+  - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (`comptime fn` / `comptime { ... }`, `sizeof`/`alignof`, zero I/O, `CMP001–005`).
+  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`).
+  - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
+  - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–004`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).
+  - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), `f32x4`, `u8x16`, and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
+  - **Bundled C99/C11 FFI & Zero-Copy PyTorch/DLPack:** `extern "c" "header.h"` + `smp import-c` (zero `libclang`, `FFI001–004`); `@py_export`/`@torch_op` → `--target=wheel` (`DLManagedTensor` v0.8/v1.0 zero-copy + PEP 427 `cp39-abi3`).
+  - `smp check <file.smp> [--json] [--outline] [--locked]` — ~1–3 ms incremental Salsa-backed NDJSON diagnostics + `MachineApplicable` spans.
+  - `smp dev <file.smp> --hot` — `<10 ms` Typed Mid-IR Register VM hot-reload preserving `@state`.
+  - `smp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003`, `@fix_inline`).
+  - `smp query layout|graph|tokens|grammar <file.smp> [--ebnf --tag-dispatch --cursor=N]` — Compiler-as-oracle layout, capability graph, BPE token count, and XGrammar 2 / `llguidance` constrained-decoding grammar.
+  - `smp test <file.smp> [--gpu] [--dst --seed=N --runs=K] [--update]` — Native test runner, multi-seed DST swarm, snapshot updater, and live GPU oracle (`schrimp-gpu`).
+  - `smp lock <file.smp>` & `smp cache stats|clean` — Cryptographic FIPS 180-4 SHA-256 `Schrimp.lock` (`LOCK001–004`) + hermetic `.schrimp-cache/v1/` CAS build cache.
+  - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|llvm|mlir|wit|rust> [-o <dir>] [--release] [--native-cpu] [--verify-export]` — Full multi-target compiler from one `.smp` source.
+  - `smp run <file.smp> [--release]` & `smp fmt <file.smp> [--compact|--human] [-w]`.
 
 ---
 

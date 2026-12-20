@@ -1,0 +1,10 @@
+mod linear_lock_guard;
+@linear struct Tok_3 { id: i64 }
+sealed spec S_linear_lock_guard { pub fn solve(x: i64) i64 req x >= 0; }
+pub fn solve(x: i64) i64 req x >= 0 {
+    let tok = Tok_3 { id: x + 4 };
+    let out = tok.id;
+    consume(move tok);
+    ret out;
+}
+test t_linear_lock_guard { inspect(solve(10), "14"); }

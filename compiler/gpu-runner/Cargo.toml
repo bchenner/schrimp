@@ -1,8 +1,8 @@
 [package]
 name = "schrimp-gpu"
-version = "0.2.0"
+version = "0.5.0"
 edition = "2024"
-description = "Native wgpu (DX12 / Vulkan / Metal) compute runner and differential oracle for Schrimp (.smp) shaders"
+description = "Native wgpu (DX12 / Vulkan / Metal) compute runner, gpu_graph DAG executor, and differential oracle for Schrimp (.smp) shaders"
 license = "Apache-2.0"
 
 [dependencies]
@@ -13,3 +13,4 @@ bytemuck = { version = "1", features = ["derive"] }
 [profile.release]
 opt-level = 3
 lto = "thin"
+strip = "symbols"

@@ -1,0 +1,109 @@
+// Schrimp v0.5 Wave 4 — Pure-Rust C Header Import, Zero-Copy NumPy/PyTorch DLPack + abi3 Wheel,
+// Bit-Exact f16/bf16/f8e4/f8e5 Storage, Portable SIMD f32x4/u8x16, and Multi-Threaded cpu_parallel_for
+
+mod v07_wave4_interop_simd_fp;
+
+extern "c" "sample_codec.h";
+
+@py_export
+@torch_op
+pub fn scale_f32_simd(mut data: []f32, gain: f32) f32 {
+    let mut i: usize = 0;
+    let n = data.len();
+    let g4 = F32x4::splat(gain);
+    let mut acc = F32x4::splat(0.0);
+    while i + 4 <= n {
+        let v = F32x4::load(data, i);
+        let scaled = v.mul(g4);
+        scaled.store(data, i);
+        acc = acc.add(scaled);
+        i += 4;
+    }
+    let mut sum = acc.hsum();
+    while i < n {
+        data[i] = data[i] * gain;
+        sum += data[i];
+        i += 1;
+    }
+    ret sum;
+}
+
+pub fn parallel_scale(cap cpu: CpuPool, mut buf: []f32, gain: f32) {
+    cpu_parallel_chunks_mut(cpu, buf, |_base, chunk| {
+        for i in 0..chunk.len() {
+            chunk[i] = chunk[i] * gain + 1.0;
+        }
+    });
+}
+
+test c_header_import_constants {
+    inspect(SMP_CODEC_MAGIC, "1397575681");
+    inspect(SMP_TILE_FLAG, "16");
+    inspect(SMP_MAX_PLANES, "4");
+    inspect(PIXEL_NV12, "0");
+    inspect(PIXEL_RGBA8, "1");
+    inspect(PIXEL_FP16, "2");
+}
+
+test bit_exact_f16_bf16_f8e4_f8e5 {
+    // IEEE binary16: 1.0 -> 0x3C00, 65504.0 -> 0x7BFF, 65520.0 -> +Inf 0x7C00
+    let h1 = F16::from_f32(1.0);
+    inspect(h1.to_bits(), "15360"); // 0x3C00
+    inspect(h1.to_f32(), "1");
+    let hmax = F16::from_f32(65504.0);
+    inspect(hmax.to_bits(), "31743"); // 0x7BFF
+    inspect(hmax.to_f32(), "65504");
+    let hinf = F16::from_f32(65520.0);
+    inspect(hinf.to_bits(), "31744"); // 0x7C00
+
+    // BFloat16: 1.0 -> 0x3F80 (16256), -2.5 -> 0xC020 (49184)
+    let bf1 = Bf16::from_f32(1.0);
+    inspect(bf1.to_bits(), "16256");
+    inspect(bf1.to_f32(), "1");
+    let bf_neg = Bf16::from_f32(-2.5);
+    inspect(bf_neg.to_f32(), "-2.5");
+
+    // OCP FP8 E4M3FN: NO Infinity! Max finite = 448.0 (0x7E = 126), RNE tie 464.0 -> 448.0, ovf -> NaN 0x7F (127)
+    let e4_max = F8E4::from_f32(448.0);
+    inspect(e4_max.to_bits(), "126"); // 0x7E
+    inspect(e4_max.to_f32(), "448");
+    let e4_tie = F8E4::from_f32_ovf(464.0);
+    inspect(e4_tie.to_bits(), "126"); // ties-to-even -> 448.0!
+    let e4_ovf = F8E4::from_f32_ovf(500.0);
+    inspect(e4_ovf.to_bits(), "127"); // 0x7F = NaN (no Inf in E4M3FN!)
+    let e4_sat = F8E4::from_f32(500.0);
+    inspect(e4_sat.to_bits(), "126"); // default OCP SAT -> 448.0
+
+    // OCP FP8 E5M2: Max = 57344.0 (0x7B = 123), Inf = 0x7C (124)
+    let e5_max = F8E5::from_f32(57344.0);
+    inspect(e5_max.to_bits(), "123");
+    inspect(e5_max.to_f32(), "57344");
+    let e5_inf = F8E5::from_f32(70000.0);
+    inspect(e5_inf.to_bits(), "124");
+}
+
+test portable_simd_and_parallel_for {
+    // f32x4 FMA + horizontal tree sum
+    let a = F32x4::new(1.0, 2.0, 3.0, 4.0);
+    let b = F32x4::splat(2.0);
+    let c = F32x4::splat(1.0);
+    let r = a.fma(b, c); // [3, 5, 7, 9] -> hsum = 24
+    inspect(r.hsum(), "24");
+
+    // u8x16 saturating add/sub & pixel avg
+    let u1 = U8x16::splat(240);
+    let u2 = U8x16::splat(30);
+    inspect(u1.sat_add(u2).lane(0), "255");
+    inspect(u2.sat_sub(u1).lane(0), "0");
+    inspect(U8x16::splat(100).avg(U8x16::splat(200)).lane(7), "150");
+
+    // Multi-threaded cpu_parallel_chunks_mut (deterministic under --dst too!)
+    let mut big: Vec[f32] = vec_new();
+    for i in 0..256 {
+        big.push(i as f32);
+    }
+    parallel_scale(dst_cpu(), mut big, 2.0);
+    inspect(big[0], "1");
+    inspect(big[10], "21");
+    inspect(big[255], "511");
+}

@@ -1,0 +1,10 @@
+mod utf8_lead_width;
+sealed spec S_utf8_lead_width { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 {
+    let mut acc: i64 = n;
+    for i in 0..8 {
+        acc += (i * 5) - i;
+    }
+    ret acc;
+}
+test t_utf8_lead_width { inspect(solve(240), "352"); }

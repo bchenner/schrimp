@@ -1,8 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::autodiff::check_autodiff;
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::verify_gpu::verify_gpu_program;
+
+use crate::fmt::{FmtMode, format_program};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckMode {
+    Strict,
+    Outline,
+}
 
 #[derive(Debug, Clone)]
 struct BindingInfo {
@@ -24,15 +34,23 @@ struct FnMeta {
 }
 
 pub fn check_program(prog: &Program) -> Vec<Diagnostic> {
-    check_program_with_manifest(prog, &SchrimpManifest::default())
+    check_program_with_options(prog, &SchrimpManifest::default(), CheckMode::Strict)
 }
 
 pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -> Vec<Diagnostic> {
+    check_program_with_options(prog, manifest, CheckMode::Strict)
+}
+
+pub fn check_program_with_options(
+    prog: &Program,
+    manifest: &SchrimpManifest,
+    mode: CheckMode,
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
 
     // 0. Manifest edition check
     if let Some(ed) = &manifest.edition {
-        if !matches!(ed.as_str(), "2027-preview" | "2027" | "0.1" | "0.2" | "0.3" | "0.4") {
+        if !matches!(ed.as_str(), "2027-preview" | "2027" | "0.1" | "0.2" | "0.3" | "0.4" | "0.5") {
             diags.push(Diagnostic::warning(
                 "MAN001",
                 format!("unknown Schrimp edition `{}` in Schrimp.toml (supported: 2027-preview)", ed),
@@ -54,33 +72,104 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
         }
     }
 
-    // Collect top-level structs, enums, specs, linear types, and functions
+    // Collect top-level structs, open records, enums, specs, declares, linear types, and functions
     let mut structs: HashMap<String, &StructDecl> = HashMap::new();
+    let mut open_structs: HashSet<String> = HashSet::new();
     let mut linear_structs: HashSet<String> = HashSet::new();
+    linear_structs.insert("Task".to_string());
+    linear_structs.insert("GpuGraph".to_string());
     let mut enums: HashMap<String, &EnumDecl> = HashMap::new();
+    let mut consts: HashMap<String, &ConstDecl> = HashMap::new();
     let mut fns: HashMap<String, FnMeta> = HashMap::new();
     let mut specs: Vec<&SpecDecl> = Vec::new();
+    let mut declares: Vec<&DeclareItem> = Vec::new();
+    let mut seen_decl_names: HashSet<String> = HashSet::new();
 
     for item in &prog.items {
         match item {
+            Item::Declare(d) => {
+                let dname = match d {
+                    DeclareItem::Fn(sig) => sig.name.clone(),
+                    DeclareItem::Struct { name, .. }
+                    | DeclareItem::Enum { name, .. }
+                    | DeclareItem::Const { name, .. } => name.clone(),
+                };
+                let dspan = match d {
+                    DeclareItem::Fn(sig) => sig.span,
+                    DeclareItem::Struct { span, .. }
+                    | DeclareItem::Enum { span, .. }
+                    | DeclareItem::Const { span, .. } => *span,
+                };
+                if !seen_decl_names.insert(dname.clone()) {
+                    diags.push(Diagnostic::error(
+                        "DEC007",
+                        format!("duplicate `declare` outline for symbol `{}`", dname),
+                        dspan,
+                        "each symbol may have at most one `declare` outline",
+                    ));
+                }
+                declares.push(d);
+            }
+            Item::Const(c) => {
+                consts.insert(c.name.clone(), c);
+            }
             Item::Struct(s) => {
                 if s.attrs.iter().any(|a| a.name == "linear") {
                     linear_structs.insert(s.name.clone());
                 }
-                // Enforce second-class borrows: struct fields cannot store raw borrowed slices `[]T`
+                if s.attrs.iter().any(|a| a.name == "soa") {
+                    for sf in &s.fields {
+                        if matches!(&sf.ty, TypeExpr::Named(n, _) if n == &s.name) {
+                            diags.push(Diagnostic::error(
+                                "SOA002",
+                                format!("recursive `@soa` struct `{}` field `{}` is forbidden (infinite column expansion)", s.name, sf.name),
+                                sf.span,
+                                "use an `Id[T]` arena handle instead of direct recursion inside `@soa`",
+                            ));
+                        }
+                    }
+                }
+                if let Some(rest) = &s.open_rest {
+                    open_structs.insert(s.name.clone());
+                    if s.fields.iter().any(|f| f.name == rest.name) {
+                        diags.push(Diagnostic::error(
+                            "REC002",
+                            format!(
+                                "open-record tail `..{}` collides with known field `{}` in struct `{}`",
+                                rest.name, rest.name, s.name
+                            ),
+                            rest.span,
+                            "rename the `..rest` tail field to avoid collision",
+                        ));
+                    }
+                    if s.attrs.iter().any(|a| a.name == "repr") {
+                        diags.push(Diagnostic::error(
+                            "REC003",
+                            format!(
+                                "open record struct `{}` cannot use `@repr(c)` (contains heap DetMap tail)",
+                                s.name
+                            ),
+                            rest.span,
+                            "remove `@repr(c)` or remove `..rest` for C-ABI layout",
+                        ));
+                    }
+                }
+                // Enforce second-class borrows: struct fields cannot store raw borrowed slices `[]T` or `StridedView`
                 for field in &s.fields {
-                    if matches!(field.ty, TypeExpr::Slice(_)) {
+                    let is_second_class = matches!(field.ty, TypeExpr::Slice(_))
+                        || matches!(&field.ty, TypeExpr::Named(n, _) if n == "StridedView" || n == "View");
+                    if is_second_class {
                         diags.push(
                             Diagnostic::error(
                                 "OWN004",
                                 format!(
-                                    "struct `{}` field `{}` cannot store borrowed slice `{}` (borrows are second-class in Schrimp)",
+                                    "struct `{}` field `{}` cannot store borrowed view/slice `{}` (borrows are second-class in Schrimp)",
                                     s.name,
                                     field.name,
                                     field.ty.format()
                                 ),
                                 field.span,
-                                "use an owned `Vec[T]` or `Arena[T]` handle `Id[T]` instead",
+                                "use an owned `Vec[T]` or `Arena[T]`/`DenseArena[T]` handle `Id[T]` instead",
                             )
                             .with_suggestion(
                                 "replace borrowed slice with owned Vec",
@@ -172,7 +261,251 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
         }
     }
 
-    // 2. Sealed spec verification (signature, capability ceiling, contract preservation)
+    // 2a. Pre-populate declared fn signatures for outline-mode caller checking, and verify `declare` skeletons (DEC001-DEC008)
+    for d in &declares {
+        match d {
+            DeclareItem::Fn(ds) => {
+                if let Some(meta) = fns.get(&ds.name) {
+                    let imp = &meta.sig;
+                    if imp.is_pub != ds.is_pub {
+                        diags.push(
+                            Diagnostic::error(
+                                "DEC002",
+                                format!("visibility of `{}` disagrees with `declare` outline", imp.name),
+                                imp.span,
+                                "visibility must match `declare`",
+                            )
+                            .with_secondary(ds.span, "declared here"),
+                        );
+                    }
+                    if imp.type_params.len() != ds.type_params.len() {
+                        diags.push(
+                            Diagnostic::error(
+                                "DEC003",
+                                format!(
+                                    "generic arity of `{}` ({}) disagrees with `declare` ({})",
+                                    imp.name,
+                                    imp.type_params.len(),
+                                    ds.type_params.len()
+                                ),
+                                imp.span,
+                                "generic type parameters must match `declare`",
+                            )
+                            .with_secondary(ds.span, "declared here"),
+                        );
+                    }
+                    if imp.is_gpu != ds.is_gpu || imp.is_unsafe != ds.is_unsafe || imp.ret != ds.ret {
+                        diags.push(
+                            Diagnostic::error(
+                                "DEC005",
+                                format!(
+                                    "return type or qualifier of `{}` disagrees with `declare` outline",
+                                    imp.name
+                                ),
+                                imp.span,
+                                "must match declared return type and gpu/unsafe qualifier",
+                            )
+                            .with_secondary(ds.span, "declared here"),
+                        );
+                    }
+                    let decl_caps: HashSet<String> = ds
+                        .params
+                        .iter()
+                        .filter(|p| p.mode == ParamMode::Cap)
+                        .map(|p| p.ty.format())
+                        .collect();
+                    for p in &imp.params {
+                        if p.mode == ParamMode::Cap && !decl_caps.contains(&p.ty.format()) {
+                            diags.push(
+                                Diagnostic::error(
+                                    "CAP002",
+                                    format!(
+                                        "function `{}` escalates capability `{}` beyond `declare` outline",
+                                        imp.name,
+                                        p.ty.format()
+                                    ),
+                                    p.span,
+                                    "undeclared capability escalation",
+                                )
+                                .with_secondary(ds.span, "declared capability ceiling"),
+                            );
+                        }
+                    }
+                    if imp.params.len() != ds.params.len()
+                        || imp
+                            .params
+                            .iter()
+                            .zip(ds.params.iter())
+                            .any(|(ip, dp)| ip.mode != dp.mode || ip.ty != dp.ty)
+                    {
+                        diags.push(
+                            Diagnostic::error(
+                                "DEC004",
+                                format!("parameters of `{}` disagree with `declare` outline", imp.name),
+                                imp.span,
+                                "parameter count, modes, and types must match `declare`",
+                            )
+                            .with_secondary(ds.span, "declared here"),
+                        );
+                    }
+                    let imp_contracts = canonical_contracts(&imp.contracts);
+                    for dc in canonical_contracts(&ds.contracts) {
+                        if !imp_contracts.contains(&dc) {
+                            diags.push(
+                                Diagnostic::error(
+                                    "DEC006",
+                                    format!(
+                                        "function `{}` drops or weakens contract `{}` from `declare` outline",
+                                        imp.name, dc
+                                    ),
+                                    imp.span,
+                                    "implementation must preserve all declared req/ens/inv clauses",
+                                )
+                                .with_secondary(ds.span, "declared contract"),
+                            );
+                        }
+                    }
+                } else {
+                    let msg = format!("declared function `{}` has no implementation", ds.name);
+                    if mode == CheckMode::Outline {
+                        diags.push(Diagnostic::warning("DEC001", msg, ds.span, "unimplemented outline skeleton"));
+                    } else {
+                        diags.push(Diagnostic::error("DEC001", msg, ds.span, "implement this `declare` skeleton or run with `--outline`"));
+                    }
+                    let caps = ds
+                        .params
+                        .iter()
+                        .filter(|p| p.mode == ParamMode::Cap)
+                        .map(|p| (p.name.clone(), p.ty.format()))
+                        .collect();
+                    fns.insert(
+                        ds.name.clone(),
+                        FnMeta {
+                            sig: ds.clone(),
+                            caps,
+                            fix_inline: None,
+                        },
+                    );
+                }
+            }
+            DeclareItem::Struct {
+                is_pub,
+                name,
+                type_params,
+                fields,
+                span,
+                ..
+            } => match structs.get(name) {
+                None => {
+                    let msg = format!("declared struct `{}` has no implementation", name);
+                    if mode == CheckMode::Outline {
+                        diags.push(Diagnostic::warning("DEC001", msg, *span, "unimplemented struct outline"));
+                    } else {
+                        diags.push(Diagnostic::error("DEC001", msg, *span, "implement this declared struct"));
+                    }
+                }
+                Some(imp) => {
+                    if imp.is_pub != *is_pub || imp.type_params.len() != type_params.len() {
+                        diags.push(Diagnostic::error(
+                            "DEC008",
+                            format!("struct `{}` visibility or generic arity disagrees with `declare`", name),
+                            imp.span,
+                            "must match declared struct",
+                        ));
+                    }
+                    if let Some(req_fields) = fields {
+                        let mismatch = imp.fields.len() != req_fields.len()
+                            || imp
+                                .fields
+                                .iter()
+                                .zip(req_fields.iter())
+                                .any(|(a, b)| a.name != b.name || a.ty != b.ty);
+                        if mismatch {
+                            diags.push(
+                                Diagnostic::error(
+                                    "DEC008",
+                                    format!("struct `{}` fields disagree with structural `declare` outline", name),
+                                    imp.span,
+                                    "fields must match declared names, order, and types",
+                                )
+                                .with_secondary(*span, "declared here"),
+                            );
+                        }
+                    }
+                }
+            },
+            DeclareItem::Enum {
+                is_pub,
+                name,
+                type_params,
+                variants,
+                span,
+                ..
+            } => match enums.get(name) {
+                None => {
+                    let msg = format!("declared enum `{}` has no implementation", name);
+                    if mode == CheckMode::Outline {
+                        diags.push(Diagnostic::warning("DEC001", msg, *span, "unimplemented enum outline"));
+                    } else {
+                        diags.push(Diagnostic::error("DEC001", msg, *span, "implement this declared enum"));
+                    }
+                }
+                Some(imp) => {
+                    if imp.is_pub != *is_pub || imp.type_params.len() != type_params.len() {
+                        diags.push(Diagnostic::error(
+                            "DEC008",
+                            format!("enum `{}` visibility or generic arity disagrees with `declare`", name),
+                            imp.span,
+                            "must match declared enum",
+                        ));
+                    }
+                    if let Some(req_vars) = variants {
+                        let mismatch = imp.variants.len() != req_vars.len()
+                            || imp
+                                .variants
+                                .iter()
+                                .zip(req_vars.iter())
+                                .any(|(a, b)| a.name != b.name || a.payload != b.payload);
+                        if mismatch {
+                            diags.push(Diagnostic::error(
+                                "DEC008",
+                                format!("enum `{}` variants disagree with `declare` outline", name),
+                                imp.span,
+                                "variants must match declaration",
+                            ));
+                        }
+                    }
+                }
+            },
+            DeclareItem::Const {
+                is_pub,
+                name,
+                ty,
+                span,
+            } => match consts.get(name) {
+                None => {
+                    let msg = format!("declared const `{}` has no implementation", name);
+                    if mode == CheckMode::Outline {
+                        diags.push(Diagnostic::warning("DEC001", msg, *span, "unimplemented const outline"));
+                    } else {
+                        diags.push(Diagnostic::error("DEC001", msg, *span, "define this declared const"));
+                    }
+                }
+                Some(imp) => {
+                    if imp.is_pub != *is_pub || &imp.ty != ty {
+                        diags.push(Diagnostic::error(
+                            "DEC008",
+                            format!("const `{}` type/visibility disagrees with `declare`", name),
+                            imp.span,
+                            "const must match declared type and visibility",
+                        ));
+                    }
+                }
+            },
+        }
+    }
+
+    // 2b. Sealed spec verification (signature, capability ceiling, canonical contract preservation)
     for sp in &specs {
         for req_sig in &sp.sigs {
             match fns.get(&req_sig.name) {
@@ -247,20 +580,25 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
                             );
                         }
                     }
-                    // Contract weakening check: implementation must keep at least all spec contracts
-                    if sp.is_sealed && imp.contracts.len() < req_sig.contracts.len() {
-                        diags.push(
-                            Diagnostic::error(
-                                "SPEC004",
-                                format!(
-                                    "function `{}` omits contract clauses required by sealed spec `{}`",
-                                    imp.name, sp.name
-                                ),
-                                imp.span,
-                                "cannot weaken a sealed spec contract",
-                            )
-                            .with_secondary(req_sig.span, "required contract(s) in sealed spec"),
-                        );
+                    // Contract weakening check: canonicalized comparison of all spec contracts
+                    if sp.is_sealed {
+                        let imp_cs = canonical_contracts(&imp.contracts);
+                        for req_c in canonical_contracts(&req_sig.contracts) {
+                            if !imp_cs.contains(&req_c) {
+                                diags.push(
+                                    Diagnostic::error(
+                                        "SPEC004",
+                                        format!(
+                                            "function `{}` omits or weakens contract `{}` required by sealed spec `{}`",
+                                            imp.name, req_c, sp.name
+                                        ),
+                                        imp.span,
+                                        "cannot weaken a sealed spec contract",
+                                    )
+                                    .with_secondary(req_sig.span, "required contract(s) in sealed spec"),
+                                );
+                            }
+                        }
                     }
                     // Parameter count & mode check
                     if imp.params.len() != req_sig.params.len() {
@@ -308,10 +646,10 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
         }
     }
 
-    // 3. Per-function MVS ownership, @linear resource, capability, and GPU Tier 1 checks
+    // 3. Per-function MVS ownership, @linear resource, comptime purity, concurrency, capability, and GPU Tier 1 checks
     for item in &prog.items {
         if let Item::Fn(f) = item {
-            check_fn(f, &fns, &structs, &linear_structs, &enums, &mut diags);
+            check_fn(f, &fns, &structs, &open_structs, &linear_structs, &enums, &mut diags);
         } else if let Item::Test(t) = item {
             let mut env: HashMap<String, BindingInfo> = HashMap::new();
             let mut test_caps = HashSet::new();
@@ -319,11 +657,36 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -
             test_caps.insert("Rng".to_string());
             test_caps.insert("Io".to_string());
             test_caps.insert("Gpu".to_string());
-            check_block(&t.body, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
+            test_caps.insert("CpuPool".to_string());
+            check_block(&t.body, false, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
         }
     }
 
+    // 4. Wave 2 `@diff` shader AD checks (AD001-004) & `@verify(...)` static GPU proof-gate (PRF001-003)
+    check_autodiff(prog, &mut diags);
+    let _ = verify_gpu_program(prog, &mut diags);
+
     diags
+}
+
+fn canonical_contracts(contracts: &[Contract]) -> HashSet<String> {
+    let mut set = HashSet::new();
+    for c in contracts {
+        let dummy = Program {
+            mod_name: None,
+            uses: vec![],
+            items: vec![Item::Const(ConstDecl {
+                is_pub: false,
+                name: "_".to_string(),
+                ty: TypeExpr::Named("bool".to_string(), vec![]),
+                value: c.expr.clone(),
+                span: c.span,
+            })],
+        };
+        let compact = format_program(&dummy, FmtMode::Compact);
+        set.insert(format!("{}:{}", c.kind.as_kw(), compact));
+    }
+    set
 }
 
 fn type_linear_name(ty: &TypeExpr, linear_structs: &HashSet<String>) -> Option<String> {
@@ -345,12 +708,16 @@ fn infer_linear_expr(
         ExprKind::StructLit { name, .. } if linear_structs.contains(name) => Some(name.clone()),
         ExprKind::Call { callee, .. } => {
             if let ExprKind::Ident(fn_name) = &callee.kind {
+                if fn_name == "gpu_graph" {
+                    return Some("GpuGraph".to_string());
+                }
                 if let Some(meta) = fns.get(fn_name) {
                     return type_linear_name(&meta.sig.ret, linear_structs);
                 }
             }
             None
         }
+        ExprKind::MethodCall { method, .. } if method == "spawn" => Some("Task".to_string()),
         ExprKind::Ident(n) => env.get(n).and_then(|b| if b.is_linear { b.linear_type.clone() } else { None }),
         _ => None,
     }
@@ -360,12 +727,39 @@ fn check_fn(
     f: &FnDecl,
     fns: &HashMap<String, FnMeta>,
     _structs: &HashMap<String, &StructDecl>,
+    open_structs: &HashSet<String>,
     linear_structs: &HashSet<String>,
     _enums: &HashMap<String, &EnumDecl>,
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut env: HashMap<String, BindingInfo> = HashMap::new();
     let mut active_caps: HashSet<String> = HashSet::new();
+
+    // Pure sandboxed `comptime fn` signature checks (CMP001)
+    if f.sig.is_comptime {
+        if f.sig.is_unsafe || f.sig.is_gpu {
+            diags.push(Diagnostic::error(
+                "CMP001",
+                format!("comptime fn `{}` cannot be `unsafe` or `gpu`", f.sig.name),
+                f.sig.span,
+                "comptime functions must be pure and deterministic",
+            ));
+        }
+        for p in &f.sig.params {
+            if p.mode == ParamMode::Cap {
+                diags.push(Diagnostic::error(
+                    "CMP001",
+                    format!(
+                        "comptime fn `{}` cannot accept host capability `{}` (zero I/O sandbox)",
+                        f.sig.name,
+                        p.ty.format()
+                    ),
+                    p.span,
+                    "remove capability parameter from pure comptime function",
+                ));
+            }
+        }
+    }
 
     // GPU Tier 1 signature checks
     if f.sig.is_gpu {
@@ -382,8 +776,46 @@ fn check_fn(
                     "GPU kernels cannot perform host I/O, Fs, or Net operations",
                 ));
             }
+            let base_ty_name = match &p.ty {
+                TypeExpr::Slice(inner) => match inner.as_ref() {
+                    TypeExpr::Named(n, _) => Some(n.as_str()),
+                    _ => None,
+                },
+                TypeExpr::Named(n, _) => Some(n.as_str()),
+                _ => None,
+            };
+            if let TypeExpr::Named(tn, targs) = &p.ty {
+                if tn == "StorageTex2D" || tn == "StorageTex3D" {
+                    if let Some(TypeExpr::Named(fmt, _)) = targs.first() {
+                        if matches!(fmt.as_str(), "r8unorm" | "rg8unorm" | "rgba8unorm_srgb" | "rgba8unorm-srgb") {
+                            diags.push(Diagnostic::error(
+                                "GPU006",
+                                format!(
+                                    "storage texture format `{}` on `{}` is illegal in portable WebGPU (use `Tex2D` for R8/Rg8 or `rgba8unorm` for StorageTex2D)",
+                                    fmt, p.name
+                                ),
+                                p.span,
+                                "bind R8/Rg8 planes as sampled `Tex2D` and write output to `StorageTex2D[rgba8unorm, write]`",
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(tn) = base_ty_name {
+                if open_structs.contains(tn) {
+                    diags.push(Diagnostic::error(
+                        "GPU005",
+                        format!(
+                            "gpu fn `{}` parameter `{}` cannot use open record struct `{}`",
+                            f.sig.name, p.name, tn
+                        ),
+                        p.span,
+                        "GPU buffers require fixed-layout POD structs without `..rest`",
+                    ));
+                }
+            }
         }
-        // Check @shared workgroup memory total <= 16 KB portable WebGPU floor (GPU004)
+        // Check @shared & @shared_tile workgroup memory total <= 16 KB portable WebGPU floor (GPU004) AFTER +1 padding!
         let mut shared_bytes: usize = 0;
         for attr in &f.sig.attrs {
             if attr.name == "shared" && attr.args.len() >= 3 {
@@ -405,7 +837,45 @@ fn check_fn(
                         "reduce @shared tile size to <= 16 KB for guaranteed DX12/Vulkan/Metal/WebGPU portability",
                     ));
                 }
+            } else if attr.name == "shared_tile" && attr.args.len() >= 4 {
+                let ty_s = attr.args[1].value.as_str();
+                let elem_sz: usize = match ty_s {
+                    "Vec2" => 8,
+                    "Vec3" | "Vec4" => 16,
+                    _ => 4,
+                };
+                let h: usize = attr.args[2].value.parse().unwrap_or(0);
+                let w: usize = attr.args[3].value.parse().unwrap_or(0);
+                let is_vec = matches!(ty_s, "Vec2" | "Vec3" | "Vec4");
+                let xor_swizzle = is_vec && w.is_power_of_two();
+                let stride = if xor_swizzle {
+                    w
+                } else if w >= 8 && w % 2 == 0 {
+                    w + 1
+                } else {
+                    w
+                };
+                let tile_bytes = h.saturating_mul(stride).saturating_mul(elem_sz);
+                shared_bytes = shared_bytes.saturating_add(tile_bytes);
+                if shared_bytes > 16_384 {
+                    diags.push(Diagnostic::error(
+                        "GPU004",
+                        format!(
+                            "gpu fn `{}` @shared_tile workgroup memory ({} bytes after {} stride={}) exceeds 16384-byte portable WebGPU floor",
+                            f.sig.name,
+                            shared_bytes,
+                            if xor_swizzle { "XOR-swizzle" } else { "+1 padded" },
+                            stride
+                        ),
+                        attr.span,
+                        "reduce tile dimensions (e.g. 16x16) so padded workgroup SRAM stays <= 16384 bytes",
+                    ));
+                }
             }
+        }
+        // Tier-3 unsafe gpu gate (GPU008): require `unsafe gpu fn` for raw Tensor Core / PTX intrinsics
+        if !f.sig.is_unsafe {
+            check_unsafe_gpu_calls(&f.body, &f.sig.name, diags);
         }
         // Check @ref attribute points to an existing CPU reference function
         for attr in &f.sig.attrs {
@@ -454,6 +924,7 @@ fn check_fn(
     let diverged = check_block(
         &f.body,
         f.sig.is_gpu,
+        f.sig.is_comptime,
         false,
         true,
         &mut env,
@@ -510,6 +981,7 @@ fn expr_mentions_thread(expr: &Expr) -> bool {
 fn check_block(
     blk: &Block,
     in_gpu: bool,
+    in_comptime: bool,
     non_uniform_gpu_branch: bool,
     consume_tail: bool,
     env: &mut HashMap<String, BindingInfo>,
@@ -534,7 +1006,7 @@ fn check_block(
                     .as_ref()
                     .and_then(|t| type_linear_name(t, linear_structs))
                     .or_else(|| infer_linear_expr(value, env, fns, linear_structs));
-                check_expr(value, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(value, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 if lin_ty.is_some() {
                     if let ExprKind::Ident(src_name) = &value.kind {
                         if let Some(src_info) = env.get_mut(src_name) {
@@ -565,7 +1037,7 @@ fn check_block(
                 span,
                 ..
             } => {
-                check_expr(value, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(value, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 if let Some(root) = root_ident(target) {
                     if let Some(info) = env.get(&root) {
                         if let Some(mv) = info.moved_at {
@@ -598,7 +1070,7 @@ fn check_block(
                         }
                     }
                 }
-                check_expr(target, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(target, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             Stmt::If {
                 cond,
@@ -606,7 +1078,7 @@ fn check_block(
                 else_blk,
                 span,
             } => {
-                check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(cond, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let live_linear_before: Vec<(String, String)> = env
                     .iter()
                     .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
@@ -614,10 +1086,10 @@ fn check_block(
                     .collect();
                 let nu = non_uniform_gpu_branch || (in_gpu && expr_mentions_thread(cond));
                 let mut then_env = env.clone();
-                let then_div = check_block(then_blk, in_gpu, nu, false, &mut then_env, active_caps, fns, linear_structs, diags);
+                let then_div = check_block(then_blk, in_gpu, in_comptime, nu, false, &mut then_env, active_caps, fns, linear_structs, diags);
                 if let Some(eb) = else_blk {
                     let mut else_env = env.clone();
-                    let else_div = check_block(eb, in_gpu, nu, false, &mut else_env, active_caps, fns, linear_structs, diags);
+                    let else_div = check_block(eb, in_gpu, in_comptime, nu, false, &mut else_env, active_caps, fns, linear_structs, diags);
                     for (lname, lty) in &live_linear_before {
                         let t_cons = then_div || then_env.get(lname).is_some_and(|b| b.moved_at.is_some());
                         let e_cons = else_div || else_env.get(lname).is_some_and(|b| b.moved_at.is_some());
@@ -664,7 +1136,7 @@ fn check_block(
                 }
             }
             Stmt::While { cond, body, span } => {
-                check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(cond, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let live_linear_before: Vec<(String, String)> = env
                     .iter()
                     .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
@@ -672,7 +1144,7 @@ fn check_block(
                     .collect();
                 let nu = non_uniform_gpu_branch || (in_gpu && expr_mentions_thread(cond));
                 let mut loop_env = env.clone();
-                check_block(body, in_gpu, nu, false, &mut loop_env, active_caps, fns, linear_structs, diags);
+                check_block(body, in_gpu, in_comptime, nu, false, &mut loop_env, active_caps, fns, linear_structs, diags);
                 for (lname, lty) in &live_linear_before {
                     if loop_env.get(lname).is_some_and(|b| b.moved_at.is_some()) {
                         diags.push(Diagnostic::error(
@@ -698,8 +1170,8 @@ fn check_block(
                 span,
                 ..
             } => {
-                check_expr(start, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
-                check_expr(end, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(start, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(end, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let live_linear_before: Vec<(String, String)> = env
                     .iter()
                     .filter(|(_, b)| b.is_linear && b.moved_at.is_none())
@@ -719,7 +1191,7 @@ fn check_block(
                         ty: Some(TypeExpr::Named("usize".to_string(), vec![])),
                     },
                 );
-                check_block(body, in_gpu, non_uniform_gpu_branch, false, &mut loop_env, active_caps, fns, linear_structs, diags);
+                check_block(body, in_gpu, in_comptime, non_uniform_gpu_branch, false, &mut loop_env, active_caps, fns, linear_structs, diags);
                 for (lname, lty) in &live_linear_before {
                     if loop_env.get(lname).is_some_and(|b| b.moved_at.is_some()) {
                         diags.push(Diagnostic::error(
@@ -739,7 +1211,7 @@ fn check_block(
             }
             Stmt::Ret { value, span } => {
                 if let Some(v) = value {
-                    check_expr(v, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                    check_expr(v, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                     if let ExprKind::Ident(n) = &v.kind {
                         if let Some(b) = env.get_mut(n) {
                             if b.is_linear {
@@ -768,13 +1240,13 @@ fn check_block(
                 diverged = true;
             }
             Stmt::Expr(e) => {
-                check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
             Stmt::Break(_) | Stmt::Cont(_) => {}
         }
     }
     if let Some(tail) = &blk.tail {
-        check_expr(tail, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        check_expr(tail, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         if consume_tail {
             if let ExprKind::Ident(n) = &tail.kind {
                 if let Some(b) = env.get_mut(n) {
@@ -789,15 +1261,20 @@ fn check_block(
         for n in &local_names {
             if let Some(info) = env.get(n) {
                 if info.is_linear && info.moved_at.is_none() {
+                    let is_task = info.linear_type.as_deref() == Some("Task");
                     diags.push(Diagnostic::error(
-                        "LIN001",
+                        if is_task { "CON002" } else { "LIN001" },
                         format!(
                             "linear value `{}` of type `{}` dropped at scope end without being consumed",
                             n,
                             info.linear_type.as_deref().unwrap_or("?")
                         ),
                         info.decl_span,
-                        "pass via `move` to a consumer, call `consume(move x)`, or return it",
+                        if is_task {
+                            "join or cancel spawned Task before scope exit"
+                        } else {
+                            "pass via `move` to a consumer, call `consume(move x)`, or return it"
+                        },
                     ));
                 }
             }
@@ -809,9 +1286,132 @@ fn check_block(
     diverged
 }
 
+fn collect_mutated_roots(expr: &Expr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        ExprKind::IfExpr { cond, then_blk, else_blk } => {
+            collect_mutated_roots(cond, out);
+            collect_mutated_roots_blk(then_blk, out);
+            collect_mutated_roots_blk(else_blk, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_mutated_roots(callee, out);
+            for a in args {
+                if matches!(a.mode, ParamMode::Mut | ParamMode::Out) {
+                    if let Some(r) = root_ident(&a.expr) {
+                        out.insert(r);
+                    }
+                }
+                collect_mutated_roots(&a.expr, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => collect_mutated_roots(body, out),
+        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+            collect_mutated_roots(l, out);
+            collect_mutated_roots(r, out);
+        }
+        ExprKind::Unary(_, e) | ExprKind::Cast(e, _) | ExprKind::Field(e, _) | ExprKind::Try(e) => {
+            collect_mutated_roots(e, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_mutated_roots_blk(blk: &Block, out: &mut HashSet<String>) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Assign { target, value, .. } => {
+                if let Some(r) = root_ident(target) {
+                    out.insert(r);
+                }
+                collect_mutated_roots(value, out);
+            }
+            Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Ret { value: Some(value), .. } => {
+                collect_mutated_roots(value, out);
+            }
+            Stmt::If { cond, then_blk, else_blk, .. } => {
+                collect_mutated_roots(cond, out);
+                collect_mutated_roots_blk(then_blk, out);
+                if let Some(eb) = else_blk {
+                    collect_mutated_roots_blk(eb, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_mutated_roots(cond, out);
+                collect_mutated_roots_blk(body, out);
+            }
+            Stmt::ForRange { body, .. } => collect_mutated_roots_blk(body, out),
+            _ => {}
+        }
+    }
+    if let Some(t) = &blk.tail {
+        collect_mutated_roots(t, out);
+    }
+}
+
+fn check_cpu_scope_aliasing(scope_closure: &Expr, diags: &mut Vec<Diagnostic>) {
+    let mut spawn_exprs = Vec::new();
+    fn gather_spawns<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match &expr.kind {
+            ExprKind::Closure { body, .. } => gather_spawns(body, out),
+            ExprKind::IfExpr { then_blk, else_blk, .. } => {
+                gather_spawns_blk(then_blk, out);
+                gather_spawns_blk(else_blk, out);
+            }
+            ExprKind::MethodCall { method, args, .. } if method == "spawn" => {
+                if let Some(a0) = args.first() {
+                    out.push(&a0.expr);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn gather_spawns_blk<'a>(blk: &'a Block, out: &mut Vec<&'a Expr>) {
+        for st in &blk.stmts {
+            match st {
+                Stmt::Let { value, .. } | Stmt::Expr(value) => gather_spawns(value, out),
+                Stmt::If { then_blk, else_blk, .. } => {
+                    gather_spawns_blk(then_blk, out);
+                    if let Some(eb) = else_blk {
+                        gather_spawns_blk(eb, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &blk.tail {
+            gather_spawns(t, out);
+        }
+    }
+    gather_spawns(scope_closure, &mut spawn_exprs);
+    let mut seen_muts: HashMap<String, Span> = HashMap::new();
+    for sp_expr in spawn_exprs {
+        let mut cur_muts = HashSet::new();
+        collect_mutated_roots(sp_expr, &mut cur_muts);
+        for m in cur_muts {
+            if let Some(&prev) = seen_muts.get(&m) {
+                diags.push(
+                    Diagnostic::error(
+                        "CON001",
+                        format!(
+                            "binding `{}` is mutated across multiple concurrent `cpu_scope` tasks (data race)",
+                            m
+                        ),
+                        sp_expr.span,
+                        "return partial values from `s.spawn(...)` and merge after `join()`",
+                    )
+                    .with_secondary(prev, "previously mutated in concurrent task here"),
+                );
+            } else {
+                seen_muts.insert(m, sp_expr.span);
+            }
+        }
+    }
+}
+
 fn check_expr(
     expr: &Expr,
     in_gpu: bool,
+    in_comptime: bool,
     non_uniform_gpu_branch: bool,
     env: &mut HashMap<String, BindingInfo>,
     active_caps: &HashSet<String>,
@@ -907,21 +1507,86 @@ fn check_expr(
                 }
             }
 
-            // Check capability forwarding & ambient authority rules
+            // Check capability forwarding, inspect, broadcast, cpu_scope & ambient authority rules
             if let ExprKind::Ident(fn_name) = &callee.kind {
+                if fn_name == "inspect" {
+                    if args.len() == 2 && !matches!(args[1].expr.kind, ExprKind::Str(_)) {
+                        diags.push(Diagnostic::error(
+                            "TST001",
+                            "second argument to `inspect(val, \"expected\")` must be a string literal",
+                            args[1].expr.span,
+                            "use a string literal so `schrimp test --update` can patch snapshots cleanly",
+                        ));
+                    }
+                }
+                if fn_name == "broadcast_2d" || fn_name == "broadcast" {
+                    if args.first().is_some_and(|a| matches!(a.mode, ParamMode::Mut | ParamMode::Out)) {
+                        diags.push(Diagnostic::error(
+                            "SLC003",
+                            "mutable broadcasting is forbidden (zero-stride mutable views violate MVS `noalias`)",
+                            expr.span,
+                            "broadcast only produces immutable read-only `StridedView`s",
+                        ));
+                    }
+                }
+                if fn_name == "gpu_graph" && !active_caps.contains("Gpu") {
+                    diags.push(Diagnostic::error(
+                        "GPU009",
+                        "`gpu_graph` requires `cap gpu: Gpu` in caller signature",
+                        expr.span,
+                        "add `cap gpu: Gpu` to caller parameters",
+                    ));
+                }
+                if in_gpu && matches!(fn_name.as_str(), "textureSample" | "tex_sample") {
+                    diags.push(Diagnostic::error(
+                        "GPU006",
+                        format!("`{}` requires implicit fragment derivatives and is forbidden in compute `gpu fn`; use `tex_sample_2d(tex, samp, uv, 0.0)`", fn_name),
+                        expr.span,
+                        "pass explicit f32 LOD via `tex_sample_2d` (lowers to WGSL `textureSampleLevel`)",
+                    ));
+                }
+                if in_gpu && non_uniform_gpu_branch && fn_name.starts_with("plane_") && fn_name != "plane_lane_id" && fn_name != "plane_size" {
+                    diags.push(Diagnostic::error(
+                        "GPU007",
+                        format!("subgroup collective `{}` called inside thread-divergent branch (inactive-lane UB)", fn_name),
+                        expr.span,
+                        "move `plane_*` collective outside thread-dependent branches so all lanes participate uniformly",
+                    ));
+                }
+                if fn_name == "cpu_scope" {
+                    if !active_caps.contains("CpuPool") {
+                        diags.push(Diagnostic::error(
+                            "CON003",
+                            "`cpu_scope` requires `cap cpu: CpuPool` in caller signature",
+                            expr.span,
+                            "add `cap cpu: CpuPool` to caller parameters",
+                        ));
+                    }
+                    if let Some(cl) = args.get(1) {
+                        check_cpu_scope_aliasing(&cl.expr, diags);
+                    }
+                }
                 // Ban ambient stdlib shortcuts
                 if matches!(
                     fn_name.as_str(),
                     "fs_read" | "fs_write" | "net_fetch" | "env_get" | "sys_exec"
                 ) {
                     diags.push(Diagnostic::error(
-                        "CAP001",
+                        if in_comptime { "CMP001" } else { "CAP001" },
                         format!(
                             "ambient host call `{}` is forbidden; pass an explicit `cap` handle (e.g. `cap fs:Fs`)",
                             fn_name
                         ),
                         expr.span,
                         "zero ambient authority enforced",
+                    ));
+                }
+                if in_comptime && matches!(fn_name.as_str(), "dst_clock" | "dst_rng" | "buggify" | "cpu_scope") {
+                    diags.push(Diagnostic::error(
+                        "CMP001",
+                        format!("impure/runtime call `{}` is forbidden inside `comptime`", fn_name),
+                        expr.span,
+                        "comptime must be pure and zero-I/O",
                     ));
                 }
                 if let Some(meta) = fns.get(fn_name) {
@@ -966,7 +1631,7 @@ fn check_expr(
                 _ => None,
             };
             for (idx, arg) in args.iter().enumerate() {
-                check_expr(&arg.expr, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(&arg.expr, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
                 let param_moves = callee_sig
                     .and_then(|s| s.params.get(idx))
                     .is_some_and(|p| p.mode == ParamMode::Move);
@@ -981,23 +1646,66 @@ fn check_expr(
                 }
             }
         }
-        ExprKind::MethodCall { receiver, args, .. } => {
-            check_expr(receiver, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        ExprKind::MethodCall { receiver, method, args } => {
+            check_expr(receiver, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            // SOA001: forbid mutating a single SoaVec column's length independently (`ps.life.push(...)`)
+            if matches!(method.as_str(), "push" | "pop" | "clear" | "swap_remove") {
+                if let ExprKind::Field(base, col) = &receiver.kind {
+                    if let ExprKind::Ident(bname) = &base.kind {
+                        if let Some(info) = env.get(bname) {
+                            if matches!(&info.ty, Some(TypeExpr::Named(tn, _)) if tn == "SoaVec") {
+                                diags.push(Diagnostic::error(
+                                    "SOA001",
+                                    format!("cannot call `.{}()` directly on SoA column `{}.{}` (would desync parallel array lengths)", method, bname, col),
+                                    expr.span,
+                                    format!("call `{}.{}(...)` on the whole SoaVec instead", bname, method),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            if method == "split_at" {
+                if let ExprKind::Ident(rname) = &receiver.kind {
+                    if let Some(info) = env.get_mut(rname) {
+                        // Descend disjoint split freezes/consumes parent view so parent & children never alias (GPU005)
+                        info.moved_at = Some(receiver.span);
+                    }
+                }
+            }
+            if method == "join" {
+                if let ExprKind::Ident(rname) = &receiver.kind {
+                    if let Some(info) = env.get_mut(rname) {
+                        if info.is_linear {
+                            info.moved_at = Some(receiver.span);
+                        }
+                    }
+                }
+            }
             for a in args {
-                check_expr(&a.expr, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(&a.expr, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                if a.mode == ParamMode::Move {
+                    if let ExprKind::Ident(aname) = &a.expr.kind {
+                        if let Some(info) = env.get_mut(aname) {
+                            if !info.is_cap {
+                                info.moved_at = Some(a.expr.span);
+                            }
+                        }
+                    }
+                }
             }
         }
         ExprKind::Binary(_, l, r) => {
-            check_expr(l, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
-            check_expr(r, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(l, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(r, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Unary(_, e)
         | ExprKind::Field(e, _)
         | ExprKind::Cast(e, _) => {
-            check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Try(e) => {
-            check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for (lname, info) in env.iter() {
                 if info.is_linear && info.moved_at.is_none() {
                     diags.push(
@@ -1017,17 +1725,49 @@ fn check_expr(
             }
         }
         ExprKind::Index(base, idx) => {
-            check_expr(base, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
-            check_expr(idx, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(base, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(idx, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::SliceIndex { base, args } => {
+            check_expr(base, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            for a in args {
+                match a {
+                    SliceArg::Index(e) => {
+                        check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                    }
+                    SliceArg::Range { start, end, step, span, .. } => {
+                        if let Some(s) = start {
+                            check_expr(s, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                        }
+                        if let Some(e) = end {
+                            check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                        }
+                        if let Some(st) = step {
+                            if matches!(st.kind, ExprKind::Int(0)) {
+                                diags.push(Diagnostic::error(
+                                    "SLC001",
+                                    "stride slice step cannot be zero (`::0`)",
+                                    *span,
+                                    "use a non-zero positive or negative step",
+                                ));
+                            }
+                            check_expr(st, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                        }
+                    }
+                }
+            }
+        }
+        ExprKind::StructLit { fields, rest, .. } => {
             for (_, v) in fields {
-                check_expr(v, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(v, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            }
+            if let Some(r) = rest {
+                check_expr(r, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::ArrayLit(elems) => {
             for e in elems {
-                check_expr(e, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(e, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::IfExpr {
@@ -1035,25 +1775,61 @@ fn check_expr(
             then_blk,
             else_blk,
         } => {
-            check_expr(cond, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(cond, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             let mut t_env = env.clone();
             let mut e_env = env.clone();
-            check_block(then_blk, in_gpu, non_uniform_gpu_branch, true, &mut t_env, active_caps, fns, linear_structs, diags);
-            check_block(else_blk, in_gpu, non_uniform_gpu_branch, true, &mut e_env, active_caps, fns, linear_structs, diags);
+            check_block(then_blk, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut t_env, active_caps, fns, linear_structs, diags);
+            check_block(else_blk, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut e_env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::Match { scrutinee, arms } => {
-            check_expr(scrutinee, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr(scrutinee, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             for a in arms {
-                check_expr(&a.body, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                check_expr(&a.body, in_gpu, in_comptime, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
         ExprKind::Supervise { body, on_err } => {
+            if in_comptime {
+                diags.push(Diagnostic::error(
+                    "CMP001",
+                    "`supervise` fault boundary is forbidden inside pure `comptime`",
+                    expr.span,
+                    "comptime cannot catch runtime panics",
+                ));
+            }
             let mut b_env = env.clone();
-            check_block(body, in_gpu, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
+            check_block(body, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
             if let Some(fb) = on_err {
                 let mut f_env = env.clone();
-                check_block(fb, in_gpu, non_uniform_gpu_branch, true, &mut f_env, active_caps, fns, linear_structs, diags);
+                check_block(fb, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut f_env, active_caps, fns, linear_structs, diags);
             }
+        }
+        ExprKind::Comptime(blk) => {
+            let mut c_env = env.clone();
+            let no_caps = HashSet::new();
+            check_block(blk, false, true, false, true, &mut c_env, &no_caps, fns, linear_structs, diags);
+        }
+        ExprKind::Block(blk) => {
+            let mut b_env = env.clone();
+            check_block(blk, in_gpu, in_comptime, non_uniform_gpu_branch, true, &mut b_env, active_caps, fns, linear_structs, diags);
+        }
+        ExprKind::Closure { params, body } => {
+            let mut cl_env = env.clone();
+            for p in params {
+                cl_env.insert(
+                    p.clone(),
+                    BindingInfo {
+                        is_mut: true,
+                        is_cap: false,
+                        is_linear: false,
+                        linear_type: None,
+                        moved_at: None,
+                        decl_span: expr.span,
+                        insert_mut_at: None,
+                        ty: None,
+                    },
+                );
+            }
+            check_expr(body, in_gpu, in_comptime, non_uniform_gpu_branch, &mut cl_env, active_caps, fns, linear_structs, diags);
         }
         _ => {}
     }
@@ -1097,12 +1873,14 @@ pub fn query_layout_json(prog: &Program) -> String {
             }
             fields_json.push(']');
             let total_size = (offset + max_align - 1) / max_align * max_align;
-            let gpu_16b_aligned = total_size % 16 == 0 && !has_vec3;
+            let is_open = s.open_rest.is_some();
+            let gpu_16b_aligned = total_size % 16 == 0 && !has_vec3 && !is_open;
             let is_linear = s.attrs.iter().any(|a| a.name == "linear");
             out.push_str(&format!(
-                "{{\"name\":{},\"linear\":{},\"size\":{},\"align\":{},\"gpu_16b_aligned\":{},\"vec3_gpu_padding_warning\":{},\"fields\":{}}}",
+                "{{\"name\":{},\"linear\":{},\"open_record\":{},\"size\":{},\"align\":{},\"gpu_16b_aligned\":{},\"vec3_gpu_padding_warning\":{},\"fields\":{}}}",
                 json_str(&s.name),
                 is_linear,
+                is_open,
                 total_size,
                 max_align,
                 gpu_16b_aligned,
@@ -1115,21 +1893,26 @@ pub fn query_layout_json(prog: &Program) -> String {
     out
 }
 
+pub fn type_size_align_by_name(name: &str) -> (usize, usize) {
+    match name {
+        "u8" | "i8" | "bool" | "f8e4" | "f8e5" => (1, 1),
+        "u16" | "i16" | "f16" | "bf16" => (2, 2),
+        "u32" | "i32" | "f32" => (4, 4),
+        "Id" => (8, 4),
+        "u64" | "i64" | "f64" | "usize" | "isize" | "Vec2" => (8, 8),
+        "Vec3" => (12, 4),
+        "Vec4" => (16, 16),
+        "str" => (16, 8),
+        "Vec" | "Buf" => (24, 8),
+        "Arena" | "DenseArena" => (64, 8),
+        "DetMap" | "FastDetMap" => (24, 8),
+        _ => (8, 8),
+    }
+}
+
 fn type_size_align(ty: &TypeExpr) -> (usize, usize) {
     match ty {
-        TypeExpr::Named(n, _) => match n.as_str() {
-            "u8" | "i8" | "bool" | "f8e4" | "f8e5" => (1, 1),
-            "u16" | "i16" | "f16" | "bf16" => (2, 2),
-            "u32" | "i32" | "f32" => (4, 4),
-            "Id" => (8, 4),
-            "u64" | "i64" | "f64" | "usize" | "isize" | "Vec2" => (8, 8),
-            "Vec3" => (12, 4),
-            "Vec4" => (16, 16),
-            "str" => (16, 8),
-            "Vec" | "Buf" => (24, 8),
-            "Arena" => (48, 8),
-            _ => (8, 8),
-        },
+        TypeExpr::Named(n, _) => type_size_align_by_name(n.as_str()),
         TypeExpr::Slice(_) => (16, 8),
         TypeExpr::Void => (0, 1),
         _ => (16, 8),
@@ -1138,6 +1921,16 @@ fn type_size_align(ty: &TypeExpr) -> (usize, usize) {
 
 /// Compiler-as-Oracle: `schrimp query graph` returns module symbol outline, capabilities, contracts & GPU kernels.
 pub fn query_graph_json(prog: &Program) -> String {
+    let mut impl_names: HashSet<String> = HashSet::new();
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => { impl_names.insert(f.sig.name.clone()); }
+            Item::Struct(s) => { impl_names.insert(s.name.clone()); }
+            Item::Enum(e) => { impl_names.insert(e.name.clone()); }
+            Item::Const(c) => { impl_names.insert(c.name.clone()); }
+            _ => {}
+        }
+    }
     let mut out = String::from("{");
     out.push_str(&format!(
         "\"module\":{},\"items\":[",
@@ -1153,6 +1946,20 @@ pub fn query_graph_json(prog: &Program) -> String {
         }
         first = false;
         match item {
+            Item::Declare(d) => {
+                let (kind, name) = match d {
+                    DeclareItem::Fn(s) => ("declare_fn", s.name.as_str()),
+                    DeclareItem::Struct { name, .. } => ("declare_struct", name.as_str()),
+                    DeclareItem::Enum { name, .. } => ("declare_enum", name.as_str()),
+                    DeclareItem::Const { name, .. } => ("declare_const", name.as_str()),
+                };
+                out.push_str(&format!(
+                    "{{\"kind\":{},\"name\":{},\"declared\":true,\"implemented\":{}}}",
+                    json_str(kind),
+                    json_str(name),
+                    impl_names.contains(name)
+                ));
+            }
             Item::Struct(s) => out.push_str(&format!(
                 "{{\"kind\":\"struct\",\"name\":{},\"pub\":{},\"fields\":{}}}",
                 json_str(&s.name),
@@ -1204,8 +2011,56 @@ pub fn query_graph_json(prog: &Program) -> String {
                     f.sig.params.iter().filter(|p| p.mode == ParamMode::Mut).count()
                 ));
             }
+            Item::ExternC { .. } => {}
         }
     }
     out.push_str("]}");
     out
+}
+
+fn check_unsafe_gpu_calls(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Expr(e) | Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } => {
+                check_unsafe_gpu_expr(e, fn_name, diags);
+            }
+            Stmt::If { cond, then_blk, else_blk, .. } => {
+                check_unsafe_gpu_expr(cond, fn_name, diags);
+                check_unsafe_gpu_calls(then_blk, fn_name, diags);
+                if let Some(eb) = else_blk {
+                    check_unsafe_gpu_calls(eb, fn_name, diags);
+                }
+            }
+            Stmt::ForRange { body, .. } | Stmt::While { body, .. } => {
+                check_unsafe_gpu_calls(body, fn_name, diags);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_unsafe_gpu_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(n) = &callee.kind {
+                if matches!(n.as_str(), "tile_mma" | "ptx_inline" | "mbarrier_wait" | "tma_load") {
+                    diags.push(Diagnostic::error(
+                        "GPU008",
+                        format!("Tier-3 intrinsic `{}` in `{}` requires `unsafe gpu fn`", n, fn_name),
+                        expr.span,
+                        "prefix kernel declaration with `unsafe gpu fn` to opt into Tier-3 native GPU intrinsics",
+                    ));
+                }
+            }
+            for a in args {
+                check_unsafe_gpu_expr(&a.expr, fn_name, diags);
+            }
+        }
+        ExprKind::Binary(_, l, r) => {
+            check_unsafe_gpu_expr(l, fn_name, diags);
+            check_unsafe_gpu_expr(r, fn_name, diags);
+        }
+        ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_unsafe_gpu_expr(inner, fn_name, diags),
+        _ => {}
+    }
 }

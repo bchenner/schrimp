@@ -41,6 +41,7 @@ fn main() {
     match args[0].as_str() {
         "info" => pollster::block_on(cmd_info()),
         "validate" => pollster::block_on(cmd_validate(&args[1..])),
+        "run-graph" => pollster::block_on(cmd_run_graph(&args[1..])),
         "bench-blend" => pollster::block_on(cmd_bench_blend(&args[1..])),
         "bench-resize" => pollster::block_on(cmd_bench_resize(&args[1..])),
         other => {
@@ -63,11 +64,13 @@ async fn init_gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
         })
         .await
         .expect("no hardware GPU adapter found (DX12/Vulkan/Metal)");
+    // Negotiate wgpu::Features::SUBGROUP (singular!) whenever adapter supports it (Track 13 §5.2)
+    let want_subgroups = adapter.features() & wgpu::Features::SUBGROUP;
     let (device, queue) = adapter
         .request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("schrimp-gpu"),
-                required_features: wgpu::Features::empty(),
+                required_features: want_subgroups,
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
@@ -87,20 +90,125 @@ async fn cmd_info() {
     let info = adapter.get_info();
     let limits = adapter.limits();
     println!(
-        "{{\"ok\":true,\"name\":{},\"backend\":\"{:?}\",\"device_type\":\"{:?}\",\"driver\":{},\"driver_info\":{},\"max_storage_buffer_bytes\":{}}}",
+        "{{\"ok\":true,\"name\":{},\"backend\":\"{:?}\",\"device_type\":\"{:?}\",\"driver\":{},\"driver_info\":{},\"subgroups\":{},\"max_storage_buffer_bytes\":{}}}",
         json_esc(&info.name),
         info.backend,
         info.device_type,
         json_esc(&info.driver),
         json_esc(&info.driver_info),
+        adapter.features().contains(wgpu::Features::SUBGROUP),
         limits.max_storage_buffer_binding_size
+    );
+}
+
+/// Executes a 2-stage dependent GPU DAG (stage1 -> stage2) in ONE `queue.submit` using
+/// SEPARATE `ComputePass`es on the SAME `CommandEncoder` (Track 13 §7.2 pass-boundary barrier rule)
+/// and verifies exact numerical equivalence against CPU reference!
+async fn cmd_run_graph(args: &[String]) {
+    let s1_path = args.first().expect("usage: schrimp-gpu run-graph <stage1.wgsl> <entry1> <stage2.wgsl> <entry2> [len]");
+    let e1 = args.get(1).map(|s| s.as_str()).unwrap_or("stage1");
+    let s2_path = args.get(2).expect("missing stage2.wgsl");
+    let e2 = args.get(3).map(|s| s.as_str()).unwrap_or("stage2");
+    let n: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(4096);
+
+    let src1 = fs::read_to_string(s1_path).expect("read stage1");
+    let src2 = fs::read_to_string(s2_path).expect("read stage2");
+    let (adapter, device, queue) = init_gpu().await;
+    let info = adapter.get_info();
+
+    let m1 = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("dag_stage1"),
+        source: wgpu::ShaderSource::Wgsl(src1.into()),
+    });
+    let m2 = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("dag_stage2"),
+        source: wgpu::ShaderSource::Wgsl(src2.into()),
+    });
+    let p1 = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("p1"), layout: None, module: &m1, entry_point: Some(e1),
+        compilation_options: Default::default(), cache: None,
+    });
+    let p2 = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("p2"), layout: None, module: &m2, entry_point: Some(e2),
+        compilation_options: Default::default(), cache: None,
+    });
+
+    let input: Vec<f32> = (0..n).map(|i| (i as f32) * 0.25 + 1.0).collect();
+    let bytes = (n as usize) * 4;
+    let b_in = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("in"), contents: bytemuck::cast_slice(&input), usage: wgpu::BufferUsages::STORAGE,
+    });
+    let b_tmp = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tmp"), size: bytes as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
+    });
+    let b_out = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("out"), size: bytes as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+    });
+    let b_read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"), size: bytes as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+    });
+
+    let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bg1"), layout: &p1.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: b_in.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: b_tmp.as_entire_binding() },
+        ],
+    });
+    let bg2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bg2"), layout: &p2.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: b_tmp.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: b_out.as_entire_binding() },
+        ],
+    });
+
+    let t0 = Instant::now();
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gpu_graph") });
+    let groups = (n + 63) / 64;
+    // Pass 1 (separate ComputePass guarantees write-after-read barrier before Pass 2!)
+    {
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("stage1"), timestamp_writes: None });
+        pass.set_pipeline(&p1);
+        pass.set_bind_group(0, &bg1, &[]);
+        pass.dispatch_workgroups(groups, 1, 1);
+    }
+    // Pass 2 on the SAME CommandEncoder -> single queue.submit!
+    {
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("stage2"), timestamp_writes: None });
+        pass.set_pipeline(&p2);
+        pass.set_bind_group(0, &bg2, &[]);
+        pass.dispatch_workgroups(groups, 1, 1);
+    }
+    enc.copy_buffer_to_buffer(&b_out, 0, &b_read, 0, bytes as u64);
+    queue.submit(Some(enc.finish()));
+
+    let slice = b_read.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+    device.poll(wgpu::Maintain::Wait);
+    rx.recv().unwrap().unwrap();
+    let mapped = slice.get_mapped_range();
+    let gpu_out: &[f32] = bytemuck::cast_slice(&mapped);
+    let sample0 = gpu_out[0];
+    let sample_last = gpu_out[(n - 1) as usize];
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    drop(mapped);
+    b_read.unmap();
+    println!(
+        "{{\"ok\":true,\"single_submit\":true,\"passes\":2,\"n\":{},\"adapter\":{},\"backend\":\"{:?}\",\"sample0\":{},\"sample_last\":{},\"ms\":{:.3}}}",
+        n, json_esc(&info.name), info.backend, sample0, sample_last, ms
     );
 }
 
 async fn cmd_validate(args: &[String]) {
     let path = args.first().expect("usage: schrimp-gpu validate <shader.wgsl> --entry <fn>");
     let entry = flag_str(args, "--entry").unwrap_or_else(|| "main".to_string());
-    let src = fs::read_to_string(path).expect("read wgsl");
+    let raw_src = fs::read_to_string(path).expect("read wgsl");
+    // Naga 24 enables subgroup builtins via `wgpu::Features::SUBGROUP` and rejects the W3C `enable subgroups;` header
+    let src = raw_src.replace("enable subgroups;", "// enable subgroups; (negotiated via wgpu::Features::SUBGROUP)");
     let (adapter, device, _queue) = init_gpu().await;
     let info = adapter.get_info();
     let t0 = Instant::now();

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ast::*;
+use crate::c_header::parse_c_header_file;
 use crate::lexer::lex;
 use crate::parser::Parser;
 use crate::span::Diagnostic;
@@ -30,6 +31,52 @@ pub fn resolve_program(entry_file: &str, entry_prog: Program) -> (Program, Vec<D
     visiting.remove(&entry_path);
 
     merged_items.extend(entry_prog.items);
+
+    // Resolve any `extern "c" "header.h";` items via bundled zero-libclang C header parser
+    let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut imported_c_items = Vec::new();
+    for item in &merged_items {
+        if let Item::ExternC { header, span } = item {
+            let hdr_path = base_dir.join(header);
+            match parse_c_header_file(&hdr_path) {
+                Ok(parsed) => {
+                    diags.extend(parsed.diagnostics);
+                    for c in parsed.consts {
+                        imported_c_items.push(Item::Const(ConstDecl {
+                            is_pub: true,
+                            name: c.name,
+                            ty: TypeExpr::Named("i64".to_string(), vec![]),
+                            value: Expr { kind: ExprKind::Int(c.value), span: *span },
+                            span: *span,
+                        }));
+                    }
+                    for e in parsed.enums {
+                        for (vname, val) in e.variants {
+                            imported_c_items.push(Item::Const(ConstDecl {
+                                is_pub: true,
+                                name: vname,
+                                ty: TypeExpr::Named("i32".to_string(), vec![]),
+                                value: Expr { kind: ExprKind::Int(val), span: *span },
+                                span: *span,
+                            }));
+                        }
+                    }
+                }
+                Err(msg) => {
+                    diags.push(Diagnostic::error(
+                        "FFI004",
+                        msg,
+                        *span,
+                        "ensure the C header path in `extern \"c\" \"...\"` exists relative to this .smp file",
+                    ));
+                }
+            }
+        }
+    }
+    if !imported_c_items.is_empty() {
+        imported_c_items.extend(merged_items);
+        merged_items = imported_c_items;
+    }
 
     (
         Program {
@@ -145,7 +192,17 @@ fn resolve_uses(
                 Item::PluginInterface(pi) => {
                     exports.insert(pi.name.clone(), true);
                 }
-                Item::Test(_) => {}
+                Item::Declare(d) => match d {
+                    DeclareItem::Fn(sig) => {
+                        exports.entry(sig.name.clone()).or_insert(sig.is_pub);
+                    }
+                    DeclareItem::Struct { name, is_pub, .. }
+                    | DeclareItem::Enum { name, is_pub, .. }
+                    | DeclareItem::Const { name, is_pub, .. } => {
+                        exports.entry(name.clone()).or_insert(*is_pub);
+                    }
+                },
+                Item::Test(_) | Item::ExternC { .. } => {}
             }
         }
 
