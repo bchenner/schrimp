@@ -1,6 +1,6 @@
 {
   "schema_version": "evla-verify-1.0",
-  "generated_at": "2026-12-20T19:18:21.903Z",
+  "generated_at": "2026-12-20T19:40:14.993Z",
   "compiler": {
     "name": "schrimp",
     "version": "0.7.0"
@@ -26,9 +26,9 @@
       "verified_fn_emits_get_unchecked": true,
       "workload": "binary_search_2M_probes_over_16k_i64",
       "probes": 2048000,
-      "verified_ms_median": 131.14,
-      "checked_ms_median": 133.45,
-      "speedup_x": 1.018,
+      "verified_ms_median": 130.18,
+      "checked_ms_median": 131.97,
+      "speedup_x": 1.014,
       "result_equal": true
     }
   },
@@ -63,7 +63,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 3012
+      "elapsed_ms": 1430
     },
     {
       "task_id": "V02-two-slice-dot",
@@ -95,7 +95,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1690
+      "elapsed_ms": 1465
     },
     {
       "task_id": "V03-checked-swap",
@@ -127,7 +127,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1869
+      "elapsed_ms": 1422
     },
     {
       "task_id": "V04-midpoint-no-overflow",
@@ -159,7 +159,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 2004
+      "elapsed_ms": 1561
     },
     {
       "task_id": "V05-safe-percent",
@@ -191,7 +191,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 2063
+      "elapsed_ms": 1555
     },
     {
       "task_id": "V06-div-ceil-u64",
@@ -223,7 +223,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1661
+      "elapsed_ms": 1515
     },
     {
       "task_id": "V07-clamp-nonneg",
@@ -255,7 +255,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1960
+      "elapsed_ms": 1499
     },
     {
       "task_id": "V08-clamped-lookup",
@@ -287,7 +287,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1601
+      "elapsed_ms": 1515
     },
     {
       "task_id": "V09-lerp-q16",
@@ -319,7 +319,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1484
+      "elapsed_ms": 1461
     },
     {
       "task_id": "V10-binary-search",
@@ -351,7 +351,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1610
+      "elapsed_ms": 1485
     },
     {
       "task_id": "V11-lower-bound",
@@ -383,7 +383,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1751
+      "elapsed_ms": 1523
     },
     {
       "task_id": "V12-ilog2-floor",
@@ -415,7 +415,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1498
+      "elapsed_ms": 1663
     },
     {
       "task_id": "V13-tri-sum-rec",
@@ -447,7 +447,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1593
+      "elapsed_ms": 1679
     },
     {
       "task_id": "V14-gcd-total",
@@ -479,7 +479,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1516
+      "elapsed_ms": 1651
     },
     {
       "task_id": "V15-bounded-index-struct",
@@ -511,7 +511,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1659
+      "elapsed_ms": 1509
     },
     {
       "task_id": "V16-ring-cursor-struct",
@@ -543,7 +543,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1518
+      "elapsed_ms": 1564
     },
     {
       "task_id": "V17-lemma-midpoint",
@@ -575,7 +575,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1500
+      "elapsed_ms": 1620
     },
     {
       "task_id": "V18-ghost-length-preserve",
@@ -607,7 +607,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1582
+      "elapsed_ms": 1462
     },
     {
       "task_id": "V19-gpu-gain-drf",
@@ -639,7 +639,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1576
+      "elapsed_ms": 1532
     },
     {
       "task_id": "V20-gpu-tiled-2d-drf",
@@ -671,7 +671,7 @@
           "caught": true
         }
       ],
-      "elapsed_ms": 1632
+      "elapsed_ms": 1466
     }
   ]
 }

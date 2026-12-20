@@ -759,6 +759,7 @@ fn wgsl_expr(
                     "floor_f32" => "floor",
                     "ceil_f32" => "ceil",
                     "round_f32" => "round",
+                    "trunc_f32" => "trunc",
                     "fract_f32" => "fract",
                     "sin_f32" => "sin",
                     "cos_f32" => "cos",

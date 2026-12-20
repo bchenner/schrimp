@@ -423,6 +423,10 @@ struct TheoryCtx {
     /// Shared interface variables: `(arith_var, euf_term)` for Model-Based Theory Combination
     interface: Vec<(ArithVar, EufTermId)>,
     var_intervals: HashMap<String, Interval>,
+    /// Variables provably `!= 0` (for signed/unsigned `div`/`mod` magnitude bounds!).
+    nonzero_vars: BTreeSet<String>,
+    /// Purified non-linear products `(key, a, b, reason)` for symbolic monotone cuts (`y < h => y*w + w <= h*w`).
+    nonlinear_muls: Vec<(String, Term, Term, usize)>,
     /// Tracks which auxiliary purification axioms have already been emitted at level 0.
     purified_aux: BTreeSet<String>,
     /// Tracks whether any non-linear term was over-approximated (so we verify models before claiming Falsified)
@@ -446,6 +450,8 @@ impl TheoryCtx {
             arith_to_name: Vec::new(),
             interface: Vec::new(),
             var_intervals,
+            nonzero_vars: BTreeSet::new(),
+            nonlinear_muls: Vec::new(),
             purified_aux: BTreeSet::new(),
             has_overapprox: false,
             reason_labels: Vec::new(),
@@ -492,6 +498,35 @@ impl TheoryCtx {
         v
     }
 
+    fn term_is_nonzero(&self, t: &Term) -> bool {
+        match t {
+            Term::Const(c) => !c.is_zero(),
+            Term::Var(v) => {
+                if self.nonzero_vars.contains(v) {
+                    return true;
+                }
+                if let Some(iv) = self.var_intervals.get(v) {
+                    return iv.lo.as_ref().is_some_and(|l| l.is_pos())
+                        || iv.hi.as_ref().is_some_and(|h| h.is_neg());
+                }
+                false
+            }
+            Term::Ite(cond, t1, t2) => match cond.as_ref() {
+                Formula::Eq(a, Term::Const(c)) | Formula::Eq(Term::Const(c), a) if c.is_zero() => {
+                    self.term_is_nonzero(t1) && t2.as_ref() == a
+                }
+                Formula::Ne(a, Term::Const(c)) | Formula::Ne(Term::Const(c), a) if c.is_zero() => {
+                    t1.as_ref() == a && self.term_is_nonzero(t2)
+                }
+                _ => self.term_is_nonzero(t1) && self.term_is_nonzero(t2),
+            },
+            _ => {
+                let iv = self.eval_interval(t);
+                iv.lo.as_ref().is_some_and(|l| l.is_pos()) || iv.hi.as_ref().is_some_and(|h| h.is_neg())
+            }
+        }
+    }
+
     fn eval_interval(&self, t: &Term) -> Interval {
         match t {
             Term::Const(c) => Interval::point(c.clone()),
@@ -500,15 +535,93 @@ impl TheoryCtx {
             Term::Sub(a, b) => self.eval_interval(a).sub(&self.eval_interval(b)),
             Term::Neg(x) => self.eval_interval(x).neg(),
             Term::Mul(a, b) => self.eval_interval(a).mul(&self.eval_interval(b)),
-            Term::Div(a, b) => self.eval_interval(a).div_trunc(&self.eval_interval(b)),
-            Term::Mod(a, b) => self.eval_interval(a).rem_trunc(&self.eval_interval(b)),
-            Term::BitAnd(a, b) => self.eval_interval(a).bitand(&self.eval_interval(b)),
+            Term::Div(a, b) => {
+                let ia = self.eval_interval(a);
+                let ib = self.eval_interval(b);
+                let direct = ia.div_trunc(&ib);
+                if direct.lo.is_some() && direct.hi.is_some() {
+                    return direct;
+                }
+                // Sound nonzero signed/unsigned magnitude bound: `b != 0 => |a / b| <= |a|`!
+                if self.term_is_nonzero(b) {
+                    if let (Some(la), Some(ua)) = (&ia.lo, &ia.hi) {
+                        let m = la.abs().max(ua.abs());
+                        return Interval { lo: Some(m.neg()), hi: Some(m) };
+                    }
+                }
+                direct
+            }
+            Term::Mod(a, b) => {
+                let ia = self.eval_interval(a);
+                let ib = self.eval_interval(b);
+                let direct = ia.rem_trunc(&ib);
+                if direct.lo.is_some() && direct.hi.is_some() {
+                    return direct;
+                }
+                // Sound nonzero signed/unsigned remainder bound: `b != 0 => |a % b| < |b|`
+                // and for `a >= 0` in truncating `%`, `0 <= a % b < |b|`!
+                if self.term_is_nonzero(b) {
+                    if let (Some(lb), Some(ub)) = (&ib.lo, &ib.hi) {
+                        let max_b = lb.abs().max(ub.abs());
+                        if max_b.is_pos() {
+                            let bm1 = max_b.sub(&ExactInt::ONE);
+                            if ia.lo.as_ref().is_some_and(|l| !l.is_neg()) {
+                                return Interval { lo: Some(ExactInt::ZERO), hi: Some(bm1) };
+                            }
+                            return Interval { lo: Some(bm1.neg()), hi: Some(bm1) };
+                        }
+                    }
+                }
+                direct
+            }
+            Term::BitAnd(a, b) => {
+                let ia = self.eval_interval(a);
+                let ib = self.eval_interval(b);
+                let direct = ia.bitand(&ib);
+                if direct.lo.is_some() && direct.hi.is_some() {
+                    return direct;
+                }
+                // Non-negative constant mask clears sign bit: `0 <= (x & mask) <= mask`!
+                if ib.lo.as_ref().is_some_and(|l| !l.is_neg()) {
+                    if let Some(m) = ib.hi {
+                        return Interval { lo: Some(ExactInt::ZERO), hi: Some(m) };
+                    }
+                }
+                if ia.lo.as_ref().is_some_and(|l| !l.is_neg()) {
+                    if let Some(m) = ia.hi {
+                        return Interval { lo: Some(ExactInt::ZERO), hi: Some(m) };
+                    }
+                }
+                direct
+            }
             Term::ShrConst(a, k) => self.eval_interval(a).shr_const(*k),
             Term::App(sym, _) if sym == "len" => Interval::non_neg(),
             Term::App(_, _) => Interval::top(),
-            Term::Ite(_, t1, t2) => {
+            Term::Ite(cond, t1, t2) => {
                 let i1 = self.eval_interval(t1);
                 let i2 = self.eval_interval(t2);
+                // Exact interval tightening for `min(a, b) = ite(a <= b, a, b)` and `max(a, b) = ite(a >= b, a, b)`!
+                match cond.as_ref() {
+                    Formula::Le(a, b) | Formula::Lt(a, b) if a == t1.as_ref() && b == t2.as_ref() => {
+                        let lo = match (i1.lo, i2.lo) { (Some(x), Some(y)) => Some(x.min(y)), _ => None };
+                        let hi = match (i1.hi, i2.hi) {
+                            (Some(x), Some(y)) => Some(x.min(y)),
+                            (Some(x), None) | (None, Some(x)) => Some(x),
+                            (None, None) => None,
+                        };
+                        return Interval { lo, hi };
+                    }
+                    Formula::Ge(a, b) | Formula::Gt(a, b) if a == t1.as_ref() && b == t2.as_ref() => {
+                        let lo = match (i1.lo, i2.lo) {
+                            (Some(x), Some(y)) => Some(x.max(y)),
+                            (Some(x), None) | (None, Some(x)) => Some(x),
+                            (None, None) => None,
+                        };
+                        let hi = match (i1.hi, i2.hi) { (Some(x), Some(y)) => Some(x.max(y)), _ => None };
+                        return Interval { lo, hi };
+                    }
+                    _ => {}
+                }
                 let lo = match (i1.lo, i2.lo) { (Some(a), Some(b)) => Some(a.min(b)), _ => None };
                 let hi = match (i1.hi, i2.hi) { (Some(a), Some(b)) => Some(a.max(b)), _ => None };
                 Interval { lo, hi }
@@ -575,12 +688,20 @@ impl TheoryCtx {
                 false
             }
             Formula::Eq(Term::Var(v), rhs) | Formula::Eq(rhs, Term::Var(v)) => {
+                let mut changed = false;
+                if self.term_is_nonzero(rhs) {
+                    changed |= self.nonzero_vars.insert(v.clone());
+                }
                 let iv = self.eval_interval(rhs);
-                self.intersect_var_interval(v, iv)
+                changed |= self.intersect_var_interval(v, iv);
+                changed
             }
             Formula::Ne(Term::Var(v), Term::Const(c)) | Formula::Ne(Term::Const(c), Term::Var(v)) => {
                 let cur = self.var_intervals.get(v).cloned().unwrap_or_else(Interval::top);
                 let mut changed = false;
+                if c.is_zero() {
+                    changed |= self.nonzero_vars.insert(v.clone());
+                }
                 if cur.lo.as_ref() == Some(c) {
                     changed |= self.intersect_var_interval(v, Interval { lo: Some(c.add(&ExactInt::ONE)), hi: None });
                 }
@@ -693,7 +814,9 @@ impl TheoryCtx {
                     let et = self.lower_euf_term(t);
                     let et_var = self.euf.intern_var(&key);
                     let _ = self.euf.merge(et, et_var, usize::MAX);
+                    self.nonlinear_muls.push((key.clone(), (**a).clone(), (**b).clone(), reason));
                     let iv = self.eval_interval(t);
+                    self.var_intervals.insert(key.clone(), iv.clone());
                     if let Some(lo) = iv.lo {
                         self.aux_facts.push((Formula::Ge(Term::Var(key.clone()), Term::Const(lo)), reason));
                     }
@@ -782,6 +905,7 @@ impl TheoryCtx {
                         // Non-constant divisor: inject interval + `a >= 0 && b >= 1 => 0 <= q <= a`
                         self.has_overapprox = true;
                         let iv = self.eval_interval(t);
+                        self.var_intervals.insert(key.clone(), iv.clone());
                         if let Some(lo) = iv.lo {
                             self.aux_facts.push((Formula::Ge(Term::Var(key.clone()), Term::Const(lo)), reason));
                         }
@@ -826,8 +950,17 @@ impl TheoryCtx {
                             self.has_overapprox = true;
                         }
                     } else {
-                        // Variable divisor: sound non-negative ring-buffer axiom `a >= 0 && b > 0 => 0 <= a % b < b`!
+                        // Variable divisor: sound ring-buffer axiom `a >= 0 && b > 0 => 0 <= a % b < b`
+                        // + nonzero signed/unsigned magnitude bounds from `eval_interval(t)`!
                         self.has_overapprox = true;
+                        let iv = self.eval_interval(t);
+                        self.var_intervals.insert(key.clone(), iv.clone());
+                        if let Some(lo) = iv.lo {
+                            self.aux_facts.push((Formula::Ge(r_var.clone(), Term::Const(lo)), reason));
+                        }
+                        if let Some(hi) = iv.hi {
+                            self.aux_facts.push((Formula::Le(r_var.clone(), Term::Const(hi)), reason));
+                        }
                         self.aux_facts.push((
                             Formula::implies(
                                 Formula::and_all(vec![
@@ -845,12 +978,35 @@ impl TheoryCtx {
                 }
                 LinExpr::single(av)
             }
-            Term::BitAnd(_, _) | Term::ShrConst(_, _) => {
+            Term::BitAnd(a, b) => {
+                let la = self.purify(a, reason);
+                let lb = self.purify(b, reason);
+                // Exact constant zero mask: `x & 0 == 0` with zero over-approximation!
+                if la.as_const().is_some_and(|c| c.is_zero()) || lb.as_const().is_some_and(|c| c.is_zero()) {
+                    return LinExpr::constant(ExactInt::ZERO);
+                }
                 self.has_overapprox = true;
                 let key = format!("@bit:{}", t.format_human());
                 let av = self.get_arith_var(&key);
                 if self.purified_aux.insert(key.clone()) {
                     let iv = self.eval_interval(t);
+                    self.var_intervals.insert(key.clone(), iv.clone());
+                    if let Some(lo) = iv.lo {
+                        self.aux_facts.push((Formula::Ge(Term::Var(key.clone()), Term::Const(lo)), reason));
+                    }
+                    if let Some(hi) = iv.hi {
+                        self.aux_facts.push((Formula::Le(Term::Var(key.clone()), Term::Const(hi)), reason));
+                    }
+                }
+                LinExpr::single(av)
+            }
+            Term::ShrConst(_, _) => {
+                self.has_overapprox = true;
+                let key = format!("@bit:{}", t.format_human());
+                let av = self.get_arith_var(&key);
+                if self.purified_aux.insert(key.clone()) {
+                    let iv = self.eval_interval(t);
+                    self.var_intervals.insert(key.clone(), iv.clone());
                     if let Some(lo) = iv.lo {
                         self.aux_facts.push((Formula::Ge(Term::Var(key.clone()), Term::Const(lo)), reason));
                     }
@@ -1055,6 +1211,42 @@ pub fn check_obligation(
         }
     }
 
+    // Equisatisfiable Cone-of-Influence SSA def slicing: drop single-use SSA definitions
+    // (like unused `store_ops_*` / `phi_*` / `let_*`) whose LHS never appears in `goal` or any
+    // other kept assumption! Zero soundness loss, cuts unrelated branch/array clutter dramatically.
+    let mut active: Vec<bool> = vec![true; assumptions.len()];
+    loop {
+        let mut ref_counts: HashMap<String, usize> = HashMap::new();
+        let mut gv = BTreeSet::new();
+        goal.collect_vars(&mut gv);
+        for v in gv {
+            *ref_counts.entry(v).or_insert(0) += 2; // pinned by goal
+        }
+        for (i, a) in assumptions.iter().enumerate() {
+            if !active[i] { continue; }
+            let mut av = BTreeSet::new();
+            a.formula.collect_vars(&mut av);
+            for v in av {
+                *ref_counts.entry(v).or_insert(0) += 1;
+            }
+        }
+        let mut dropped_any = false;
+        for (i, a) in assumptions.iter().enumerate() {
+            if !active[i] { continue; }
+            if let Formula::Eq(Term::Var(lhs), rhs) = &a.formula {
+                // Only drop pure single-use definitions when `lhs` is unconstrained elsewhere
+                // (never in `goal`, never in another assumption, and not self-referential).
+                let mut rhs_v = BTreeSet::new();
+                rhs.collect_vars(&mut rhs_v);
+                if !rhs_v.contains(lhs) && ref_counts.get(lhs).copied().unwrap_or(0) == 1 && !var_widths.contains_key(lhs) {
+                    active[i] = false;
+                    dropped_any = true;
+                }
+            }
+        }
+        if !dropped_any { break; }
+    }
+
     // Seed type width bounds into assumptions so Simplex knows unsigned/signed ranges!
     let mut work_items: Vec<(Formula, usize)> = Vec::new();
     for (v, w) in var_widths {
@@ -1067,7 +1259,8 @@ pub fn check_obligation(
             work_items.push((Formula::Le(Term::Var(v.clone()), Term::Const(h)), r));
         }
     }
-    for a in assumptions {
+    for (i, a) in assumptions.iter().enumerate() {
+        if !active[i] { continue; }
         let r = ctx.alloc_reason(a.label.clone());
         work_items.push((a.formula.clone(), r));
     }
@@ -1085,7 +1278,66 @@ pub fn check_obligation(
         idx_pre += 1;
     }
 
-    let mut branch_budget = 96usize;
+    // Symbolic Monotone Product Cuts for pairs of non-linear products sharing a non-negative factor `f`:
+    //   `f >= 0 && x1 < x2  =>  x1 * f + f <= x2 * f`  (proves 2D/3D `y * w + x < h * w` automatically!)
+    //   `f >= 0 && x1 <= x2 =>  x1 * f <= x2 * f`
+    //   `a * b == b * a` (commutativity)
+    let muls = ctx.nonlinear_muls.clone();
+    for i in 0..muls.len() {
+        for j in (i + 1)..muls.len() {
+            let (ref k1, ref a1, ref b1, r1) = muls[i];
+            let (ref k2, ref a2, ref b2, _) = muls[j];
+            let orientations: [(&Term, &Term, &Term); 4] = [
+                (a1, b1, b2),
+                (a1, b1, a2),
+                (b1, a1, b2),
+                (b1, a1, a2),
+            ];
+            let checks = [a1 == a2, a1 == b2, b1 == a2, b1 == b2];
+            for (ok, (f, x1, x2)) in checks.iter().zip(orientations.iter()) {
+                if !*ok { continue; }
+                if x1 == x2 {
+                    work_items.push((Formula::Eq(Term::Var(k1.clone()), Term::Var(k2.clone())), r1));
+                } else if ctx.eval_interval(f).lo.as_ref().is_some_and(|l| !l.is_neg()) {
+                    // x1 < x2 => k1 + f <= k2
+                    work_items.push((
+                        Formula::implies(
+                            Formula::Lt((*x1).clone(), (*x2).clone()),
+                            Formula::Le(Term::add(Term::Var(k1.clone()), (*f).clone()), Term::Var(k2.clone())),
+                        ),
+                        r1,
+                    ));
+                    // x2 < x1 => k2 + f <= k1
+                    work_items.push((
+                        Formula::implies(
+                            Formula::Lt((*x2).clone(), (*x1).clone()),
+                            Formula::Le(Term::add(Term::Var(k2.clone()), (*f).clone()), Term::Var(k1.clone())),
+                        ),
+                        r1,
+                    ));
+                    // x1 <= x2 => k1 <= k2
+                    work_items.push((
+                        Formula::implies(
+                            Formula::Le((*x1).clone(), (*x2).clone()),
+                            Formula::Le(Term::Var(k1.clone()), Term::Var(k2.clone())),
+                        ),
+                        r1,
+                    ));
+                    // x2 <= x1 => k2 <= k1
+                    work_items.push((
+                        Formula::implies(
+                            Formula::Le((*x2).clone(), (*x1).clone()),
+                            Formula::Le(Term::Var(k2.clone()), Term::Var(k1.clone())),
+                        ),
+                        r1,
+                    ));
+                }
+                break;
+            }
+        }
+    }
+
+    let mut branch_budget = 2048usize;
     match dpll_solve(&mut ctx, &work_items, &mut branch_budget) {
         DpllOutcome::Unsat(core_ids) => {
             let mut core_labels: Vec<String> = Vec::new();

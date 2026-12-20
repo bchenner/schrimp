@@ -193,7 +193,26 @@ fn smt_term(t: &Term, widths: &BTreeMap<String, IntWidth>) -> String {
                 format!("(smp_tmod {} {})", smt_term(a, widths), smt_term(b, widths))
             }
         }
-        Term::BitAnd(a, b) => format!("(smp_bitand {} {})", smt_term(a, widths), smt_term(b, widths)),
+        Term::BitAnd(a, b) => {
+            if matches!(a.as_ref(), Term::Const(c) if c.is_zero()) || matches!(b.as_ref(), Term::Const(c) if c.is_zero()) {
+                return "0".to_string();
+            }
+            if let Term::Const(m) = b.as_ref() {
+                if let Some(mv) = m.to_i128() {
+                    if mv > 0 && ((mv + 1) & mv) == 0 {
+                        return format!("(mod {} {})", smt_term(a, widths), smt_int(&m.add(&ExactInt::ONE)));
+                    }
+                }
+            }
+            if let Term::Const(m) = a.as_ref() {
+                if let Some(mv) = m.to_i128() {
+                    if mv > 0 && ((mv + 1) & mv) == 0 {
+                        return format!("(mod {} {})", smt_term(b, widths), smt_int(&m.add(&ExactInt::ONE)));
+                    }
+                }
+            }
+            format!("(smp_bitand {} {})", smt_term(a, widths), smt_term(b, widths))
+        }
         Term::ShrConst(a, k) => {
             let div = ExactInt::from_u128(1u128 << (*k).min(63));
             format!("(div {} {})", smt_term(a, widths), smt_int(&div))
@@ -657,6 +676,7 @@ pub fn emit_fn_lean4(fn_name: &str, obligations: &[CertObligation]) -> String {
         fn_name
     ));
     s.push_str("-- Verify independently with stock Lean 4: `lean <this_file>.lean` (zero Mathlib, zero sorry/axiom)\n");
+    s.push_str("set_option linter.unusedVariables false\n");
     s.push_str(&format!("namespace SchrimpProof.{}\n\n", ns));
 
     let mut emitted_theorems = 0usize;

@@ -45,7 +45,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 - **Primitives:**
   - Integers (checked overflow by default; wrapping via `.wrap_add` etc.): `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`
   - Floats: `f8e4` (FP8 E4M3), `f8e5` (FP8 E5M2), `f16`, `bf16`, `f32`, `f64`
-  - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`sin_f32`, `cos_f32`, `tan_f32`, `sqrt_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `fract_f32`, `smoothstep_f32`)
+  - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`floor`/`ceil`/`round`/`trunc`/`fract`/`sqrt`/`abs`/`min`/`max`/`clamp` for `f32`/`f64`, plus `sin_f32`, `cos_f32`, `tan_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `smoothstep_f32`)
   - Other: `bool`, `str` (UTF-8 view), `void`
 - **Composites:**
   - `struct S{a:u32,b:f32}` (value type; `@repr(c)` for C ABI layout)

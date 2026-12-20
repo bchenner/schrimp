@@ -452,10 +452,25 @@ struct SsaEnv {
     /// Float scalar variables or float-element slices (so IEEE-754 `/` never triggers integer `DIV001`).
     float_vars: HashSet<String>,
     float_slices: HashSet<String>,
+    /// Boolean scalar variables & SSA-keyed defining formulas (so `let ok = v >= 0 && v <= 100; if ok { ... }`
+    /// links directly without extra DPLL branching or Int/Bool sort collisions!).
+    bool_vars: HashSet<String>,
+    bool_defs: HashMap<String, Formula>,
     /// Active path assumptions (ordered, named).
     assumptions: Vec<NamedAssumption>,
     /// Loop context for `cont` (latch invariants + decreases) and `break`!
     loop_stack: Vec<LoopFrame>,
+}
+
+impl SsaEnv {
+    fn resolve_bool_var(&self, src_name: &str) -> Formula {
+        let ssa = self.cur_var.get(src_name).cloned().unwrap_or_else(|| src_name.to_string());
+        if let Some(def) = self.bool_defs.get(&ssa) {
+            def.clone()
+        } else {
+            Formula::BoolVar(ssa)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -776,6 +791,34 @@ impl<'a> VcGen<'a> {
         }
     }
 
+    fn is_bool_expr(&self, expr: &Expr, env: &SsaEnv) -> bool {
+        match &expr.kind {
+            ExprKind::Bool(_) => true,
+            ExprKind::Ident(n) => env.bool_vars.contains(n),
+            ExprKind::Unary(UnOp::Not, _) => true,
+            ExprKind::Binary(op, _, _) => matches!(
+                op,
+                BinOp::And
+                    | BinOp::Or
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+            ),
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(n) = &callee.kind {
+                    if let Some(cf) = self.idx.fns.get(n) {
+                        return is_bool_type(&cf.sig.ret);
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Lowers a pure expression to a logical `Term` (no side effects).
     /// `use_entry = true` evaluates inside `old(...)` using entry SSA variables!
     fn lower_term_pure(
@@ -855,7 +898,13 @@ impl<'a> VcGen<'a> {
             ExprKind::Unary(UnOp::Neg, x) => {
                 Some(Term::Neg(Box::new(self.lower_term_pure(x, env, use_entry, subst, len_subst)?)))
             }
-            ExprKind::Cast(x, _) => self.lower_term_pure(x, env, use_entry, subst, len_subst),
+            ExprKind::Cast(x, _) => {
+                if self.is_float_expr(x, env) {
+                    None
+                } else {
+                    self.lower_term_pure(x, env, use_entry, subst, len_subst)
+                }
+            }
             ExprKind::Binary(op, l, r) => {
                 let lt = self.lower_term_pure(l, env, use_entry, subst, len_subst)?;
                 let rt = self.lower_term_pure(r, env, use_entry, subst, len_subst)?;
@@ -950,7 +999,13 @@ impl<'a> VcGen<'a> {
                 } else {
                     env.cur_var.get(name)
                 };
-                Some(Formula::BoolVar(ssa.cloned().unwrap_or_else(|| name.clone())))
+                let ssa_key = ssa.cloned().unwrap_or_else(|| name.clone());
+                if !use_entry && subst.is_none() {
+                    if let Some(def) = env.bool_defs.get(&ssa_key) {
+                        return Some(def.clone());
+                    }
+                }
+                Some(Formula::BoolVar(ssa_key))
             }
             ExprKind::Unary(UnOp::Not, x) => {
                 Some(Formula::not(self.lower_formula_pure(x, env, use_entry, subst, len_subst)?))
@@ -966,6 +1021,30 @@ impl<'a> VcGen<'a> {
                 Some(Formula::or_all(vec![lf, rf]))
             }
             ExprKind::Binary(op, l, r) => {
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && (self.is_bool_expr(l, env) || self.is_bool_expr(r, env))
+                {
+                    let lf = self.lower_formula_pure(l, env, use_entry, subst, len_subst)?;
+                    let rf = self.lower_formula_pure(r, env, use_entry, subst, len_subst)?;
+                    let eq_f = match (&lf, &rf) {
+                        (Formula::True, _) => rf,
+                        (_, Formula::True) => lf,
+                        (Formula::False, _) => Formula::not(rf),
+                        (_, Formula::False) => Formula::not(lf),
+                        _ => Formula::or_all(vec![
+                            Formula::and_all(vec![lf.clone(), rf.clone()]),
+                            Formula::and_all(vec![Formula::not(lf), Formula::not(rf)]),
+                        ]),
+                    };
+                    return Some(if *op == BinOp::Eq { eq_f } else { Formula::not(eq_f) });
+                }
+                if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+                    && (self.is_float_expr(l, env) || self.is_float_expr(r, env))
+                {
+                    // Float comparisons are opaque booleans (never dropped from `&&` conjunctions
+                    // and never split into LIA `<`/`>` disequalities in DPLL(T)!).
+                    return Some(Formula::BoolVar(format!("flt_cmp_{}", expr.span.start)));
+                }
                 let lt = self.lower_term_pure(l, env, use_entry, subst, len_subst)?;
                 let rt = self.lower_term_pure(r, env, use_entry, subst, len_subst)?;
                 match op {
@@ -998,7 +1077,14 @@ impl<'a> VcGen<'a> {
         match &expr.kind {
             ExprKind::Int(n) => Some(Term::Const(ExactInt::from_i64(*n))),
             ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => None,
-            ExprKind::Ident(_) | ExprKind::Field(_, _) => self.lower_term_pure(expr, env, false, None, None),
+            ExprKind::Ident(n) => {
+                if env.bool_vars.contains(n) || env.float_vars.contains(n) {
+                    None
+                } else {
+                    self.lower_term_pure(expr, env, false, None, None)
+                }
+            }
+            ExprKind::Field(_, _) => self.lower_term_pure(expr, env, false, None, None),
             ExprKind::Unary(op, inner) => {
                 let it = self.verify_expr(inner, env, in_ghost);
                 if *op == UnOp::Neg {
@@ -1031,6 +1117,18 @@ impl<'a> VcGen<'a> {
                 let it = self.verify_expr(inner, env, in_ghost);
                 if is_float_type(dst_ty) {
                     // Float cast (e.g. `cnt as f64`): no integer overflow obligation, and result is float (not int term).
+                    return None;
+                }
+                if self.is_float_expr(inner, env) {
+                    // Float -> int cast (`p as i64`, `floor_f32(x) as u32`): Rust (RFC 2345) & Wasm (`trunc_sat`)
+                    // lower float-to-int `as` to saturating total ops (zero trap, zero UB), so no `OVF001`!
+                    // Mint a fresh typed SSA variable carrying exact `[lo(dst), hi(dst)]` range bounds!
+                    if let Some(dst_w) = type_to_width(dst_ty) {
+                        let fv = format!("fcast_{}", self.next_ob);
+                        self.next_ob += 1;
+                        env.var_widths.insert(fv.clone(), dst_w);
+                        return Some(Term::Var(fv));
+                    }
                     return None;
                 }
                 if !in_ghost && self.wants_arith {
@@ -1325,6 +1423,11 @@ impl<'a> VcGen<'a> {
                             None,
                         );
                     }
+                    if let (Some(a), ExprKind::Int(k)) = (arg_terms[0].clone(), &args[1].expr.kind) {
+                        if cname == "shr_u32" && (0..32).contains(k) {
+                            return Some(Term::ShrConst(Box::new(a), *k as u32));
+                        }
+                    }
                     return self.lower_term_pure(expr, env, false, None, None);
                 }
 
@@ -1515,7 +1618,43 @@ impl<'a> VcGen<'a> {
                     return ret_var;
                 }
 
-                // Pure built-in math helper (min/max/clamp/shr)
+                // Pure built-in math helper (min/max/clamp) built directly from already-verified `arg_terms`
+                // so nested float->int `fcast_N` or call results preserve their exact typed SSA variables!
+                if (cname == "min_i64" || cname == "min_u32") && arg_terms.len() == 2 {
+                    if let (Some(a), Some(b)) = (arg_terms[0].clone(), arg_terms[1].clone()) {
+                        return Some(Term::Ite(
+                            Box::new(Formula::Le(a.clone(), b.clone())),
+                            Box::new(a),
+                            Box::new(b),
+                        ));
+                    }
+                }
+                if (cname == "max_i64" || cname == "max_u32") && arg_terms.len() == 2 {
+                    if let (Some(a), Some(b)) = (arg_terms[0].clone(), arg_terms[1].clone()) {
+                        return Some(Term::Ite(
+                            Box::new(Formula::Ge(a.clone(), b.clone())),
+                            Box::new(a),
+                            Box::new(b),
+                        ));
+                    }
+                }
+                if cname == "clamp_i64" && arg_terms.len() == 3 {
+                    if let (Some(x), Some(lo), Some(hi)) = (arg_terms[0].clone(), arg_terms[1].clone(), arg_terms[2].clone()) {
+                        let inner = Term::Ite(
+                            Box::new(Formula::Gt(x.clone(), hi.clone())),
+                            Box::new(hi),
+                            Box::new(x.clone()),
+                        );
+                        return Some(Term::Ite(
+                            Box::new(Formula::Lt(x, lo.clone())),
+                            Box::new(lo),
+                            Box::new(inner),
+                        ));
+                    }
+                }
+                if self.is_float_expr(expr, env) {
+                    return None;
+                }
                 self.lower_term_pure(expr, env, false, None, None)
             }
             ExprKind::MethodCall { receiver, method, args } => {
@@ -1684,9 +1823,32 @@ impl<'a> VcGen<'a> {
                 Stmt::Let { is_ghost, name, ty, value, .. } => {
                     let eff_ghost = in_ghost || *is_ghost;
                     let rhs_t = self.verify_expr(value, env, eff_ghost);
+                    let is_bool_let = ty.as_ref().is_some_and(is_bool_type)
+                        || (rhs_t.is_none() && self.is_bool_expr(value, env));
+                    let rhs_f = if is_bool_let {
+                        self.lower_formula_pure(value, env, false, None, None)
+                    } else {
+                        None
+                    };
                     let w = ty.as_ref().and_then(type_to_width).or_else(|| self.infer_width(value, env));
                     let ssa_name = self.fresh_ssa(name, w, env);
-                    if let Some(t) = rhs_t {
+                    if is_bool_let {
+                        env.bool_vars.insert(name.clone());
+                        if let Some(bf) = rhs_f {
+                            if formula_node_count(&bf) <= 64 {
+                                env.bool_defs.insert(ssa_name.clone(), bf);
+                            } else {
+                                let bv = Formula::BoolVar(ssa_name.clone());
+                                env.assumptions.push(NamedAssumption {
+                                    label: format!("let_bool_{}", ssa_name),
+                                    formula: Formula::or_all(vec![
+                                        Formula::and_all(vec![bv.clone(), bf.clone()]),
+                                        Formula::and_all(vec![Formula::not(bv), Formula::not(bf)]),
+                                    ]),
+                                });
+                            }
+                        }
+                    } else if let Some(t) = rhs_t {
                         env.assumptions.push(NamedAssumption {
                             label: format!("let_{}", ssa_name),
                             formula: Formula::Eq(Term::Var(ssa_name.clone()), t),
@@ -1790,6 +1952,16 @@ impl<'a> VcGen<'a> {
                     }
 
                     if let ExprKind::Ident(vname) = &target.kind {
+                        if *op == AssignOp::Set && env.bool_vars.contains(vname) {
+                            let rhs_f = self.lower_formula_pure(value, env, false, None, None);
+                            let new_ssa = self.fresh_ssa(vname, None, env);
+                            if let Some(bf) = rhs_f {
+                                if formula_node_count(&bf) <= 64 {
+                                    env.bool_defs.insert(new_ssa, bf);
+                                }
+                            }
+                            continue;
+                        }
                         let prev_t = self.lower_term_pure(target, env, false, None, None);
                         let w = env.src_widths.get(vname).copied();
                         let computed = match (op, prev_t, rhs_t) {
@@ -1889,39 +2061,52 @@ impl<'a> VcGen<'a> {
                             for (k, w) in &else_env.var_widths { env.var_widths.entry(k.clone()).or_insert(*w); }
                             let base_len = env.assumptions.len();
                             if let Some(cf) = &cond_f {
+                                // Single-decision Passive SSA merge: bundle ALL branch assumptions +
+                                // ALL mutated-var phi equations under ONE `Or([then_arm, else_arm])`
+                                // instead of N+M separate DPLL disjunctions (exponential speedup!).
+                                let mut then_conj: Vec<Formula> = vec![cf.clone()];
                                 for a in then_env.assumptions.iter().skip(base_len) {
-                                    env.assumptions.push(NamedAssumption {
-                                        label: format!("m_t_{}", a.label),
-                                        formula: Formula::implies(cf.clone(), a.formula.clone()),
-                                    });
+                                    if !a.label.starts_with("guard_then_") && !a.label.starts_with("guard_else_") {
+                                        then_conj.push(a.formula.clone());
+                                    }
                                 }
+                                let mut else_conj: Vec<Formula> = vec![Formula::not(cf.clone())];
                                 for a in else_env.assumptions.iter().skip(base_len) {
-                                    env.assumptions.push(NamedAssumption {
-                                        label: format!("m_e_{}", a.label),
-                                        formula: Formula::implies(Formula::not(cf.clone()), a.formula.clone()),
-                                    });
+                                    if !a.label.starts_with("guard_then_") && !a.label.starts_with("guard_else_") {
+                                        else_conj.push(a.formula.clone());
+                                    }
                                 }
                                 for mv in mutated {
                                     let tv = then_env.cur_var.get(&mv).cloned();
                                     let ev = else_env.cur_var.get(&mv).cloned();
                                     if tv != ev {
-                                        let w = env.src_widths.get(&mv).copied();
-                                        let m_ssa = self.fresh_ssa(&mv, w, env);
-                                        if let (Some(tname), Some(ename)) = (tv, ev) {
-                                            env.assumptions.push(NamedAssumption {
-                                                label: format!("phi_{}", m_ssa),
-                                                formula: Formula::Eq(
-                                                    Term::Var(m_ssa),
-                                                    Term::Ite(
-                                                        Box::new(cf.clone()),
-                                                        Box::new(Term::Var(tname)),
-                                                        Box::new(Term::Var(ename)),
-                                                    ),
-                                                ),
-                                            });
+                                        if env.bool_vars.contains(&mv) {
+                                            let tf = then_env.resolve_bool_var(&mv);
+                                            let ef = else_env.resolve_bool_var(&mv);
+                                            let m_ssa = self.fresh_ssa(&mv, None, env);
+                                            let merged = simplify_bool_ite(cf.clone(), tf, ef);
+                                            if formula_node_count(&merged) <= 64 {
+                                                env.bool_defs.insert(m_ssa, merged);
+                                            }
+                                        } else {
+                                            let w = env.src_widths.get(&mv).copied();
+                                            let m_ssa = self.fresh_ssa(&mv, w, env);
+                                            if let Some(tname) = tv {
+                                                then_conj.push(Formula::Eq(Term::Var(m_ssa.clone()), Term::Var(tname)));
+                                            }
+                                            if let Some(ename) = ev {
+                                                else_conj.push(Formula::Eq(Term::Var(m_ssa), Term::Var(ename)));
+                                            }
                                         }
                                     }
                                 }
+                                env.assumptions.push(NamedAssumption {
+                                    label: format!("if_merge_{}", self.next_ob),
+                                    formula: Formula::or_all(vec![
+                                        Formula::and_all(then_conj),
+                                        Formula::and_all(else_conj),
+                                    ]),
+                                });
                             } else {
                                 for mv in mutated {
                                     let w = env.src_widths.get(&mv).copied();
@@ -1945,32 +2130,47 @@ impl<'a> VcGen<'a> {
                             for (k, w) in &then_env.var_widths { env.var_widths.entry(k.clone()).or_insert(*w); }
                             let base_len = env.assumptions.len();
                             if let Some(cf) = &cond_f {
+                                let mut then_conj: Vec<Formula> = vec![cf.clone()];
                                 for a in then_env.assumptions.iter().skip(base_len) {
-                                    env.assumptions.push(NamedAssumption {
-                                        label: format!("m_t_{}", a.label),
-                                        formula: Formula::implies(cf.clone(), a.formula.clone()),
-                                    });
+                                    if !a.label.starts_with("guard_then_") && !a.label.starts_with("guard_else_") {
+                                        then_conj.push(a.formula.clone());
+                                    }
                                 }
+                                let mut else_conj: Vec<Formula> = vec![Formula::not(cf.clone())];
+                                let mut any_changed = then_conj.len() > 1;
                                 for mv in mutated {
                                     let tv = then_env.cur_var.get(&mv).cloned();
                                     let ev = env.cur_var.get(&mv).cloned();
                                     if tv != ev {
-                                        let w = env.src_widths.get(&mv).copied();
-                                        let m_ssa = self.fresh_ssa(&mv, w, env);
-                                        if let (Some(tname), Some(ename)) = (tv, ev) {
-                                            env.assumptions.push(NamedAssumption {
-                                                label: format!("phi_{}", m_ssa),
-                                                formula: Formula::Eq(
-                                                    Term::Var(m_ssa),
-                                                    Term::Ite(
-                                                        Box::new(cf.clone()),
-                                                        Box::new(Term::Var(tname)),
-                                                        Box::new(Term::Var(ename)),
-                                                    ),
-                                                ),
-                                            });
+                                        if env.bool_vars.contains(&mv) {
+                                            let tf = then_env.resolve_bool_var(&mv);
+                                            let ef = env.resolve_bool_var(&mv);
+                                            let m_ssa = self.fresh_ssa(&mv, None, env);
+                                            let merged = simplify_bool_ite(cf.clone(), tf, ef);
+                                            if formula_node_count(&merged) <= 64 {
+                                                env.bool_defs.insert(m_ssa, merged);
+                                            }
+                                        } else {
+                                            any_changed = true;
+                                            let w = env.src_widths.get(&mv).copied();
+                                            let m_ssa = self.fresh_ssa(&mv, w, env);
+                                            if let Some(tname) = tv {
+                                                then_conj.push(Formula::Eq(Term::Var(m_ssa.clone()), Term::Var(tname)));
+                                            }
+                                            if let Some(ename) = ev {
+                                                else_conj.push(Formula::Eq(Term::Var(m_ssa), Term::Var(ename)));
+                                            }
                                         }
                                     }
+                                }
+                                if any_changed {
+                                    env.assumptions.push(NamedAssumption {
+                                        label: format!("if1_merge_{}", self.next_ob),
+                                        formula: Formula::or_all(vec![
+                                            Formula::and_all(then_conj),
+                                            Formula::and_all(else_conj),
+                                        ]),
+                                    });
                                 }
                             } else {
                                 for mv in mutated {
@@ -2331,6 +2531,8 @@ pub fn verify_cpu_fn(
         slice_elem_widths: HashMap::new(),
         float_vars: HashSet::new(),
         float_slices: HashSet::new(),
+        bool_vars: HashSet::new(),
+        bool_defs: HashMap::new(),
         assumptions: Vec::new(),
         loop_stack: Vec::new(),
     };
@@ -2358,6 +2560,9 @@ pub fn verify_cpu_fn(
     for p in &f.sig.params {
         if is_float_type(&p.ty) {
             env.float_vars.insert(p.name.clone());
+        }
+        if is_bool_type(&p.ty) {
+            env.bool_vars.insert(p.name.clone());
         }
         if let Some(inner_ty) = slice_inner_type(&p.ty) {
             if let Some(ew) = type_to_width(inner_ty) {
@@ -2520,6 +2725,39 @@ fn is_float_type(ty: &TypeExpr) -> bool {
         TypeExpr::Named(n, _)
             if matches!(n.as_str(), "f32" | "f64" | "f16" | "bf16" | "f8e4" | "f8e5")
     )
+}
+
+fn is_bool_type(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Named(n, _) if n == "bool")
+}
+
+fn formula_node_count(f: &Formula) -> usize {
+    match f {
+        Formula::True | Formula::False | Formula::BoolVar(_)
+        | Formula::Eq(_, _) | Formula::Ne(_, _) | Formula::Le(_, _)
+        | Formula::Lt(_, _) | Formula::Ge(_, _) | Formula::Gt(_, _) => 1,
+        Formula::Not(x) => 1 + formula_node_count(x),
+        Formula::And(xs) | Formula::Or(xs) => 1 + xs.iter().map(formula_node_count).sum::<usize>(),
+        Formula::Implies(a, b) => 1 + formula_node_count(a) + formula_node_count(b),
+    }
+}
+
+fn simplify_bool_ite(cond: Formula, tf: Formula, ef: Formula) -> Formula {
+    if tf == ef {
+        return tf;
+    }
+    match (&tf, &ef) {
+        (Formula::True, Formula::False) => cond,
+        (Formula::False, Formula::True) => Formula::not(cond),
+        (Formula::True, _) => Formula::or_all(vec![cond, ef]),
+        (_, Formula::False) => Formula::and_all(vec![cond, tf]),
+        (Formula::False, _) => Formula::and_all(vec![Formula::not(cond), ef]),
+        (_, Formula::True) => Formula::or_all(vec![Formula::not(cond), tf]),
+        _ => Formula::or_all(vec![
+            Formula::and_all(vec![cond.clone(), tf]),
+            Formula::and_all(vec![Formula::not(cond), ef]),
+        ]),
+    }
 }
 
 fn slice_inner_type(ty: &TypeExpr) -> Option<&TypeExpr> {

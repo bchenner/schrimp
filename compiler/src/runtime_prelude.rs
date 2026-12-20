@@ -281,7 +281,14 @@ fn shl_u32(x: u32, s: u32) -> u32 { x << s }
 fn floor_f32(x: f32) -> f32 { x.floor() }
 fn ceil_f32(x: f32) -> f32 { x.ceil() }
 fn round_f32(x: f32) -> f32 { x.round() }
+fn trunc_f32(x: f32) -> f32 { x.trunc() }
 fn fract_f32(x: f32) -> f32 { x - x.floor() }
+fn floor_f64(x: f64) -> f64 { x.floor() }
+fn ceil_f64(x: f64) -> f64 { x.ceil() }
+fn round_f64(x: f64) -> f64 { x.round() }
+fn trunc_f64(x: f64) -> f64 { x.trunc() }
+fn fract_f64(x: f64) -> f64 { x - x.floor() }
+fn sqrt_f64(x: f64) -> f64 { x.sqrt() }
 fn sin_f32(x: f32) -> f32 { if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { __smp_det_sin_f32(x) } else { x.sin() } }
 fn cos_f32(x: f32) -> f32 { if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { __smp_det_cos_f32(x) } else { x.cos() } }
 fn tan_f32(x: f32) -> f32 { if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { __smp_det_sin_f32(x) / __smp_det_cos_f32(x) } else { x.tan() } }
