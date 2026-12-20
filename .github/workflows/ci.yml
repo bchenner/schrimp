@@ -1,4 +1,4 @@
-name: Kip 3-OS CI (macOS Apple Silicon, Windows, Linux)
+name: Schrimp 3-OS CI (macOS Apple Silicon, Windows, Linux)
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   test-compiler:
-    name: Kip CI (${{ matrix.os }})
+    name: Schrimp CI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -32,51 +32,52 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build kip compiler (release)
+      - name: Build schrimp compiler (release)
         run: cargo build --release --manifest-path compiler/Cargo.toml
 
-      - name: Check valid .kp + reject all 7 safety violations
+      - name: Check valid .smp + reject all 7 safety violations
         shell: bash
         run: |
-          KIP="./compiler/target/release/kip"
-          "$KIP" version
-          "$KIP" check examples/hello_mvs.kp --json
-          "$KIP" check examples/v02_features.kp --json
-          if "$KIP" check examples/bad_safety.kp --json; then
-            echo "ERROR: bad_safety.kp should have failed!"
+          SCHRIMP="./compiler/target/release/schrimp"
+          ./compiler/target/release/smp version
+          "$SCHRIMP" version
+          "$SCHRIMP" check examples/hello_mvs.smp --json
+          "$SCHRIMP" check examples/v02_features.smp --json
+          if "$SCHRIMP" check examples/bad_safety.smp --json; then
+            echo "ERROR: bad_safety.smp should have failed!"
             exit 1
           fi
-          "$KIP" query tokens examples/hello_mvs.kp
-          "$KIP" query graph examples/v02_features.kp
+          "$SCHRIMP" query tokens examples/hello_mvs.smp
+          "$SCHRIMP" query graph examples/v02_features.smp
 
-      - name: Run native Kip tests & verify v0.2 auto-fix + WIT + Kip.toml CAP003
+      - name: Run native Schrimp tests & verify v0.2 auto-fix + WIT + Schrimp.toml CAP003
         shell: bash
         run: |
-          KIP="./compiler/target/release/kip"
-          "$KIP" test examples/hello_mvs.kp
-          "$KIP" test examples/v02_features.kp
-          "$KIP" build examples/v02_features.kp --target=wit -o out/ci
+          SCHRIMP="./compiler/target/release/schrimp"
+          "$SCHRIMP" test examples/hello_mvs.smp
+          "$SCHRIMP" test examples/v02_features.smp
+          "$SCHRIMP" build examples/v02_features.smp --target=wit -o out/ci
           test -s out/ci/v02_features.wit
-          cp Kip.toml out/ci/Kip.toml
-          printf 'mod cap_block;\npub fn sneaky(cap n: Net) i64 { ret 1; }\n' > out/ci/cap_block.kp
-          if "$KIP" check out/ci/cap_block.kp --json; then
-            echo "ERROR: Kip.toml CAP003 should have blocked Net!"
+          cp Schrimp.toml out/ci/Schrimp.toml
+          printf 'mod cap_block;\npub fn sneaky(cap n: Net) i64 { ret 1; }\n' > out/ci/cap_block.smp
+          if "$SCHRIMP" check out/ci/cap_block.smp --json; then
+            echo "ERROR: Schrimp.toml CAP003 should have blocked Net!"
             exit 1
           fi
-          printf 'mod fix_ci;\n@fix_inline("new_fn")\npub fn old_fn(a: i64) i64 { ret a; }\npub fn new_fn(a: i64) i64 { ret a; }\npub fn f() i64 { let x = old_fn(1); x += 2; ret x; }\n' > out/ci/fix_ci.kp
-          "$KIP" fix out/ci/fix_ci.kp --apply-safe --json
-          "$KIP" check out/ci/fix_ci.kp --json
+          printf 'mod fix_ci;\n@fix_inline("new_fn")\npub fn old_fn(a: i64) i64 { ret a; }\npub fn new_fn(a: i64) i64 { ret a; }\npub fn f() i64 { let x = old_fn(1); x += 2; ret x; }\n' > out/ci/fix_ci.smp
+          "$SCHRIMP" fix out/ci/fix_ci.smp --apply-safe --json
+          "$SCHRIMP" check out/ci/fix_ci.smp --json
 
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         shell: bash
         run: |
-          KIP="./compiler/target/release/kip"
-          "$KIP" build examples/hello_mvs.kp --target=wasm --release -o out/ci
-          "$KIP" build examples/hello_mvs.kp --target=py --release -o out/ci
-          "$KIP" build examples/hello_mvs.kp --target=wgsl -o out/ci
+          SCHRIMP="./compiler/target/release/schrimp"
+          "$SCHRIMP" build examples/hello_mvs.smp --target=wasm --release -o out/ci
+          "$SCHRIMP" build examples/hello_mvs.smp --target=py --release -o out/ci
+          "$SCHRIMP" build examples/hello_mvs.smp --target=wgsl -o out/ci
 
           node -e "import('./out/ci/hello_mvs.mjs').then(async m => {
-            const w = await m.loadKipWasm();
+            const w = await m.loadSchrimpWasm();
             const p = w.alloc(32);
             new Float64Array(w.memory.buffer, p, 4).set([1, 2, 3, 4]);
             const res = w.sum_scaled(p, 4, 2.5);

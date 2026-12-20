@@ -1,8 +1,8 @@
 [package]
-name = "kip-gpu"
+name = "schrimp-gpu"
 version = "0.2.0"
 edition = "2024"
-description = "Native wgpu (DX12 / Vulkan / Metal) compute runner and differential oracle for Kip (.kp) shaders"
+description = "Native wgpu (DX12 / Vulkan / Metal) compute runner and differential oracle for Schrimp (.smp) shaders"
 license = "Apache-2.0"
 
 [dependencies]

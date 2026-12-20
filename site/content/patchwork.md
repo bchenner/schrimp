@@ -1,14 +1,14 @@
 # Proving Ground: Real Desktop AI Video Studio
 
-Most new programming languages brag about Fibonacci microbenchmarks and then collapse on real software. Kip's real-world proving ground is **porting the highest-impact engines of a desktop AI video studio** incrementally—one hot engine at a time—measuring exact correctness, runtime speed, GPU throughput, binary size, and AI token efficiency head-to-head against the original JS/Python/Electron stack.
+Most new programming languages brag about Fibonacci microbenchmarks and then collapse on real software. Schrimp's real-world proving ground is **porting the highest-impact engines of a desktop AI video studio** incrementally—one hot engine at a time—measuring exact correctness, runtime speed, GPU throughput, binary size, and AI token efficiency head-to-head against the original JS/Python/Electron stack.
 
 ---
 
 ## Measured v0.2 Benchmarks (Zero-Diff Verified)
 
-All CPU/Wasm benchmarks ran on Windows x64 (Node 24 V8 + Python 3.12); all GPU benchmarks executed Kip-compiled `.wgsl` shaders on an integrated **Intel UHD Graphics (Vulkan)** via `kip-gpu` (`wgpu`), verified against CPU `@ref` outputs by the differential oracle:
+All CPU/Wasm benchmarks ran on Windows x64 (Node 24 V8 + Python 3.12); all GPU benchmarks executed Schrimp-compiled `.wgsl` shaders on an integrated **Intel UHD Graphics (Vulkan)** via `schrimp-gpu` (`wgpu`), verified against CPU `@ref` outputs by the differential oracle:
 
-| Workload | Baseline | Kip v0.2 Wasm (`+simd128` + bounds hoist) | Kip v0.2 Native x64 DLL (`--native-cpu`) | Kip v0.2 Real Hardware GPU (Vulkan) | Speedup vs. Baseline |
+| Workload | Baseline | Schrimp v0.2 Wasm (`+simd128` + bounds hoist) | Schrimp v0.2 Native x64 DLL (`--native-cpu`) | Schrimp v0.2 Real Hardware GPU (Vulkan) | Speedup vs. Baseline |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Graph snapshot diff (N=1000)** | 0.619 ms (JS) | **0.005 ms** (exact 0 diff) | — | — | **125.6×** |
 | **Graph snapshot diff (N=300)** | 0.319 ms (JS) | **0.003 ms** (exact 0 diff) | — | — | **109.1×** |
@@ -21,12 +21,12 @@ All CPU/Wasm benchmarks ran on Windows x64 (Node 24 V8 + Python 3.12); all GPU b
 
 ### Stage 2 Hybrid Native GPU Viewport vs. Electron
 
-Replacing a bundled Electron 43 shell with a thin native window + `wgpu` GPU surface executing Kip's compiled `.wgsl` shaders directly on GPU memory (zero CPU pixel readback):
+Replacing a bundled Electron 43 shell with a thin native window + `wgpu` GPU surface executing Schrimp's compiled `.wgsl` shaders directly on GPU memory (zero CPU pixel readback):
 
-| Metric | Bundled Electron 43 Shell | Kip Stage 2 Native GPU Shell | Difference |
+| Metric | Bundled Electron 43 Shell | Schrimp Stage 2 Native GPU Shell | Difference |
 | :--- | :--- | :--- | :--- |
 | **Runtime binary / dist size** | 224.6 MB exe / 356.9 MB dist (75 files) | **4.59 MB** (single native binary) | **77.8× smaller** |
-| **1080p Kip WGSL compute + fullscreen blit** | ~20.9 ms JS + browser IPC | **2.354 ms median (`424.8 FPS`)** | **~8.9× faster** |
+| **1080p Schrimp WGSL compute + fullscreen blit** | ~20.9 ms JS + browser IPC | **2.354 ms median (`424.8 FPS`)** | **~8.9× faster** |
 | **Compiled `.wasm` modules** | — | **22–23 KB** (`+simd128`) | Instant load |
 
 ---
@@ -36,5 +36,5 @@ Replacing a bundled Electron 43 shell with a thin native window + `wgpu` GPU sur
 Porting a creative desktop app works best **one high-leverage engine at a time**, keeping existing UI/AI-SDK/FFmpeg ecosystems bridged while replacing hot compute and graph engines:
 
 1. **Slice A — Pure Graph & Sync Core:** DAG layering, isotonic layout solvers, and snapshot diffing compiled to ~23 KB `.wasm` (`+simd128`) with transparent fallback.
-2. **Slice B — Media, Audio & GPU Kernels:** EDL word remapping, audio silence scanning, RGBA compositing, and thumbnail downscaling compiled from one `.kp` file to Wasm, Python native DLL/dylib, portable WGSL compute shaders, and `.wit` plugin boundaries.
-3. **Stage 2 — Hybrid Native GPU Viewport:** Keep HTML/CSS studio panels lightweight via OS-native WebView while moving the video preview & node canvas onto a 4.6 MB native `wgpu` GPU surface running Kip shaders at 400+ FPS.
+2. **Slice B — Media, Audio & GPU Kernels:** EDL word remapping, audio silence scanning, RGBA compositing, and thumbnail downscaling compiled from one `.smp` file to Wasm, Python native DLL/dylib, portable WGSL compute shaders, and `.wit` plugin boundaries.
+3. **Stage 2 — Hybrid Native GPU Viewport:** Keep HTML/CSS studio panels lightweight via OS-native WebView while moving the video preview & node canvas onto a 4.6 MB native `wgpu` GPU surface running Schrimp shaders at 400+ FPS.

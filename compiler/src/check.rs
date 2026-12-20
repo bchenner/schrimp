@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::manifest::KipManifest;
+use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
 
 #[derive(Debug, Clone)]
@@ -22,10 +22,10 @@ struct FnMeta {
 }
 
 pub fn check_program(prog: &Program) -> Vec<Diagnostic> {
-    check_program_with_manifest(prog, &KipManifest::default())
+    check_program_with_manifest(prog, &SchrimpManifest::default())
 }
 
-pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Vec<Diagnostic> {
+pub fn check_program_with_manifest(prog: &Program, manifest: &SchrimpManifest) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
 
     // 0. Manifest edition check
@@ -33,9 +33,9 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Ve
         if !matches!(ed.as_str(), "2027-preview" | "2027" | "0.1" | "0.2") {
             diags.push(Diagnostic::warning(
                 "MAN001",
-                format!("unknown Kip edition `{}` in Kip.toml (supported: 2027-preview)", ed),
+                format!("unknown Schrimp edition `{}` in Schrimp.toml (supported: 2027-preview)", ed),
                 Span::new(0, 0),
-                "check edition in Kip.toml",
+                "check edition in Schrimp.toml",
             ));
         }
     }
@@ -45,7 +45,7 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Ve
         if u.wildcard {
             diags.push(Diagnostic::error(
                 "IMP001",
-                "wildcard imports (`::*`) are forbidden in Kip; list imported symbols explicitly",
+                "wildcard imports (`::*`) are forbidden in Schrimp; list imported symbols explicitly",
                 u.span,
                 "explicit imports guarantee local reasoning for AI agents",
             ));
@@ -68,7 +68,7 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Ve
                             Diagnostic::error(
                                 "OWN004",
                                 format!(
-                                    "struct `{}` field `{}` cannot store borrowed slice `{}` (borrows are second-class in Kip)",
+                                    "struct `{}` field `{}` cannot store borrowed slice `{}` (borrows are second-class in Schrimp)",
                                     s.name,
                                     field.name,
                                     field.ty.format()
@@ -125,7 +125,7 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Ve
                     .filter(|p| p.mode == ParamMode::Cap)
                     .map(|p| (p.name.clone(), p.ty.format()))
                     .collect();
-                // Package-level Zero Ambient Authority check against Kip.toml `[caps] allow = [...]`
+                // Package-level Zero Ambient Authority check against Schrimp.toml `[caps] allow = [...]`
                 if let Some(allowed) = &manifest.allowed_caps {
                     for p in &f.sig.params {
                         if p.mode == ParamMode::Cap {
@@ -134,13 +134,13 @@ pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Ve
                                 diags.push(Diagnostic::error(
                                     "CAP003",
                                     format!(
-                                        "capability `{}` in `{}` is blocked by Kip.toml [caps].allow ({})",
+                                        "capability `{}` in `{}` is blocked by Schrimp.toml [caps].allow ({})",
                                         cty,
                                         f.sig.name,
                                         allowed.join(", ")
                                     ),
                                     p.span,
-                                    "grant this capability explicitly in Kip.toml [caps].allow or remove it",
+                                    "grant this capability explicitly in Schrimp.toml [caps].allow or remove it",
                                 ));
                             }
                         }
@@ -675,7 +675,7 @@ fn check_expr(
                                     fn_name, replacement
                                 ),
                                 callee.span,
-                                "run `kip fix --apply-safe` to rewrite automatically",
+                                "run `schrimp fix --apply-safe` to rewrite automatically",
                             )
                             .with_suggestion(
                                 format!("replace `{}` with `{}`", fn_name, replacement),

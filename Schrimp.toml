@@ -1,5 +1,5 @@
 [package]
-name = "kip-examples"
+name = "schrimp-examples"
 edition = "2027-preview"
 
 [caps]

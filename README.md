@@ -1,39 +1,39 @@
-# Kip (`.KP`)
+# Schrimp (`.SMP`)
 
 **Maximum meaning. Minimum tokens. Native CPU & GPU speed.**
 
-Kip is an experimental programming language designed from the ground up for **AI coding agents**—optimized purely for **machine compactness**, **near-zero bug rates**, and **Rust/CUDA-class hardware speed**, with human readability treated as a non-factor.
+Schrimp is an experimental programming language designed from the ground up for **AI coding agents**—optimized purely for **machine compactness**, **near-zero bug rates**, and **Rust/CUDA-class hardware speed**, with human readability treated as a non-factor.
 
 ---
 
-## Why Kip?
+## Why Schrimp?
 
 For 70 years, every programming language was a compromise between **human brains** and **silicon chips**. Slow features like garbage collectors, loose dynamic typing, and wordy boilerplate exist mostly to spare human fingers and memory.
 
-Kip asks a different question: **what should a language look like when off-the-shelf AI models write it and modern CPUs + GPUs execute it?**
+Schrimp asks a different question: **what should a language look like when off-the-shelf AI models write it and modern CPUs + GPUs execute it?**
 
 - **Machine-Compact for Off-the-Shelf AI:** Dense, unambiguous, brace-delimited syntax built around familiar single-token keywords—zero whitespace ceremony, zero formatting waste, and one canonical way to write every construct so agents use fewer tokens and make fewer edit mistakes.
 - **Rust-Class CPU & GPU Speed (Without Rust's Lifetime Tar Pit):** Simple "one writer at a time" ownership rules deliver full native compiler optimizations and zero garbage collection without forcing agents into lifetime-annotation loops or silent `.clone()` slowdowns.
 - **First-Class GPU Execution:** Unified host + GPU programming with progressive abstraction (safe high-level tiled operations by default, dropping down to explicit warp/hardware control only when needed) plus a deterministic CPU simulator so agents can test GPU code anywhere.
-- **Built-In Trust & Permissions:** Because humans don't hand-read generated code, Kip enforces explicit capability permissions (no hidden filesystem, network, or secret access), sealed behavior specs, deterministic replay, and automated multi-tier verification.
+- **Built-In Trust & Permissions:** Because humans don't hand-read generated code, Schrimp enforces explicit capability permissions (no hidden filesystem, network, or secret access), sealed behavior specs, deterministic replay, and automated multi-tier verification.
 - **Real-World Interop:** Designed to call existing C, OS, CUDA/Vulkan, and Python/PyTorch libraries directly rather than living on an isolated island.
 
 ---
 
 ## Proving Ground
 
-Rather than stopping at toy algorithm benchmarks, Kip's first real-world proving ground is **porting core engines of a forked desktop AI video studio (PatchWork)** slice-by-slice—benchmarking runtime speed, GPU throughput, RAM/VRAM usage, binary size, and AI token/error efficiency head-to-head against the original stack.
+Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world proving ground is **porting core engines of a forked desktop AI video studio (PatchWork)** slice-by-slice—benchmarking runtime speed, GPU throughput, RAM/VRAM usage, binary size, and AI token/error efficiency head-to-head against the original stack.
 
 ---
 
 ## Live Site & Docs
 
-- **Website & Docs:** [https://kip-4dc.pages.dev](https://kip-4dc.pages.dev)
-- **Raw AI Agent Spec (`<4k` tokens):** [https://kip-4dc.pages.dev/spec.md](https://kip-4dc.pages.dev/spec.md) · [`/llms.txt`](https://kip-4dc.pages.dev/llms.txt)
+- **Website & Docs:** [https://schrimp.pages.dev](https://schrimp.pages.dev)
+- **Raw AI Agent Spec (`<4k` tokens):** [https://schrimp.pages.dev/spec.md](https://schrimp.pages.dev/spec.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
 
 ## Repository Contents
 
-- [`SPEC.md`](SPEC.md) — Compact v0.1 `.KP` language specification for off-the-shelf AI models
+- [`SPEC.md`](SPEC.md) — Compact v0.1 `.SMP` language specification for off-the-shelf AI models
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
 - [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator
 - [`research/`](research/) — 10-track foundational research dossier:
@@ -46,18 +46,18 @@ Rather than stopping at toy algorithm benchmarks, Kip's first real-world proving
   7. [`07-prior-art-and-postmortems.md`](research/07-prior-art-and-postmortems.md) — Lessons from Mojo, MoonBit, Zig, Hylo, Roc, Triton, CubeCL, and AI-native experiments
   8. [`08-structural-problems-of-existing-languages.md`](research/08-structural-problems-of-existing-languages.md) — Systemic language failures beyond raw speed (security, spec drift, builds, determinism)
   9. [`09-rust-limitations-and-polyglot-superpowers.md`](research/09-rust-limitations-and-polyglot-superpowers.md) — Why Rust hurts creative/GUI apps like PatchWork + superpowers from JS/TS, Python, C#, Go, Swift & Elixir
-  10. [`10-language-evolution-and-update-patterns.md`](research/10-language-evolution-and-update-patterns.md) — 30-year evolution audit across 8 major languages & Kip's 5-year non-breaking roadmap
+  10. [`10-language-evolution-and-update-patterns.md`](research/10-language-evolution-and-update-patterns.md) — 30-year evolution audit across 8 major languages & Schrimp's 5-year non-breaking roadmap
 
 ---
 
 ## Status
 
-**Kip v0.2.0 — Working Compiler, 3-OS CI & Real-World Benchmarks.**
+**Schrimp v0.2.0 — Working Compiler, 3-OS CI & Real-World Benchmarks.**
 
 What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, ~750 KB binary, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
-- **~1 ms `kip check --json`** enforcing Mutable Value Semantics (`OWN001–004`), zero ambient authority (`CAP001–003` with `Kip.toml` package capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–003`), and contextual keywords.
-- **Deterministic zero-LLM `kip fix --apply-safe --json`** repairing `MachineApplicable` spans (`OWN003` missing `mut`, Go 1.26-inspired `@fix_inline` API migrations).
-- **Multi-target compilation from one `.kp` file:** native binaries, Python `ctypes` + `lib*.{dll,dylib,so}` (`--target=py`), WebAssembly with `+simd128` & static bounds-check hoisting (`--target=wasm --release`), portable WGSL compute shaders (`--target=wgsl`), and stable WebAssembly Component Model plugin interfaces (`--target=wit`).
+- **~1 ms `schrimp check --json`** enforcing Mutable Value Semantics (`OWN001–004`), zero ambient authority (`CAP001–003` with `Schrimp.toml` package capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–003`), and contextual keywords.
+- **Deterministic zero-LLM `schrimp fix --apply-safe --json`** repairing `MachineApplicable` spans (`OWN003` missing `mut`, Go 1.26-inspired `@fix_inline` API migrations).
+- **Multi-target compilation from one `.smp` file:** native binaries, Python `ctypes` + `lib*.{dll,dylib,so}` (`--target=py`), WebAssembly with `+simd128` & static bounds-check hoisting (`--target=wasm --release`), portable WGSL compute shaders (`--target=wgsl`), and stable WebAssembly Component Model plugin interfaces (`--target=wit`).
 - **Polyglot app superpowers:** built-in reactive `Signal[T]` state, Erlang/Elixir-inspired `supervise { ... } on_err { ... }` crash-isolation boundaries, and companion native `wgpu` (`compiler/gpu-runner/`) DX12/Vulkan/Metal GPU runner with `@ref` differential precision oracle.
 
 ## License

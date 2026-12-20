@@ -1,4 +1,4 @@
-name: Deploy Kip Docs to Cloudflare Pages
+name: Deploy Schrimp Docs to Cloudflare Pages
 
 on:
   workflow_dispatch:
@@ -21,4 +21,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy site/dist --project-name=kip
+          command: pages deploy site/dist --project-name=schrimp

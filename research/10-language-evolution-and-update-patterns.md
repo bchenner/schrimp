@@ -1,12 +1,12 @@
-# Track 10: Long-Term Language Evolution & Update Patterns — Future-Proofing Kip (`.kp`)
+# Track 10: Long-Term Language Evolution & Update Patterns — Future-Proofing Schrimp (`.smp`)
 
-**Executive Thesis:** Programming languages do not evolve at random. Auditing 5 to 30 years of real release histories across eight major ecosystems—C/C++, Python, JavaScript/TypeScript, Rust, Go, Swift, C#/.NET, and GPU compute stacks (CUDA, Vulkan, Metal)—reveals relentless **convergent evolution**. Regardless of how a language begins, surviving a decade forces almost every one of them to ship the same **10 inevitable categories of updates**. For **Kip (`.kp`)**, the strategic lesson is crystal clear: *retrofitting* foundational guarantees (memory/data-race safety, null-safety, capabilities, stable plugin boundaries, non-breaking upgrade mechanics) after an ecosystem matures triggers 5–15+ years of painful churn—whereas *new silicon targets, sub-byte AI numerics, and compiler optimization passes* can be staged smoothly behind a tiny, frozen core grammar.
+**Executive Thesis:** Programming languages do not evolve at random. Auditing 5 to 30 years of real release histories across eight major ecosystems—C/C++, Python, JavaScript/TypeScript, Rust, Go, Swift, C#/.NET, and GPU compute stacks (CUDA, Vulkan, Metal)—reveals relentless **convergent evolution**. Regardless of how a language begins, surviving a decade forces almost every one of them to ship the same **10 inevitable categories of updates**. For **Schrimp (`.smp`)**, the strategic lesson is crystal clear: *retrofitting* foundational guarantees (memory/data-race safety, null-safety, capabilities, stable plugin boundaries, non-breaking upgrade mechanics) after an ecosystem matures triggers 5–15+ years of painful churn—whereas *new silicon targets, sub-byte AI numerics, and compiler optimization passes* can be staged smoothly behind a tiny, frozen core grammar.
 
 ---
 
 ## 1. Multi-Year Update Audit Across 8 Major Ecosystems
 
-| Ecosystem & Span | Flagship Historical Milestones | Recent 2024–2026 Inflection Point | Core Design Lesson for Kip |
+| Ecosystem & Span | Flagship Historical Milestones | Recent 2024–2026 Inflection Point | Core Design Lesson for Schrimp |
 | :--- | :--- | :--- | :--- |
 | **C / C++** *(C99→C23, C++11→26)* | Memory model/atomics, move semantics, lambdas (C++11); modules, ranges, coroutines (C++20); C23 `#embed`/`constexpr`/`_BitInt` (Oct 2024) [1]. | **C++26** (frozen Mar 2026) ships **Contracts (P2900)** [2], **`std::execution` (P2300)** [3], & Hardened Stdlib—while **Safety Profiles (P3081) slipped to C++29** [4]. | Safety cannot be bolted on 40 years later without gridlock; composable async DAGs (`P2300`) are vital for CPU+GPU. |
 | **Python** *(2.x→3.14+)* | 11-year Python 2→3 split (2008–2020); type hints PEP 484 (3.5, 2015); `asyncio` (3.4/3.5); pattern matching PEP 634 (3.10, 2021). | **Free-threaded no-GIL** (PEP 703 experimental in 3.13 Oct 2024; supported via PEP 779 in 3.14 Oct 2025) [5][6]; copy-and-patch JIT (PEP 744); Rust tooling (`uv`, `ruff`) [7]. | Never break ecosystems with flag-day v2→v3 cuts; global interpreter locks and slow fragmented tools force native rewrites. |
@@ -61,11 +61,11 @@
 
 ## 2. The "10 Inevitable Updates" Pattern: Day 1 vs. Staged Roadmap
 
-Comparing all eight histories yields **ten recurring update categories** that nearly every surviving language ships over 5–20 years. Kip's core advantage as a clean-sheet design is knowing **what hurts for a decade if added late (Day 1)** versus **what evolves rapidly beneath stable syntax (Stage in Years 1–5)**.
+Comparing all eight histories yields **ten recurring update categories** that nearly every surviving language ships over 5–20 years. Schrimp's core advantage as a clean-sheet design is knowing **what hurts for a decade if added late (Day 1)** versus **what evolves rapidly beneath stable syntax (Stage in Years 1–5)**.
 
-| # | Inevitable Update Category | Historical Proof Across Ecosystems | Plain-English Reason It Always Arrives | Kip Timing | Concrete Kip (`.kp`) Strategy |
+| # | Inevitable Update Category | Historical Proof Across Ecosystems | Plain-English Reason It Always Arrives | Schrimp Timing | Concrete Schrimp (`.smp`) Strategy |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| **1** | **Non-Breaking Evolution & Auto-Migration** | Rust Editions + `cargo fix`; Go 1.26 `go fix` / `//go:fix inline`; TS 6.0 bridge *(vs. Python 2→3 split)*. | Early design flaws are inevitable; breaking existing code splits libraries and poisons AI model knowledge. | **Day 1** | Pin `edition` in `Kip.toml` + ship `kip fix --apply-safe` & `@fix_inline` library directives before 1.0. |
+| **1** | **Non-Breaking Evolution & Auto-Migration** | Rust Editions + `cargo fix`; Go 1.26 `go fix` / `//go:fix inline`; TS 6.0 bridge *(vs. Python 2→3 split)*. | Early design flaws are inevitable; breaking existing code splits libraries and poisons AI model knowledge. | **Day 1** | Pin `edition` in `Schrimp.toml` + ship `schrimp fix --apply-safe` & `@fix_inline` library directives before 1.0. |
 | **2** | **Compile Speed & Native Toolchains** | `tsgo` (Go), `uv`/`ruff`/`oxc` (Rust), `esbuild`, Rust Cranelift + LLD default (1.90). | Slow compilers break human focus and multiply AI agent edit-test latency; GC-hosted compilers hit a wall. | **Day 1** | Native Rust compiler + Salsa incremental daemon (`<50ms` check), local-only inference, Cranelift JIT + LLVM AOT. |
 | **3** | **Zero-Alloc Slicing & Ownership Views** | C# `Span<T>`, Swift 6.2 `Span`/`~Copyable`/`~Escapable`, C++20 `std::span`, Rust slices. | Copying buffers destroys throughput and memory budgets in parsers, media timelines, and AI tensors. | **Day 1** | Mutable Value Semantics (MVS) + second-class lexical views (`[]T`, `View[T, Shape]`) → LLVM `noalias`, zero `'a` lifetimes. |
 | **4** | **Structured Concurrency & Race Safety** | Swift 6 data-race mode, C++26 P2300, Python PEP 703/779, Rust AFIT, Go goroutines. | Multi-core CPUs and async I/O breed Heisenbugs; removing global locks or mutable globals later takes decades. | **Day 1** | Zero ambient globals + explicit `cap io:Io`/`CpuPool`/`Gpu` + linear fences; zero `async` coloring + built-in DST. |
@@ -88,25 +88,25 @@ Whenever a feature changes function signatures, memory ownership, or package bou
 | **Go** | Parametric Generics (Go 1.18) | **10 yrs** *(2012–2022)* [12] | Standard libraries (`sort`, `container`) hardened around `interface{}` patterns first. |
 | **C# / Swift** | Null-Safety (C# 8) & ABI (Swift 5) | **5–6+ yrs** *(each)* [14][17] | Retrofitting annotations across existing APIs or breaking binaries every year eroded trust. |
 
-Baking **Editions, `kip fix`, MVS zero-lifetime views, `T?`/`T!E`, `cap` capabilities, pure contracts, WIT plugins, and a native incremental compiler** into Kip v0.1 eliminates every one of these retrofit cliffs while the ecosystem is still greenfield.
+Baking **Editions, `schrimp fix`, MVS zero-lifetime views, `T?`/`T!E`, `cap` capabilities, pure contracts, WIT plugins, and a native incremental compiler** into Schrimp v0.1 eliminates every one of these retrofit cliffs while the ecosystem is still greenfield.
 
 ### 2.2 Why Items 8 (Rich IDE), 9, and 10 Should Stage Across Years 1–5
-Hardware intrinsics, MLIR dialects, sub-byte AI floats, and formal verifiers churn every 18–24 months. Wiring raw Hopper PTX, upstream C++ MLIR APIs, or Blackwell FP4 specifics into Kip v0.1's syntax would bloat the grammar and trap the compiler in vendor churn. Instead, Kip insulates its frontend behind its own **Typed Structured Mid-IR** and trait-bounded `comptime`—so new backends (`cuTile`, Metal 4 `MTLTensor`, AMD `MFMA`, next-gen NPUs) and new numeric formats (`f4e2`/MXFP4) slot cleanly underneath without adding new core keywords.
+Hardware intrinsics, MLIR dialects, sub-byte AI floats, and formal verifiers churn every 18–24 months. Wiring raw Hopper PTX, upstream C++ MLIR APIs, or Blackwell FP4 specifics into Schrimp v0.1's syntax would bloat the grammar and trap the compiler in vendor churn. Instead, Schrimp insulates its frontend behind its own **Typed Structured Mid-IR** and trait-bounded `comptime`—so new backends (`cuTile`, Metal 4 `MTLTensor`, AMD `MFMA`, next-gen NPUs) and new numeric formats (`f4e2`/MXFP4) slot cleanly underneath without adding new core keywords.
 
 ---
 
-## 3. Concrete Kip 5-Year Evolution Roadmap (`v0.1 → v1.0 → v2.0 → v3.0`)
+## 3. Concrete Schrimp 5-Year Evolution Roadmap (`v0.1 → v1.0 → v2.0 → v3.0`)
 
 | Milestone & Window | Edition | Core Language & Stdlib Scope | Hardware, Compiler & AI Absorption | Compatibility & Migration Guarantee |
 | :--- | :---: | :--- | :--- | :--- |
-| **v0.1 — Bootstrap Alpha** *(Year 0–1)* | `2027-preview` | Freeze 32-keyword LL(1) core, MVS ownership, `cap` effects, `Arena[T]`, `req`/`ens`/`inv` + `sealed spec`, `kip fmt` (compact/human), `kip check/fix --json`, CPU DST. | Rust-hosted Salsa daemon (`<50ms` check); bootstrap Rust/C CPU codegen + direct PTX/WGSL + **Deterministic CPU GPU Simulator**; C header FFI & early `@py_export`. | Pre-1.0 spec evolves fast, but every change ships a deterministic `kip fix` codemod verified against the EVLA benchmark suite. |
-| **v1.0 — Production Stable** *(Year 1.5–2)* | **Edition 2028** | Lock core stdlib, zero-color `cap` I/O, Tier 1–3 GPU (`Tile`/`plane`/`unsafe gpu`), `gpu.graph`, `signal[T]` reactive UI, `supervise` isolation, stable **Wasm/WIT** `plugin interface`. | Graduate to **Cranelift JIT** (`kip run` / `<50ms` hot-reload) + **Direct LLVM AOT** (`-O3` CPU + NVPTX/AMDGPU/SPIR-V); `abi3`+DLPack PyTorch wheels & `@rust_export`. | **Strict 1.0 Stability Promise begins:** compiler-enforced SemVer on registry; `edition = "2028"` compiles forever; `@fix_inline` goes live. |
-| **v2.0 — Datacenter & Tile Scale-Out** *(Year 3–4)* | **Edition 2031** | Zero syntax bloat: richer `comptime` const generics, block-scaled sub-byte numeric traits (`f4e2`/MXFP4), `Sym` symmetric multi-GPU memory types, expanded `kip verify`. | Isolated **MLIR lowering bridge** targeting **CUDA Tile IR (`cuTile`)**, **Metal 4 `MTLTensor`**, AMD `MFMA`, & Vulkan Coop Matrix 2; **`NVSHMEM`/NCCL** device-initiated `Sym` ops; Faial DRF + Kani BMC. | **Edition 2031** interops seamlessly with Edition 2028 packages in one binary (Rust model); `kip fix --edition=2031` upgrades repos deterministically. |
-| **v3.0 — Next-Gen Silicon & Autonomous Opt** *(Year 5+)* | **Edition 2034** | Hold core grammar ≤35 keywords; declarative distributed topology hints, machine-checkable kernel certificates (`sealed proof`), cross-node deterministic simulation. | Parallel/self-hosted compiler hot paths; pluggable backends for post-GPU AI accelerators/NPUs; **compiler-in-the-loop PGO & RLVR auto-tuning** feeding hardware counters to agents. | Zero-downtime **Edition 2034** rollout; untouched Edition 2028 dependencies keep compiling while new crates adopt modern idioms via `kip fix`. |
+| **v0.1 — Bootstrap Alpha** *(Year 0–1)* | `2027-preview` | Freeze 32-keyword LL(1) core, MVS ownership, `cap` effects, `Arena[T]`, `req`/`ens`/`inv` + `sealed spec`, `schrimp fmt` (compact/human), `schrimp check/fix --json`, CPU DST. | Rust-hosted Salsa daemon (`<50ms` check); bootstrap Rust/C CPU codegen + direct PTX/WGSL + **Deterministic CPU GPU Simulator**; C header FFI & early `@py_export`. | Pre-1.0 spec evolves fast, but every change ships a deterministic `schrimp fix` codemod verified against the EVLA benchmark suite. |
+| **v1.0 — Production Stable** *(Year 1.5–2)* | **Edition 2028** | Lock core stdlib, zero-color `cap` I/O, Tier 1–3 GPU (`Tile`/`plane`/`unsafe gpu`), `gpu.graph`, `signal[T]` reactive UI, `supervise` isolation, stable **Wasm/WIT** `plugin interface`. | Graduate to **Cranelift JIT** (`schrimp run` / `<50ms` hot-reload) + **Direct LLVM AOT** (`-O3` CPU + NVPTX/AMDGPU/SPIR-V); `abi3`+DLPack PyTorch wheels & `@rust_export`. | **Strict 1.0 Stability Promise begins:** compiler-enforced SemVer on registry; `edition = "2028"` compiles forever; `@fix_inline` goes live. |
+| **v2.0 — Datacenter & Tile Scale-Out** *(Year 3–4)* | **Edition 2031** | Zero syntax bloat: richer `comptime` const generics, block-scaled sub-byte numeric traits (`f4e2`/MXFP4), `Sym` symmetric multi-GPU memory types, expanded `schrimp verify`. | Isolated **MLIR lowering bridge** targeting **CUDA Tile IR (`cuTile`)**, **Metal 4 `MTLTensor`**, AMD `MFMA`, & Vulkan Coop Matrix 2; **`NVSHMEM`/NCCL** device-initiated `Sym` ops; Faial DRF + Kani BMC. | **Edition 2031** interops seamlessly with Edition 2028 packages in one binary (Rust model); `schrimp fix --edition=2031` upgrades repos deterministically. |
+| **v3.0 — Next-Gen Silicon & Autonomous Opt** *(Year 5+)* | **Edition 2034** | Hold core grammar ≤35 keywords; declarative distributed topology hints, machine-checkable kernel certificates (`sealed proof`), cross-node deterministic simulation. | Parallel/self-hosted compiler hot paths; pluggable backends for post-GPU AI accelerators/NPUs; **compiler-in-the-loop PGO & RLVR auto-tuning** feeding hardware counters to agents. | Zero-downtime **Edition 2034** rollout; untouched Edition 2028 dependencies keep compiling while new crates adopt modern idioms via `schrimp fix`. |
 
 ### How Non-Breaking Evolution Works in Practice (Editions + `@fix_inline`)
 ```toml
-# Kip.toml — declares Edition + static capability ceiling (enforced by compiler)
+# Schrimp.toml — declares Edition + static capability ceiling (enforced by compiler)
 [pkg]
 name = "video_fx"
 edition = "2028"           # Links seamlessly with Edition 2031 & 2034 dependencies
@@ -118,24 +118,24 @@ allow = ["Gpu", "CpuPool"] # Registry rejects any minor update adding "Net" or "
 // Library v1.4 deprecates old helper using Go 1.26's inline-migration pattern:
 @fix_inline
 pub fn lerp_f32(a: f32, b: f32, t: f32) f32 { mix(a, b, t) }
-// Running `kip fix --apply-safe` deterministically rewrites every caller from
+// Running `schrimp fix --apply-safe` deterministically rewrites every caller from
 // `lerp_f32(x, y, t)` -> `mix(x, y, t)` with zero LLM tokens spent.
 ```
 
-### Absorbing Future Hardware & AI Waves Without Bloating `.kp` Syntax
+### Absorbing Future Hardware & AI Waves Without Bloating `.smp` Syntax
 
-| Incoming Wave (2027–2032+) | What Updates Under the Hood | What Stays 100% Untouched in `.kp` User Code |
+| Incoming Wave (2027–2032+) | What Updates Under the Hood | What Stays 100% Untouched in `.smp` User Code |
 | :--- | :--- | :--- |
 | **Next-Gen GPUs & NPUs** *(Rubin, Metal 5, AMD CDNA)* | Mid-IR → MLIR / vendor lowering passes (`cuTile`, `MTLTensor`, `MFMA`). | Safe Tier 1 `gpu fn` + `Tile`/`View` + `gpu.graph` kernels recompile faster with zero edits. |
 | **Sub-Byte AI Numerics** *(FP4, MXFP4, block scales)* | Stdlib numeric traits & hardware MMA intrinsics (`f4e2`, `BlockScale[T]`). | Core LL(1) grammar stays ≤35 keywords; generic tensor code parameterizes cleanly over `[T: Float]`. |
-| **Stronger Frontier & Local Coding LLMs** | Richer `kip query --json` telemetry, constrained-decoding grammars, & RLVR reward hooks. | Compact Wire Mode + strict local signatures keep token density optimal as context models evolve. |
+| **Stronger Frontier & Local Coding LLMs** | Richer `schrimp query --json` telemetry, constrained-decoding grammars, & RLVR reward hooks. | Compact Wire Mode + strict local signatures keep token density optimal as context models evolve. |
 
-### Five Governance Guardrails That Keep Kip Tiny Over 10+ Years
-1. **Triennial Editions With Cross-Edition Linking (Rust Pattern):** Syntax cleanups, reserved keywords, and stricter lints ship only on 3-year Edition boundaries in `Kip.toml`; Edition 2034 apps link untouched Edition 2028 packages forever.
-2. **Zero-Token Mechanical Upgrades (`kip fix` + `@fix_inline`, Go 1.26 Pattern):** Library authors tag replaced helpers with `@fix_inline`, letting humans and AI agents modernize entire repos in one deterministic command.
-3. **Compiler-Enforced SemVer & Capability Audits (Elm Pattern):** The Kip registry automatically diffs typed public signatures and `[caps]` ceilings before upload—blocking accidental breaking changes or stealth `Net`/`Fs` privilege creep.
-4. **Hard Insulation Behind Kip's Typed Structured Mid-IR:** User `.kp` code never depends on volatile LLVM/MLIR internals outside quarantined `unsafe gpu` blocks, keeping high-level kernels portable across hardware generations.
-5. **Strict Keyword & Token Budget (≤35 Keywords):** Kip treats grammar size as a performance metric for human clarity and LLM token efficiency; new features must earn their keep via trait-bounded `comptime` and stdlib modules first.
+### Five Governance Guardrails That Keep Schrimp Tiny Over 10+ Years
+1. **Triennial Editions With Cross-Edition Linking (Rust Pattern):** Syntax cleanups, reserved keywords, and stricter lints ship only on 3-year Edition boundaries in `Schrimp.toml`; Edition 2034 apps link untouched Edition 2028 packages forever.
+2. **Zero-Token Mechanical Upgrades (`schrimp fix` + `@fix_inline`, Go 1.26 Pattern):** Library authors tag replaced helpers with `@fix_inline`, letting humans and AI agents modernize entire repos in one deterministic command.
+3. **Compiler-Enforced SemVer & Capability Audits (Elm Pattern):** The Schrimp registry automatically diffs typed public signatures and `[caps]` ceilings before upload—blocking accidental breaking changes or stealth `Net`/`Fs` privilege creep.
+4. **Hard Insulation Behind Schrimp's Typed Structured Mid-IR:** User `.smp` code never depends on volatile LLVM/MLIR internals outside quarantined `unsafe gpu` blocks, keeping high-level kernels portable across hardware generations.
+5. **Strict Keyword & Token Budget (≤35 Keywords):** Schrimp treats grammar size as a performance metric for human clarity and LLM token efficiency; new features must earn their keep via trait-bounded `comptime` and stdlib modules first.
 
 ---
 

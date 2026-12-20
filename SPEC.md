@@ -1,4 +1,4 @@
-# Kip v0.2 Language Specification (`.kp`)
+# Schrimp v0.2 Language Specification (`.smp`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -7,16 +7,16 @@
 
 ## 1. Lexical Structure & Wire Modes
 
-- **Encoding:** UTF-8. Extension: `.kp`.
-- **Editions & Capability Manifest (`Kip.toml`):** Declares `edition = "2027-preview"` and `[caps] allow = [...]`; the compiler rejects any function requesting an undeclared package capability (`CAP003`).
-- **Two lossless views (`kip fmt`):**
+- **Encoding:** UTF-8. Extension: `.smp`.
+- **Editions & Capability Manifest (`Schrimp.toml`):** Declares `edition = "2027-preview"` and `[caps] allow = [...]`; the compiler rejects any function requesting an undeclared package capability (`CAP003`).
+- **Two lossless views (`schrimp fmt`):**
   - **Compact Wire Mode (`--compact`, default for AI context):** Strips comments, blank lines, and extra indentation; separates statements with `;`. Saves ~25–35% LLM tokens with zero semantic loss.
   - **Human View (`--human`):** Standard 2-space pretty-printed layout for PRs/audits.
 - **Grammar class:** Strictly **LL(1)** with explicit `{}` blocks (no indentation sensitivity, no `::<T>` turbofish, no preprocessor macros, no operator overloading).
 - **Keywords (strictly bounded, contextual wherever unambiguous):**
   - Core hard keywords: `mod` `use` `pub` `struct` `enum` `fn` `gpu` `let` `mut` `move` `if` `else` `match` `for` `in` `while` `ret` `break` `cont` `true` `false` `unsafe` `test` `as` `const`
   - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
-- **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `kip fix --apply-safe`.
+- **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `schrimp fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 
 ### Minimal EBNF Core
@@ -65,7 +65,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 
 ## 3. Memory Safety & Ownership (Zero Lifetimes, Full `noalias`)
 
-Kip uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows** + **Opt-In Linear Handles**:
+Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows** + **Opt-In Linear Handles**:
 
 | Mode | Syntax | Semantics | Codegen Guarantee |
 | :--- | :--- | :--- | :--- |
@@ -83,12 +83,12 @@ Kip uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows** + 
 
 ## 4. Capabilities, Zero-Color Concurrency & Deterministic Simulation
 
-Kip has **zero ambient authority**. The standard library contains **no global `fs`, `net`, `env`, `clock`, `rand`, or `gpu` functions**.
+Schrimp has **zero ambient authority**. The standard library contains **no global `fs`, `net`, `env`, `clock`, `rand`, or `gpu` functions**.
 
 - Every privileged or nondeterministic operation requires an explicit `cap` parameter:
   `Fs`, `Net`, `Env`, `Clock`, `Rng`, `Io`, `CpuPool`, `Gpu`.
-- Package manifests (`Kip.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
-- **No `async`/`await` coloring and no `Send`/`Sync`:** Passing `cap io:Io` lets the compiler monomorphize the exact same function onto blocking OS threads, `io_uring`/evented I/O, or the **built-in single-threaded Deterministic Simulation Runtime (`Kip test --dst --seed=N`)**.
+- Package manifests (`Schrimp.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
+- **No `async`/`await` coloring and no `Send`/`Sync`:** Passing `cap io:Io` lets the compiler monomorphize the exact same function onto blocking OS threads, `io_uring`/evented I/O, or the **built-in single-threaded Deterministic Simulation Runtime (`Schrimp test --dst --seed=N`)**.
 - **Race-free concurrency by construction:** Because MVS forbids shared mutable state, moving a value or `Arena` into a `cpu.scope` or `gpu.graph` is statically data-race-free.
 
 ---
@@ -103,18 +103,18 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 2. **Tier 2 (`plane`):**
    - Explicit warp/subgroup collectives (`plane::shuffle`, `plane::ballot`, `plane::reduce_sum`) for sparse, irregular, and dynamic workloads.
 3. **Tier 3 (`unsafe gpu`):**
-   - Quarantined raw thread coordinates, `mbarrier`, TMA, inline PTX/AMDGPU intrinsics; auditable via `Kip verify --gpu` (Faial DRF + Kani BMC).
+   - Quarantined raw thread coordinates, `mbarrier`, TMA, inline PTX/AMDGPU intrinsics; auditable via `Schrimp verify --gpu` (Faial DRF + Kani BMC).
 4. **Host–Device Orchestration:**
    - `gpu.graph(|g|{ ... }).join()` captures zero-allocation execution DAGs lowering to **CUDA Graphs / Metal 4 command buffers**. Passing `move` host buffers into `g.up(...)` statically forbids host-device DMA races.
-   - **Deterministic CPU Simulator (`Kip test --gpu-sim`):** Executes GPU kernels deterministically on CPU with bounds, shared-memory race, barrier, and NaN traps—zero GPU hardware required in CI/agent loops.
+   - **Deterministic CPU Simulator (`Schrimp test --gpu-sim`):** Executes GPU kernels deterministically on CPU with bounds, shared-memory race, barrier, and NaN traps—zero GPU hardware required in CI/agent loops.
 
 ---
 
 ## 6. Contracts, Sealed Specs & Verification Oracles
 
-- **Pure contracts:** `req` (precondition), `ens` (postcondition), `inv` (invariant) must be side-effect-free. Decidable linear bounds are proved statically at `Kip check` (eliding runtime bounds checks); general predicates run in `Kip test` and fuzzing.
+- **Pure contracts:** `req` (precondition), `ens` (postcondition), `inv` (invariant) must be side-effect-free. Decidable linear bounds are proved statically at `Schrimp check` (eliding runtime bounds checks); general predicates run in `Schrimp test` and fuzzing.
 - **Sealed specs:** `sealed spec S { ... }` locks interfaces, contracts, and capability ceilings in a human-owned file; CI/compiler reject agent edits that weaken a `sealed` spec.
-- **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `Kip test --gpu` auto-generates adversarial shapes (primes, `TILE±1` tails, non-contiguous strides, `±0`/`NaN`/`Inf`), runs memory/race/sync sanitizers, checks emulated bit-accurate ULP/SQNR, and shrinks failures to minimal JSON counterexamples.
+- **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `Schrimp test --gpu` auto-generates adversarial shapes (primes, `TILE±1` tails, non-contiguous strides, `±0`/`NaN`/`Inf`), runs memory/race/sync sanitizers, checks emulated bit-accurate ULP/SQNR, and shrinks failures to minimal JSON counterexamples.
 
 ---
 
@@ -127,18 +127,18 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-- **Working v0.2 CLI (`kip` — zero-dependency Rust binary):**
-  - `kip check <file.kp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–003`, `DEP001`) + `MachineApplicable` spans.
-  - `kip fix <file.kp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003` missing `mut`, `@fix_inline` call-site migration).
-  - `kip query layout|graph|tokens <file.kp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment, capability graph, and BPE wire-token counts.
-  - `kip test <file.kp> [--gpu]` — Native test runner + hardware WGSL validation/differential oracle (`kip-gpu` over DX12/Vulkan/Metal).
-  - `kip fmt <file.kp> [--compact|--human] [-w]` — Lossless canonical formatting.
-  - `kip build <file.kp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]` — Compiles to native executables, `lib*.{dll,dylib,so}` + `.py`, WebAssembly (`+simd128` + static bounds-check hoisting), standalone `@group(0)` WGSL compute kernels, and WebAssembly Component Model `.wit` plugin interfaces.
-  - `kip run <file.kp> [--release]` — Compile and execute immediately.
+- **Working v0.2 CLI (`schrimp` — zero-dependency Rust binary):**
+  - `schrimp check <file.smp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–003`, `DEP001`) + `MachineApplicable` spans.
+  - `schrimp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003` missing `mut`, `@fix_inline` call-site migration).
+  - `schrimp query layout|graph|tokens <file.smp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment, capability graph, and BPE wire-token counts.
+  - `schrimp test <file.smp> [--gpu]` — Native test runner + hardware WGSL validation/differential oracle (`schrimp-gpu` over DX12/Vulkan/Metal).
+  - `schrimp fmt <file.smp> [--compact|--human] [-w]` — Lossless canonical formatting.
+  - `schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]` — Compiles to native executables, `lib*.{dll,dylib,so}` + `.py`, WebAssembly (`+simd128` + static bounds-check hoisting), standalone `@group(0)` WGSL compute kernels, and WebAssembly Component Model `.wit` plugin interfaces.
+  - `schrimp run <file.smp> [--release]` — Compile and execute immediately.
 
 ---
 
-## 8. End-to-End `.KP` Example (Compact Wire Mode vs. Human View)
+## 8. End-to-End `.SMP` Example (Compact Wire Mode vs. Human View)
 
 ### Compact Wire Mode (What AI Agents Read & Write — ~195 tokens)
 
@@ -150,7 +150,7 @@ gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f
 pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut do=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut do.view(),t);g.down(move do)}).join()}
 ```
 
-### Same Code After `Kip fmt --human` (Zero Semantic Diff)
+### Same Code After `Schrimp fmt --human` (Zero Semantic Diff)
 
 ```rust
 mod video;

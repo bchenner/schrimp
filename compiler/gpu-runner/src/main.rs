@@ -28,12 +28,12 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         eprintln!(
-            "kip-gpu 0.2.0 — Native wgpu (DX12/Vulkan/Metal) compute runner & differential oracle\n\
+            "schrimp-gpu 0.2.0 — Native wgpu (DX12/Vulkan/Metal) compute runner & differential oracle\n\
              USAGE:\n\
-             \x20 kip-gpu info\n\
-             \x20 kip-gpu validate <shader.wgsl> --entry <fn_name>\n\
-             \x20 kip-gpu bench-blend <shader.wgsl> [--width 1920] [--height 1080] [--iters 50]\n\
-             \x20 kip-gpu bench-resize <shader.wgsl> [--src-w 1920] [--src-h 1080] [--dst-w 512] [--dst-h 288] [--iters 50]"
+             \x20 schrimp-gpu info\n\
+             \x20 schrimp-gpu validate <shader.wgsl> --entry <fn_name>\n\
+             \x20 schrimp-gpu bench-blend <shader.wgsl> [--width 1920] [--height 1080] [--iters 50]\n\
+             \x20 schrimp-gpu bench-resize <shader.wgsl> [--src-w 1920] [--src-h 1080] [--dst-w 512] [--dst-h 288] [--iters 50]"
         );
         return;
     }
@@ -66,7 +66,7 @@ async fn init_gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
     let (device, queue) = adapter
         .request_device(
             &wgpu::DeviceDescriptor {
-                label: Some("kip-gpu"),
+                label: Some("schrimp-gpu"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
@@ -98,7 +98,7 @@ async fn cmd_info() {
 }
 
 async fn cmd_validate(args: &[String]) {
-    let path = args.first().expect("usage: kip-gpu validate <shader.wgsl> --entry <fn>");
+    let path = args.first().expect("usage: schrimp-gpu validate <shader.wgsl> --entry <fn>");
     let entry = flag_str(args, "--entry").unwrap_or_else(|| "main".to_string());
     let src = fs::read_to_string(path).expect("read wgsl");
     let (adapter, device, _queue) = init_gpu().await;
@@ -109,7 +109,7 @@ async fn cmd_validate(args: &[String]) {
         source: wgpu::ShaderSource::Wgsl(src.into()),
     });
     let _pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("kip-validate"),
+        label: Some("schrimp-validate"),
         layout: None,
         module: &module,
         entry_point: Some(&entry),
@@ -258,7 +258,7 @@ async fn readback_u32(
 }
 
 async fn cmd_bench_blend(args: &[String]) {
-    let path = args.first().expect("usage: kip-gpu bench-blend <blend_rgba_gpu.wgsl>");
+    let path = args.first().expect("usage: schrimp-gpu bench-blend <blend_rgba_gpu.wgsl>");
     let width = flag_u32(args, "--width", 1920);
     let height = flag_u32(args, "--height", 1080);
     let iters = flag_u32(args, "--iters", 40);
@@ -404,7 +404,7 @@ async fn cmd_bench_blend(args: &[String]) {
 }
 
 async fn cmd_bench_resize(args: &[String]) {
-    let path = args.first().expect("usage: kip-gpu bench-resize <resize_rgba_bilinear_gpu.wgsl>");
+    let path = args.first().expect("usage: schrimp-gpu bench-resize <resize_rgba_bilinear_gpu.wgsl>");
     let src_w = flag_u32(args, "--src-w", 1920);
     let src_h = flag_u32(args, "--src-h", 1080);
     let dst_w = flag_u32(args, "--dst-w", 512);

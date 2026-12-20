@@ -1,13 +1,17 @@
 [package]
-name = "kip"
+name = "schrimp"
 version = "0.2.0"
 edition = "2024"
-description = "Kip (.kp) — Machine-compact programming language compiler for AI agents"
+description = "Schrimp (.smp) — Machine-compact programming language compiler for AI agents"
 license = "Apache-2.0"
 
 [[bin]]
-name = "kip"
+name = "schrimp"
 path = "src/main.rs"
+
+[[bin]]
+name = "smp"
+path = "src/bin/smp.rs"
 
 [profile.release]
 opt-level = 3

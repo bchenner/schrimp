@@ -56,7 +56,7 @@ function highlightCode(code, lang = '') {
   }
   const isShellOrPy = l === 'bash' || l === 'sh' || l === 'python' || l === 'py';
   const re = isShellOrPy
-    ? /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|(#[^\n]*)|(@[a-zA-Z_][a-zA-Z0-9_]*)|\b(curl|def|import|from|return|if|else|for|in|as|let|fn|Kip)\b|\b(str|int|float|bool|dict)\b|\b(\d+(?:\.\d+)?)\b/g
+    ? /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|(#[^\n]*)|(@[a-zA-Z_][a-zA-Z0-9_]*)|\b(curl|def|import|from|return|if|else|for|in|as|let|fn|Schrimp)\b|\b(str|int|float|bool|dict)\b|\b(\d+(?:\.\d+)?)\b/g
     : /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|(\/\/[^\n]*)|(@[a-zA-Z_][a-zA-Z0-9_]*)|\b(fn|gpu|pub|let|mut|move|out|cap|req|ens|inv|requires|ensures|invariant|sealed|spec|struct|enum|trait|impl|for|in|if|else|match|ret|return|while|loop|break|cont|const|unsafe|use|mod|as|extern|comptime|test|kernel|pipeline|using|type|true|false)\b|\b(u8|u16|u32|u64|usize|i8|i16|i32|i64|isize|f8e4|f8e5|f8e4m3|f16|bf16|f32|f64|bool|str|void|View|Buf|Buffer|Tile|SharedTile|Tensor|DeviceBuf|Host|Dev|Device|Uni|Unified|Index|Arena|Id|Vec|Gpu|GpuStream|CpuPool|Io|Fs|Net|RowMajor|ColMajor|Dim)\b|\b(\d+(?:\.\d+)?)\b/g;
 
   return s.replace(re, (m, str, cm, attr, kw, ty, num) => {
@@ -327,16 +327,32 @@ function stripMarkdown(md) {
     .trim();
 }
 
-const LOGO_SVG = `<svg width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-  <rect x="2" y="2" width="28" height="28" rx="7" fill="#11151E" stroke="#F59E0B" stroke-width="2"/>
-  <path d="M10.5 9V23" stroke="#F59E0B" stroke-width="2.6" stroke-linecap="square"/>
-  <path d="M21 9.5L13 16L21.5 22.5" stroke="#22D3EE" stroke-width="2.5" stroke-linecap="square" stroke-linejoin="miter"/>
+const LOGO_SVG = `<svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+  <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#11151E" stroke="#FF6B4A" stroke-width="1.8"/>
+  <!-- Sweeping shrimp antennae -->
+  <path d="M12.5 9.5C9.5 6.5 6.5 7 5.5 9.2" stroke="#22D3EE" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M14.2 8.6C12.5 5.4 9.2 4.8 7 6.2" stroke="#F59E0B" stroke-width="1.3" stroke-linecap="round"/>
+  <!-- Curled segmented shrimp body -->
+  <path d="M13 10.5C17.8 9.2 22.8 11.4 23.6 15.8C24.3 19.8 21.4 23.4 16.8 24C14.2 24.3 11.8 23.3 10.6 21.8" stroke="#FF6B4A" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- Armor shell segment ribs -->
+  <path d="M19.8 12.2L17.4 14.4M22.2 16.2L19.1 16.7M20.6 20.5L18.1 19.1" stroke="#11151E" stroke-width="1.4" stroke-linecap="round"/>
+  <!-- Head & rostrum -->
+  <path d="M14.5 10.3C11.8 10.6 9.8 12.3 9.2 14.3L13.6 14.8C14.8 14.9 15.6 13.8 15.5 12.5Z" fill="#FF7A59"/>
+  <!-- Bright cyan eye -->
+  <circle cx="12.2" cy="12.1" r="1.25" fill="#22D3EE"/>
+  <!-- Fan tail fin -->
+  <path d="M10.8 21.8L7.2 21.2L8.4 23.6L6.8 25.5L10.6 24.1Z" fill="#F59E0B"/>
 </svg>`;
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect x="2" y="2" width="28" height="28" rx="7" fill="#0B0D12" stroke="#F59E0B" stroke-width="2.5"/>
-  <path d="M10.5 9V23" fill="none" stroke="#F59E0B" stroke-width="3" stroke-linecap="square"/>
-  <path d="M21 9.5L13 16L21.5 22.5" fill="none" stroke="#22D3EE" stroke-width="2.6" stroke-linecap="square"/>
+  <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0B0D12" stroke="#FF6B4A" stroke-width="2"/>
+  <path d="M12.5 9.5C9.5 6.5 6.5 7 5.5 9.2" fill="none" stroke="#22D3EE" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M14.2 8.6C12.5 5.4 9.2 4.8 7 6.2" fill="none" stroke="#F59E0B" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M13 10.5C17.8 9.2 22.8 11.4 23.6 15.8C24.3 19.8 21.4 23.4 16.8 24C14.2 24.3 11.8 23.3 10.6 21.8" fill="none" stroke="#FF6B4A" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M19.8 12.2L17.4 14.4M22.2 16.2L19.1 16.7M20.6 20.5L18.1 19.1" fill="none" stroke="#0B0D12" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M14.5 10.3C11.8 10.6 9.8 12.3 9.2 14.3L13.6 14.8C14.8 14.9 15.6 13.8 15.5 12.5Z" fill="#FF7A59"/>
+  <circle cx="12.2" cy="12.1" r="1.35" fill="#22D3EE"/>
+  <path d="M10.8 21.8L7.2 21.2L8.4 23.6L6.8 25.5L10.6 24.1Z" fill="#F59E0B"/>
 </svg>`;
 
 function renderHead({ title, description }) {
@@ -363,8 +379,8 @@ function renderTopbar(activeSection, showDocsMobile = false) {
       ${showDocsMobile ? '<button class="mobile-toggle" id="mobile-docs-toggle" type="button">Menu</button>' : ''}
       <a class="brand" href="/">
         ${LOGO_SVG}
-        <span>Kip</span>
-        <span class="brand-ext">.KP</span>
+        <span>Schrimp</span>
+        <span class="brand-ext">.SMP</span>
       </a>
     </div>
     <nav class="nav-links" aria-label="Primary">
@@ -372,7 +388,7 @@ function renderTopbar(activeSection, showDocsMobile = false) {
       <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.2 Spec</a>
       <a href="/docs/patchwork/" class="${activeSection === 'patchwork' ? 'active' : ''}">PatchWork</a>
       <a href="/docs/research/" class="${activeSection === 'research' ? 'active' : ''}">Research</a>
-      <a href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      <a href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </nav>
     <div class="nav-actions">
       <button class="search-trigger" type="button" data-open-search>
@@ -388,7 +404,7 @@ const SEARCH_MODAL = `<div class="modal-backdrop" id="search-backdrop" role="dia
   <div class="search-modal">
     <div class="search-input-wrap">
       <span style="color:var(--amber);font-family:var(--font-mono);font-size:0.85rem;">&gt;_</span>
-      <input class="search-input" id="search-input" type="search" placeholder="Search Kip docs, v0.2 spec, GPU model, research tracks..." autocomplete="off">
+      <input class="search-input" id="search-input" type="search" placeholder="Search Schrimp docs, v0.2 spec, GPU model, research tracks..." autocomplete="off">
       <span class="kbd">ESC</span>
     </div>
     <div class="search-results" id="search-results"></div>
@@ -400,7 +416,7 @@ function renderFooter() {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong style="color:var(--text);font-family:var(--font-display);">Kip (.KP)</strong> — Machine-compact programming language for AI agents. Apache 2.0 License.
+      <strong style="color:var(--text);font-family:var(--font-display);">Schrimp (.SMP)</strong> — Machine-compact programming language for AI agents. Apache 2.0 License.
     </div>
     <div class="footer-links">
       <a href="/docs/">Docs</a>
@@ -408,7 +424,7 @@ function renderFooter() {
       <a href="/spec.md">Raw /spec.md</a>
       <a href="/llms.txt">/llms.txt</a>
       <a href="/docs/research/">Research Library</a>
-      <a href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">GitHub</a>
     </div>
   </div>
 </footer>`;
@@ -446,7 +462,7 @@ function discoverResearchTracks() {
 function buildLandingPage(researchTracks) {
   const trackCount = researchTracks.length;
   const html = `${renderHead({
-    title: 'Kip (.KP) — Machine-Compact Programming Language for AI Agents',
+    title: 'Schrimp (.SMP) — Machine-Compact Programming Language for AI Agents',
     description:
       'Maximum meaning, minimum tokens, Rust-class CPU speed, CUDA-class GPU performance, and built-in capability security—engineered purely for off-the-shelf AI models.'
   })}
@@ -457,15 +473,15 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>KIP v0.2.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI GREEN · .KP</div>
+      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.2.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI GREEN · .SMP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
-        <strong>Kip</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
+        <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
         <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.2 AI Spec (~3.2k tokens)</a>
-        <a class="btn btn-ghost" href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
+        <a class="btn btn-ghost" href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
       </div>
 
       <div class="hero-stats">
@@ -496,7 +512,7 @@ ${renderTopbar('home', false)}
             <button class="tab-btn" type="button" data-tab="spec">Sealed Verification</button>
           </div>
           <div class="wire-toggle">
-            <span>Kip format:</span>
+            <span>Schrimp format:</span>
             <button class="wire-btn active" type="button" data-mode="wire">Compact Wire (AI)</button>
             <button class="wire-btn" type="button" data-mode="human">Human Audit View</button>
           </div>
@@ -512,7 +528,7 @@ ${renderTopbar('home', false)}
           </div>
           <div class="compare-pane">
             <div class="pane-head">
-              <span class="pane-title" id="cmp-right-title">Kip (.KP)</span>
+              <span class="pane-title" id="cmp-right-title">Schrimp (.SMP)</span>
               <span class="pill pill-green" id="cmp-right-badge">~82 tokens</span>
             </div>
             <pre class="pane-code" id="cmp-right-code"></pre>
@@ -523,7 +539,7 @@ ${renderTopbar('home', false)}
     </div>
   </section>
 
-  <!-- WHY Kip -->
+  <!-- WHY Schrimp -->
   <section class="section" id="why">
     <div class="container">
       <div class="section-label">01 / Beyond Raw Speed</div>
@@ -533,22 +549,22 @@ ${renderTopbar('home', false)}
         <div class="card">
           <span class="card-icon">P0 · SECURITY</span>
           <h3>Hidden Ambient Authority</h3>
-          <p>In Python, JS, C++, Go, and Rust, any imported dependency or AI-generated helper can silently read <code>~/.ssh</code>, steal API keys, or open sockets. Kip ships <strong>zero ambient I/O</strong>—every capability must be explicitly passed and declared.</p>
+          <p>In Python, JS, C++, Go, and Rust, any imported dependency or AI-generated helper can silently read <code>~/.ssh</code>, steal API keys, or open sockets. Schrimp ships <strong>zero ambient I/O</strong>—every capability must be explicitly passed and declared.</p>
         </div>
         <div class="card">
           <span class="card-icon">P0 · TRUST</span>
           <h3>The "Compiles Cleanly" Illusion</h3>
-          <p>When humans don't read code, passing unit tests isn't enough: agents routinely trigger silent C++ memory bugs, GPU data races, FP8 precision drift, or weaken tests to pass CI. Kip locks human intent in <strong>sealed specs</strong> backed by automated oracles.</p>
+          <p>When humans don't read code, passing unit tests isn't enough: agents routinely trigger silent C++ memory bugs, GPU data races, FP8 precision drift, or weaken tests to pass CI. Schrimp locks human intent in <strong>sealed specs</strong> backed by automated oracles.</p>
         </div>
         <div class="card">
           <span class="card-icon">P1 · AGENT FRICTION</span>
           <h3>Rust's Lifetime Wall &amp; The Clone Tax</h3>
-          <p>Rust gives great diagnostics, yet non-local lifetimes (<code>'a</code>, <code>Pin</code>, async <code>Send</code>) push AI agents into retry spirals—and agents silently spam <code>.clone()</code> or <code>unsafe</code> to escape. Kip keeps full native speed with local Mutable Value Semantics.</p>
+          <p>Rust gives great diagnostics, yet non-local lifetimes (<code>'a</code>, <code>Pin</code>, async <code>Send</code>) push AI agents into retry spirals—and agents silently spam <code>.clone()</code> or <code>unsafe</code> to escape. Schrimp keeps full native speed with local Mutable Value Semantics.</p>
         </div>
         <div class="card">
           <span class="card-icon">P1 · FRAGMENTATION</span>
           <h3>Two-Language, GPU &amp; Build Hell</h3>
-          <p>Modern apps stitch together Python + C++ + CUDA + TypeScript + CMake/pip. Every seam leaks context and bugs. Kip unifies host logic, GPU kernels, deterministic CPU simulation, and C/PyTorch/Rust interop in one hermetic tool.</p>
+          <p>Modern apps stitch together Python + C++ + CUDA + TypeScript + CMake/pip. Every seam leaks context and bugs. Schrimp unifies host logic, GPU kernels, deterministic CPU simulation, and C/PyTorch/Rust interop in one hermetic tool.</p>
         </div>
       </div>
     </div>
@@ -567,7 +583,7 @@ ${renderTopbar('home', false)}
         <div class="era"><div class="era-yr">1972</div><div class="era-name">C</div><div class="era-desc">Hardware honesty won the world; missing safety caused ~70% of CVEs.</div></div>
         <div class="era"><div class="era-yr">1990s</div><div class="era-name">Py / JS / Java</div><div class="era-desc">Traded 10–50× speed to spare human brains; ecosystem beat design.</div></div>
         <div class="era"><div class="era-yr">2015–17</div><div class="era-name">Rust / CUDA / Wasm</div><div class="era-desc">GC-free safety, GPU moats, and portable sandboxed machine bytecode.</div></div>
-        <div class="era era-now"><div class="era-yr">2026+</div><div class="era-name">Kip (.KP)</div><div class="era-desc">Off-the-shelf AI writes compact tokens; CPU &amp; GPU run native metal.</div></div>
+        <div class="era era-now"><div class="era-yr">2026+</div><div class="era-name">Schrimp (.SMP)</div><div class="era-desc">Off-the-shelf AI writes compact tokens; CPU &amp; GPU run native metal.</div></div>
       </div>
       <div style="margin-top:22px;"><a href="/docs/history/" class="btn btn-ghost btn-sm">Read the full history &amp; 5 design laws →</a></div>
     </div>
@@ -623,7 +639,7 @@ ${renderTopbar('home', false)}
           <div>
             <h2 class="section-title" style="font-size:1.85rem;">Benchmarked on a real desktop AI video studio—not Fibonacci.</h2>
             <p style="color:var(--text-muted);margin-bottom:18px;">
-              Kip's first real test is forking and porting core engines of <strong>PatchWork</strong> slice-by-slice—comparing the original stack directly against Kip code written by off-the-shelf AI models.
+              Schrimp's first real test is forking and porting core engines of <strong>PatchWork</strong> slice-by-slice—comparing the original stack directly against Schrimp code written by off-the-shelf AI models.
             </p>
             <p style="color:var(--text-muted);margin-bottom:24px;">
               A video studio hits every hard problem at once: 60fps GPU frame compositing and export rendering, deterministic timeline/node-graph state, sandboxed skills protecting Vault keys, and native FFmpeg/OS interop.
@@ -663,12 +679,12 @@ ${renderTopbar('home', false)}
       <p class="section-sub">Insulate the frontend behind our own Typed Mid-IR so v1 ships fast with real native speed, then graduates cleanly to Cranelift, LLVM, and MLIR.</p>
       <div class="phase-row">
         <div class="phase-tag">PHASE 0 · DONE</div>
-        <div><strong>Spec, 10-Track Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">Compact <code>.kp</code> spec, ${trackCount}-track research dossier, desktop studio audit, and benchmark harness.</div></div>
+        <div><strong>Spec, 10-Track Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">Compact <code>.smp</code> spec, ${trackCount}-track research dossier, desktop studio audit, and benchmark harness.</div></div>
         <span class="pill pill-green">Complete</span>
       </div>
       <div class="phase-row current">
         <div class="phase-tag">PHASE 1–2 · LIVE</div>
-        <div><strong>v0.2 Compiler + Native GPU Runner + Stage 2 Viewport</strong><div style="font-size:0.86rem;color:var(--text-muted);">~1 ms checker, MVS + Kip.toml capability allowlists, zero-LLM kip fix, Wasm +simd128 + bounds hoisting, WIT plugins, Signal/supervise, and real Vulkan/DX12/Metal wgpu execution.</div></div>
+        <div><strong>v0.2 Compiler + Native GPU Runner + Stage 2 Viewport</strong><div style="font-size:0.86rem;color:var(--text-muted);">~1 ms checker, MVS + Schrimp.toml capability allowlists, zero-LLM schrimp fix, Wasm +simd128 + bounds hoisting, WIT plugins, Signal/supervise, and real Vulkan/DX12/Metal wgpu execution.</div></div>
         <span class="pill pill-amber">v0.2.0 Shipped</span>
       </div>
       <div class="phase-row">
@@ -698,10 +714,10 @@ function buildDocsSite(researchTracks) {
       group: 'Start Here',
       slug: 'index',
       url: '/docs/',
-      title: 'What Is Kip (.KP)?',
+      title: 'What Is Schrimp (.SMP)?',
       navLabel: 'Introduction',
       section: 'docs',
-      description: 'Plain-English introduction to Kip, a machine-compact language for AI agents.',
+      description: 'Plain-English introduction to Schrimp, a machine-compact language for AI agents.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'welcome.md'), 'utf8')
     },
     {
@@ -711,7 +727,7 @@ function buildDocsSite(researchTracks) {
       title: '70 Years of Coding Languages',
       navLabel: 'Language History & Lessons',
       section: 'docs',
-      description: 'What Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly teach Kip.',
+      description: 'What Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly teach Schrimp.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'history.md'), 'utf8')
     },
     {
@@ -731,14 +747,14 @@ function buildDocsSite(researchTracks) {
       title: 'Proving Ground: Porting PatchWork',
       navLabel: 'PatchWork Proving Ground',
       section: 'patchwork',
-      description: 'How Kip is benchmarked by porting core engines of PatchWork slice by slice.',
+      description: 'How Schrimp is benchmarked by porting core engines of PatchWork slice by slice.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'patchwork.md'), 'utf8')
     },
     {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Kip v0.2 Language Specification (.kp)',
+      title: 'Schrimp v0.2 Language Specification (.smp)',
       navLabel: 'v0.2 Language Spec',
       section: 'spec',
       description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
@@ -762,8 +778,8 @@ function buildDocsSite(researchTracks) {
       title: 'Research Library',
       navLabel: `All ${researchTracks.length} Tracks Overview`,
       section: 'research',
-      description: 'Empirical compiler, GPU, verification, security, and AI-agent research powering Kip.',
-      md: `# Kip Research Library (${researchTracks.length} Tracks)\n\nEvery architectural choice in **Kip (.KP)** is grounded in empirical research across AI-agent benchmarks, memory safety, GPU compilation, formal oracles, syntax token economics, historical post-mortems, and systemic non-performance pain points.\n\n| Track | Report | Focus |\n| :--- | :--- | :--- |\n${researchTracks
+      description: 'Empirical compiler, GPU, verification, security, and AI-agent research powering Schrimp.',
+      md: `# Schrimp Research Library (${researchTracks.length} Tracks)\n\nEvery architectural choice in **Schrimp (.SMP)** is grounded in empirical research across AI-agent benchmarks, memory safety, GPU compilation, formal oracles, syntax token economics, historical post-mortems, and systemic non-performance pain points.\n\n| Track | Report | Focus |\n| :--- | :--- | :--- |\n${researchTracks
         .map((t) => {
           const plain = stripMarkdown(t.md).slice(0, 150).trim() + '…';
           return `| **Track ${Number(t.num)}** | [${t.title.replace(/^Track \d+:\s*/, '')}](${t.url}) | ${plain.replace(/\|/g, '/')} |`;
@@ -777,7 +793,7 @@ function buildDocsSite(researchTracks) {
       title: t.title,
       navLabel: t.navLabel,
       section: 'research',
-      description: `${t.title} — Kip foundational research report.`,
+      description: `${t.title} — Schrimp foundational research report.`,
       md: t.md
     }))
   ];
@@ -826,7 +842,7 @@ function buildDocsSite(researchTracks) {
     </div>`;
 
     const pageHtml = `${renderHead({
-      title: `${doc.title} — Kip (.KP) Docs`,
+      title: `${doc.title} — Schrimp (.SMP) Docs`,
       description: doc.description
     })}
 <body>
@@ -874,22 +890,22 @@ ${SEARCH_MODAL}
   fs.copyFileSync(path.join(ROOT, 'SPEC.md'), path.join(DIST, 'spec.md'));
   fs.writeFileSync(path.join(DIST, 'favicon.svg'), FAVICON_SVG, 'utf8');
 
-  const llmsTxt = `# Kip (.KP)
+  const llmsTxt = `# Schrimp (.SMP)
 
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
 
 ## Primary AI Agent Spec
-- [Kip v0.2 Spec (Raw Markdown, <4k tokens)](https://kip-4dc.pages.dev/spec.md): Complete compact grammar, contextual keywords, capability manifests, WIT plugins, GPU model, and CLI.
+- [Schrimp v0.2 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, contextual keywords, capability manifests, WIT plugins, GPU model, and CLI.
 
 ## Documentation
-- [Plain-English Introduction](https://kip-4dc.pages.dev/docs/)
-- [70 Years of Coding Languages](https://kip-4dc.pages.dev/docs/history/)
-- [Core Concepts](https://kip-4dc.pages.dev/docs/concepts/)
-- [PatchWork Proving Ground](https://kip-4dc.pages.dev/docs/patchwork/)
-- [Master Plan & EVLA Benchmarks](https://kip-4dc.pages.dev/docs/roadmap/)
+- [Plain-English Introduction](https://schrimp.pages.dev/docs/)
+- [70 Years of Coding Languages](https://schrimp.pages.dev/docs/history/)
+- [Core Concepts](https://schrimp.pages.dev/docs/concepts/)
+- [PatchWork Proving Ground](https://schrimp.pages.dev/docs/patchwork/)
+- [Master Plan & EVLA Benchmarks](https://schrimp.pages.dev/docs/roadmap/)
 
 ## Research Dossier
-${researchTracks.map((t) => `- [${t.title}](https://kip-4dc.pages.dev${t.url})`).join('\n')}
+${researchTracks.map((t) => `- [${t.title}](https://schrimp.pages.dev${t.url})`).join('\n')}
 `;
   fs.writeFileSync(path.join(DIST, 'llms.txt'), llmsTxt, 'utf8');
   fs.writeFileSync(path.join(DIST, 'robots.txt'), 'User-agent: *\nAllow: /\n', 'utf8');
@@ -958,7 +974,7 @@ function build() {
   const docPages = buildDocsSite(tracks);
   const verified = verifyDist();
   const ms = Date.now() - t0;
-  console.log(`Built & verified Kip site into site/dist/ in ${ms}ms (${verified} HTML pages, ${tracks.length} research tracks, /spec.md, /llms.txt).`);
+  console.log(`Built & verified Schrimp site into site/dist/ in ${ms}ms (${verified} HTML pages, ${tracks.length} research tracks, /spec.md, /llms.txt).`);
 }
 
 build();
