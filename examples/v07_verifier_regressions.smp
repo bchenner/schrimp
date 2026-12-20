@@ -1,0 +1,88 @@
+mod v07_verifier_regressions;
+
+// R1: Parenthesized arithmetic `decreases (a.len - i) + (b.len - j)`
+@verify(bounds, arith)
+@total
+pub fn merge_count(a: []u32, b: []u32) usize
+  req a.len <= 1000000 && b.len <= 1000000
+{
+  let mut i: usize = 0;
+  let mut j: usize = 0;
+  while i < a.len && j < b.len
+    inv i <= a.len && j <= b.len
+    decreases (a.len - i) + (b.len - j)
+  {
+    if a[i] < b[j] {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  ret i + j;
+}
+
+// R2: Typed slice element range axioms (`lo(T) <= select(arr, i) <= hi(T)`)
+@verify(bounds, arith)
+@total
+pub fn widen_elements(xs: []u32, ys: []i32) i64
+  req xs.len > 0 && ys.len > 0
+{
+  let a: usize = xs[0] as usize;
+  let b: i64 = (ys[0] as i64) + 1;
+  if a < 1000 {
+    ret b;
+  }
+  ret b;
+}
+
+// R3: Sound `for ... inv` loop-exit equality (`i_exit == end` even at `xs.len == 0`)
+@verify(bounds, arith)
+@total
+pub fn count_odd(xs: []u32) usize
+  ens result <= xs.len
+{
+  let mut c: usize = 0;
+  for i in 0..xs.len inv c <= i {
+    if xs[i] % 2 == 1 {
+      c += 1;
+    }
+  }
+  ret c;
+}
+
+// R4: IEEE-754 float division never triggers integer `DIV001`
+@verify(bounds, arith)
+@total
+pub fn float_mean(sum: f64, cnt: u32) f64 {
+  ret sum / (cnt as f64);
+}
+
+// R5: Short-circuit `&&` and `||` assume LHS (or `!LHS`) on RHS
+@verify(bounds, arith)
+@total
+pub fn guarded_and(xs: []u8, k: usize) bool {
+  if k < xs.len && xs[k] == 1 {
+    ret true;
+  }
+  ret false;
+}
+
+@verify(bounds, arith)
+@total
+pub fn guarded_or(xs: []u8, k: usize) bool {
+  if k >= xs.len || xs[k] == 1 {
+    ret true;
+  }
+  ret false;
+}
+
+test v07_regressions_exec {
+  assert(merge_count([1, 4, 9], [2, 3, 10]) == 5, "merge_count");
+  assert(widen_elements([7], [-10]) == -9, "widen_elements");
+  assert(count_odd([1, 2, 3, 4, 5]) == 3, "count_odd");
+  assert(count_odd([]) == 0, "count_odd empty");
+  assert(float_mean(10.0, 4) == 2.5, "float_mean");
+  assert(guarded_and([0, 1, 0], 1), "guarded_and hit");
+  assert(!guarded_and([0, 1, 0], 99), "guarded_and oob safe");
+  assert(guarded_or([0, 1, 0], 99), "guarded_or oob safe");
+}

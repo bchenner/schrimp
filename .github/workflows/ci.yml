@@ -201,6 +201,7 @@ jobs:
           rm -rf out/ci_v07
           for f in \
             examples/v07_verified_rattle_parity.smp \
+            examples/v07_verifier_regressions.smp \
             examples/v06_rattle_upgrades.smp \
             examples/v06_gpu_full.smp \
             stdlib/verified/search_sort.smp \
@@ -265,6 +266,7 @@ jobs:
           rm -rf out/ci_lean
           for f in \
             examples/v07_verified_rattle_parity.smp \
+            examples/v07_verifier_regressions.smp \
             examples/v06_rattle_upgrades.smp \
             examples/v06_gpu_full.smp \
             stdlib/verified/search_sort.smp \

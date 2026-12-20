@@ -447,6 +447,11 @@ struct SsaEnv {
     src_widths: HashMap<String, IntWidth>,
     /// Source Schrimp variable -> struct type name (for struct `inv` assumptions).
     src_struct_types: HashMap<String, String>,
+    /// Slice/Vec/Arr variable -> integer element width (for sound `select(arr, i)` element-range axioms).
+    slice_elem_widths: HashMap<String, IntWidth>,
+    /// Float scalar variables or float-element slices (so IEEE-754 `/` never triggers integer `DIV001`).
+    float_vars: HashSet<String>,
+    float_slices: HashSet<String>,
     /// Active path assumptions (ordered, named).
     assumptions: Vec<NamedAssumption>,
     /// Loop context for `cont` (latch invariants + decreases) and `break`!
@@ -729,8 +734,45 @@ impl<'a> VcGen<'a> {
                 }
                 None
             }
+            ExprKind::Index(base, _) => {
+                if let ExprKind::Ident(arr) = &base.kind {
+                    env.slice_elem_widths.get(arr).copied()
+                } else {
+                    None
+                }
+            }
             ExprKind::MethodCall { method, .. } if method == "len" => Some(IntWidth::Usize),
             _ => None,
+        }
+    }
+
+    fn is_float_expr(&self, expr: &Expr, env: &SsaEnv) -> bool {
+        match &expr.kind {
+            ExprKind::Float(_) => true,
+            ExprKind::Ident(n) => env.float_vars.contains(n),
+            ExprKind::Cast(_, dst_ty) => is_float_type(dst_ty),
+            ExprKind::Index(base, _) => {
+                if let ExprKind::Ident(arr) = &base.kind {
+                    env.float_slices.contains(arr)
+                } else {
+                    false
+                }
+            }
+            ExprKind::Unary(UnOp::Neg, x) => self.is_float_expr(x, env),
+            ExprKind::Binary(op, l, r) => {
+                matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
+                    && (self.is_float_expr(l, env) || self.is_float_expr(r, env))
+            }
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(n) = &callee.kind {
+                    if let Some(cf) = self.idx.fns.get(n) {
+                        return is_float_type(&cf.sig.ret);
+                    }
+                    return n.ends_with("_f32") || n.ends_with("_f64");
+                }
+                false
+            }
+            _ => false,
         }
     }
 
@@ -987,6 +1029,10 @@ impl<'a> VcGen<'a> {
             }
             ExprKind::Cast(inner, dst_ty) => {
                 let it = self.verify_expr(inner, env, in_ghost);
+                if is_float_type(dst_ty) {
+                    // Float cast (e.g. `cnt as f64`): no integer overflow obligation, and result is float (not int term).
+                    return None;
+                }
                 if !in_ghost && self.wants_arith {
                     if let (Some(t), Some(dst_w)) = (&it, type_to_width(dst_ty)) {
                         if dst_w != IntWidth::MathInt {
@@ -1019,9 +1065,41 @@ impl<'a> VcGen<'a> {
                 }
                 it
             }
+            ExprKind::Binary(BinOp::And, l, r) => {
+                // Short-circuit `&&`: RHS executes ONLY when LHS holds!
+                let _ = self.verify_expr(l, env, in_ghost);
+                let saved = env.assumptions.len();
+                if let Some(lf) = self.lower_formula_pure(l, env, false, None, None) {
+                    env.assumptions.push(NamedAssumption {
+                        label: format!("sc_and_{}", self.next_ob),
+                        formula: lf,
+                    });
+                }
+                let _ = self.verify_expr(r, env, in_ghost);
+                env.assumptions.truncate(saved);
+                None
+            }
+            ExprKind::Binary(BinOp::Or, l, r) => {
+                // Short-circuit `||`: RHS executes ONLY when LHS is false!
+                let _ = self.verify_expr(l, env, in_ghost);
+                let saved = env.assumptions.len();
+                if let Some(lf) = self.lower_formula_pure(l, env, false, None, None) {
+                    env.assumptions.push(NamedAssumption {
+                        label: format!("sc_or_{}", self.next_ob),
+                        formula: Formula::not(lf),
+                    });
+                }
+                let _ = self.verify_expr(r, env, in_ghost);
+                env.assumptions.truncate(saved);
+                None
+            }
             ExprKind::Binary(op, l, r) => {
                 let lt = self.verify_expr(l, env, in_ghost);
                 let rt = self.verify_expr(r, env, in_ghost);
+                // IEEE-754 float arithmetic never traps on `/` by 0 or integer overflow!
+                if self.is_float_expr(l, env) || self.is_float_expr(r, env) {
+                    return None;
+                }
                 let (Some(lt), Some(rt)) = (lt, rt) else {
                     return None;
                 };
@@ -1136,7 +1214,29 @@ impl<'a> VcGen<'a> {
                 }
                 let arr_t = self.lower_term_pure(base, env, false, None, None)?;
                 let it = idx_t?;
-                Some(Term::App("select".to_string(), vec![arr_t, it]))
+                let sel = Term::App("select".to_string(), vec![arr_t, it]);
+                // Assert typed element range axiom `lo(T) <= select(arr, i) <= hi(T)` for integer slices!
+                if let ExprKind::Ident(arr_name) = &base.kind {
+                    if let Some(ew) = env.slice_elem_widths.get(arr_name).copied() {
+                        if ew != IntWidth::MathInt {
+                            let (lo, hi) = ew.bounds();
+                            let mut range_parts = Vec::new();
+                            if let Some(l_b) = lo {
+                                range_parts.push(Formula::Ge(sel.clone(), Term::Const(l_b)));
+                            }
+                            if let Some(h_b) = hi {
+                                range_parts.push(Formula::Le(sel.clone(), Term::Const(h_b)));
+                            }
+                            if !range_parts.is_empty() {
+                                env.assumptions.push(NamedAssumption {
+                                    label: format!("elem_range_{}_{}", arr_name, self.next_ob),
+                                    formula: Formula::and_all(range_parts),
+                                });
+                            }
+                        }
+                    }
+                }
+                Some(sel)
             }
             ExprKind::StructLit { name, fields, .. } => {
                 let mut field_terms: HashMap<String, Term> = HashMap::new();
@@ -1592,12 +1692,26 @@ impl<'a> VcGen<'a> {
                             formula: Formula::Eq(Term::Var(ssa_name.clone()), t),
                         });
                     }
+                    if self.is_float_expr(value, env) {
+                        env.float_vars.insert(name.clone());
+                    }
                     // Track slice / Arr lengths for local array literals or typed locals
                     if let Some(t) = ty {
+                        if is_float_type(t) {
+                            env.float_vars.insert(name.clone());
+                        }
                         if matches!(t, TypeExpr::Slice(_)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec" || n == "Arr") {
                             let lv = format!("{}_len", name);
                             env.slice_len_var.insert(name.clone(), lv.clone());
                             env.var_widths.insert(lv.clone(), IntWidth::Usize);
+                            if let Some(inner_ty) = slice_inner_type(t) {
+                                if let Some(ew) = type_to_width(inner_ty) {
+                                    env.slice_elem_widths.insert(name.clone(), ew);
+                                }
+                                if is_float_type(inner_ty) {
+                                    env.float_slices.insert(name.clone());
+                                }
+                            }
                             if let TypeExpr::Named(n, args) = t {
                                 if n == "Arr" {
                                     if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
@@ -1684,7 +1798,7 @@ impl<'a> VcGen<'a> {
                             (AssignOp::Sub, Some(l), Some(r)) => Some(Term::sub(l, r)),
                             (AssignOp::Mul, Some(l), Some(r)) => Some(Term::mul(l, r)),
                             (AssignOp::Div, Some(l), Some(r)) => {
-                                if !in_ghost && self.wants_arith {
+                                if !in_ghost && self.wants_arith && !env.float_vars.contains(vname) {
                                     self.check_and_record(
                                         env,
                                         ObligationKind::DivZero,
@@ -2075,11 +2189,20 @@ impl<'a> VcGen<'a> {
                         let i_end = self.fresh_ssa(var, Some(w_var), env);
                         if let (Some(st), Some(en)) = (st_t, en_t) {
                             let end_val = if *inclusive { Term::add(en.clone(), Term::int(1)) } else { en.clone() };
+                            // Exact sound loop-exit equality:
+                            //   if start <= end (or start <= end for inclusive): i_end == end_val
+                            //   else (empty loop, 0 iterations):                 i_end == start
                             env.assumptions.push(NamedAssumption {
                                 label: format!("for_exit_{}", var),
-                                formula: Formula::or_all(vec![
-                                    Formula::Ge(st, en),
-                                    Formula::Eq(Term::Var(i_end), end_val),
+                                formula: Formula::and_all(vec![
+                                    Formula::implies(
+                                        Formula::Le(st.clone(), en.clone()),
+                                        Formula::Eq(Term::Var(i_end.clone()), end_val),
+                                    ),
+                                    Formula::implies(
+                                        Formula::Gt(st.clone(), en),
+                                        Formula::Eq(Term::Var(i_end), st),
+                                    ),
                                 ]),
                             });
                         }
@@ -2205,6 +2328,9 @@ pub fn verify_cpu_fn(
         var_widths: BTreeMap::new(),
         src_widths: HashMap::new(),
         src_struct_types: HashMap::new(),
+        slice_elem_widths: HashMap::new(),
+        float_vars: HashSet::new(),
+        float_slices: HashSet::new(),
         assumptions: Vec::new(),
         loop_stack: Vec::new(),
     };
@@ -2230,6 +2356,17 @@ pub fn verify_cpu_fn(
 
     // 1. Register parameters, widths, slice lengths, `Index[N]`, `Arr[T, N]`, and struct `inv` assumptions!
     for p in &f.sig.params {
+        if is_float_type(&p.ty) {
+            env.float_vars.insert(p.name.clone());
+        }
+        if let Some(inner_ty) = slice_inner_type(&p.ty) {
+            if let Some(ew) = type_to_width(inner_ty) {
+                env.slice_elem_widths.insert(p.name.clone(), ew);
+            }
+            if is_float_type(inner_ty) {
+                env.float_slices.insert(p.name.clone());
+            }
+        }
         let w = type_to_width(&p.ty);
         let ssa = vc.fresh_ssa(&p.name, w, &mut env);
         env.entry_var.insert(p.name.clone(), ssa.clone());
@@ -2376,6 +2513,22 @@ pub fn verify_cpu_fn(
 // ============================================================================
 // 5. Internal Helpers
 // ============================================================================
+
+fn is_float_type(ty: &TypeExpr) -> bool {
+    matches!(
+        ty,
+        TypeExpr::Named(n, _)
+            if matches!(n.as_str(), "f32" | "f64" | "f16" | "bf16" | "f8e4" | "f8e5")
+    )
+}
+
+fn slice_inner_type(ty: &TypeExpr) -> Option<&TypeExpr> {
+    match ty {
+        TypeExpr::Slice(inner) => Some(inner.as_ref()),
+        TypeExpr::Named(n, args) if (n == "Vec" || n == "Arr") && !args.is_empty() => Some(&args[0]),
+        _ => None,
+    }
+}
 
 fn type_to_width(ty: &TypeExpr) -> Option<IntWidth> {
     match ty {

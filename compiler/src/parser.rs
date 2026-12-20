@@ -733,19 +733,34 @@ impl Parser {
             None
         };
 
-        // Support lexicographic tuple `decreases (a, b)` cleanly without new ExprKind!
+        // Support BOTH lexicographic tuples `decreases (a, b)` AND parenthesized arithmetic
+        // expressions like `decreases (a.len - i) + (b.len - j)` cleanly without new ExprKind!
         let mut extra_exprs = Vec::new();
         let (expr, end) = if kind == ContractKind::Decreases && self.at(&TokenKind::LParen) {
+            let save_pos = self.pos;
+            let save_diags = self.diags.len();
             self.advance(); // `(`
             let first = self.parse_expr(false);
-            while self.eat(&TokenKind::Comma) {
-                if self.at(&TokenKind::RParen) {
-                    break;
+            if self.eat(&TokenKind::Comma) {
+                if !self.at(&TokenKind::RParen) {
+                    extra_exprs.push(self.parse_expr(false));
+                    while self.eat(&TokenKind::Comma) {
+                        if self.at(&TokenKind::RParen) {
+                            break;
+                        }
+                        extra_exprs.push(self.parse_expr(false));
+                    }
                 }
-                extra_exprs.push(self.parse_expr(false));
+                let rp = self.expect(&TokenKind::RParen, "`)`");
+                (first, rp)
+            } else {
+                // Not a comma tuple (e.g. `(a.len - i) + (b.len - j)`) -> backtrack & parse full expr!
+                self.pos = save_pos;
+                self.diags.truncate(save_diags);
+                let e = self.parse_expr(false);
+                let sp = e.span;
+                (e, sp)
             }
-            let rp = self.expect(&TokenKind::RParen, "`)`");
-            (first, rp)
         } else {
             let e = self.parse_expr(false);
             let sp = e.span;
