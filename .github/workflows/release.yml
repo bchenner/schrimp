@@ -105,6 +105,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" release-assets/*.tar.gz release-assets/*.zip release-assets/SHA256SUMS.txt \
-            --title "Schrimp ${GITHUB_REF_NAME}" \
-            --notes "Prebuilt zero-dependency Schrimp (\`schrimp\`, \`smp\`, \`schrimp-gpu\`) binaries for macOS arm64, Linux x64 (Ubuntu 22.04 glibc 2.35+), and Windows x64."
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --clobber \
+              release-assets/*.tar.gz release-assets/*.zip release-assets/SHA256SUMS.txt
+          else
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+              release-assets/*.tar.gz release-assets/*.zip release-assets/SHA256SUMS.txt \
+              --title "Schrimp ${GITHUB_REF_NAME}" \
+              --notes "Prebuilt zero-dependency Schrimp (\`schrimp\`, \`smp\`, \`schrimp-gpu\`) binaries for macOS arm64, Linux x64 (Ubuntu 22.04 glibc 2.35+), and Windows x64."
+          fi
