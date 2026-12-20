@@ -237,6 +237,32 @@ fn __smp_det_sin_f32(x: f32) -> f32 {
 fn __smp_det_cos_f32(x: f32) -> f32 { __smp_det_sin_f32(x + 1.5707963267948966f32) }
 
 fn schrimp_assert(cond: bool, msg: impl AsRef<str>) { if !cond { panic!("assertion failed: {}", msg.as_ref()); } }
+thread_local! {
+    static SCHRIMP_IN_SUPERVISE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+static SCHRIMP_HOOK_INIT: std::sync::Once = std::sync::Once::new();
+fn __smp_install_supervise_hook() {
+    SCHRIMP_HOOK_INIT.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if SCHRIMP_IN_SUPERVISE.with(|c| c.get()) == 0 {
+                prev(info);
+            }
+        }));
+    });
+}
+fn __smp_supervise<T, F: FnOnce() -> T>(f: F) -> std::thread::Result<T> {
+    __smp_install_supervise_hook();
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SCHRIMP_IN_SUPERVISE.with(|c| c.set(c.get().saturating_sub(1)));
+        }
+    }
+    SCHRIMP_IN_SUPERVISE.with(|c| c.set(c.get() + 1));
+    let _g = Guard;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+}
 fn min_i64(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
 fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }

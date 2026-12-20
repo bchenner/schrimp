@@ -844,11 +844,12 @@ impl RustGen {
         }
         self.line("fn main() {");
         self.indent += 1;
-        // Pre-warm stdout, stderr, env, IO queue & macOS libunwind panic TLS before DebugAllocator baselines
+        // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines
         self.line("let _ = __smp_io_q();");
         self.line("let _ = std::env::var(\"RUST_BACKTRACE\");");
         self.line("{ use std::io::Write; let _ = std::io::stdout().flush(); let _ = std::io::stderr().write_all(b\"\"); let _ = std::io::stderr().flush(); }");
-        self.line("{ let prev = std::panic::take_hook(); std::panic::set_hook(Box::new(|_| {})); let _ = std::panic::catch_unwind(|| { panic!(\"__smp_unwind_warmup\"); }); std::panic::set_hook(prev); }");
+        self.line("__smp_install_supervise_hook();");
+        self.line("let _ = __smp_supervise(|| { panic!(\"__smp_unwind_warmup\"); });");
         self.line("let dst_seed_opt: Option<u64> = std::env::var(\"SCHRIMP_DST_SEED\").ok().and_then(|s| s.parse::<u64>().ok());");
         self.line("let dst_active = dst_seed_opt.is_some();");
         self.line("let dst_seed_val = dst_seed_opt.unwrap_or(0);");
@@ -1448,13 +1449,13 @@ impl RustGen {
                     let mut g_err = self.sub_gen();
                     g_err.emit_block_body(fb);
                     format!(
-                        "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{ {} }})).unwrap_or_else(|_| {{ {} }})",
+                        "__smp_supervise(|| {{ {} }}).unwrap_or_else(|_| {{ {} }})",
                         g_body.out.trim(),
                         g_err.out.trim()
                     )
                 } else {
                     format!(
-                        "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{ {} }})).ok()",
+                        "__smp_supervise(|| {{ {} }}).ok()",
                         g_body.out.trim()
                     )
                 }
