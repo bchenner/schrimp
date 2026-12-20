@@ -1,4 +1,4 @@
-# Lacon v0.1 Language Specification (`.lc`)
+# Kip v0.1 Language Specification (`.KP`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -7,8 +7,8 @@
 
 ## 1. Lexical Structure & Wire Modes
 
-- **Encoding:** UTF-8. Extension: `.lc`.
-- **Two lossless views (`lacon fmt`):**
+- **Encoding:** UTF-8. Extension: `.KP`.
+- **Two lossless views (`Kip fmt`):**
   - **Compact Wire Mode (`--compact`, default for AI context):** Strips comments, blank lines, and extra indentation; separates statements with `;`. Saves ~25–35% LLM tokens with zero semantic loss.
   - **Human View (`--human`):** Standard 2-space pretty-printed layout for PRs/audits.
 - **Grammar class:** Strictly **LL(1)** with explicit `{}` blocks (no indentation sensitivity, no `::<T>` turbofish, no preprocessor macros, no operator overloading).
@@ -63,7 +63,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 
 ## 3. Memory Safety & Ownership (Zero Lifetimes, Full `noalias`)
 
-Lacon uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows** + **Opt-In Linear Handles**:
+Kip uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows** + **Opt-In Linear Handles**:
 
 | Mode | Syntax | Semantics | Codegen Guarantee |
 | :--- | :--- | :--- | :--- |
@@ -81,12 +81,12 @@ Lacon uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows** 
 
 ## 4. Capabilities, Zero-Color Concurrency & Deterministic Simulation
 
-Lacon has **zero ambient authority**. The standard library contains **no global `fs`, `net`, `env`, `clock`, `rand`, or `gpu` functions**.
+Kip has **zero ambient authority**. The standard library contains **no global `fs`, `net`, `env`, `clock`, `rand`, or `gpu` functions**.
 
 - Every privileged or nondeterministic operation requires an explicit `cap` parameter:
   `Fs`, `Net`, `Env`, `Clock`, `Rng`, `Io`, `CpuPool`, `Gpu`.
-- Package manifests (`lacon.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
-- **No `async`/`await` coloring and no `Send`/`Sync`:** Passing `cap io:Io` lets the compiler monomorphize the exact same function onto blocking OS threads, `io_uring`/evented I/O, or the **built-in single-threaded Deterministic Simulation Runtime (`lacon test --dst --seed=N`)**.
+- Package manifests (`Kip.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
+- **No `async`/`await` coloring and no `Send`/`Sync`:** Passing `cap io:Io` lets the compiler monomorphize the exact same function onto blocking OS threads, `io_uring`/evented I/O, or the **built-in single-threaded Deterministic Simulation Runtime (`Kip test --dst --seed=N`)**.
 - **Race-free concurrency by construction:** Because MVS forbids shared mutable state, moving a value or `Arena` into a `cpu.scope` or `gpu.graph` is statically data-race-free.
 
 ---
@@ -101,18 +101,18 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 2. **Tier 2 (`plane`):**
    - Explicit warp/subgroup collectives (`plane::shuffle`, `plane::ballot`, `plane::reduce_sum`) for sparse, irregular, and dynamic workloads.
 3. **Tier 3 (`unsafe gpu`):**
-   - Quarantined raw thread coordinates, `mbarrier`, TMA, inline PTX/AMDGPU intrinsics; auditable via `lacon verify --gpu` (Faial DRF + Kani BMC).
+   - Quarantined raw thread coordinates, `mbarrier`, TMA, inline PTX/AMDGPU intrinsics; auditable via `Kip verify --gpu` (Faial DRF + Kani BMC).
 4. **Host–Device Orchestration:**
    - `gpu.graph(|g|{ ... }).join()` captures zero-allocation execution DAGs lowering to **CUDA Graphs / Metal 4 command buffers**. Passing `move` host buffers into `g.up(...)` statically forbids host-device DMA races.
-   - **Deterministic CPU Simulator (`lacon test --gpu-sim`):** Executes GPU kernels deterministically on CPU with bounds, shared-memory race, barrier, and NaN traps—zero GPU hardware required in CI/agent loops.
+   - **Deterministic CPU Simulator (`Kip test --gpu-sim`):** Executes GPU kernels deterministically on CPU with bounds, shared-memory race, barrier, and NaN traps—zero GPU hardware required in CI/agent loops.
 
 ---
 
 ## 6. Contracts, Sealed Specs & Verification Oracles
 
-- **Pure contracts:** `req` (precondition), `ens` (postcondition), `inv` (invariant) must be side-effect-free. Decidable linear bounds are proved statically at `lacon check` (eliding runtime bounds checks); general predicates run in `lacon test` and fuzzing.
+- **Pure contracts:** `req` (precondition), `ens` (postcondition), `inv` (invariant) must be side-effect-free. Decidable linear bounds are proved statically at `Kip check` (eliding runtime bounds checks); general predicates run in `Kip test` and fuzzing.
 - **Sealed specs:** `sealed spec S { ... }` locks interfaces, contracts, and capability ceilings in a human-owned file; CI/compiler reject agent edits that weaken a `sealed` spec.
-- **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `lacon test --gpu` auto-generates adversarial shapes (primes, `TILE±1` tails, non-contiguous strides, `±0`/`NaN`/`Inf`), runs memory/race/sync sanitizers, checks emulated bit-accurate ULP/SQNR, and shrinks failures to minimal JSON counterexamples.
+- **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `Kip test --gpu` auto-generates adversarial shapes (primes, `TILE±1` tails, non-contiguous strides, `±0`/`NaN`/`Inf`), runs memory/race/sync sanitizers, checks emulated bit-accurate ULP/SQNR, and shrinks failures to minimal JSON counterexamples.
 
 ---
 
@@ -125,20 +125,20 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-- **Single Hermetic CLI (`lacon` — Dual-Mode JIT Dev + AOT Release):**
-  - `lacon run <file.lc>` / `lacon repl` — Instant Cranelift JIT execution (Python-speed prototyping, no manifest required).
-  - `lacon dev --hot` — Dual-mode Cranelift JIT + jump-table **<50ms live hot-reload** preserving arena/UI state.
-  - `lacon check --json` — Sub-50ms fault-tolerant NDJSON diagnostics + `MachineApplicable` patches.
-  - `lacon fix --apply-safe --json` — Zero-token deterministic repair.
-  - `lacon query type|layout|own|gpu-budget|graph <target> --json` — Compiler-as-oracle introspection.
-  - `lacon test [--dst --seed=N] [--gpu-sim] [--gpu] --json` — Unit, PBT, fuzz, DST, and GPU differential oracle.
-  - `lacon verify [--gpu] --json` — Opt-in Faial DRF + Kani-style BMC.
-  - `lacon fmt [--compact|--human]` — Lossless canonical formatting.
-  - `lacon build --target=native|ptx|spirv|wasm|wit|py|rust` — Hermetic content-addressed AOT release builds (LLVM/MLIR).
+- **Single Hermetic CLI (`Kip` — Dual-Mode JIT Dev + AOT Release):**
+  - `Kip run <file.KP>` / `Kip repl` — Instant Cranelift JIT execution (Python-speed prototyping, no manifest required).
+  - `Kip dev --hot` — Dual-mode Cranelift JIT + jump-table **<50ms live hot-reload** preserving arena/UI state.
+  - `Kip check --json` — Sub-50ms fault-tolerant NDJSON diagnostics + `MachineApplicable` patches.
+  - `Kip fix --apply-safe --json` — Zero-token deterministic repair.
+  - `Kip query type|layout|own|gpu-budget|graph <target> --json` — Compiler-as-oracle introspection.
+  - `Kip test [--dst --seed=N] [--gpu-sim] [--gpu] --json` — Unit, PBT, fuzz, DST, and GPU differential oracle.
+  - `Kip verify [--gpu] --json` — Opt-in Faial DRF + Kani-style BMC.
+  - `Kip fmt [--compact|--human]` — Lossless canonical formatting.
+  - `Kip build --target=native|ptx|spirv|wasm|wit|py|rust` — Hermetic content-addressed AOT release builds (LLVM/MLIR).
 
 ---
 
-## 8. End-to-End `.lc` Example (Compact Wire Mode vs. Human View)
+## 8. End-to-End `.KP` Example (Compact Wire Mode vs. Human View)
 
 ### Compact Wire Mode (What AI Agents Read & Write — ~195 tokens)
 
@@ -150,7 +150,7 @@ gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f
 pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut do=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut do.view(),t);g.down(move do)}).join()}
 ```
 
-### Same Code After `lacon fmt --human` (Zero Semantic Diff)
+### Same Code After `Kip fmt --human` (Zero Semantic Diff)
 
 ```rust
 mod video;

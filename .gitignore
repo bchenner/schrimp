@@ -1,5 +1,6 @@
 # Build outputs
 /target/
+/compiler/target/
 /dist/
 /site/dist/
 /build/

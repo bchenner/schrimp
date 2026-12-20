@@ -56,7 +56,7 @@ function highlightCode(code, lang = '') {
   }
   const isShellOrPy = l === 'bash' || l === 'sh' || l === 'python' || l === 'py';
   const re = isShellOrPy
-    ? /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|(#[^\n]*)|(@[a-zA-Z_][a-zA-Z0-9_]*)|\b(curl|def|import|from|return|if|else|for|in|as|let|fn|lacon)\b|\b(str|int|float|bool|dict)\b|\b(\d+(?:\.\d+)?)\b/g
+    ? /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|(#[^\n]*)|(@[a-zA-Z_][a-zA-Z0-9_]*)|\b(curl|def|import|from|return|if|else|for|in|as|let|fn|Kip)\b|\b(str|int|float|bool|dict)\b|\b(\d+(?:\.\d+)?)\b/g
     : /(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|(\/\/[^\n]*)|(@[a-zA-Z_][a-zA-Z0-9_]*)|\b(fn|gpu|pub|let|mut|move|out|cap|req|ens|inv|requires|ensures|invariant|sealed|spec|struct|enum|trait|impl|for|in|if|else|match|ret|return|while|loop|break|cont|const|unsafe|use|mod|as|extern|comptime|test|kernel|pipeline|using|type|true|false)\b|\b(u8|u16|u32|u64|usize|i8|i16|i32|i64|isize|f8e4|f8e5|f8e4m3|f16|bf16|f32|f64|bool|str|void|View|Buf|Buffer|Tile|SharedTile|Tensor|DeviceBuf|Host|Dev|Device|Uni|Unified|Index|Arena|Id|Vec|Gpu|GpuStream|CpuPool|Io|Fs|Net|RowMajor|ColMajor|Dim)\b|\b(\d+(?:\.\d+)?)\b/g;
 
   return s.replace(re, (m, str, cm, attr, kw, ty, num) => {
@@ -329,14 +329,14 @@ function stripMarkdown(md) {
 
 const LOGO_SVG = `<svg width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
   <rect x="2" y="2" width="28" height="28" rx="7" fill="#11151E" stroke="#F59E0B" stroke-width="2"/>
-  <path d="M11 9.5V22.5H18.5" stroke="#F59E0B" stroke-width="2.6" stroke-linecap="square"/>
-  <path d="M22.5 11.5C19.5 11.5 18 13.3 18 16C18 18.7 19.5 20.5 22.5 20.5" stroke="#22D3EE" stroke-width="2.4" stroke-linecap="square"/>
+  <path d="M10.5 9V23" stroke="#F59E0B" stroke-width="2.6" stroke-linecap="square"/>
+  <path d="M21 9.5L13 16L21.5 22.5" stroke="#22D3EE" stroke-width="2.5" stroke-linecap="square" stroke-linejoin="miter"/>
 </svg>`;
 
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <rect x="2" y="2" width="28" height="28" rx="7" fill="#0B0D12" stroke="#F59E0B" stroke-width="2.5"/>
-  <path d="M11 9.5V22.5H18.5" fill="none" stroke="#F59E0B" stroke-width="3" stroke-linecap="square"/>
-  <path d="M22.5 11.5C19.5 11.5 18 13.3 18 16C18 18.7 19.5 20.5 22.5 20.5" fill="none" stroke="#22D3EE" stroke-width="2.6" stroke-linecap="square"/>
+  <path d="M10.5 9V23" fill="none" stroke="#F59E0B" stroke-width="3" stroke-linecap="square"/>
+  <path d="M21 9.5L13 16L21.5 22.5" fill="none" stroke="#22D3EE" stroke-width="2.6" stroke-linecap="square"/>
 </svg>`;
 
 function renderHead({ title, description }) {
@@ -363,8 +363,8 @@ function renderTopbar(activeSection, showDocsMobile = false) {
       ${showDocsMobile ? '<button class="mobile-toggle" id="mobile-docs-toggle" type="button">Menu</button>' : ''}
       <a class="brand" href="/">
         ${LOGO_SVG}
-        <span>Lacon</span>
-        <span class="brand-ext">.lc</span>
+        <span>Kip</span>
+        <span class="brand-ext">.KP</span>
       </a>
     </div>
     <nav class="nav-links" aria-label="Primary">
@@ -372,7 +372,7 @@ function renderTopbar(activeSection, showDocsMobile = false) {
       <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.1 Spec</a>
       <a href="/docs/patchwork/" class="${activeSection === 'patchwork' ? 'active' : ''}">PatchWork</a>
       <a href="/docs/research/" class="${activeSection === 'research' ? 'active' : ''}">Research</a>
-      <a href="https://github.com/bchenner/lacon" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      <a href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </nav>
     <div class="nav-actions">
       <button class="search-trigger" type="button" data-open-search>
@@ -388,7 +388,7 @@ const SEARCH_MODAL = `<div class="modal-backdrop" id="search-backdrop" role="dia
   <div class="search-modal">
     <div class="search-input-wrap">
       <span style="color:var(--amber);font-family:var(--font-mono);font-size:0.85rem;">&gt;_</span>
-      <input class="search-input" id="search-input" type="search" placeholder="Search Lacon docs, v0.1 spec, GPU model, research tracks..." autocomplete="off">
+      <input class="search-input" id="search-input" type="search" placeholder="Search Kip docs, v0.1 spec, GPU model, research tracks..." autocomplete="off">
       <span class="kbd">ESC</span>
     </div>
     <div class="search-results" id="search-results"></div>
@@ -400,7 +400,7 @@ function renderFooter() {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong style="color:var(--text);font-family:var(--font-display);">Lacon (.lc)</strong> — Machine-compact programming language for AI agents. Apache 2.0 License.
+      <strong style="color:var(--text);font-family:var(--font-display);">Kip (.KP)</strong> — Machine-compact programming language for AI agents. Apache 2.0 License.
     </div>
     <div class="footer-links">
       <a href="/docs/">Docs</a>
@@ -408,7 +408,7 @@ function renderFooter() {
       <a href="/spec.md">Raw /spec.md</a>
       <a href="/llms.txt">/llms.txt</a>
       <a href="/docs/research/">Research Library</a>
-      <a href="https://github.com/bchenner/lacon" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">GitHub</a>
     </div>
   </div>
 </footer>`;
@@ -446,7 +446,7 @@ function discoverResearchTracks() {
 function buildLandingPage(researchTracks) {
   const trackCount = researchTracks.length;
   const html = `${renderHead({
-    title: 'Lacon (.lc) — Machine-Compact Programming Language for AI Agents',
+    title: 'Kip (.KP) — Machine-Compact Programming Language for AI Agents',
     description:
       'Maximum meaning, minimum tokens, Rust-class CPU speed, CUDA-class GPU performance, and built-in capability security—engineered purely for off-the-shelf AI models.'
   })}
@@ -457,15 +457,15 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>PHASE 0 · OPEN SOURCE (APACHE 2.0) · FILE EXTENSION .LC</div>
+      <div class="hero-badge"><span class="hero-dot"></span>PHASE 0 · OPEN SOURCE (APACHE 2.0) · FILE EXTENSION .KP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
-        <strong>Lacon</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
+        <strong>Kip</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
         <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.1 AI Spec (~2.6k tokens)</a>
-        <a class="btn btn-ghost" href="https://github.com/bchenner/lacon" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
+        <a class="btn btn-ghost" href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
       </div>
 
       <div class="hero-stats">
@@ -496,7 +496,7 @@ ${renderTopbar('home', false)}
             <button class="tab-btn" type="button" data-tab="spec">Sealed Verification</button>
           </div>
           <div class="wire-toggle">
-            <span>Lacon format:</span>
+            <span>Kip format:</span>
             <button class="wire-btn active" type="button" data-mode="wire">Compact Wire (AI)</button>
             <button class="wire-btn" type="button" data-mode="human">Human Audit View</button>
           </div>
@@ -512,7 +512,7 @@ ${renderTopbar('home', false)}
           </div>
           <div class="compare-pane">
             <div class="pane-head">
-              <span class="pane-title" id="cmp-right-title">Lacon (.lc)</span>
+              <span class="pane-title" id="cmp-right-title">Kip (.KP)</span>
               <span class="pill pill-green" id="cmp-right-badge">~82 tokens</span>
             </div>
             <pre class="pane-code" id="cmp-right-code"></pre>
@@ -523,7 +523,7 @@ ${renderTopbar('home', false)}
     </div>
   </section>
 
-  <!-- WHY LACON -->
+  <!-- WHY Kip -->
   <section class="section" id="why">
     <div class="container">
       <div class="section-label">01 / Beyond Raw Speed</div>
@@ -533,22 +533,22 @@ ${renderTopbar('home', false)}
         <div class="card">
           <span class="card-icon">P0 · SECURITY</span>
           <h3>Hidden Ambient Authority</h3>
-          <p>In Python, JS, C++, Go, and Rust, any imported dependency or AI-generated helper can silently read <code>~/.ssh</code>, steal API keys, or open sockets. Lacon ships <strong>zero ambient I/O</strong>—every capability must be explicitly passed and declared.</p>
+          <p>In Python, JS, C++, Go, and Rust, any imported dependency or AI-generated helper can silently read <code>~/.ssh</code>, steal API keys, or open sockets. Kip ships <strong>zero ambient I/O</strong>—every capability must be explicitly passed and declared.</p>
         </div>
         <div class="card">
           <span class="card-icon">P0 · TRUST</span>
           <h3>The "Compiles Cleanly" Illusion</h3>
-          <p>When humans don't read code, passing unit tests isn't enough: agents routinely trigger silent C++ memory bugs, GPU data races, FP8 precision drift, or weaken tests to pass CI. Lacon locks human intent in <strong>sealed specs</strong> backed by automated oracles.</p>
+          <p>When humans don't read code, passing unit tests isn't enough: agents routinely trigger silent C++ memory bugs, GPU data races, FP8 precision drift, or weaken tests to pass CI. Kip locks human intent in <strong>sealed specs</strong> backed by automated oracles.</p>
         </div>
         <div class="card">
           <span class="card-icon">P1 · AGENT FRICTION</span>
           <h3>Rust's Lifetime Wall &amp; The Clone Tax</h3>
-          <p>Rust gives great diagnostics, yet non-local lifetimes (<code>'a</code>, <code>Pin</code>, async <code>Send</code>) push AI agents into retry spirals—and agents silently spam <code>.clone()</code> or <code>unsafe</code> to escape. Lacon keeps full native speed with local Mutable Value Semantics.</p>
+          <p>Rust gives great diagnostics, yet non-local lifetimes (<code>'a</code>, <code>Pin</code>, async <code>Send</code>) push AI agents into retry spirals—and agents silently spam <code>.clone()</code> or <code>unsafe</code> to escape. Kip keeps full native speed with local Mutable Value Semantics.</p>
         </div>
         <div class="card">
           <span class="card-icon">P1 · FRAGMENTATION</span>
           <h3>Two-Language, GPU &amp; Build Hell</h3>
-          <p>Modern apps stitch together Python + C++ + CUDA + TypeScript + CMake/pip. Every seam leaks context and bugs. Lacon unifies host logic, GPU kernels, deterministic CPU simulation, and C/PyTorch/Rust interop in one hermetic tool.</p>
+          <p>Modern apps stitch together Python + C++ + CUDA + TypeScript + CMake/pip. Every seam leaks context and bugs. Kip unifies host logic, GPU kernels, deterministic CPU simulation, and C/PyTorch/Rust interop in one hermetic tool.</p>
         </div>
       </div>
     </div>
@@ -567,7 +567,7 @@ ${renderTopbar('home', false)}
         <div class="era"><div class="era-yr">1972</div><div class="era-name">C</div><div class="era-desc">Hardware honesty won the world; missing safety caused ~70% of CVEs.</div></div>
         <div class="era"><div class="era-yr">1990s</div><div class="era-name">Py / JS / Java</div><div class="era-desc">Traded 10–50× speed to spare human brains; ecosystem beat design.</div></div>
         <div class="era"><div class="era-yr">2015–17</div><div class="era-name">Rust / CUDA / Wasm</div><div class="era-desc">GC-free safety, GPU moats, and portable sandboxed machine bytecode.</div></div>
-        <div class="era era-now"><div class="era-yr">2026+</div><div class="era-name">Lacon (.lc)</div><div class="era-desc">Off-the-shelf AI writes compact tokens; CPU &amp; GPU run native metal.</div></div>
+        <div class="era era-now"><div class="era-yr">2026+</div><div class="era-name">Kip (.KP)</div><div class="era-desc">Off-the-shelf AI writes compact tokens; CPU &amp; GPU run native metal.</div></div>
       </div>
       <div style="margin-top:22px;"><a href="/docs/history/" class="btn btn-ghost btn-sm">Read the full history &amp; 5 design laws →</a></div>
     </div>
@@ -623,7 +623,7 @@ ${renderTopbar('home', false)}
           <div>
             <h2 class="section-title" style="font-size:1.85rem;">Benchmarked on a real desktop AI video studio—not Fibonacci.</h2>
             <p style="color:var(--text-muted);margin-bottom:18px;">
-              Lacon's first real test is forking and porting core engines of <strong>PatchWork</strong> slice-by-slice—comparing the original stack directly against Lacon code written by off-the-shelf AI models.
+              Kip's first real test is forking and porting core engines of <strong>PatchWork</strong> slice-by-slice—comparing the original stack directly against Kip code written by off-the-shelf AI models.
             </p>
             <p style="color:var(--text-muted);margin-bottom:24px;">
               A video studio hits every hard problem at once: 60fps GPU frame compositing and export rendering, deterministic timeline/node-graph state, sandboxed skills protecting Vault keys, and native FFmpeg/OS interop.
@@ -703,10 +703,10 @@ function buildDocsSite(researchTracks) {
       group: 'Start Here',
       slug: 'index',
       url: '/docs/',
-      title: 'What Is Lacon (.lc)?',
+      title: 'What Is Kip (.KP)?',
       navLabel: 'Introduction',
       section: 'docs',
-      description: 'Plain-English introduction to Lacon, a machine-compact language for AI agents.',
+      description: 'Plain-English introduction to Kip, a machine-compact language for AI agents.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'welcome.md'), 'utf8')
     },
     {
@@ -716,7 +716,7 @@ function buildDocsSite(researchTracks) {
       title: '70 Years of Coding Languages',
       navLabel: 'Language History & Lessons',
       section: 'docs',
-      description: 'What Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly teach Lacon.',
+      description: 'What Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly teach Kip.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'history.md'), 'utf8')
     },
     {
@@ -736,14 +736,14 @@ function buildDocsSite(researchTracks) {
       title: 'Proving Ground: Porting PatchWork',
       navLabel: 'PatchWork Proving Ground',
       section: 'patchwork',
-      description: 'How Lacon is benchmarked by porting core engines of PatchWork slice by slice.',
+      description: 'How Kip is benchmarked by porting core engines of PatchWork slice by slice.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'patchwork.md'), 'utf8')
     },
     {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Lacon v0.1 Language Specification (.lc)',
+      title: 'Kip v0.1 Language Specification (.KP)',
       navLabel: 'v0.1 Language Spec',
       section: 'spec',
       description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
@@ -767,8 +767,8 @@ function buildDocsSite(researchTracks) {
       title: 'Research Library',
       navLabel: `All ${researchTracks.length} Tracks Overview`,
       section: 'research',
-      description: 'Empirical compiler, GPU, verification, security, and AI-agent research powering Lacon.',
-      md: `# Lacon Research Library (${researchTracks.length} Tracks)\n\nEvery architectural choice in **Lacon (.lc)** is grounded in empirical research across AI-agent benchmarks, memory safety, GPU compilation, formal oracles, syntax token economics, historical post-mortems, and systemic non-performance pain points.\n\n| Track | Report | Focus |\n| :--- | :--- | :--- |\n${researchTracks
+      description: 'Empirical compiler, GPU, verification, security, and AI-agent research powering Kip.',
+      md: `# Kip Research Library (${researchTracks.length} Tracks)\n\nEvery architectural choice in **Kip (.KP)** is grounded in empirical research across AI-agent benchmarks, memory safety, GPU compilation, formal oracles, syntax token economics, historical post-mortems, and systemic non-performance pain points.\n\n| Track | Report | Focus |\n| :--- | :--- | :--- |\n${researchTracks
         .map((t) => {
           const plain = stripMarkdown(t.md).slice(0, 150).trim() + '…';
           return `| **Track ${Number(t.num)}** | [${t.title.replace(/^Track \d+:\s*/, '')}](${t.url}) | ${plain.replace(/\|/g, '/')} |`;
@@ -782,7 +782,7 @@ function buildDocsSite(researchTracks) {
       title: t.title,
       navLabel: t.navLabel,
       section: 'research',
-      description: `${t.title} — Lacon foundational research report.`,
+      description: `${t.title} — Kip foundational research report.`,
       md: t.md
     }))
   ];
@@ -831,7 +831,7 @@ function buildDocsSite(researchTracks) {
     </div>`;
 
     const pageHtml = `${renderHead({
-      title: `${doc.title} — Lacon (.lc) Docs`,
+      title: `${doc.title} — Kip (.KP) Docs`,
       description: doc.description
     })}
 <body>
@@ -879,22 +879,22 @@ ${SEARCH_MODAL}
   fs.copyFileSync(path.join(ROOT, 'SPEC.md'), path.join(DIST, 'spec.md'));
   fs.writeFileSync(path.join(DIST, 'favicon.svg'), FAVICON_SVG, 'utf8');
 
-  const llmsTxt = `# Lacon (.lc)
+  const llmsTxt = `# Kip (.KP)
 
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
 
 ## Primary AI Agent Spec
-- [Lacon v0.1 Spec (Raw Markdown, <4k tokens)](https://lacon.pages.dev/spec.md): Complete compact grammar, type rules, ownership model, GPU tiers, capabilities, and CLI.
+- [Kip v0.1 Spec (Raw Markdown, <4k tokens)](https://kip-4dc.pages.dev/spec.md): Complete compact grammar, type rules, ownership model, GPU tiers, capabilities, and CLI.
 
 ## Documentation
-- [Plain-English Introduction](https://lacon.pages.dev/docs/)
-- [70 Years of Coding Languages](https://lacon.pages.dev/docs/history/)
-- [Core Concepts](https://lacon.pages.dev/docs/concepts/)
-- [PatchWork Proving Ground](https://lacon.pages.dev/docs/patchwork/)
-- [Master Plan & EVLA Benchmarks](https://lacon.pages.dev/docs/roadmap/)
+- [Plain-English Introduction](https://kip-4dc.pages.dev/docs/)
+- [70 Years of Coding Languages](https://kip-4dc.pages.dev/docs/history/)
+- [Core Concepts](https://kip-4dc.pages.dev/docs/concepts/)
+- [PatchWork Proving Ground](https://kip-4dc.pages.dev/docs/patchwork/)
+- [Master Plan & EVLA Benchmarks](https://kip-4dc.pages.dev/docs/roadmap/)
 
 ## Research Dossier
-${researchTracks.map((t) => `- [${t.title}](https://lacon.pages.dev${t.url})`).join('\n')}
+${researchTracks.map((t) => `- [${t.title}](https://kip-4dc.pages.dev${t.url})`).join('\n')}
 `;
   fs.writeFileSync(path.join(DIST, 'llms.txt'), llmsTxt, 'utf8');
   fs.writeFileSync(path.join(DIST, 'robots.txt'), 'User-agent: *\nAllow: /\n', 'utf8');
@@ -963,7 +963,7 @@ function build() {
   const docPages = buildDocsSite(tracks);
   const verified = verifyDist();
   const ms = Date.now() - t0;
-  console.log(`Built & verified Lacon site into site/dist/ in ${ms}ms (${verified} HTML pages, ${tracks.length} research tracks, /spec.md, /llms.txt).`);
+  console.log(`Built & verified Kip site into site/dist/ in ${ms}ms (${verified} HTML pages, ${tracks.length} research tracks, /spec.md, /llms.txt).`);
 }
 
 build();

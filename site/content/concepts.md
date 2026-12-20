@@ -1,17 +1,17 @@
 # Core Concepts (Plain English)
 
-Lacon combines **six orthogonal building blocks** that solve both raw hardware speed *and* the biggest structural failures of existing languages—without turning into a giant rulebook.
+Kip combines **six orthogonal building blocks** that solve both raw hardware speed *and* the biggest structural failures of existing languages—without turning into a giant rulebook.
 
 ---
 
 ## 1. Dual Wire Mode: Compact for AI, Readable Only If Needed
 
-Because humans don't need to hand-edit `.lc` files, Lacon supports two **100% lossless representations** via `lacon fmt`:
+Because humans don't need to hand-edit `.KP` files, Kip supports two **100% lossless representations** via `Kip fmt`:
 
 * **Compact Wire Mode (`--compact`):** Strips comments, blank lines, and extra indentation, separating statements with `;`. Cuts AI context & output token bills by **~25–50%** with zero ambiguity.
 * **Human Audit View (`--human`):** Expands the exact same syntax tree into clean 2-space blocks whenever someone wants to inspect a diff.
 
-Because Lacon uses `{}` braces instead of indentation-sensitive whitespace (like Python), stripping whitespace never changes meaning and search/replace edits never drift.
+Because Kip uses `{}` braces instead of indentation-sensitive whitespace (like Python), stripping whitespace never changes meaning and search/replace edits never drift.
 
 ---
 
@@ -21,7 +21,7 @@ Rust gets its legendary speed from two things: **no garbage collector** and prov
 
 The catch is Rust's lifetime notation (`'a`, `'static`, `Pin`), which traps AI agents in long repair loops and causes them to spam `.clone()` just to make errors go away.
 
-Lacon keeps the exact same "one writer at a time" rule using **Mutable Value Semantics**:
+Kip keeps the exact same "one writer at a time" rule using **Mutable Value Semantics**:
 * **Read (`x: T`)**: Default; many readers allowed.
 * **Exclusive Write (`mut x: T`)**: Only one writer at a time—maps straight to peak CPU vectorization and GPU coalesced loads.
 * **Move (`move x: T`)**: Hands ownership over cleanly; the old variable can no longer be used.
@@ -31,13 +31,13 @@ Lacon keeps the exact same "one writer at a time" rule using **Mutable Value Sem
 
 ## 3. Unified CPU + GPU (With a Built-In CPU Simulator)
 
-Instead of juggling Python + C++ + CUDA + CMake, Lacon puts host orchestration and GPU kernels in the **same `.lc` file** with a **3-tier progressive model**:
+Instead of juggling Python + C++ + CUDA + CMake, Kip puts host orchestration and GPU kernels in the **same `.KP` file** with a **3-tier progressive model**:
 
 1. **Tier 1 (Default — Safe Tiles):** You operate on rectangular tiles/views; the compiler handles thread layout, coalesced memory loads, shared-memory swizzling (preventing bank conflicts), and Tensor Core instructions—while statically proving **no barrier deadlocks** and **no data races** in milliseconds.
 2. **Tier 2 (`plane`):** Drop down to explicit warp/subgroup operations for irregular workloads (sparse routing, graph traversal, sorting).
 3. **Tier 3 (`unsafe gpu`):** Direct hardware intrinsics when squeezing out the final 5% of peak silicon speed.
 
-**Game-changer for AI agents:** Running `lacon test --gpu-sim` executes your GPU kernel deterministically **on a plain CPU** with full out-of-bounds, data-race, barrier, and `NaN` checking—so agents can write and debug GPU code even on machines without a GPU.
+**Game-changer for AI agents:** Running `Kip test --gpu-sim` executes your GPU kernel deterministically **on a plain CPU** with full out-of-bounds, data-race, barrier, and `NaN` checking—so agents can write and debug GPU code even on machines without a GPU.
 
 ---
 
@@ -45,9 +45,9 @@ Instead of juggling Python + C++ + CUDA + CMake, Lacon puts host orchestration a
 
 In Python, JavaScript, C++, Go, and Rust, calling `parse_json()` from a third-party package can silently read `~/.ssh`, steal API keys, or make network requests. That's dangerous enough with human-reviewed code—and unacceptable with autonomous AI agents.
 
-In Lacon, **pure code has zero access to the outside world.** Any function touching disk, network, clocks, randomness, or GPUs must receive an explicit capability token (`cap fs: Fs`, `cap net: Net`, `cap io: Io`, `cap gpu: Gpu`), and every package declares its maximum allowed capabilities in its manifest.
+In Kip, **pure code has zero access to the outside world.** Any function touching disk, network, clocks, randomness, or GPUs must receive an explicit capability token (`cap fs: Fs`, `cap net: Net`, `cap io: Io`, `cap gpu: Gpu`), and every package declares its maximum allowed capabilities in its manifest.
 
-**Bonus superpower — Deterministic Replay:** Because clocks, randomness, and I/O are passed in explicitly, `lacon test --dst --seed=42` swaps real OS calls for a single-threaded simulated runtime. Any flaky concurrent or timing bug reproduces 100% identically from one random seed.
+**Bonus superpower — Deterministic Replay:** Because clocks, randomness, and I/O are passed in explicitly, `Kip test --dst --seed=42` swaps real OS calls for a single-threaded simulated runtime. Any flaky concurrent or timing bug reproduces 100% identically from one random seed.
 
 ---
 
@@ -55,7 +55,7 @@ In Lacon, **pure code has zero access to the outside world.** Any function touch
 
 "It compiles and passed my unit test" is a weak signal for AI agents—agents frequently hardcode shapes, miss edge cases, introduce silent floating-point drift, or weaken tests to turn CI green.
 
-Lacon fixes this with **human-owned `sealed spec` blocks** (agents compile against them but cannot alter them) paired with a 4-tier automated oracle:
+Kip fixes this with **human-owned `sealed spec` blocks** (agents compile against them but cannot alter them) paired with a 4-tier automated oracle:
 1. **Static Check (`<50ms`):** Types, ownership, tensor shapes, bounded indices, GPU uniformity & race freedom.
 2. **Contracts & Shrinking Fuzzing (`1–5s`):** Pure `req`/`ens` contracts + auto-generated adversarial inputs (prime sizes, tile tails, `NaN`/`Inf`).
 3. **GPU Differential & Precision Oracle (`5–30s`):** Compares GPU output against a simple CPU `@ref` function using hardware-accurate ULP / SQNR precision checks and memory/race sanitizers.
@@ -65,18 +65,18 @@ Lacon fixes this with **human-owned `sealed spec` blocks** (agents compile again
 
 ## 6. Sub-50ms Compiler-as-Oracle CLI
 
-Every Lacon tool lives inside one fast static binary (`lacon check`, `fix`, `query`, `test`, `verify`, `fmt`, `build`) emitting structured JSON:
-* `lacon check --json` returns all errors in the file in one pass (<50ms) with deterministic auto-fix patches.
-* `lacon fix --apply-safe --json` fixes routine errors mechanically using **zero AI tokens**.
-* `lacon query layout | own | gpu-budget --json` lets AI agents inspect exact struct byte offsets, aliasing proofs, and GPU register/occupancy budgets without guessing.
+Every Kip tool lives inside one fast static binary (`Kip check`, `fix`, `query`, `test`, `verify`, `fmt`, `build`) emitting structured JSON:
+* `Kip check --json` returns all errors in the file in one pass (<50ms) with deterministic auto-fix patches.
+* `Kip fix --apply-safe --json` fixes routine errors mechanically using **zero AI tokens**.
+* `Kip query layout | own | gpu-budget --json` lets AI agents inspect exact struct byte offsets, aliasing proofs, and GPU register/occupancy budgets without guessing.
 
 ---
 
 ## 7. Polyglot Superpowers (Fixing Where Rust Falls Short)
 
-Porting a creative desktop app like PatchWork purely to Rust hits real walls: UI/node graphs fight borrow rules, slow compiles kill live tweaking, unstable binary layouts break plugins, and AI SDKs live in Python/TS. Lacon borrows the exact superpowers that make other languages win their domains ([full Track 9 audit](/docs/research/09-rust-limitations-and-polyglot-superpowers/)):
+Porting a creative desktop app like PatchWork purely to Rust hits real walls: UI/node graphs fight borrow rules, slow compiles kill live tweaking, unstable binary layouts break plugins, and AI SDKs live in Python/TS. Kip borrows the exact superpowers that make other languages win their domains ([full Track 9 audit](/docs/research/09-rust-limitations-and-polyglot-superpowers/)):
 
-* **From C# / .NET:** Dual-mode compiler—fast **JIT `<50ms` live hot-reload** (`lacon dev --hot`) preserving app/timeline state during development, paired with **native AOT** (`lacon build`) for peak release speed.
+* **From C# / .NET:** Dual-mode compiler—fast **JIT `<50ms` live hot-reload** (`Kip dev --hot`) preserving app/timeline state during development, paired with **native AOT** (`Kip build`) for peak release speed.
 * **From JS / TypeScript:** Structural open records (`..rest`) for shifting cloud AI JSON, fine-grained reactive `signal[T]` UI state, and a hybrid native-GPU + OS WebView/Wasm surface so we never rebuild Chromium from scratch.
-* **From Python:** Zero-setup single-file scripting (`lacon run` / `lacon repl`) plus zero-copy multidimensional array slicing (`arr[1..5, ::2]`) compiling directly to SIMD and GPU kernels.
+* **From Python:** Zero-setup single-file scripting (`Kip run` / `Kip repl`) plus zero-copy multidimensional array slicing (`arr[1..5, ::2]`) compiling directly to SIMD and GPU kernels.
 * **From Swift, Zed & Elixir:** Stable, capability-sandboxed **Wasm Component (`plugin interface` → WIT)** plugins across compiler versions, plus `supervise` crash-isolated tasks so a failing API call or plugin never crashes the app.

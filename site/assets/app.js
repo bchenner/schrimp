@@ -1,4 +1,4 @@
-// Lacon (.lc) interactive comparator, one-click AI spec copy, and instant docs search
+// Kip (.KP) interactive comparator, one-click AI spec copy, and instant docs search
 (function () {
   const EXAMPLES = {
     gpu: {
@@ -21,7 +21,7 @@ pub fn blend_frames<'a>(
 }
 // Plus separate .cu kernel file + build.rs + bindgen!`,
       leftFoot: ['Two languages & build systems', 'Manual unsafe FFI seam', 'Async race risk if sync omitted'],
-      rightTitle: 'Lacon (.lc) — Unified Host + GPU',
+      rightTitle: 'Kip (.KP) — Unified Host + GPU',
       wireBadge: '~82 tokens (-51%) · 1 file',
       humanBadge: '~98 tokens (-42%) · 1 file',
       wireCode: `gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0{for i:Index[N] in tile::range(N){let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
@@ -68,7 +68,7 @@ def parse_project_meta(raw: str) -> dict:
     data = json.loads(raw)
     return {"name": data["name"], "fps": int(data["fps"])}`,
       leftFoot: ['Full host OS privileges by default', 'No static distinction between pure & I/O', 'Flaky clocks/network break replay'],
-      rightTitle: 'Lacon (.lc) — Explicit Capabilities',
+      rightTitle: 'Kip (.KP) — Explicit Capabilities',
       wireBadge: '~54 tokens (-52%) · Sandboxed',
       humanBadge: '~66 tokens (-41%) · Sandboxed',
       wireCode: `struct Meta{name:str,fps:u32}
@@ -104,7 +104,7 @@ fn test_matmul() {
     assert!((out[0] - 4.0).abs() < 1e-2);
 }`,
       leftFoot: ['Agents can weaken tests to pass CI', 'Misses prime/tail shapes & FP8 drift', 'No sanitizer or race guarantee'],
-      rightTitle: 'Lacon (.lc) — Sealed Spec + Auto Oracle',
+      rightTitle: 'Kip (.KP) — Sealed Spec + Auto Oracle',
       wireBadge: '~64 tokens (-53%) · Sealed',
       humanBadge: '~78 tokens (-42%) · Sealed',
       wireCode: `sealed spec MatmulSpec{gpu fn matmul[const M:usize,const N:usize,const K:usize](a:View[f8e4,[M,K]],b:View[f8e4,[K,N]],mut o:View[bf16,[M,N]])req K%128==0&&!a.has_nan()&&!b.has_nan()ens !o.has_nan()@ref(matmul_cpu)@prec(acc=f32,sqnr>=16.0,ulp<=8)}`,
@@ -185,10 +185,10 @@ fn test_matmul() {
 
   // Toast helper
   function showToast(msg) {
-    let el = document.getElementById('lacon-toast');
+    let el = document.getElementById('Kip-toast');
     if (!el) {
       el = document.createElement('div');
-      el.id = 'lacon-toast';
+      el.id = 'Kip-toast';
       el.className = 'toast';
       document.body.appendChild(el);
     }
@@ -207,7 +207,7 @@ fn test_matmul() {
         if (!res.ok) throw new Error('fetch failed');
         const text = await res.text();
         await navigator.clipboard.writeText(text);
-        showToast('Copied Lacon v0.1 Spec (~2.6k tokens) — ready to paste into any AI');
+        showToast('Copied Kip v0.1 Spec (~2.6k tokens) — ready to paste into any AI');
       } catch (_) {
         window.location.href = '/spec.md';
       }

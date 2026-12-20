@@ -1,0 +1,30 @@
+mod bad_demo;
+
+sealed spec PureGate {
+  fn verify_gate(val: i32) bool req val >= 0
+}
+
+// 1) CAP002: escalates capability beyond sealed spec + SPEC004: drops req contract
+fn verify_gate(cap net: Net, val: i32) bool {
+  ret val >= 0;
+}
+
+// 2) OWN001 + OWN002 + CAP001: aliasing, use-after-move, and ambient host call
+fn mutate_pair(a: []i32, mut b: []i32) void {}
+fn consume_buf(move v: Vec[i32]) void {}
+
+fn broken_host() void {
+  let mut buf: Vec[i32] = [1, 2, 3];
+  mutate_pair(buf, mut buf);
+  consume_buf(move buf);
+  let x = buf[0];
+  fs_read("/etc/passwd");
+}
+
+// 3) GPU002: divergent barrier inside thread-dependent branch
+gpu fn broken_gpu(mut out: []f32) {
+  if tid < 16 {
+    sync_block();
+  }
+  out[tid] = 1.0;
+}

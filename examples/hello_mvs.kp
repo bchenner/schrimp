@@ -1,0 +1,44 @@
+mod demo;
+
+sealed spec CoreSpec {
+  pub fn sum_scaled(xs: []f64, scale: f64) f64 req xs.len > 0
+  pub fn blend_u8(a: []u8, b: []u8, mut out: []u8, t: f32) i32 req t >= 0.0 && t <= 1.0
+}
+
+pub fn sum_scaled(xs: []f64, scale: f64) f64 req xs.len > 0 {
+  let mut acc: f64 = 0.0;
+  for i in 0..xs.len {
+    acc += xs[i] * scale;
+  }
+  ret acc;
+}
+
+pub fn blend_u8(a: []u8, b: []u8, mut out: []u8, t: f32) i32 req t >= 0.0 && t <= 1.0 {
+  let n = out.len;
+  for i in 0..n {
+    let av = a[i] as f32;
+    let bv = b[i] as f32;
+    out[i] = clamp_f32(mix_f32(av, bv, t), 0.0, 255.0) as u8;
+  }
+  ret n as i32;
+}
+
+@ref(blend_u8)
+@prec(ulp <= 1)
+gpu fn blend_gpu(a: []f32, b: []f32, mut out: []f32, t: f32) {
+  out[tid] = clamp_f32(mix_f32(a[tid], b[tid], t), 0.0, 255.0);
+}
+
+test sum_and_blend {
+  let xs = [1.0, 2.0, 3.0, 4.0];
+  let s = sum_scaled(xs, 2.5);
+  assert(abs_f64(s - 25.0) < 0.0001, "sum_scaled mismatch");
+
+  let a: Vec[u8] = [0, 100, 200, 255];
+  let b: Vec[u8] = [100, 200, 100, 55];
+  let mut o: Vec[u8] = [0, 0, 0, 0];
+  let n = blend_u8(a, b, mut o, 0.5);
+  assert(n == 4, "count mismatch");
+  assert(o[0] == 50, "pixel 0 mismatch");
+  assert(o[1] == 150, "pixel 1 mismatch");
+}

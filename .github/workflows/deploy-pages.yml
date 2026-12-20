@@ -1,4 +1,4 @@
-name: Deploy Lacon Docs to Cloudflare Pages
+name: Deploy Kip Docs to Cloudflare Pages
 
 on:
   push:
@@ -24,4 +24,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy site/dist --project-name=lacon
+          command: pages deploy site/dist --project-name=kip

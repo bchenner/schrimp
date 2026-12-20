@@ -1,0 +1,77 @@
+name: Kip 3-OS CI (macOS Apple Silicon, Windows, Linux)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-compiler:
+    name: Kip CI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build kip compiler (release)
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: Check valid .kp + reject all 7 safety violations
+        shell: bash
+        run: |
+          KIP="./compiler/target/release/kip"
+          "$KIP" version
+          "$KIP" check examples/hello_mvs.kp --json
+          if "$KIP" check examples/bad_safety.kp --json; then
+            echo "ERROR: bad_safety.kp should have failed!"
+            exit 1
+          fi
+          "$KIP" query tokens examples/hello_mvs.kp
+          "$KIP" query graph examples/hello_mvs.kp
+
+      - name: Run native Kip tests
+        shell: bash
+        run: |
+          ./compiler/target/release/kip test examples/hello_mvs.kp
+
+      - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
+        shell: bash
+        run: |
+          KIP="./compiler/target/release/kip"
+          "$KIP" build examples/hello_mvs.kp --target=wasm --release -o out/ci
+          "$KIP" build examples/hello_mvs.kp --target=py --release -o out/ci
+          "$KIP" build examples/hello_mvs.kp --target=wgsl -o out/ci
+
+          node -e "import('./out/ci/hello_mvs.mjs').then(async m => {
+            const w = await m.loadKipWasm();
+            const p = w.alloc(32);
+            new Float64Array(w.memory.buffer, p, 4).set([1, 2, 3, 4]);
+            const res = w.sum_scaled(p, 4, 2.5);
+            w.free(p, 32);
+            console.log('WASM sum_scaled =', res);
+            if (Math.abs(res - 25.0) > 1e-9) process.exit(1);
+          })"
+
+          python3 -c "import sys, ctypes; sys.path.insert(0, 'out/ci'); import hello_mvs; arr = (ctypes.c_double * 4)(1.0, 2.0, 3.0, 4.0); res = hello_mvs.sum_scaled(arr, 4, 2.5); print('PY native sum_scaled =', res); assert abs(res - 25.0) < 1e-9"
+
+      - name: Build & verify static docs site
+        run: node scripts/build-site.mjs

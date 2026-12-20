@@ -1,0 +1,389 @@
+use crate::span::Span;
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub mod_name: Option<String>,
+    pub uses: Vec<UseDecl>,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UseDecl {
+    pub path: Vec<String>,
+    pub names: Vec<String>,
+    pub wildcard: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attr {
+    pub name: String,
+    pub args: Vec<AttrArg>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttrArg {
+    pub key: Option<String>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Item {
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Fn(FnDecl),
+    Spec(SpecDecl),
+    Const(ConstDecl),
+    Test(TestDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: TypeExpr,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDecl {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub name: String,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct VariantDecl {
+    pub name: String,
+    pub payload: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamMode {
+    Read,
+    Mut,
+    Move,
+    Out,
+    Cap,
+}
+
+impl ParamMode {
+    pub fn as_kw(self) -> &'static str {
+        match self {
+            ParamMode::Read => "",
+            ParamMode::Mut => "mut",
+            ParamMode::Move => "move",
+            ParamMode::Out => "out",
+            ParamMode::Cap => "cap",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub mode: ParamMode,
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Contract {
+    pub kind: ContractKind,
+    pub expr: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractKind {
+    Req,
+    Ens,
+    Inv,
+}
+
+impl ContractKind {
+    pub fn as_kw(self) -> &'static str {
+        match self {
+            ContractKind::Req => "req",
+            ContractKind::Ens => "ens",
+            ContractKind::Inv => "inv",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FnSig {
+    pub attrs: Vec<Attr>,
+    pub is_pub: bool,
+    pub is_gpu: bool,
+    pub is_unsafe: bool,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: TypeExpr,
+    pub contracts: Vec<Contract>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub sig: FnSig,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpecDecl {
+    pub is_sealed: bool,
+    pub name: String,
+    pub sigs: Vec<FnSig>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TestDecl {
+    pub attrs: Vec<Attr>,
+    pub name: String,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeExpr {
+    Named(String, Vec<TypeExpr>),
+    Slice(Box<TypeExpr>),
+    Option(Box<TypeExpr>),
+    Result(Box<TypeExpr>, Box<TypeExpr>),
+    Void,
+}
+
+impl TypeExpr {
+    pub fn format(&self) -> String {
+        match self {
+            TypeExpr::Void => "void".to_string(),
+            TypeExpr::Slice(inner) => format!("[]{}", inner.format()),
+            TypeExpr::Option(inner) => format!("{}?", inner.format()),
+            TypeExpr::Result(ok, err) => format!("{}!{}", ok.format(), err.format()),
+            TypeExpr::Named(name, args) => {
+                if args.is_empty() {
+                    name.clone()
+                } else {
+                    let a: Vec<String> = args.iter().map(|t| t.format()).collect();
+                    format!("{}[{}]", name, a.join(","))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let {
+        is_mut: bool,
+        name: String,
+        ty: Option<TypeExpr>,
+        value: Expr,
+        span: Span,
+    },
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+        span: Span,
+    },
+    If {
+        cond: Expr,
+        then_blk: Block,
+        else_blk: Option<Block>,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    ForRange {
+        var: String,
+        start: Expr,
+        end: Expr,
+        inclusive: bool,
+        body: Block,
+        span: Span,
+    },
+    Ret {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Break(Span),
+    Cont(Span),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Set,
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl AssignOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssignOp::Set => "=",
+            AssignOp::Add => "+=",
+            AssignOp::Sub => "-=",
+            AssignOp::Mul => "*=",
+            AssignOp::Div => "/=",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
+impl BinOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallArg {
+    pub mode: ParamMode,
+    pub expr: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Ident(String),
+    Path(Vec<String>),
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    Cast(Box<Expr>, TypeExpr),
+    Call {
+        callee: Box<Expr>,
+        args: Vec<CallArg>,
+    },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: String,
+        args: Vec<CallArg>,
+    },
+    Field(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    ArrayLit(Vec<Expr>),
+    IfExpr {
+        cond: Box<Expr>,
+        then_blk: Block,
+        else_blk: Block,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Try(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Wildcard,
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    EnumVariant {
+        enum_name: Option<String>,
+        variant: String,
+        bind: Option<String>,
+    },
+    Ident(String),
+}
