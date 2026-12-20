@@ -22,6 +22,7 @@ mod resolver;
 mod runtime_prelude;
 mod sha256;
 mod span;
+mod verify_bounds;
 mod verify_gpu;
 
 use std::collections::BTreeMap;
@@ -60,9 +61,12 @@ use crate::parser::Parser;
 use crate::resolver::resolve_program;
 use crate::sha256::self_test_nist_vectors;
 use crate::span::{Applicability, Diagnostic, Severity, TextEdit, json_str};
+use crate::verify_bounds::{
+    check_cpu_bounds_and_totality, format_combined_verify_json, verify_all_cached,
+    write_cpu_proof_certificates,
+};
 use crate::verify_gpu::{
-    format_proof_reports_json, run_adversarial_shape_fuzz, verify_gpu_program,
-    write_proof_certificates,
+    run_adversarial_shape_fuzz, write_proof_certificates,
 };
 
 pub fn run_cli() {
@@ -73,7 +77,8 @@ pub fn run_cli() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("schrimp 0.5.0 (.smp)"),
+        "version" | "--version" | "-V" => println!("schrimp 0.6.0 (.smp)"),
+        "init" => cmd_init(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "fix" => cmd_fix(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
@@ -96,14 +101,15 @@ pub fn run_cli() {
 
 fn print_help() {
     println!(
-        "schrimp 0.5.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
+        "schrimp 0.6.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
          USAGE:\n\
+         \x20 schrimp init [--agent] [dir]\n\
          \x20 schrimp check <file.smp> [--outline] [--locked] [--lockfile=<path>] [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
          \x20 schrimp fmt <file.smp> [--compact|--human] [-w]\n\
          \x20 schrimp query <layout|graph|tokens|grammar> [file.smp] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
          \x20 schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--fuzz] [--dst] [--seed=N] [--runs=K]\n\
-         \x20 schrimp verify --gpu <file.smp> [--emit-dir=<dir>] [--fuzz]\n\
+         \x20 schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--fuzz] [--no-cache]\n\
          \x20 schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]\n\
          \x20 schrimp lock <file.smp> [-o Schrimp.lock]\n\
          \x20 schrimp cache <status|clean>\n\
@@ -152,6 +158,9 @@ fn parse_and_check_mode(
     evaluate_program(&mut prog, &mut diags);
     let sem_diags = check_program_with_options(&prog, manifest, mode);
     diags.extend(sem_diags);
+    if mode == CheckMode::Strict {
+        let _ = check_cpu_bounds_and_totality(&prog, &mut diags);
+    }
     (prog, diags)
 }
 
@@ -708,7 +717,7 @@ fn cmd_test(args: &[String]) {
 
 fn cmd_verify(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp verify --gpu <file.smp> [--emit-dir=<dir>] [--fuzz]");
+        eprintln!("usage: schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--fuzz] [--no-cache]");
         exit(2);
     });
     let emit_dir = args
@@ -716,23 +725,100 @@ fn cmd_verify(args: &[String]) {
         .find_map(|a| a.strip_prefix("--emit-dir="))
         .map(PathBuf::from);
     let run_fuzz = args.iter().any(|a| a == "--fuzz");
+    let no_cache = args.iter().any(|a| a == "--no-cache");
+    let t0 = Instant::now();
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (prog, mut diags) = parse_and_check(file, &src, &manifest);
-    let reports = verify_gpu_program(&prog, &mut diags);
+    let (tokens, mut diags) = lex(&src);
+    let mut parser = Parser::new(tokens);
+    let raw_prog = parser.parse_program();
+    diags.extend(parser.diags);
+    let (mut prog, res_diags) = resolve_program(file, raw_prog);
+    diags.extend(res_diags);
+    evaluate_program(&mut prog, &mut diags);
+    diags.extend(check_program_with_options(&prog, &manifest, CheckMode::Strict));
+
+    let (cpu_reports, gpu_reports, cache_hits, cache_misses) =
+        verify_all_cached(&prog, &mut diags, !no_cache);
+
     if let Some(dir) = emit_dir {
-        let _ = write_proof_certificates(&dir, &reports);
+        let raw_gpu: Vec<_> = gpu_reports.iter().map(|g| g.report.clone()).collect();
+        let _ = write_proof_certificates(&dir, &raw_gpu);
+        write_cpu_proof_certificates(&dir, &cpu_reports);
     }
     let fuzz_json = if run_fuzz {
         Some(run_adversarial_shape_fuzz(&prog))
     } else {
         None
     };
-    println!("{}", format_proof_reports_json(file, &reports, fuzz_json.as_deref()));
-    let all_ok = reports.iter().all(|r| r.drf_proved && r.bounds_proved && r.uniform_proved);
-    if !all_ok || has_errors(&diags) {
+    let elapsed_us = t0.elapsed().as_micros();
+    println!(
+        "{}",
+        format_combined_verify_json(
+            file,
+            &cpu_reports,
+            &gpu_reports,
+            cache_hits,
+            cache_misses,
+            elapsed_us,
+            fuzz_json.as_deref()
+        )
+    );
+    let all_cpu_ok = cpu_reports
+        .iter()
+        .all(|c| c.bounds_proved() && (!c.wants_total || c.total_proved()));
+    let all_gpu_ok = gpu_reports
+        .iter()
+        .all(|g| g.report.drf_proved && g.report.bounds_proved && g.report.uniform_proved);
+    if !all_cpu_ok || !all_gpu_ok || has_errors(&diags) {
         exit(1);
     }
+}
+
+fn cmd_init(args: &[String]) {
+    let dir = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let with_agent = args.iter().any(|a| a == "--agent") || args.is_empty();
+    let _ = fs::create_dir_all(&dir);
+    let mut created: Vec<String> = Vec::new();
+
+    let manifest_p = dir.join("Schrimp.toml");
+    if !manifest_p.exists() {
+        let _ = fs::write(
+            &manifest_p,
+            "edition = \"2027-preview\"\n\n[caps]\nallow = [\"Clock\", \"Rng\", \"Io\", \"CpuPool\", \"Gpu\"]\n",
+        );
+        created.push(manifest_p.display().to_string());
+    }
+    if with_agent {
+        let agents_p = dir.join("AGENTS.md");
+        let claude_p = dir.join("CLAUDE.md");
+        let skill_dir = dir.join("skills").join("schrimp");
+        let gpu_skill_dir = dir.join("skills").join("schrimp-gpu");
+        let _ = fs::create_dir_all(&skill_dir);
+        let _ = fs::create_dir_all(&gpu_skill_dir);
+
+        let _ = fs::write(&agents_p, include_str!("../../AGENTS.md"));
+        let _ = fs::write(&claude_p, include_str!("../../CLAUDE.md"));
+        let skill_p = skill_dir.join("SKILL.md");
+        let gpu_skill_p = gpu_skill_dir.join("SKILL.md");
+        let _ = fs::write(&skill_p, include_str!("../../skills/schrimp/SKILL.md"));
+        let _ = fs::write(&gpu_skill_p, include_str!("../../skills/schrimp-gpu/SKILL.md"));
+        created.push(agents_p.display().to_string());
+        created.push(claude_p.display().to_string());
+        created.push(skill_p.display().to_string());
+        created.push(gpu_skill_p.display().to_string());
+    }
+    let items: Vec<String> = created.iter().map(|s| json_str(s)).collect();
+    println!(
+        "{{\"ok\":true,\"dir\":{},\"agent_pack\":{},\"created\":[{}]}}",
+        json_str(&dir.display().to_string()),
+        with_agent,
+        items.join(",")
+    );
 }
 
 fn cmd_build(args: &[String]) {

@@ -82,6 +82,9 @@ function rewriteLink(href) {
   if (/(?:^|\/)CHECKLIST\.md$/i.test(clean)) return '/docs/checklist/';
   if (/(?:^|\/)SPEC\.md$/i.test(clean)) return '/docs/spec/';
   if (/(?:^|\/)README\.md$/i.test(clean)) return '/docs/';
+  if (/(?:^|\/)AGENTS\.md$/i.test(clean)) return '/agents.md';
+  if (/(?:^|\/)skills\/schrimp\/SKILL\.md$/i.test(clean)) return '/skill.md';
+  if (/(?:^|\/)skills\/schrimp-gpu\/SKILL\.md$/i.test(clean)) return '/skill-gpu.md';
   if (clean === 'research/' || clean === './research/') return '/docs/research/';
   return clean;
 }
@@ -475,14 +478,15 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.5.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI &amp; PREBUILT RELEASES · .SMP</div>
+      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.6.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI &amp; PREBUILT RELEASES · .SMP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
         <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
-        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.5 AI Spec (&lt;4k tokens)</a>
+        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.6 AI Spec (&lt;4k tokens)</a>
+        <a class="btn btn-secondary" href="/agents.md">AGENTS.md / Skills</a>
         <a class="btn btn-secondary" href="/docs/evla/">EVLA 60-Task Arena →</a>
         <a class="btn btn-ghost" href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
       </div>
@@ -597,7 +601,7 @@ ${renderTopbar('home', false)}
     <div class="container">
       <div class="section-label">03 / Architecture</div>
       <h2 class="section-title">Six orthogonal primitives. Zero kitchen-sink bloat.</h2>
-      <p class="section-sub">Designed so the complete v0.5 specification fits in under 4,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
+      <p class="section-sub">Designed so the complete v0.6 specification fits in under 4,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
       <div class="grid-3">
         <a class="card card-link" href="/docs/spec/">
           <span class="card-icon">SYNTAX</span>
@@ -753,10 +757,10 @@ function buildDocsSite(researchTracks) {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Schrimp v0.5 Language Specification (.smp)',
-      navLabel: 'v0.5 Language Spec',
+      title: 'Schrimp v0.6 Language Specification (.smp)',
+      navLabel: 'v0.6 Language Spec',
       section: 'spec',
-      description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
+      description: 'Compact <4k-token formal grammar, type system, ownership, static CPU bounds & totality, GPU model, opaque proof cache, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
     },
@@ -777,7 +781,7 @@ function buildDocsSite(researchTracks) {
       title: 'Master Research-to-Execution Checklist',
       navLabel: 'Living Build Checklist',
       section: 'checklist',
-      description: 'Every task synthesized from all 15 research tracks + live engineering discoveries logged during implementation.',
+      description: `Every task synthesized from all ${researchTracks.length} research tracks + live engineering discoveries logged during implementation.`,
       md: fs.readFileSync(path.join(ROOT, 'CHECKLIST.md'), 'utf8')
     },
     {
@@ -846,12 +850,16 @@ function buildDocsSite(researchTracks) {
           .join('')}`
       : `<div class="toc-title">AI Endpoints</div>
          <a class="toc-link" href="/spec.md">Raw /spec.md</a>
+         <a class="toc-link" href="/agents.md">Raw /agents.md</a>
+         <a class="toc-link" href="/skill.md">Raw /skill.md</a>
          <a class="toc-link" href="/llms.txt">Raw /llms.txt</a>`;
 
     const actionBar = doc.showRawSpec
       ? `<div style="display:flex;gap:8px;flex-wrap:wrap;">
            <a class="btn btn-primary btn-sm" href="/spec.md" data-copy-spec>Copy Raw Spec</a>
            <a class="btn btn-ghost btn-sm" href="/spec.md" target="_blank">Open /spec.md ↗</a>
+           <a class="btn btn-ghost btn-sm" href="/agents.md" target="_blank">/agents.md ↗</a>
+           <a class="btn btn-ghost btn-sm" href="/skill.md" target="_blank">/skill.md ↗</a>
          </div>`
       : '';
 
@@ -904,9 +912,18 @@ ${SEARCH_MODAL}
     });
   });
 
-  // Search index + machine-native endpoints (/spec.md, /llms.txt, /robots.txt, /_headers)
+  // Search index + machine-native endpoints (/spec.md, /agents.md, /skill.md, /skill-gpu.md, /llms.txt, /robots.txt, /_headers)
   fs.writeFileSync(path.join(DIST, 'search-index.json'), JSON.stringify(searchIndex), 'utf8');
   fs.copyFileSync(path.join(ROOT, 'SPEC.md'), path.join(DIST, 'spec.md'));
+  if (fs.existsSync(path.join(ROOT, 'AGENTS.md'))) {
+    fs.copyFileSync(path.join(ROOT, 'AGENTS.md'), path.join(DIST, 'agents.md'));
+  }
+  if (fs.existsSync(path.join(ROOT, 'skills', 'schrimp', 'SKILL.md'))) {
+    fs.copyFileSync(path.join(ROOT, 'skills', 'schrimp', 'SKILL.md'), path.join(DIST, 'skill.md'));
+  }
+  if (fs.existsSync(path.join(ROOT, 'skills', 'schrimp-gpu', 'SKILL.md'))) {
+    fs.copyFileSync(path.join(ROOT, 'skills', 'schrimp-gpu', 'SKILL.md'), path.join(DIST, 'skill-gpu.md'));
+  }
   const evlaJson = path.join(ROOT, 'benchmarks', 'evla', 'evla-results.json');
   if (fs.existsSync(evlaJson)) {
     fs.copyFileSync(evlaJson, path.join(DIST, 'evla-results.json'));
@@ -917,8 +934,11 @@ ${SEARCH_MODAL}
 
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
 
-## Primary AI Agent Spec
-- [Schrimp v0.5 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, declare outlines, comptime, open records, strided views, DenseArena, @linear handles, full DST, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+## Primary AI Agent Endpoints
+- [Schrimp v0.6 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, static CPU @verify(bounds)/@total bounds-check elision, opaque declaration-level proof cache, declare outlines, comptime, open records, strided views, DenseArena, @linear handles, full DST, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+- [Universal Agent Operating Manual (AGENTS.md)](https://schrimp.pages.dev/agents.md): Turnkey inner loop, anti-reward-hacking guardrails, and CLI checklist for Claude, Codex, Gemini, and OpenCode.
+- [Core Schrimp Authoring Skill (SKILL.md)](https://schrimp.pages.dev/skill.md): On-demand MVS ownership, @verify(bounds)/@total, DST, FFI, and diagnostic repair guide.
+- [3-Tier GPU Kernel Skill (skill-gpu.md)](https://schrimp.pages.dev/skill-gpu.md): @shared_tile, Tex2D, @soa, @diff AD, plane_* subgroups, gpu_graph, and PTX/MSL/WGSL guide.
 - [EVLA 60-Task Benchmark Results (JSON)](https://schrimp.pages.dev/evla-results.json): Reproducible 60-task pass telemetry, 180-mutant anti-reward-hacking audit, and BPE wire-token data.
 
 ## Documentation
@@ -937,7 +957,7 @@ ${researchTracks.map((t) => `- [${t.title}](https://schrimp.pages.dev${t.url})`)
   fs.writeFileSync(path.join(DIST, 'robots.txt'), 'User-agent: *\nAllow: /\n', 'utf8');
   fs.writeFileSync(
     path.join(DIST, '_headers'),
-    `/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n\n/spec.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/plain; charset=utf-8\n  Access-Control-Allow-Origin: *\n`,
+    `/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n\n/spec.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/agents.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/skill.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/skill-gpu.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/plain; charset=utf-8\n  Access-Control-Allow-Origin: *\n`,
     'utf8'
   );
 
@@ -1000,7 +1020,7 @@ function build() {
   const docPages = buildDocsSite(tracks);
   const verified = verifyDist();
   const ms = Date.now() - t0;
-  console.log(`Built & verified Schrimp site into site/dist/ in ${ms}ms (${verified} HTML pages, ${tracks.length} research tracks, /spec.md, /llms.txt).`);
+  console.log(`Built & verified Schrimp site into site/dist/ in ${ms}ms (${verified} HTML pages, ${tracks.length} research tracks, /spec.md, /agents.md, /skill.md, /llms.txt).`);
 }
 
 build();

@@ -1,0 +1,88 @@
+// Schrimp v0.6 — Post-Rattle Proof-Discharged CPU Bounds Elimination (@verify(bounds)),
+// Totality (@total), and AnTT-Inspired Opaque Declaration-Level Proof Caching (Track 16)
+
+mod v06_rattle_upgrades;
+
+// Opaque helper: editing this body without changing its signature MUST NOT
+// invalidate callers' cached proofs in `.schrimp-cache/v1/proofs/`!
+pub fn opaque_scale(x: f32) f32 {
+  ret x * 2.0;
+}
+
+// 1. Transitive `req a.len == b.len` + bounded loop -> BOTH a[i] & b[i] proved in-bounds!
+// In --release: 0 inner-loop bounds checks; 1 sound entry `req` boundary assert retained.
+@total
+@verify(bounds)
+pub fn dot_proved(a: []f32, b: []f32) f32 req a.len == b.len {
+  let mut acc: f32 = 0.0;
+  for i in 0..a.len {
+    acc += opaque_scale(a[i]) * b[i];
+  }
+  ret acc;
+}
+
+// 2. Rattle `Vec::at` equivalent: `req idx < xs.len` proves xs[idx] statically!
+@total
+@verify(bounds)
+pub fn checked_at(xs: []f64, idx: usize) f64 req idx < xs.len {
+  ret xs[idx];
+}
+
+// 3. Early-return guard narrowing: ZERO entry asserts AND ZERO inner bounds checks!
+@total
+@verify(bounds)
+pub fn safe_get_guarded(xs: []i64, idx: usize) i64 {
+  if idx >= xs.len {
+    ret 0;
+  }
+  ret xs[idx];
+}
+
+// 4. Algebraic `i + 1` proof from `for i in 0..(xs.len - 1)`!
+@total
+@verify(bounds)
+pub fn sum_adjacent_pairs(xs: []f32) f32 {
+  if xs.len < 2 {
+    ret 0.0;
+  }
+  let mut sum: f32 = 0.0;
+  for i in 0..(xs.len - 1) {
+    sum += xs[i] + xs[i + 1];
+  }
+  ret sum;
+}
+
+// 5. Modulo ring-buffer bounds proof: `idx % buf.len < buf.len` when `req buf.len > 0`!
+@total
+@verify(bounds)
+pub fn ring_lookup(buf: []u32, idx: usize) u32 req buf.len > 0 {
+  ret buf[idx % buf.len];
+}
+
+// 6. GPU kernel verified & cached alongside CPU functions in one unified `smp verify` pass!
+@verify(drf, uniform, bounds)
+@workgroup(64)
+pub gpu fn scale_gpu_proved(inp: []f32, mut out: []f32, gain: f32) {
+  out[tid] = inp[tid] * gain;
+}
+
+test rattle_v06_bounds_and_totality {
+  let a: Vec[f32] = [1.0, 2.0, 3.0, 4.0];
+  let b: Vec[f32] = [10.0, 20.0, 30.0, 40.0];
+  let d = dot_proved(a, b);
+  assert(abs_f32(d - 600.0) < 0.001, "dot_proved with opaque_scale == 600");
+
+  let xs: Vec[f64] = [11.5, 22.5, 33.5];
+  assert(abs_f64(checked_at(xs, 1) - 22.5) < 1e-9, "checked_at(1) == 22.5");
+
+  let ys: Vec[i64] = [7, 8, 9];
+  assert(safe_get_guarded(ys, 2) == 9, "safe_get_guarded in bounds");
+  assert(safe_get_guarded(ys, 99) == 0, "safe_get_guarded OOB returns 0");
+
+  let ps: Vec[f32] = [1.0, 2.0, 3.0, 4.0];
+  // (1+2) + (2+3) + (3+4) = 15.0
+  assert(abs_f32(sum_adjacent_pairs(ps) - 15.0) < 0.001, "adjacent pairs sum == 15");
+
+  let ring: Vec[u32] = [100, 200, 300];
+  assert(ring_lookup(ring, 5) == 300, "ring_lookup(5 % 3) == 300");
+}

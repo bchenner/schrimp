@@ -152,6 +152,35 @@ jobs:
           "$SCHRIMP" check examples/v05_wave1.smp --locked --json
           "$SCHRIMP" cache status
 
+      - name: Verify Schrimp v0.6 Post-Rattle Upgrades (@verify(bounds), @total, opaque proof cache, smp init --agent)
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          "$SCHRIMP" check examples/v06_rattle_upgrades.smp --json
+          "$SCHRIMP" test examples/v06_rattle_upgrades.smp
+          "$SCHRIMP" test examples/v06_rattle_upgrades.smp --dst --seed=42
+          if "$SCHRIMP" check examples/bad_v06_bounds.smp --json; then
+            echo "ERROR: bad_v06_bounds.smp should have failed with BND001 + TOT001!"
+            exit 1
+          fi
+          rm -rf .schrimp-cache/v1/proofs out/ci_v06 out/ci_agent
+          "$SCHRIMP" verify examples/v06_rattle_upgrades.smp --emit-dir=out/ci_v06
+          test -s out/ci_v06/dot_proved_cpu_proof.smt2
+          test -s out/ci_v06/dot_proved_cpu_proof.lean
+          test -s out/ci_v06/scale_gpu_proved_proof.smt2
+          test -s out/ci_v06/scale_gpu_proved_proof.lean
+          WARM_OUT=$("$SCHRIMP" verify examples/v06_rattle_upgrades.smp)
+          echo "$WARM_OUT"
+          echo "$WARM_OUT" | grep -q '"hits":6,"misses":0'
+          "$SCHRIMP" build examples/v06_rattle_upgrades.smp --target=rust --release -o out/ci_v06
+          grep -q 'get_unchecked' out/ci_v06/v06_rattle_upgrades.rs
+          "$SCHRIMP" init --agent out/ci_agent
+          test -s out/ci_agent/AGENTS.md
+          test -s out/ci_agent/CLAUDE.md
+          test -s out/ci_agent/skills/schrimp/SKILL.md
+          test -s out/ci_agent/skills/schrimp-gpu/SKILL.md
+          rm -rf out/ci_v06 out/ci_agent
+
       - name: Run 60-Task EVLA Benchmark & 180-Mutant Anti-Reward-Hacking Audit
         run: node benchmarks/evla/run-evla.mjs
 

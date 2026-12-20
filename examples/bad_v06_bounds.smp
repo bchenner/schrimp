@@ -1,0 +1,35 @@
+// Negative verification fixture: MUST be rejected with BND001 and TOT001!
+mod bad_v06_bounds;
+
+// BND001: missing `req idx < xs.len` under @verify(bounds)
+@verify(bounds)
+pub fn unproved_at(xs: []f64, idx: usize) f64 {
+  ret xs[idx];
+}
+
+// BND001: off-by-one `xs[i + 1]` inside `for i in 0..xs.len`
+@verify(bounds)
+pub fn off_by_one(xs: []f32) f32 {
+  let mut s: f32 = 0.0;
+  for i in 0..xs.len {
+    s += xs[i + 1];
+  }
+  ret s;
+}
+
+// TOT001: unbounded `while` loop forbidden under @total
+@total
+pub fn non_total_while(n: usize) usize {
+  let mut k: usize = 0;
+  while k < n {
+    k += 1;
+  }
+  ret k;
+}
+
+// TOT001: direct recursion forbidden under @total
+@total
+pub fn non_total_rec(n: usize) usize {
+  if n == 0 { ret 0; }
+  ret non_total_rec(n - 1);
+}

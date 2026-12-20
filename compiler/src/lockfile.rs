@@ -107,7 +107,7 @@ pub fn generate_lockfile(entry_file: &str, manifest: &SchrimpManifest, lock_path
 
     let lock = SchrimpLock {
         lock_version: 1,
-        compiler_version: "0.5.0".to_string(),
+        compiler_version: "0.6.0".to_string(),
         edition: manifest.edition.clone().unwrap_or_else(|| "2027-preview".to_string()),
         manifest_sha256,
         caps_allow,
@@ -403,9 +403,23 @@ pub fn cas_status_json() -> String {
     let root = cache_root_dir();
     let mut entries = 0usize;
     let mut total_bytes = 0u64;
+    let mut proof_entries = 0usize;
+    let mut proof_bytes = 0u64;
     if let Ok(rd) = fs::read_dir(&root) {
         for shard in rd.flatten() {
-            if shard.file_name() == "tmp" {
+            let fname = shard.file_name();
+            if fname == "tmp" {
+                continue;
+            }
+            if fname == "proofs" {
+                if let Ok(pfiles) = fs::read_dir(shard.path()) {
+                    for pf in pfiles.flatten() {
+                        if pf.path().is_file() {
+                            proof_entries += 1;
+                            proof_bytes += pf.metadata().map(|m| m.len()).unwrap_or(0);
+                        }
+                    }
+                }
                 continue;
             }
             if let Ok(sub) = fs::read_dir(shard.path()) {
@@ -423,9 +437,11 @@ pub fn cas_status_json() -> String {
         }
     }
     format!(
-        "{{\"cache_dir\":{},\"entries\":{},\"bytes\":{}}}",
+        "{{\"cache_dir\":{},\"entries\":{},\"bytes\":{},\"proof_entries\":{},\"proof_bytes\":{}}}",
         json_str(&root.display().to_string()),
         entries,
-        total_bytes
+        total_bytes,
+        proof_entries,
+        proof_bytes
     )
 }
