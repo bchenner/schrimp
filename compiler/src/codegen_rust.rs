@@ -133,6 +133,11 @@ fn is_scalar_type(ty: &TypeExpr) -> bool {
     )
 }
 
+fn is_copy_value_type(ty: &TypeExpr) -> bool {
+    is_scalar_type(ty)
+        || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4"))
+}
+
 fn is_ffi_scalar_sig(sig: &FnSig) -> bool {
     is_scalar_type(&sig.ret)
         && sig
@@ -307,7 +312,47 @@ impl RustGen {
         self.line("fn shr_u32(x: u32, s: u32) -> u32 { x >> s }");
         self.line("fn shl_u32(x: u32, s: u32) -> u32 { x << s }");
         self.line("fn floor_f32(x: f32) -> f32 { x.floor() }");
+        self.line("fn ceil_f32(x: f32) -> f32 { x.ceil() }");
+        self.line("fn round_f32(x: f32) -> f32 { x.round() }");
+        self.line("fn fract_f32(x: f32) -> f32 { x - x.floor() }");
+        self.line("fn sin_f32(x: f32) -> f32 { x.sin() }");
+        self.line("fn cos_f32(x: f32) -> f32 { x.cos() }");
+        self.line("fn tan_f32(x: f32) -> f32 { x.tan() }");
+        self.line("fn sqrt_f32(x: f32) -> f32 { x.sqrt() }");
+        self.line("fn pow_f32(a: f32, b: f32) -> f32 { a.powf(b) }");
+        self.line("fn exp_f32(x: f32) -> f32 { x.exp() }");
+        self.line("fn log_f32(x: f32) -> f32 { x.ln() }");
+        self.line("fn atan2_f32(y: f32, x: f32) -> f32 { y.atan2(x) }");
         self.line("fn mix_f32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }");
+        self.line("fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }");
+        self.line("#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec2 { pub x: f32, pub y: f32 }");
+        self.line("#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }");
+        self.line("#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec4 { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }");
+        self.line("impl std::ops::Add for Vec2 { type Output = Self; fn add(self, r: Self) -> Self { Self { x: self.x + r.x, y: self.y + r.y } } }");
+        self.line("impl std::ops::Sub for Vec2 { type Output = Self; fn sub(self, r: Self) -> Self { Self { x: self.x - r.x, y: self.y - r.y } } }");
+        self.line("impl std::ops::Mul for Vec2 { type Output = Self; fn mul(self, r: Self) -> Self { Self { x: self.x * r.x, y: self.y * r.y } } }");
+        self.line("impl std::ops::Add for Vec3 { type Output = Self; fn add(self, r: Self) -> Self { Self { x: self.x + r.x, y: self.y + r.y, z: self.z + r.z } } }");
+        self.line("impl std::ops::Sub for Vec3 { type Output = Self; fn sub(self, r: Self) -> Self { Self { x: self.x - r.x, y: self.y - r.y, z: self.z - r.z } } }");
+        self.line("impl std::ops::Mul for Vec3 { type Output = Self; fn mul(self, r: Self) -> Self { Self { x: self.x * r.x, y: self.y * r.y, z: self.z * r.z } } }");
+        self.line("impl std::ops::Add for Vec4 { type Output = Self; fn add(self, r: Self) -> Self { Self { x: self.x + r.x, y: self.y + r.y, z: self.z + r.z, w: self.w + r.w } } }");
+        self.line("impl std::ops::Sub for Vec4 { type Output = Self; fn sub(self, r: Self) -> Self { Self { x: self.x - r.x, y: self.y - r.y, z: self.z - r.z, w: self.w - r.w } } }");
+        self.line("impl std::ops::Mul for Vec4 { type Output = Self; fn mul(self, r: Self) -> Self { Self { x: self.x * r.x, y: self.y * r.y, z: self.z * r.z, w: self.w * r.w } } }");
+        self.line("fn vec2(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }");
+        self.line("fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }");
+        self.line("fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { Vec4 { x, y, z, w } }");
+        self.line("fn scale_v2(v: Vec2, s: f32) -> Vec2 { Vec2 { x: v.x * s, y: v.y * s } }");
+        self.line("fn scale_v3(v: Vec3, s: f32) -> Vec3 { Vec3 { x: v.x * s, y: v.y * s, z: v.z * s } }");
+        self.line("fn scale_v4(v: Vec4, s: f32) -> Vec4 { Vec4 { x: v.x * s, y: v.y * s, z: v.z * s, w: v.w * s } }");
+        self.line("fn dot2(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }");
+        self.line("fn dot3(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }");
+        self.line("fn dot4(a: Vec4, b: Vec4) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }");
+        self.line("fn len2(v: Vec2) -> f32 { dot2(v, v).sqrt() }");
+        self.line("fn len3(v: Vec3) -> f32 { dot3(v, v).sqrt() }");
+        self.line("fn norm2(v: Vec2) -> Vec2 { let l = len2(v); if l > 0.0 { scale_v2(v, 1.0 / l) } else { v } }");
+        self.line("fn norm3(v: Vec3) -> Vec3 { let l = len3(v); if l > 0.0 { scale_v3(v, 1.0 / l) } else { v } }");
+        self.line("fn cross3(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }");
+        self.line("fn mix_v3(a: Vec3, b: Vec3, t: f32) -> Vec3 { Vec3 { x: mix_f32(a.x, b.x, t), y: mix_f32(a.y, b.y, t), z: mix_f32(a.z, b.z, t) } }");
+        self.line("fn clamp_v3(v: Vec3, lo: f32, hi: f32) -> Vec3 { Vec3 { x: clamp_f32(v.x, lo, hi), y: clamp_f32(v.y, lo, hi), z: clamp_f32(v.z, lo, hi) } }");
         self.line("fn copy<T: Clone>(x: &T) -> T { x.clone() }");
         self.line("#[derive(Clone, Debug, PartialEq)] pub struct Signal<T> { val: T, ver: u64 }");
         self.line("impl<T: PartialEq + Clone> Signal<T> { pub fn new(val: T) -> Self { Self { val, ver: 0 } } pub fn get(&self) -> T { self.val.clone() } pub fn set(&mut self, next: T) -> bool { if self.val != next { self.val = next; self.ver += 1; true } else { false } } pub fn version(&self) -> u64 { self.ver } }");
@@ -427,22 +472,38 @@ impl RustGen {
 
         if ens_list.is_empty() {
             if f.sig.is_gpu {
-                let grid_buf = f
-                    .sig
-                    .params
-                    .iter()
-                    .find(|p| matches!(p.mode, ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Slice(_)))
-                    .or_else(|| f.sig.params.iter().find(|p| matches!(p.ty, TypeExpr::Slice(_))))
-                    .map(|p| p.name.clone());
-                if let Some(gb) = grid_buf {
-                    self.line(&format!("for tid in 0..{}.len() {{", gb));
+                let is_2d = f.sig.attrs.iter().any(|a| a.name == "workgroup" && a.args.len() >= 2);
+                let has_wh = f.sig.params.iter().any(|p| p.name == "width")
+                    && f.sig.params.iter().any(|p| p.name == "height");
+                if is_2d && has_wh {
+                    self.line("for gid_y in 0..(height as usize) {");
                     self.indent += 1;
+                    self.line("for gid_x in 0..(width as usize) {");
+                    self.indent += 1;
+                    self.line("let tid: usize = gid_y * (width as usize) + gid_x;");
                     self.emit_block_body(&f.body);
                     self.indent -= 1;
                     self.line("}");
+                    self.indent -= 1;
+                    self.line("}");
                 } else {
-                    self.line("let tid: usize = 0;");
-                    self.emit_block_body(&f.body);
+                    let grid_buf = f
+                        .sig
+                        .params
+                        .iter()
+                        .find(|p| matches!(p.mode, ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Slice(_)))
+                        .or_else(|| f.sig.params.iter().find(|p| matches!(p.ty, TypeExpr::Slice(_))))
+                        .map(|p| p.name.clone());
+                    if let Some(gb) = grid_buf {
+                        self.line(&format!("for tid in 0..{}.len() {{", gb));
+                        self.indent += 1;
+                        self.emit_block_body(&f.body);
+                        self.indent -= 1;
+                        self.line("}");
+                    } else {
+                        self.line("let tid: usize = 0;");
+                        self.emit_block_body(&f.body);
+                    }
                 }
             } else {
                 self.emit_block_body(&f.body);
@@ -1003,7 +1064,7 @@ impl RustGen {
     fn emit_call_arg(&self, arg: &CallArg, expected: Option<&Param>) -> String {
         let mode = expected.map(|p| p.mode).unwrap_or(arg.mode);
         let expect_slice = expected.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_)));
-        let expect_non_scalar_ref = expected.is_some_and(|p| !is_scalar_type(&p.ty));
+        let expect_non_scalar_ref = expected.is_some_and(|p| !is_copy_value_type(&p.ty));
         let raw = self.expr_str_raw_ident(&arg.expr);
         let is_already_mut_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.mut_params.contains(n));
         let is_already_slice_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.slice_params.contains(n));
@@ -1093,7 +1154,7 @@ fn rust_type(ty: &TypeExpr, mode: ParamMode) -> String {
             };
             match mode {
                 ParamMode::Mut | ParamMode::Out => format!("&mut {}", mapped),
-                ParamMode::Read if !is_scalar_type(ty) && !matches!(name.as_str(), "Io" | "Fs" | "Net" | "Clock" | "Gpu" | "CpuPool") => {
+                ParamMode::Read if !is_copy_value_type(ty) && !matches!(name.as_str(), "Io" | "Fs" | "Net" | "Clock" | "Gpu" | "CpuPool") => {
                     format!("&{}", mapped)
                 }
                 _ => mapped,

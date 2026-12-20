@@ -1,4 +1,4 @@
-# Schrimp v0.2 Language Specification (`.smp`)
+# Schrimp v0.3 Language Specification (`.smp`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -43,6 +43,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 - **Primitives:**
   - Integers (checked overflow by default; wrapping via `.wrap_add` etc.): `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`
   - Floats: `f8e4` (FP8 E4M3), `f8e5` (FP8 E5M2), `f16`, `bf16`, `f32`, `f64`
+  - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`sin_f32`, `cos_f32`, `tan_f32`, `sqrt_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `fract_f32`, `smoothstep_f32`)
   - Other: `bool`, `str` (UTF-8 view), `void`
 - **Composites:**
   - `struct S{a:u32,b:f32}` (value type; `@repr(c)` for C ABI layout)
@@ -127,7 +128,9 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-- **Working v0.2 CLI (`schrimp` — zero-dependency Rust binary):**
+- **Working v0.3 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary):**
+  - **Multi-file modules:** `use helper::{fn1, fn2};` resolves sibling `.smp` / `mod.smp` files with cycle detection (`MOD001`) and `pub` visibility checks (`IMP002`/`IMP003`).
+  - **2D GPU compute & shared helpers:** `@workgroup(16, 16)` exposes `gid_x`/`gid_y` on GPU + CPU simulator; `@gpu_helper` pure functions compile identically to both CPU and WGSL.
   - `schrimp check <file.smp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–003`, `DEP001`) + `MachineApplicable` spans.
   - `schrimp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003` missing `mut`, `@fix_inline` call-site migration).
   - `schrimp query layout|graph|tokens <file.smp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment, capability graph, and BPE wire-token counts.

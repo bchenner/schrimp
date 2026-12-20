@@ -25,9 +25,11 @@ Replacing a bundled Electron 43 shell with a thin native window + `wgpu` GPU sur
 
 | Metric | Bundled Electron 43 Shell | Schrimp Stage 2 Native GPU Shell | Difference |
 | :--- | :--- | :--- | :--- |
-| **Runtime binary / dist size** | 224.6 MB exe / 356.9 MB dist (75 files) | **4.59 MB** (single native binary) | **77.8× smaller** |
-| **1080p Schrimp WGSL compute + fullscreen blit** | ~20.9 ms JS + browser IPC | **2.354 ms median (`424.8 FPS`)** | **~8.9× faster** |
-| **Compiled `.wasm` modules** | — | **22–23 KB** (`+simd128`) | Instant load |
+| **Runtime binary / dist size** | 224.6 MB exe / 356.9 MB dist (75 files) | **4.68 MB** (single native binary!) | **76.3× smaller** |
+| **1080p Schrimp 1D crossfade + fullscreen blit** | ~20.9 ms JS + browser IPC | **2.354 ms median (`424.8 FPS`)** | **~8.9× faster** |
+| **1080p Schrimp v0.3 2D Color Grade + blit** | — | **2.512 ms median (`398.1 FPS`)** | Exposure, contrast, Rec.709 sat & vignette on GPU |
+| **Live 1080p H.264 MP4 decode → GPU grade → blit** | Multi-process Chromium decode + IPC | **85.2 FPS end-to-end** (`4.11 ms` upload+grade) | Nearly 3× real-time 30fps on integrated Intel UHD |
+| **Compiled `.wasm` modules** | — | **18.7–23.5 KB** (`+simd128`) | Instant load |
 
 ---
 

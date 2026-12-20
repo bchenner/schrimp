@@ -79,6 +79,7 @@ function rewriteLink(href) {
     return `/docs/research/${researchMatch[1]}/${researchMatch[2] ? '#' + researchMatch[2] : ''}`;
   }
   if (/(?:^|\/)MASTER-PLAN\.md$/i.test(clean)) return '/docs/roadmap/';
+  if (/(?:^|\/)CHECKLIST\.md$/i.test(clean)) return '/docs/checklist/';
   if (/(?:^|\/)SPEC\.md$/i.test(clean)) return '/docs/spec/';
   if (/(?:^|\/)README\.md$/i.test(clean)) return '/docs/';
   if (clean === 'research/' || clean === './research/') return '/docs/research/';
@@ -385,7 +386,8 @@ function renderTopbar(activeSection, showDocsMobile = false) {
     </div>
     <nav class="nav-links" aria-label="Primary">
       <a href="/docs/" class="${activeSection === 'docs' ? 'active' : ''}">Docs</a>
-      <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.2 Spec</a>
+      <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.3 Spec</a>
+      <a href="/docs/checklist/" class="${activeSection === 'checklist' ? 'active' : ''}">Checklist</a>
       <a href="/docs/patchwork/" class="${activeSection === 'patchwork' ? 'active' : ''}">PatchWork</a>
       <a href="/docs/research/" class="${activeSection === 'research' ? 'active' : ''}">Research</a>
       <a href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -473,7 +475,7 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.2.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI GREEN · .SMP</div>
+      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.3.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI GREEN · .SMP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
         <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
@@ -754,12 +756,22 @@ function buildDocsSite(researchTracks) {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Schrimp v0.2 Language Specification (.smp)',
-      navLabel: 'v0.2 Language Spec',
+      title: 'Schrimp v0.3 Language Specification (.smp)',
+      navLabel: 'v0.3 Language Spec',
       section: 'spec',
       description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
+    },
+    {
+      group: 'Specification & Plan',
+      slug: 'checklist',
+      url: '/docs/checklist/',
+      title: 'Master Research-to-Execution Checklist',
+      navLabel: 'Living Build Checklist',
+      section: 'checklist',
+      description: 'Every task synthesized from all 10 research tracks + live engineering discoveries logged during implementation.',
+      md: fs.readFileSync(path.join(ROOT, 'CHECKLIST.md'), 'utf8')
     },
     {
       group: 'Specification & Plan',

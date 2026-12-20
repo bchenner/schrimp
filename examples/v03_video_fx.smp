@@ -1,0 +1,99 @@
+mod v03_video_fx;
+use math_helpers::{luma_rec709, grade_pixel_v3};
+
+sealed spec VideoColorGradeSpec {
+  pub fn grade_frame_cpu(
+    src: []u32,
+    mut dst: []u32,
+    width: u32,
+    height: u32,
+    exposure: f32,
+    contrast: f32,
+    saturation: f32,
+    vignette: f32
+  ) usize req width > 0 && height > 0 && src.len == dst.len
+}
+
+pub fn grade_frame_cpu(
+  src: []u32,
+  mut dst: []u32,
+  width: u32,
+  height: u32,
+  exposure: f32,
+  contrast: f32,
+  saturation: f32,
+  vignette: f32
+) usize req width > 0 && height > 0 && src.len == dst.len {
+  let w = width as usize;
+  let h = height as usize;
+  let inv_w = 1.0 / (width as f32);
+  let inv_h = 1.0 / (height as f32);
+
+  for gy in 0..h {
+    let ny = ((gy as f32) + 0.5) * inv_h - 0.5;
+    let row = gy * w;
+    for gx in 0..w {
+      let nx = ((gx as f32) + 0.5) * inv_w - 0.5;
+      let dist = len2(vec2(nx, ny));
+      let vig = 1.0 - vignette * smoothstep_f32(0.25, 0.78, dist);
+      let px = src[row + gx];
+      let rgb = vec3(
+        ((px & 255) as f32) / 255.0,
+        ((shr_u32(px, 8) & 255) as f32) / 255.0,
+        ((shr_u32(px, 16) & 255) as f32) / 255.0
+      );
+      let g = grade_pixel_v3(rgb, exposure, contrast, saturation, vig);
+      let r8 = (g.x * 255.0 + 0.5) as u32;
+      let g8 = (g.y * 255.0 + 0.5) as u32;
+      let b8 = (g.z * 255.0 + 0.5) as u32;
+      let a8 = shr_u32(px, 24) & 255;
+      dst[row + gx] = r8 | shl_u32(g8, 8) | shl_u32(b8, 16) | shl_u32(a8, 24);
+    }
+  }
+  ret w * h;
+}
+
+// 2D GPU Compute Kernel (@workgroup_size(16, 16)) calling multi-file @gpu_helper!
+@workgroup(16, 16)
+@ref(grade_frame_cpu)
+@prec(ulp <= 1)
+gpu fn grade_frame_2d_gpu(
+  src: []u32,
+  mut dst: []u32,
+  width: u32,
+  height: u32,
+  exposure: f32,
+  contrast: f32,
+  saturation: f32,
+  vignette: f32
+) {
+  let nx = ((gid_x as f32) + 0.5) / (width as f32) - 0.5;
+  let ny = ((gid_y as f32) + 0.5) / (height as f32) - 0.5;
+  let dist = len2(vec2(nx, ny));
+  let vig = 1.0 - vignette * smoothstep_f32(0.25, 0.78, dist);
+  let px = src[tid];
+  let rgb = vec3(
+    ((px & 255) as f32) / 255.0,
+    ((shr_u32(px, 8) & 255) as f32) / 255.0,
+    ((shr_u32(px, 16) & 255) as f32) / 255.0
+  );
+  let g = grade_pixel_v3(rgb, exposure, contrast, saturation, vig);
+  let r8 = (g.x * 255.0 + 0.5) as u32;
+  let g8 = (g.y * 255.0 + 0.5) as u32;
+  let b8 = (g.z * 255.0 + 0.5) as u32;
+  let a8 = shr_u32(px, 24) & 255;
+  dst[tid] = r8 | shl_u32(g8, 8) | shl_u32(b8, 16) | shl_u32(a8, 24);
+}
+
+test v03_multifile_vec3_and_2d_gpu {
+  let l = luma_rec709(vec3(1.0, 1.0, 1.0));
+  assert(abs_f32(l - 1.0) < 0.001, "Rec709 white luma must equal 1.0");
+  let src: Vec[u32] = [0xFF4080C0, 0xFF80A060, 0xFFC06040, 0xFF204080];
+  let mut cpu_out: Vec[u32] = [0, 0, 0, 0];
+  let mut gpu_out: Vec[u32] = [0, 0, 0, 0];
+  grade_frame_cpu(src, mut cpu_out, 2, 2, 0.25, 1.15, 1.2, 0.35);
+  grade_frame_2d_gpu(src, mut gpu_out, 2, 2, 0.25, 1.15, 1.2, 0.35);
+  for i in 0..4 {
+    assert(cpu_out[i] == gpu_out[i], "2D GPU sim must match CPU color grade");
+  }
+}

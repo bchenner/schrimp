@@ -33,7 +33,8 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 
 ## Repository Contents
 
-- [`SPEC.md`](SPEC.md) — Compact v0.1 `.SMP` language specification for off-the-shelf AI models
+- [`SPEC.md`](SPEC.md) — Compact v0.3 `.SMP` language specification for off-the-shelf AI models
+- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist + real engineering discoveries log
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
 - [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator
 - [`research/`](research/) — 10-track foundational research dossier:
@@ -52,10 +53,11 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 
 ## Status
 
-**Schrimp v0.2.0 — Working Compiler, 3-OS CI & Real-World Benchmarks.**
+**Schrimp v0.3.0 — Working Multi-File Compiler (`schrimp` / `smp`), 3-OS CI & Real Hardware GPU Benchmarks.**
 
 What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, ~750 KB binary, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
-- **~1 ms `schrimp check --json`** enforcing Mutable Value Semantics (`OWN001–004`), zero ambient authority (`CAP001–003` with `Schrimp.toml` package capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–003`), and contextual keywords.
+- **~1–4 ms `smp check --json`** with multi-file `use mod::{sym}` resolution (`MOD001` cycle check, `IMP002`/`IMP003` visibility), Mutable Value Semantics (`OWN001–004`), zero ambient authority (`CAP001–003` with `Schrimp.toml` package capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–003`), and contextual keywords.
+- **Built-in `Vec2`/`Vec3`/`Vec4` + trig/math stdlib + `@gpu_helper` + 2D `@workgroup(16, 16)` GPU shaders** running identically across CPU/Wasm and real Vulkan/DX12/Metal GPUs.
 - **Deterministic zero-LLM `schrimp fix --apply-safe --json`** repairing `MachineApplicable` spans (`OWN003` missing `mut`, Go 1.26-inspired `@fix_inline` API migrations).
 - **Multi-target compilation from one `.smp` file:** native binaries, Python `ctypes` + `lib*.{dll,dylib,so}` (`--target=py`), WebAssembly with `+simd128` & static bounds-check hoisting (`--target=wasm --release`), portable WGSL compute shaders (`--target=wgsl`), and stable WebAssembly Component Model plugin interfaces (`--target=wit`).
 - **Polyglot app superpowers:** built-in reactive `Signal[T]` state, Erlang/Elixir-inspired `supervise { ... } on_err { ... }` crash-isolation boundaries, and companion native `wgpu` (`compiler/gpu-runner/`) DX12/Vulkan/Metal GPU runner with `@ref` differential precision oracle.

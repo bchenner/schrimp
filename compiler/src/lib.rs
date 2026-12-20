@@ -8,6 +8,7 @@ mod fmt;
 mod lexer;
 mod manifest;
 mod parser;
+mod resolver;
 mod span;
 
 use std::env;
@@ -24,6 +25,7 @@ use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program};
 use crate::lexer::lex;
 use crate::manifest::{SchrimpManifest, load_nearest_manifest};
 use crate::parser::Parser;
+use crate::resolver::resolve_program;
 use crate::span::{Applicability, Diagnostic, Severity, TextEdit, json_str};
 
 pub fn run_cli() {
@@ -34,7 +36,7 @@ pub fn run_cli() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("schrimp 0.2.0 (.smp)"),
+        "version" | "--version" | "-V" => println!("schrimp 0.3.0 (.smp)"),
         "check" => cmd_check(&args[1..]),
         "fix" => cmd_fix(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
@@ -51,7 +53,7 @@ pub fn run_cli() {
 
 fn print_help() {
     println!(
-        "schrimp 0.2.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
+        "schrimp 0.3.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
          USAGE:\n\
          \x20 schrimp check <file.smp> [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
@@ -73,11 +75,13 @@ fn read_source(file: &str) -> String {
     }
 }
 
-fn parse_and_check(src: &str, manifest: &SchrimpManifest) -> (ast::Program, Vec<Diagnostic>) {
+fn parse_and_check(file: &str, src: &str, manifest: &SchrimpManifest) -> (ast::Program, Vec<Diagnostic>) {
     let (tokens, mut diags) = lex(src);
     let mut parser = Parser::new(tokens);
-    let prog = parser.parse_program();
+    let raw_prog = parser.parse_program();
     diags.extend(parser.diags);
+    let (prog, res_diags) = resolve_program(file, raw_prog);
+    diags.extend(res_diags);
     let sem_diags = check_program_with_manifest(&prog, manifest);
     diags.extend(sem_diags);
     (prog, diags)
@@ -96,7 +100,7 @@ fn cmd_check(args: &[String]) {
     let t0 = Instant::now();
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (_prog, diags) = parse_and_check(&src, &manifest);
+    let (_prog, diags) = parse_and_check(file, &src, &manifest);
     let elapsed_us = t0.elapsed().as_micros();
     let err_count = diags.iter().filter(|d| d.severity == Severity::Error).count();
 
@@ -139,7 +143,7 @@ fn cmd_fix(args: &[String]) {
 
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (_prog, diags) = parse_and_check(&src, &manifest);
+    let (_prog, diags) = parse_and_check(file, &src, &manifest);
 
     // Collect MachineApplicable edits deterministically and resolve overlaps cleanly
     let mut candidate_edits: Vec<(String, TextEdit)> = Vec::new();
@@ -188,7 +192,7 @@ fn cmd_fix(args: &[String]) {
         });
     }
 
-    let (_prog2, remaining_diags) = parse_and_check(&updated, &manifest);
+    let (_prog2, remaining_diags) = parse_and_check(file, &updated, &manifest);
     let remaining_errors = remaining_diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -272,7 +276,7 @@ fn cmd_query(args: &[String]) {
     let file = &args[1];
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (prog, diags) = parse_and_check(&src, &manifest);
+    let (prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
             eprintln!("{}", d.to_json(file, &src));
@@ -368,7 +372,7 @@ fn cmd_test(args: &[String]) {
     let run_gpu = args.iter().any(|a| a == "--gpu");
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (prog, diags) = parse_and_check(&src, &manifest);
+    let (prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
             eprintln!("{}", d.to_json(file, &src));
@@ -459,7 +463,7 @@ fn cmd_build(args: &[String]) {
     let t0 = Instant::now();
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (prog, diags) = parse_and_check(&src, &manifest);
+    let (prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
             eprintln!("{}", d.to_json(file, &src));

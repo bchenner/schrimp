@@ -400,7 +400,9 @@ fn root_ident(expr: &Expr) -> Option<String> {
 
 fn expr_mentions_thread(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Ident(s) => s == "tid" || s == "thread_id" || s == "lane_id",
+        ExprKind::Ident(s) => {
+            s == "tid" || s == "gid_x" || s == "gid_y" || s == "thread_id" || s == "lane_id"
+        }
         ExprKind::Binary(_, l, r) => expr_mentions_thread(l) || expr_mentions_thread(r),
         ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Cast(e, _) => {
             expr_mentions_thread(e)
@@ -829,7 +831,9 @@ fn type_size_align(ty: &TypeExpr) -> (usize, usize) {
             "u8" | "i8" | "bool" | "f8e4" | "f8e5" => (1, 1),
             "u16" | "i16" | "f16" | "bf16" => (2, 2),
             "u32" | "i32" | "f32" => (4, 4),
-            "u64" | "i64" | "f64" | "usize" | "isize" => (8, 8),
+            "u64" | "i64" | "f64" | "usize" | "isize" | "Vec2" => (8, 8),
+            "Vec3" => (12, 4),
+            "Vec4" => (16, 16),
             "str" => (16, 8),
             "Vec" | "Buf" => (24, 8),
             _ => (8, 8),

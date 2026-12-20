@@ -43,6 +43,7 @@ jobs:
           "$SCHRIMP" version
           "$SCHRIMP" check examples/hello_mvs.smp --json
           "$SCHRIMP" check examples/v02_features.smp --json
+          "$SCHRIMP" check examples/v03_video_fx.smp --json
           if "$SCHRIMP" check examples/bad_safety.smp --json; then
             echo "ERROR: bad_safety.smp should have failed!"
             exit 1
@@ -56,6 +57,9 @@ jobs:
           SCHRIMP="./compiler/target/release/schrimp"
           "$SCHRIMP" test examples/hello_mvs.smp
           "$SCHRIMP" test examples/v02_features.smp
+          "$SCHRIMP" test examples/v03_video_fx.smp
+          "$SCHRIMP" build examples/v03_video_fx.smp --target=wgsl -o out/ci
+          test -s out/ci/v03_video_fx_grade_frame_2d_gpu.wgsl
           "$SCHRIMP" build examples/v02_features.smp --target=wit -o out/ci
           test -s out/ci/v02_features.wit
           cp Schrimp.toml out/ci/Schrimp.toml

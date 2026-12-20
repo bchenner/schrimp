@@ -1,0 +1,19 @@
+mod math_helpers;
+
+// Shared CPU + GPU pure color-science helpers imported across .smp modules
+@gpu_helper
+pub fn luma_rec709(c: Vec3) f32 {
+  ret dot3(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+@gpu_helper
+pub fn grade_pixel_v3(rgb: Vec3, exposure: f32, contrast: f32, sat: f32, vig: f32) Vec3 {
+  let gain = pow_f32(2.0, exposure);
+  let exp_rgb = scale_v3(rgb, gain);
+  let mid = vec3(0.5, 0.5, 0.5);
+  let con_rgb = scale_v3(exp_rgb - mid, contrast) + mid;
+  let l = luma_rec709(con_rgb);
+  let gray = vec3(l, l, l);
+  let sat_rgb = mix_v3(gray, con_rgb, sat);
+  ret clamp_v3(scale_v3(sat_rgb, vig), 0.0, 1.0);
+}
