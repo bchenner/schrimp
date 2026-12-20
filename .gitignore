@@ -1,6 +1,7 @@
 # Build outputs
 /target/
 /dist/
+/site/dist/
 /build/
 /out/
 *.exe
@@ -20,7 +21,8 @@
 __pycache__/
 *.pyc
 
-# Editor & OS files
+# Editor, Cloudflare & OS files
+/.wrangler/
 .DS_Store
 Thumbs.db
 .vscode/

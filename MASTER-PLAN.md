@@ -170,7 +170,7 @@ Before scaling the compiler, build **EVLA**—an automated, air-gapped cross-lan
 
 ---
 
-## 7. Complete Research Dossier (All 8 Tracks)
+## 7. Complete Research Dossier (All 9 Tracks)
 
 - **Track 1 — Empirical Agent Failure Modes & EVLA Benchmark Design:** [01-agent-failure-modes-and-benchmarks.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/01-agent-failure-modes-and-benchmarks.md)
 - **Track 2 — Memory Safety, Ownership & Concurrency Models:** [02-memory-ownership-and-concurrency.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/02-memory-ownership-and-concurrency.md)
@@ -180,3 +180,4 @@ Before scaling the compiler, build **EVLA**—an automated, air-gapped cross-lan
 - **Track 6 — Pretraining Gravity, Syntax/Tokens & Interop:** [06-pretraining-gravity-syntax-and-interop.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/06-pretraining-gravity-syntax-and-interop.md)
 - **Track 7 — Prior Art & Post-Mortems (Systems, GPU & AI-Native):** [07-prior-art-and-postmortems.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/07-prior-art-and-postmortems.md)
 - **Track 8 — Systemic Problems of Existing Languages Beyond Speed:** [08-structural-problems-of-existing-languages.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/08-structural-problems-of-existing-languages.md)
+- **Track 9 — Rust Limitations & Polyglot Superpowers (JS/TS, Python, C#, Go, Swift, Elixir):** [09-rust-limitations-and-polyglot-superpowers.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/09-rust-limitations-and-polyglot-superpowers.md)

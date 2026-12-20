@@ -26,10 +26,17 @@ Rather than stopping at toy algorithm benchmarks, Lacon's first real-world provi
 
 ---
 
+## Live Site & Docs
+
+- **Website & Docs:** [https://lacon.pages.dev](https://lacon.pages.dev)
+- **Raw AI Agent Spec (`<4k` tokens):** [https://lacon.pages.dev/spec.md](https://lacon.pages.dev/spec.md) · [`/llms.txt`](https://lacon.pages.dev/llms.txt)
+
 ## Repository Contents
 
+- [`SPEC.md`](SPEC.md) — Compact v0.1 `.lc` language specification for off-the-shelf AI models
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
-- [`research/`](research/) — 8-track foundational research dossier:
+- [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator
+- [`research/`](research/) — 9-track foundational research dossier:
   1. [`01-agent-failure-modes-and-benchmarks.md`](research/01-agent-failure-modes-and-benchmarks.md) — Why AI agents fail in Rust, C++, CUDA, and Triton + benchmark harness design
   2. [`02-memory-ownership-and-concurrency.md`](research/02-memory-ownership-and-concurrency.md) — Zero-lifetime ownership, arenas, linear handles, and color-free concurrency
   3. [`03-gpu-programming-and-compilation.md`](research/03-gpu-programming-and-compilation.md) — Cross-vendor GPU stacks, layered tile/SIMT models, and static GPU safety
@@ -38,6 +45,7 @@ Rather than stopping at toy algorithm benchmarks, Lacon's first real-world provi
   6. [`06-pretraining-gravity-syntax-and-interop.md`](research/06-pretraining-gravity-syntax-and-interop.md) — Token economics, overcoming zero pretraining, constrained decoding, and FFI
   7. [`07-prior-art-and-postmortems.md`](research/07-prior-art-and-postmortems.md) — Lessons from Mojo, MoonBit, Zig, Hylo, Roc, Triton, CubeCL, and AI-native experiments
   8. [`08-structural-problems-of-existing-languages.md`](research/08-structural-problems-of-existing-languages.md) — Systemic language failures beyond raw speed (security, spec drift, builds, determinism)
+  9. [`09-rust-limitations-and-polyglot-superpowers.md`](research/09-rust-limitations-and-polyglot-superpowers.md) — Why Rust hurts creative/GUI apps like PatchWork + superpowers from JS/TS, Python, C#, Go, Swift & Elixir
 
 ---
 
