@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::manifest::KipManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
 
 #[derive(Debug, Clone)]
@@ -9,6 +10,7 @@ struct BindingInfo {
     is_cap: bool,
     moved_at: Option<Span>,
     decl_span: Span,
+    insert_mut_at: Option<usize>,
     ty: Option<TypeExpr>,
 }
 
@@ -16,10 +18,27 @@ struct BindingInfo {
 struct FnMeta {
     sig: FnSig,
     caps: Vec<(String, String)>, // (name, Type)
+    fix_inline: Option<String>,
 }
 
 pub fn check_program(prog: &Program) -> Vec<Diagnostic> {
+    check_program_with_manifest(prog, &KipManifest::default())
+}
+
+pub fn check_program_with_manifest(prog: &Program, manifest: &KipManifest) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+
+    // 0. Manifest edition check
+    if let Some(ed) = &manifest.edition {
+        if !matches!(ed.as_str(), "2027-preview" | "2027" | "0.1" | "0.2") {
+            diags.push(Diagnostic::warning(
+                "MAN001",
+                format!("unknown Kip edition `{}` in Kip.toml (supported: 2027-preview)", ed),
+                Span::new(0, 0),
+                "check edition in Kip.toml",
+            ));
+        }
+    }
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -79,19 +98,67 @@ pub fn check_program(prog: &Program) -> Vec<Diagnostic> {
                 enums.insert(e.name.clone(), e);
             }
             Item::Spec(sp) => specs.push(sp),
+            Item::PluginInterface(pi) => {
+                for sig in &pi.sigs {
+                    for p in &sig.params {
+                        if p.mode == ParamMode::Cap {
+                            diags.push(Diagnostic::error(
+                                "PLG001",
+                                format!(
+                                    "plugin interface `{}` function `{}` cannot take host capability `{}` across WIT boundary",
+                                    pi.name,
+                                    sig.name,
+                                    p.ty.format()
+                                ),
+                                p.span,
+                                "WIT plugin boundaries must be pure data or explicit host imports",
+                            ));
+                        }
+                    }
+                }
+            }
             Item::Fn(f) => {
-                let caps = f
+                let caps: Vec<(String, String)> = f
                     .sig
                     .params
                     .iter()
                     .filter(|p| p.mode == ParamMode::Cap)
                     .map(|p| (p.name.clone(), p.ty.format()))
                     .collect();
+                // Package-level Zero Ambient Authority check against Kip.toml `[caps] allow = [...]`
+                if let Some(allowed) = &manifest.allowed_caps {
+                    for p in &f.sig.params {
+                        if p.mode == ParamMode::Cap {
+                            let cty = p.ty.format();
+                            if !allowed.iter().any(|a| a.eq_ignore_ascii_case(&cty)) {
+                                diags.push(Diagnostic::error(
+                                    "CAP003",
+                                    format!(
+                                        "capability `{}` in `{}` is blocked by Kip.toml [caps].allow ({})",
+                                        cty,
+                                        f.sig.name,
+                                        allowed.join(", ")
+                                    ),
+                                    p.span,
+                                    "grant this capability explicitly in Kip.toml [caps].allow or remove it",
+                                ));
+                            }
+                        }
+                    }
+                }
+                let fix_inline = f.sig.attrs.iter().find_map(|a| {
+                    if a.name == "fix_inline" {
+                        a.args.first().map(|arg| arg.value.clone())
+                    } else {
+                        None
+                    }
+                });
                 fns.insert(
                     f.sig.name.clone(),
                     FnMeta {
                         sig: f.sig.clone(),
                         caps,
+                        fix_inline,
                     },
                 );
             }
@@ -306,6 +373,7 @@ fn check_fn(
                 is_cap: p.mode == ParamMode::Cap,
                 moved_at: None,
                 decl_span: p.span,
+                insert_mut_at: None,
                 ty: Some(p.ty.clone()),
             },
         );
@@ -359,6 +427,7 @@ fn check_block(
             Stmt::Let {
                 is_mut,
                 name,
+                name_span,
                 ty,
                 value,
                 span,
@@ -371,6 +440,7 @@ fn check_block(
                         is_cap: false,
                         moved_at: None,
                         decl_span: *span,
+                        insert_mut_at: if *is_mut { None } else { Some(name_span.start) },
                         ty: ty.clone(),
                     },
                 );
@@ -396,15 +466,22 @@ fn check_block(
                                 .with_secondary(mv, "moved here"),
                             );
                         } else if !info.is_mut {
-                            diags.push(
-                                Diagnostic::error(
-                                    "OWN003",
-                                    format!("cannot mutate immutable binding `{}`", root),
-                                    *span,
-                                    "declare as `mut` to allow exclusive mutation",
-                                )
-                                .with_secondary(info.decl_span, "declared immutable here"),
-                            );
+                            let mut d = Diagnostic::error(
+                                "OWN003",
+                                format!("cannot mutate immutable binding `{}`", root),
+                                *span,
+                                "declare as `mut` to allow exclusive mutation",
+                            )
+                            .with_secondary(info.decl_span, "declared immutable here");
+                            if let Some(pos) = info.insert_mut_at {
+                                d = d.with_suggestion(
+                                    format!("add `mut` to `let {}`", root),
+                                    Applicability::MachineApplicable,
+                                    Span::new(pos, pos),
+                                    "mut ",
+                                );
+                            }
+                            diags.push(d);
                         }
                     }
                 }
@@ -449,6 +526,7 @@ fn check_block(
                         is_cap: false,
                         moved_at: None,
                         decl_span: *span,
+                        insert_mut_at: None,
                         ty: Some(TypeExpr::Named("usize".to_string(), vec![])),
                     },
                 );
@@ -588,6 +666,25 @@ fn check_expr(
                     ));
                 }
                 if let Some(meta) = fns.get(fn_name) {
+                    if let Some(replacement) = &meta.fix_inline {
+                        diags.push(
+                            Diagnostic::warning(
+                                "DEP001",
+                                format!(
+                                    "`{}` is deprecated via @fix_inline; migrate call site to `{}`",
+                                    fn_name, replacement
+                                ),
+                                callee.span,
+                                "run `kip fix --apply-safe` to rewrite automatically",
+                            )
+                            .with_suggestion(
+                                format!("replace `{}` with `{}`", fn_name, replacement),
+                                Applicability::MachineApplicable,
+                                callee.span,
+                                replacement.clone(),
+                            ),
+                        );
+                    }
                     for (_, cap_ty) in &meta.caps {
                         if !active_caps.contains(cap_ty) {
                             diags.push(Diagnostic::error(
@@ -663,6 +760,14 @@ fn check_expr(
             check_expr(scrutinee, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
             for a in arms {
                 check_expr(&a.body, in_gpu, non_uniform_gpu_branch, env, active_caps, fns, diags);
+            }
+        }
+        ExprKind::Supervise { body, on_err } => {
+            let mut b_env = env.clone();
+            check_block(body, in_gpu, non_uniform_gpu_branch, &mut b_env, active_caps, fns, diags);
+            if let Some(fb) = on_err {
+                let mut f_env = env.clone();
+                check_block(fb, in_gpu, non_uniform_gpu_branch, &mut f_env, active_caps, fns, diags);
             }
         }
         _ => {}
@@ -769,6 +874,11 @@ pub fn query_graph_json(prog: &Program) -> String {
                 sp.is_sealed,
                 json_str(&sp.name),
                 sp.sigs.len()
+            )),
+            Item::PluginInterface(pi) => out.push_str(&format!(
+                "{{\"kind\":\"plugin_interface\",\"name\":{},\"sigs\":{}}}",
+                json_str(&pi.name),
+                pi.sigs.len()
             )),
             Item::Const(c) => out.push_str(&format!(
                 "{{\"kind\":\"const\",\"name\":{},\"type\":{}}}",

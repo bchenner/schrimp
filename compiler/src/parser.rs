@@ -65,6 +65,32 @@ impl Parser {
         }
     }
 
+    fn contextual_ident_name(kind: &TokenKind) -> Option<&'static str> {
+        match kind {
+            TokenKind::Out => Some("out"),
+            TokenKind::Cap => Some("cap"),
+            TokenKind::Req => Some("req"),
+            TokenKind::Ens => Some("ens"),
+            TokenKind::Inv => Some("inv"),
+            TokenKind::Spec => Some("spec"),
+            TokenKind::Sealed => Some("sealed"),
+            TokenKind::Plugin => Some("plugin"),
+            TokenKind::Interface => Some("interface"),
+            TokenKind::Supervise => Some("supervise"),
+            TokenKind::Type => Some("type"),
+            TokenKind::Trait => Some("trait"),
+            TokenKind::Impl => Some("impl"),
+            TokenKind::Extern => Some("extern"),
+            TokenKind::Comptime => Some("comptime"),
+            TokenKind::Loop => Some("loop"),
+            _ => None,
+        }
+    }
+
+    fn is_ident_like(kind: &TokenKind) -> bool {
+        matches!(kind, TokenKind::Ident(_)) || Self::contextual_ident_name(kind).is_some()
+    }
+
     fn expect_ident(&mut self) -> (String, Span) {
         match &self.peek().kind {
             TokenKind::Ident(s) => {
@@ -72,11 +98,11 @@ impl Parser {
                 let sp = self.advance().span;
                 (name, sp)
             }
-            TokenKind::Out => {
-                let sp = self.advance().span;
-                ("out".to_string(), sp)
-            }
-            _ => {
+            other => {
+                if let Some(word) = Self::contextual_ident_name(other) {
+                    let sp = self.advance().span;
+                    return (word.to_string(), sp);
+                }
                 let sp = self.peek().span;
                 self.diags.push(Diagnostic::error(
                     "SYN002",
@@ -99,6 +125,7 @@ impl Parser {
                 | TokenKind::Enum
                 | TokenKind::Spec
                 | TokenKind::Sealed
+                | TokenKind::Plugin
                 | TokenKind::Const
                 | TokenKind::Test
                 | TokenKind::At => break,
@@ -247,6 +274,7 @@ impl Parser {
             TokenKind::Enum => Some(Item::Enum(self.parse_enum(attrs, is_pub))),
             TokenKind::Const => Some(Item::Const(self.parse_const(is_pub))),
             TokenKind::Sealed | TokenKind::Spec => Some(Item::Spec(self.parse_spec())),
+            TokenKind::Plugin => Some(Item::PluginInterface(self.parse_plugin_interface())),
             TokenKind::Test => Some(Item::Test(self.parse_test(attrs))),
             TokenKind::Unsafe | TokenKind::Gpu | TokenKind::Fn => {
                 Some(Item::Fn(self.parse_fn(attrs, is_pub)))
@@ -368,6 +396,26 @@ impl Parser {
         }
     }
 
+    fn parse_plugin_interface(&mut self) -> PluginInterfaceDecl {
+        let start = self.expect(&TokenKind::Plugin, "`plugin`");
+        self.expect(&TokenKind::Interface, "`interface`");
+        let (name, _) = self.expect_ident();
+        self.expect(&TokenKind::LBrace, "`{`");
+        let mut sigs = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let attrs = self.parse_attrs();
+            let is_pub = self.eat(&TokenKind::Pub);
+            sigs.push(self.parse_fn_sig(attrs, is_pub));
+            self.eat(&TokenKind::Semi);
+        }
+        let end = self.expect(&TokenKind::RBrace, "`}`");
+        PluginInterfaceDecl {
+            name,
+            sigs,
+            span: start.merge(end),
+        }
+    }
+
     fn parse_test(&mut self, attrs: Vec<Attr>) -> TestDecl {
         let start = self.expect(&TokenKind::Test, "`test`");
         let (name, _) = self.expect_ident();
@@ -391,7 +439,8 @@ impl Parser {
         let mut params = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
             let pstart = self.peek().span;
-            let mode = if self.eat(&TokenKind::Cap) {
+            let mode = if self.at(&TokenKind::Cap) && !matches!(self.peek_at(1).kind, TokenKind::Colon) {
+                self.advance();
                 ParamMode::Cap
             } else if self.eat(&TokenKind::Mut) {
                 ParamMode::Mut
@@ -593,7 +642,7 @@ impl Parser {
     fn parse_let(&mut self) -> Stmt {
         let start = self.expect(&TokenKind::Let, "`let`");
         let is_mut = self.eat(&TokenKind::Mut);
-        let (name, _) = self.expect_ident();
+        let (name, name_span) = self.expect_ident();
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type())
         } else {
@@ -606,6 +655,7 @@ impl Parser {
         Stmt::Let {
             is_mut,
             name,
+            name_span,
             ty,
             value,
             span: start.merge(end),
@@ -825,10 +875,11 @@ impl Parser {
                 ParamMode::Mut
             } else if self.eat(&TokenKind::Move) {
                 ParamMode::Move
-            } else if self.at(&TokenKind::Out) && matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
+            } else if self.at(&TokenKind::Out) && Self::is_ident_like(&self.peek_at(1).kind) {
                 self.advance();
                 ParamMode::Out
-            } else if self.eat(&TokenKind::Cap) {
+            } else if self.at(&TokenKind::Cap) && Self::is_ident_like(&self.peek_at(1).kind) {
+                self.advance();
                 ParamMode::Cap
             } else {
                 ParamMode::Read
@@ -940,10 +991,28 @@ impl Parser {
                 }
             }
             TokenKind::Match => self.parse_match(),
-            TokenKind::Out => {
+            TokenKind::Supervise if matches!(self.peek_at(1).kind, TokenKind::LBrace) => {
+                self.advance();
+                let body = self.parse_block();
+                let mut end = body.span;
+                let on_err = if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "on_err") {
+                    self.advance();
+                    let fb = self.parse_block();
+                    end = fb.span;
+                    Some(fb)
+                } else {
+                    None
+                };
+                Expr {
+                    kind: ExprKind::Supervise { body, on_err },
+                    span: tok.span.merge(end),
+                }
+            }
+            ref other if Self::contextual_ident_name(other).is_some() => {
+                let word = Self::contextual_ident_name(other).unwrap().to_string();
                 self.advance();
                 Expr {
-                    kind: ExprKind::Ident("out".to_string()),
+                    kind: ExprKind::Ident(word),
                     span: tok.span,
                 }
             }

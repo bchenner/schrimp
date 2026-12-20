@@ -1,0 +1,15 @@
+[package]
+name = "kip-gpu"
+version = "0.2.0"
+edition = "2024"
+description = "Native wgpu (DX12 / Vulkan / Metal) compute runner and differential oracle for Kip (.kp) shaders"
+license = "Apache-2.0"
+
+[dependencies]
+wgpu = "24"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

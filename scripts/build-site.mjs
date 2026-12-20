@@ -369,7 +369,7 @@ function renderTopbar(activeSection, showDocsMobile = false) {
     </div>
     <nav class="nav-links" aria-label="Primary">
       <a href="/docs/" class="${activeSection === 'docs' ? 'active' : ''}">Docs</a>
-      <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.1 Spec</a>
+      <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.2 Spec</a>
       <a href="/docs/patchwork/" class="${activeSection === 'patchwork' ? 'active' : ''}">PatchWork</a>
       <a href="/docs/research/" class="${activeSection === 'research' ? 'active' : ''}">Research</a>
       <a href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -388,7 +388,7 @@ const SEARCH_MODAL = `<div class="modal-backdrop" id="search-backdrop" role="dia
   <div class="search-modal">
     <div class="search-input-wrap">
       <span style="color:var(--amber);font-family:var(--font-mono);font-size:0.85rem;">&gt;_</span>
-      <input class="search-input" id="search-input" type="search" placeholder="Search Kip docs, v0.1 spec, GPU model, research tracks..." autocomplete="off">
+      <input class="search-input" id="search-input" type="search" placeholder="Search Kip docs, v0.2 spec, GPU model, research tracks..." autocomplete="off">
       <span class="kbd">ESC</span>
     </div>
     <div class="search-results" id="search-results"></div>
@@ -404,7 +404,7 @@ function renderFooter() {
     </div>
     <div class="footer-links">
       <a href="/docs/">Docs</a>
-      <a href="/docs/spec/">v0.1 Spec</a>
+      <a href="/docs/spec/">v0.2 Spec</a>
       <a href="/spec.md">Raw /spec.md</a>
       <a href="/llms.txt">/llms.txt</a>
       <a href="/docs/research/">Research Library</a>
@@ -457,14 +457,14 @@ ${renderTopbar('home', false)}
   <!-- HERO -->
   <section class="hero">
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>PHASE 0 · OPEN SOURCE (APACHE 2.0) · FILE EXTENSION .KP</div>
+      <div class="hero-badge"><span class="hero-dot"></span>KIP v0.2.0 LIVE · OPEN SOURCE (APACHE 2.0) · 3-OS CI GREEN · .KP</div>
       <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
       <p class="hero-lead">
         <strong>Kip</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, and built-in capability security.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
-        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.1 AI Spec (~2.6k tokens)</a>
+        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.2 AI Spec (~3.2k tokens)</a>
         <a class="btn btn-ghost" href="https://github.com/bchenner/kip" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
       </div>
 
@@ -578,7 +578,7 @@ ${renderTopbar('home', false)}
     <div class="container">
       <div class="section-label">03 / Architecture</div>
       <h2 class="section-title">Six orthogonal primitives. Zero kitchen-sink bloat.</h2>
-      <p class="section-sub">Designed so the complete v0.1 specification fits in under 3,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
+      <p class="section-sub">Designed so the complete v0.2 specification fits in under 3,500 tokens—small enough for any AI model to hold in full context on every turn.</p>
       <div class="grid-3">
         <a class="card card-link" href="/docs/spec/">
           <span class="card-icon">SYNTAX</span>
@@ -661,20 +661,15 @@ ${renderTopbar('home', false)}
       <div class="section-label">05 / Phased Execution</div>
       <h2 class="section-title">From spec to native silicon—with hard go/no-go gates</h2>
       <p class="section-sub">Insulate the frontend behind our own Typed Mid-IR so v1 ships fast with real native speed, then graduates cleanly to Cranelift, LLVM, and MLIR.</p>
+      <div class="phase-row">
+        <div class="phase-tag">PHASE 0 · DONE</div>
+        <div><strong>Spec, 10-Track Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">Compact <code>.kp</code> spec, ${trackCount}-track research dossier, desktop studio audit, and benchmark harness.</div></div>
+        <span class="pill pill-green">Complete</span>
+      </div>
       <div class="phase-row current">
-        <div class="phase-tag">PHASE 0 · NOW</div>
-        <div><strong>Spec, Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">v0.1 compact spec, ${trackCount}-track research dossier, PatchWork fork audit, and EVLA anti-cheat benchmark harness.</div></div>
-        <span class="pill pill-amber">In Progress</span>
-      </div>
-      <div class="phase-row">
-        <div class="phase-tag">PHASE 1</div>
-        <div><strong>CPU Core MVP + Sub-50ms Agent ACI</strong><div style="font-size:0.86rem;color:var(--text-muted);">Incremental checker, MVS/capability/contract engine, NDJSON auto-fixes, and Mid-IR → Rust/C native codegen.</div></div>
-        <span class="pill pill-cyan">&lt;50ms check · ≥90% Rust speed</span>
-      </div>
-      <div class="phase-row">
-        <div class="phase-tag">PHASE 2</div>
-        <div><strong>Unified GPU v1 + Deterministic CPU Simulator</strong><div style="font-size:0.86rem;color:var(--text-muted);">3-tier GPU kernels, WGSL uniformity + Descend Views, direct NVVM/PTX + SPIR-V/Naga, and differential ULP/SQNR oracle.</div></div>
-        <span class="pill pill-cyan">0 sanitizer errors</span>
+        <div class="phase-tag">PHASE 1–2 · LIVE</div>
+        <div><strong>v0.2 Compiler + Native GPU Runner + Stage 2 Viewport</strong><div style="font-size:0.86rem;color:var(--text-muted);">~1 ms checker, MVS + Kip.toml capability allowlists, zero-LLM kip fix, Wasm +simd128 + bounds hoisting, WIT plugins, Signal/supervise, and real Vulkan/DX12/Metal wgpu execution.</div></div>
+        <span class="pill pill-amber">v0.2.0 Shipped</span>
       </div>
       <div class="phase-row">
         <div class="phase-tag">PHASE 3–4</div>
@@ -743,8 +738,8 @@ function buildDocsSite(researchTracks) {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Kip v0.1 Language Specification (.KP)',
-      navLabel: 'v0.1 Language Spec',
+      title: 'Kip v0.2 Language Specification (.kp)',
+      navLabel: 'v0.2 Language Spec',
       section: 'spec',
       description: 'Compact <4k-token formal grammar, type system, ownership, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
@@ -884,7 +879,7 @@ ${SEARCH_MODAL}
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, and built-in capability security.
 
 ## Primary AI Agent Spec
-- [Kip v0.1 Spec (Raw Markdown, <4k tokens)](https://kip-4dc.pages.dev/spec.md): Complete compact grammar, type rules, ownership model, GPU tiers, capabilities, and CLI.
+- [Kip v0.2 Spec (Raw Markdown, <4k tokens)](https://kip-4dc.pages.dev/spec.md): Complete compact grammar, contextual keywords, capability manifests, WIT plugins, GPU model, and CLI.
 
 ## Documentation
 - [Plain-English Introduction](https://kip-4dc.pages.dev/docs/)

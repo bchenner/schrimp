@@ -1,6 +1,7 @@
 # Build outputs
 /target/
 /compiler/target/
+/compiler/gpu-runner/target/
 /dist/
 /site/dist/
 /build/

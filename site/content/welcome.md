@@ -1,6 +1,8 @@
-# What Is Kip (`.KP`)?
+# What Is Kip (`.kp`)?
 
-**Kip** (short, snappy, built to pack maximum meaning into minimum tokens) is a programming language designed purely for **off-the-shelf AI coding models** to write and **modern CPUs + GPUs** to execute—with human readability treated as a non-factor.
+**Kip** (short, snappy, built to pack maximum meaning into minimum tokens) is an open-source programming language designed purely for **off-the-shelf AI coding models** to write and **modern CPUs + GPUs** to execute—with human readability treated as a non-factor.
+
+> **v0.2.0 Live:** The zero-dependency Kip compiler (`compiler/`), 3-OS CI (**macOS Apple Silicon, Windows, Linux**), deterministic auto-fixer (`kip fix --apply-safe`), `Kip.toml` capability manifests, WebAssembly (`+simd128` + static bounds-check hoisting), WIT plugins, reactive `Signal[T]`, `supervise` crash isolation, and native hardware GPU runner (`kip-gpu` over DX12/Vulkan/Metal) are live and benchmarked below.
 
 ---
 
@@ -24,10 +26,10 @@ Every programming language built over the last 70 years had to make painful comp
 
 ## Using Kip With Off-the-Shelf AI Models
 
-You don't need a custom-trained model to write Kip. The entire v0.1 specification fits in **under 3,000 tokens** and is hosted directly at [`/spec.md`](/spec.md) (and indexed at [`/llms.txt`](/llms.txt)):
+You don't need a custom-trained model to write Kip. The entire v0.2 specification fits in **under 3,500 tokens** and is hosted directly at [`/spec.md`](/spec.md) (and indexed at [`/llms.txt`](/llms.txt)):
 
 ```bash
-# Fetch the complete machine-compact Kip v0.1 spec for any AI context window
+# Fetch the complete machine-compact Kip v0.2 spec for any AI context window
 curl -s https://kip-4dc.pages.dev/spec.md
 ```
 
@@ -42,6 +44,6 @@ Or click **Copy AI Spec** in the top navigation bar to paste the entire language
 | **[70 Years of Coding Languages](/docs/history/)** | Why Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly shaped Kip's exact design. |
 | **[Core Concepts (Plain English)](/docs/concepts/)** | How Kip gets Rust speed without lifetimes, built-in permissions, GPU safety, and dual wire modes. |
 | **[PatchWork Proving Ground](/docs/patchwork/)** | How we test Kip on a real desktop AI video studio instead of toy benchmarks. |
-| **[Kip v0.1 Spec (`SPEC.md`)](/docs/spec/)** | The complete compact `.KP` grammar, type rules, GPU model, and CLI interface. |
+| **[Kip v0.2 Spec (`SPEC.md`)](/docs/spec/)** | The complete compact `.kp` grammar, contextual keywords, capability manifests, GPU model, WIT plugins, and CLI interface. |
 | **[Master Plan & Benchmarks](/docs/roadmap/)** | The 5-phase compiler roadmap and 60-task Execution-Verified Language Arena (EVLA). |
 | **[10-Track Research Library](/docs/research/)** | Deep empirical research backing every architectural decision—including Rust's GUI/plugin limitations, JS/Python/C# superpowers, and 30-year PL evolution patterns. |

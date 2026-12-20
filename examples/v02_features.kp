@@ -1,0 +1,58 @@
+mod v02_features;
+
+// 1. Stable cross-language plugin ABI -> compiles to WebAssembly Component Model (.wit)
+plugin interface FilterPlugin {
+  fn apply_gain(pixels: []u32, gain: f32) usize
+  fn get_plugin_version() u32
+}
+
+pub fn get_plugin_version() u32 {
+  ret 2;
+}
+
+// 2. Automated API migration via @fix_inline (Go 1.26-inspired zero-LLM migration)
+@fix_inline("apply_gain")
+pub fn legacy_gain(pixels: []u32, gain: f32) usize {
+  ret apply_gain(pixels, gain);
+}
+
+pub fn apply_gain(pixels: []u32, gain: f32) usize {
+  // Contextual keywords work freely as normal identifiers (Track 10 keyword budget!)
+  let cap = pixels.len;
+  let inv = if gain > 0.0 { 1.0 / gain } else { 0.0 };
+  let out = cap;
+  let req = inv;
+  if req < 0.0 { ret 0; }
+  ret out;
+}
+
+// 3. Reactive Signal[T] + Crash-isolated `supervise` fault boundary (Track 9 polyglot superpowers)
+pub fn safe_plugin_step(should_crash: bool) i64 {
+  let mut state = signal(10);
+  state.set(42);
+  let res: i64 = supervise {
+    if should_crash {
+      assert(false, "simulated plugin crash");
+    }
+    state.get() + (state.version() as i64)
+  } on_err {
+    -1
+  };
+  ret res;
+}
+
+test v02_polyglot_and_contextual_keywords {
+  let px: Vec[u32] = [10, 20, 30, 40];
+  assert(apply_gain(px, 2.0) == 4, "contextual keywords + slice len");
+  assert(get_plugin_version() == 2, "plugin version");
+
+  let mut sig = signal(100);
+  assert(sig.get() == 100 && sig.version() == 0, "signal init");
+  sig.set(100);
+  assert(sig.version() == 0, "no-op set keeps version");
+  sig.set(250);
+  assert(sig.get() == 250 && sig.version() == 1, "signal bump on change");
+
+  assert(safe_plugin_step(false) == 43, "supervise happy path");
+  assert(safe_plugin_step(true) == -1, "supervise catches panic cleanly");
+}

@@ -263,6 +263,28 @@ impl Formatter {
                 }
                 self.out.push('}');
             }
+            Item::PluginInterface(pi) => {
+                self.out.push_str("plugin interface ");
+                self.out.push_str(&pi.name);
+                self.sp();
+                self.out.push('{');
+                if self.mode == FmtMode::Human {
+                    self.indent += 1;
+                }
+                for (i, sig) in pi.sigs.iter().enumerate() {
+                    if self.mode == FmtMode::Human {
+                        self.nl();
+                    } else if i > 0 {
+                        self.out.push(';');
+                    }
+                    self.write_fn_sig(sig);
+                }
+                if self.mode == FmtMode::Human {
+                    self.indent -= 1;
+                    self.nl();
+                }
+                self.out.push('}');
+            }
             Item::Fn(f) => {
                 self.write_fn_sig(&f.sig);
                 self.sp();
@@ -618,6 +640,17 @@ impl Formatter {
                     self.write_expr(&a.body);
                 }
                 self.out.push('}');
+            }
+            ExprKind::Supervise { body, on_err } => {
+                self.out.push_str("supervise");
+                self.sp();
+                self.write_block(body);
+                if let Some(fb) = on_err {
+                    self.sp();
+                    self.out.push_str("on_err");
+                    self.sp();
+                    self.write_block(fb);
+                }
             }
             ExprKind::Try(inner) => {
                 self.write_expr(inner);

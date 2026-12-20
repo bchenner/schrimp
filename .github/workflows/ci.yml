@@ -41,17 +41,31 @@ jobs:
           KIP="./compiler/target/release/kip"
           "$KIP" version
           "$KIP" check examples/hello_mvs.kp --json
+          "$KIP" check examples/v02_features.kp --json
           if "$KIP" check examples/bad_safety.kp --json; then
             echo "ERROR: bad_safety.kp should have failed!"
             exit 1
           fi
           "$KIP" query tokens examples/hello_mvs.kp
-          "$KIP" query graph examples/hello_mvs.kp
+          "$KIP" query graph examples/v02_features.kp
 
-      - name: Run native Kip tests
+      - name: Run native Kip tests & verify v0.2 auto-fix + WIT + Kip.toml CAP003
         shell: bash
         run: |
-          ./compiler/target/release/kip test examples/hello_mvs.kp
+          KIP="./compiler/target/release/kip"
+          "$KIP" test examples/hello_mvs.kp
+          "$KIP" test examples/v02_features.kp
+          "$KIP" build examples/v02_features.kp --target=wit -o out/ci
+          test -s out/ci/v02_features.wit
+          cp Kip.toml out/ci/Kip.toml
+          printf 'mod cap_block;\npub fn sneaky(cap n: Net) i64 { ret 1; }\n' > out/ci/cap_block.kp
+          if "$KIP" check out/ci/cap_block.kp --json; then
+            echo "ERROR: Kip.toml CAP003 should have blocked Net!"
+            exit 1
+          fi
+          printf 'mod fix_ci;\n@fix_inline("new_fn")\npub fn old_fn(a: i64) i64 { ret a; }\npub fn new_fn(a: i64) i64 { ret a; }\npub fn f() i64 { let x = old_fn(1); x += 2; ret x; }\n' > out/ci/fix_ci.kp
+          "$KIP" fix out/ci/fix_ci.kp --apply-safe --json
+          "$KIP" check out/ci/fix_ci.kp --json
 
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         shell: bash

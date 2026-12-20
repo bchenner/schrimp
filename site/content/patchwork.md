@@ -1,31 +1,40 @@
-# Proving Ground: Porting PatchWork
+# Proving Ground: Real Desktop AI Video Studio
 
-Most new programming languages brag about Fibonacci microbenchmarks and then collapse on real software. Kip's first real-world proving ground is **forking and porting core engines of PatchWork**—a desktop AI video studio and timeline editor—slice by slice.
-
----
-
-## Why PatchWork Tests Every Single Claim
-
-A desktop AI video studio isn't a toy algorithm—it hits **all four hard dimensions** of modern software at once:
-
-| PatchWork Subsystem | What It Demands | What Kip Must Prove |
-| :--- | :--- | :--- |
-| **Video Frame Compositor & Export Renderer** | Real-time 60fps timeline scrubbing, blending, color grading, masks, audio mixing, GPU export | **Raw CPU + GPU speed:** faster export times, higher scrubbing FPS, lower RAM & GPU VRAM vs. original stack. |
-| **Workflow Graph (`.nbflow`) & Timeline Engine** | Node dependency scheduling, approval gates, split/trim/duplicate, atomic turn-revert undo | **Zero-crash correctness & instant replay:** deterministic state transitions and zero borrow-checker friction for AI agents. |
-| **Vault, Spend Caps & Plugins/Skills** | Strict isolation of API keys, hard spend caps, approval gates nothing can bypass | **Capability security:** compiler proves untrusted skills or edits cannot touch Vault keys or leak network calls. |
-| **FFmpeg, OS Windowing & AI Model APIs** | Hardware video codecs (NVENC/VideoToolbox), desktop shell, cloud model calls | **Real-world interop:** seamless C/OS library calling without rewriting FFmpeg or Chrome. |
+Most new programming languages brag about Fibonacci microbenchmarks and then collapse on real software. Kip's real-world proving ground is **porting the highest-impact engines of a desktop AI video studio** incrementally—one hot engine at a time—measuring exact correctness, runtime speed, GPU throughput, binary size, and AI token efficiency head-to-head against the original JS/Python/Electron stack.
 
 ---
 
-## Slice-by-Slice Porting Strategy
+## Measured v0.2 Benchmarks (Zero-Diff Verified)
 
-Rather than attempting a big-bang rewrite of the entire desktop GUI before the compiler matures, we run a controlled **vertical-slice experiment** inside a dedicated PatchWork fork:
+All CPU/Wasm benchmarks ran on Windows x64 (Node 24 V8 + Python 3.12); all GPU benchmarks executed Kip-compiled `.wgsl` shaders on an integrated **Intel UHD Graphics (Vulkan)** via `kip-gpu` (`wgpu`), verified against CPU `@ref` outputs by the differential oracle:
 
-1. **Audit & Baseline:** Inspect the local PatchWork repository, profile real bottlenecks (render/export latency, frame scrub FPS, memory footprint, graph execution), and lock baseline measurements.
-2. **Select Slice #1:** Isolate one self-contained, high-impact engine (such as the **timeline compositor / frame render pipeline** or **workflow graph engine**) behind a clean C/FFI boundary.
-3. **Build Kip v0.1 Around Real Needs:** Implement the exact compact `.KP` compiler subset needed to compile Slice #1 down to native CPU + GPU machine code.
-4. **Head-to-Head Agent Port & Benchmark:** Have the exact same off-the-shelf AI model port Slice #1 and measure:
-   * **Runtime Speed:** Export seconds, scrubbing FPS, latency p50/p99
-   * **Resource Efficiency:** Peak RAM, GPU VRAM, compiled binary size
-   * **AI Compactness & Reliability:** Total tokens spent, compiler retry loops, and escaped bugs caught by sanitizers
-5. **Expand Slice by Slice:** Replace additional engines inside the fork until the entire performance-critical core runs natively in Kip.
+| Workload | Baseline | Kip v0.2 Wasm (`+simd128` + bounds hoist) | Kip v0.2 Native x64 DLL (`--native-cpu`) | Kip v0.2 Real Hardware GPU (Vulkan) | Speedup vs. Baseline |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Graph snapshot diff (N=1000)** | 0.619 ms (JS) | **0.005 ms** (exact 0 diff) | — | — | **125.6×** |
+| **Graph snapshot diff (N=300)** | 0.319 ms (JS) | **0.003 ms** (exact 0 diff) | — | — | **109.1×** |
+| **Column layout PAVA solver (N=2000)** | 0.054 ms (JS) / 0.817 ms (Py) | **0.008 ms** (0 diff) | **0.009 ms** (0 diff) | — | **11.5× vs JS / 87.3× vs Py** |
+| **Sugiyama DAG layering (N=300, E=600)** | 1.660 ms (JS TypedArray) | **0.812 ms** (0 diff) | — | — | **2.1×** |
+| **EDL transcript word remap (5k × 120 cuts)** | 77.22 ms (Python) | — | **0.956 ms** (`2.3e-13` diff) | — | **75.9×** |
+| **60s 48 kHz audio silence scan (2.88M samples)** | 2.477 ms (JS) | **1.546 ms** (0 diff) | — | — | **1.52×** |
+| **1080p RGBA frame crossfade (2.07M px)** | 20.91 ms (JS) / ~395 ms @360p (Py) | **7.017 ms** (142 FPS) | **12.75 ms** (78 FPS) | **1.042 ms (`959.8 FPS`, 0 px diff!)** | **3.0× Wasm / 20.1× GPU vs JS** |
+| **1080p → 512×288 bilinear thumbnail** | 4.64 ms (JS) | **3.930 ms** (254/s) | **3.710 ms** (270/s) | **0.760 ms (`1,315/s`, 55.1 dB SQNR)** | **1.23× Wasm / 6.1× GPU vs JS** |
+
+### Stage 2 Hybrid Native GPU Viewport vs. Electron
+
+Replacing a bundled Electron 43 shell with a thin native window + `wgpu` GPU surface executing Kip's compiled `.wgsl` shaders directly on GPU memory (zero CPU pixel readback):
+
+| Metric | Bundled Electron 43 Shell | Kip Stage 2 Native GPU Shell | Difference |
+| :--- | :--- | :--- | :--- |
+| **Runtime binary / dist size** | 224.6 MB exe / 356.9 MB dist (75 files) | **4.59 MB** (single native binary) | **77.8× smaller** |
+| **1080p Kip WGSL compute + fullscreen blit** | ~20.9 ms JS + browser IPC | **2.354 ms median (`424.8 FPS`)** | **~8.9× faster** |
+| **Compiled `.wasm` modules** | — | **22–23 KB** (`+simd128`) | Instant load |
+
+---
+
+## Incremental Porting Strategy (Why Not Rewrite Everything at Once)
+
+Porting a creative desktop app works best **one high-leverage engine at a time**, keeping existing UI/AI-SDK/FFmpeg ecosystems bridged while replacing hot compute and graph engines:
+
+1. **Slice A — Pure Graph & Sync Core:** DAG layering, isotonic layout solvers, and snapshot diffing compiled to ~23 KB `.wasm` (`+simd128`) with transparent fallback.
+2. **Slice B — Media, Audio & GPU Kernels:** EDL word remapping, audio silence scanning, RGBA compositing, and thumbnail downscaling compiled from one `.kp` file to Wasm, Python native DLL/dylib, portable WGSL compute shaders, and `.wit` plugin boundaries.
+3. **Stage 2 — Hybrid Native GPU Viewport:** Keep HTML/CSS studio panels lightweight via OS-native WebView while moving the video preview & node canvas onto a 4.6 MB native `wgpu` GPU surface running Kip shaders at 400+ FPS.

@@ -1,4 +1,4 @@
-# Kip v0.1 Language Specification (`.KP`)
+# Kip v0.2 Language Specification (`.kp`)
 
 > **Target audience:** Off-the-shelf AI coding agents (Claude, GPT, Gemini) + compiler implementers.
 > **Design goal:** Maximum semantic density in minimum tokens, zero lifetime calculus, zero ambient authority, Rust-class CPU speed (`noalias`), CUDA/Metal/Vulkan-class GPU speed, and `<50ms` machine-repairable feedback.
@@ -7,14 +7,16 @@
 
 ## 1. Lexical Structure & Wire Modes
 
-- **Encoding:** UTF-8. Extension: `.KP`.
-- **Two lossless views (`Kip fmt`):**
+- **Encoding:** UTF-8. Extension: `.kp`.
+- **Editions & Capability Manifest (`Kip.toml`):** Declares `edition = "2027-preview"` and `[caps] allow = [...]`; the compiler rejects any function requesting an undeclared package capability (`CAP003`).
+- **Two lossless views (`kip fmt`):**
   - **Compact Wire Mode (`--compact`, default for AI context):** Strips comments, blank lines, and extra indentation; separates statements with `;`. Saves ~25–35% LLM tokens with zero semantic loss.
   - **Human View (`--human`):** Standard 2-space pretty-printed layout for PRs/audits.
 - **Grammar class:** Strictly **LL(1)** with explicit `{}` blocks (no indentation sensitivity, no `::<T>` turbofish, no preprocessor macros, no operator overloading).
-- **Keywords (32 total, all 1-token BPE):**
-  `mod` `use` `pub` `type` `struct` `enum` `trait` `impl` `fn` `gpu` `spec` `sealed` `cap` `let` `mut` `move` `out` `if` `else` `match` `for` `while` `loop` `ret` `break` `cont` `true` `false` `unsafe` `extern` `comptime` `test`
-- **Contract clauses:** `req` (precondition), `ens` (postcondition), `inv` (type/loop invariant).
+- **Keywords (strictly bounded, contextual wherever unambiguous):**
+  - Core hard keywords: `mod` `use` `pub` `struct` `enum` `fn` `gpu` `let` `mut` `move` `if` `else` `match` `for` `in` `while` `ret` `break` `cont` `true` `false` `unsafe` `test` `as` `const`
+  - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
+- **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `kip fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 
 ### Minimal EBNF Core
@@ -125,16 +127,14 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
   - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins) + thin register-friendly Error ABI.
-- **Single Hermetic CLI (`Kip` — Dual-Mode JIT Dev + AOT Release):**
-  - `Kip run <file.KP>` / `Kip repl` — Instant Cranelift JIT execution (Python-speed prototyping, no manifest required).
-  - `Kip dev --hot` — Dual-mode Cranelift JIT + jump-table **<50ms live hot-reload** preserving arena/UI state.
-  - `Kip check --json` — Sub-50ms fault-tolerant NDJSON diagnostics + `MachineApplicable` patches.
-  - `Kip fix --apply-safe --json` — Zero-token deterministic repair.
-  - `Kip query type|layout|own|gpu-budget|graph <target> --json` — Compiler-as-oracle introspection.
-  - `Kip test [--dst --seed=N] [--gpu-sim] [--gpu] --json` — Unit, PBT, fuzz, DST, and GPU differential oracle.
-  - `Kip verify [--gpu] --json` — Opt-in Faial DRF + Kani-style BMC.
-  - `Kip fmt [--compact|--human]` — Lossless canonical formatting.
-  - `Kip build --target=native|ptx|spirv|wasm|wit|py|rust` — Hermetic content-addressed AOT release builds (LLVM/MLIR).
+- **Working v0.2 CLI (`kip` — zero-dependency Rust binary):**
+  - `kip check <file.kp> [--json]` — ~1 ms NDJSON diagnostics (`OWN001–004`, `CAP001–003`, `SPEC001–006`, `GPU001–003`, `DEP001`) + `MachineApplicable` spans.
+  - `kip fix <file.kp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003` missing `mut`, `@fix_inline` call-site migration).
+  - `kip query layout|graph|tokens <file.kp>` — Compiler-as-oracle C-ABI layout, 16-byte GPU alignment, capability graph, and BPE wire-token counts.
+  - `kip test <file.kp> [--gpu]` — Native test runner + hardware WGSL validation/differential oracle (`kip-gpu` over DX12/Vulkan/Metal).
+  - `kip fmt <file.kp> [--compact|--human] [-w]` — Lossless canonical formatting.
+  - `kip build <file.kp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]` — Compiles to native executables, `lib*.{dll,dylib,so}` + `.py`, WebAssembly (`+simd128` + static bounds-check hoisting), standalone `@group(0)` WGSL compute kernels, and WebAssembly Component Model `.wit` plugin interfaces.
+  - `kip run <file.kp> [--release]` — Compile and execute immediately.
 
 ---
 

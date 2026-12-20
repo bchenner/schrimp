@@ -52,10 +52,13 @@ Rather than stopping at toy algorithm benchmarks, Kip's first real-world proving
 
 ## Status
 
-**Phase 0 — Research & Planning.** Next milestones:
-1. Audit target PatchWork fork and select Slice #1 for head-to-head benchmarking.
-2. Author compact v0.1 `SPEC.md` (`<4k` tokens) and `.KP` grammar.
-3. Build v0.1 compiler (fast checker + JSON diagnostics + native CPU/GPU codegen).
+**Kip v0.2.0 — Working Compiler, 3-OS CI & Real-World Benchmarks.**
+
+What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, ~750 KB binary, tested across **macOS Apple Silicon, Windows, and Linux** in GitHub Actions):
+- **~1 ms `kip check --json`** enforcing Mutable Value Semantics (`OWN001–004`), zero ambient authority (`CAP001–003` with `Kip.toml` package capability ceilings), sealed specs (`SPEC001–006`), GPU safety (`GPU001–003`), and contextual keywords.
+- **Deterministic zero-LLM `kip fix --apply-safe --json`** repairing `MachineApplicable` spans (`OWN003` missing `mut`, Go 1.26-inspired `@fix_inline` API migrations).
+- **Multi-target compilation from one `.kp` file:** native binaries, Python `ctypes` + `lib*.{dll,dylib,so}` (`--target=py`), WebAssembly with `+simd128` & static bounds-check hoisting (`--target=wasm --release`), portable WGSL compute shaders (`--target=wgsl`), and stable WebAssembly Component Model plugin interfaces (`--target=wit`).
+- **Polyglot app superpowers:** built-in reactive `Signal[T]` state, Erlang/Elixir-inspired `supervise { ... } on_err { ... }` crash-isolation boundaries, and companion native `wgpu` (`compiler/gpu-runner/`) DX12/Vulkan/Metal GPU runner with `@ref` differential precision oracle.
 
 ## License
 

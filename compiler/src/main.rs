@@ -3,8 +3,10 @@ mod ast;
 mod check;
 mod codegen_rust;
 mod codegen_wgsl;
+mod codegen_wit;
 mod fmt;
 mod lexer;
+mod manifest;
 mod parser;
 mod span;
 
@@ -14,13 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::time::Instant;
 
-use crate::check::{check_program, query_graph_json, query_layout_json};
+use crate::check::{check_program_with_manifest, query_graph_json, query_layout_json};
 use crate::codegen_rust::{EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper};
-use crate::codegen_wgsl::emit_wgsl;
+use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
+use crate::codegen_wit::emit_wit;
 use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program};
 use crate::lexer::lex;
+use crate::manifest::{KipManifest, load_nearest_manifest};
 use crate::parser::Parser;
-use crate::span::{Diagnostic, Severity, json_str};
+use crate::span::{Applicability, Diagnostic, Severity, TextEdit, json_str};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -30,8 +34,9 @@ fn main() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("kip 0.1.0 (.kp)"),
+        "version" | "--version" | "-V" => println!("kip 0.2.0 (.kp)"),
         "check" => cmd_check(&args[1..]),
+        "fix" => cmd_fix(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
         "query" => cmd_query(&args[1..]),
         "test" => cmd_test(&args[1..]),
@@ -46,13 +51,14 @@ fn main() {
 
 fn print_help() {
     println!(
-        "kip 0.1.0 — Machine-compact programming language compiler (.kp)\n\n\
+        "kip 0.2.0 — Machine-compact programming language compiler (.kp)\n\n\
          USAGE:\n\
          \x20 kip check <file.kp> [--json]\n\
+         \x20 kip fix <file.kp> [--apply-safe] [--json]\n\
          \x20 kip fmt <file.kp> [--compact|--human] [-w]\n\
          \x20 kip query <layout|graph|tokens> <file.kp>\n\
-         \x20 kip test <file.kp> [--json]\n\
-         \x20 kip build <file.kp> --target=<native|cdylib|wasm|py|wgsl|rust> [-o <dir>] [--release]\n\
+         \x20 kip test <file.kp> [--json] [--gpu]\n\
+         \x20 kip build <file.kp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]\n\
          \x20 kip run <file.kp> [--release]"
     );
 }
@@ -67,12 +73,12 @@ fn read_source(file: &str) -> String {
     }
 }
 
-fn parse_and_check(src: &str) -> (ast::Program, Vec<Diagnostic>) {
+fn parse_and_check(src: &str, manifest: &KipManifest) -> (ast::Program, Vec<Diagnostic>) {
     let (tokens, mut diags) = lex(src);
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
     diags.extend(parser.diags);
-    let sem_diags = check_program(&prog);
+    let sem_diags = check_program_with_manifest(&prog, manifest);
     diags.extend(sem_diags);
     (prog, diags)
 }
@@ -89,16 +95,23 @@ fn cmd_check(args: &[String]) {
     let json_mode = args.iter().any(|a| a == "--json");
     let t0 = Instant::now();
     let src = read_source(file);
-    let (_prog, diags) = parse_and_check(&src);
+    let manifest = load_nearest_manifest(file);
+    let (_prog, diags) = parse_and_check(&src, &manifest);
     let elapsed_us = t0.elapsed().as_micros();
     let err_count = diags.iter().filter(|d| d.severity == Severity::Error).count();
 
     if json_mode {
         let diag_json: Vec<String> = diags.iter().map(|d| d.to_json(file, &src)).collect();
+        let edition_json = manifest
+            .edition
+            .as_deref()
+            .map(json_str)
+            .unwrap_or_else(|| "null".to_string());
         println!(
-            "{{\"ok\":{},\"file\":{},\"elapsed_us\":{},\"errors\":{},\"diagnostics\":[{}]}}",
+            "{{\"ok\":{},\"file\":{},\"edition\":{},\"elapsed_us\":{},\"errors\":{},\"diagnostics\":[{}]}}",
             err_count == 0,
             json_str(file),
+            edition_json,
             elapsed_us,
             err_count,
             diag_json.join(",")
@@ -113,6 +126,110 @@ fn cmd_check(args: &[String]) {
     }
     if err_count > 0 {
         exit(1);
+    }
+}
+
+fn cmd_fix(args: &[String]) {
+    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
+        eprintln!("usage: kip fix <file.kp> [--apply-safe] [--json]");
+        exit(2);
+    });
+    let apply_safe = args.iter().any(|a| a == "--apply-safe");
+    let json_mode = args.iter().any(|a| a == "--json");
+
+    let src = read_source(file);
+    let manifest = load_nearest_manifest(file);
+    let (_prog, diags) = parse_and_check(&src, &manifest);
+
+    // Collect MachineApplicable edits deterministically and resolve overlaps cleanly
+    let mut candidate_edits: Vec<(String, TextEdit)> = Vec::new();
+    for d in &diags {
+        for sug in &d.suggestions {
+            if sug.applicability == Applicability::MachineApplicable {
+                for ed in &sug.edits {
+                    candidate_edits.push((d.code.clone(), ed.clone()));
+                }
+            }
+        }
+    }
+    candidate_edits.sort_by_key(|(_, e)| (e.span.start, e.span.end));
+
+    let mut chosen: Vec<(String, TextEdit)> = Vec::new();
+    let mut skipped = 0usize;
+    let mut last_end = 0usize;
+    for (code, ed) in candidate_edits {
+        if ed.span.start > src.len() || ed.span.end > src.len() || ed.span.start > ed.span.end {
+            skipped += 1;
+            continue;
+        }
+        if !chosen.is_empty() && ed.span.start < last_end {
+            // Skip overlapping or duplicate insertion at same position
+            if chosen.last().is_some_and(|(_, prev)| prev.span == ed.span && prev.replacement == ed.replacement) {
+                continue;
+            }
+            skipped += 1;
+            continue;
+        }
+        if chosen.last().is_some_and(|(_, prev)| prev.span == ed.span && prev.replacement == ed.replacement) {
+            continue;
+        }
+        last_end = ed.span.end;
+        chosen.push((code, ed));
+    }
+
+    let mut updated = src.clone();
+    if apply_safe && !chosen.is_empty() {
+        for (_, ed) in chosen.iter().rev() {
+            updated.replace_range(ed.span.start..ed.span.end, &ed.replacement);
+        }
+        fs::write(file, &updated).unwrap_or_else(|e| {
+            eprintln!("failed to write `{}`: {}", file, e);
+            exit(1);
+        });
+    }
+
+    let (_prog2, remaining_diags) = parse_and_check(&updated, &manifest);
+    let remaining_errors = remaining_diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+
+    if json_mode {
+        let edits_json: Vec<String> = chosen
+            .iter()
+            .map(|(code, e)| {
+                format!(
+                    "{{\"code\":{},\"byte_start\":{},\"byte_end\":{},\"replacement\":{}}}",
+                    json_str(code),
+                    e.span.start,
+                    e.span.end,
+                    json_str(&e.replacement)
+                )
+            })
+            .collect();
+        println!(
+            "{{\"ok\":{},\"file\":{},\"applied\":{},\"applied_count\":{},\"skipped\":{},\"remaining_errors\":{},\"edits\":[{}]}}",
+            remaining_errors == 0,
+            json_str(file),
+            apply_safe,
+            chosen.len(),
+            skipped,
+            remaining_errors,
+            edits_json.join(",")
+        );
+    } else if apply_safe {
+        println!(
+            "kip fix: applied {} safe edit(s) to {} (remaining errors: {})",
+            chosen.len(),
+            file,
+            remaining_errors
+        );
+    } else {
+        println!(
+            "kip fix (dry-run): {} safe edit(s) available in {} (pass --apply-safe to apply)",
+            chosen.len(),
+            file
+        );
     }
 }
 
@@ -154,7 +271,8 @@ fn cmd_query(args: &[String]) {
     let sub = args[0].as_str();
     let file = &args[1];
     let src = read_source(file);
-    let (prog, diags) = parse_and_check(&src);
+    let manifest = load_nearest_manifest(file);
+    let (prog, diags) = parse_and_check(&src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
             eprintln!("{}", d.to_json(file, &src));
@@ -219,13 +337,39 @@ fn find_rustc() -> PathBuf {
     PathBuf::from("rustc")
 }
 
+fn find_kip_gpu() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "kip-gpu.exe" } else { "kip-gpu" };
+    if let Ok(curr) = env::current_exe() {
+        if let Some(dir) = curr.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            // Also check companion compiler/gpu-runner/target/release/kip-gpu
+            if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+                let runner = root
+                    .join("gpu-runner")
+                    .join("target")
+                    .join("release")
+                    .join(exe_name);
+                if runner.is_file() {
+                    return Some(runner);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn cmd_test(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: kip test <file.kp> [--json]");
+        eprintln!("usage: kip test <file.kp> [--json] [--gpu]");
         exit(2);
     });
+    let run_gpu = args.iter().any(|a| a == "--gpu");
     let src = read_source(file);
-    let (prog, diags) = parse_and_check(&src);
+    let manifest = load_nearest_manifest(file);
+    let (prog, diags) = parse_and_check(&src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
             eprintln!("{}", d.to_json(file, &src));
@@ -264,16 +408,40 @@ fn cmd_test(args: &[String]) {
     if !run_status.success() {
         exit(1);
     }
+
+    if run_gpu {
+        let kernels = emit_wgsl_per_kernel(&prog);
+        if kernels.is_empty() {
+            println!("{{\"gpu_tests\":0,\"note\":\"no gpu fn kernels in module\"}}");
+            return;
+        }
+        let Some(gpu_bin) = find_kip_gpu() else {
+            eprintln!("kip-gpu runner not found; build compiler/gpu-runner with `cargo build --release`");
+            exit(1);
+        };
+        for (kname, wgsl_src) in kernels {
+            let wgsl_path = tmp_dir.join(format!("{}_{}.wgsl", stem, kname));
+            fs::write(&wgsl_path, wgsl_src).expect("write wgsl");
+            let st = Command::new(&gpu_bin)
+                .args(["validate", &wgsl_path.display().to_string(), "--entry", &kname])
+                .status()
+                .expect("invoke kip-gpu");
+            if !st.success() {
+                exit(1);
+            }
+        }
+    }
 }
 
 fn cmd_build(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: kip build <file.kp> --target=<native|cdylib|wasm|py|wgsl|rust> [-o <dir>] [--release]");
+        eprintln!("usage: kip build <file.kp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]");
         exit(2);
     });
     let mut target = "native".to_string();
     let mut out_dir = PathBuf::from("out");
     let release = args.iter().any(|a| a == "--release");
+    let native_cpu = args.iter().any(|a| a == "--native-cpu");
 
     let mut idx = 0;
     while idx < args.len() {
@@ -291,7 +459,8 @@ fn cmd_build(args: &[String]) {
 
     let t0 = Instant::now();
     let src = read_source(file);
-    let (prog, diags) = parse_and_check(&src);
+    let manifest = load_nearest_manifest(file);
+    let (prog, diags) = parse_and_check(&src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
             eprintln!("{}", d.to_json(file, &src));
@@ -312,11 +481,29 @@ fn cmd_build(args: &[String]) {
             fs::write(&p, rs).expect("write rs");
             println!("{{\"ok\":true,\"target\":\"rust\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
         }
+        "wit" => {
+            let wit = emit_wit(&prog);
+            let p = out_dir.join(format!("{}.wit", stem));
+            fs::write(&p, wit).expect("write wit");
+            println!("{{\"ok\":true,\"target\":\"wit\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
+        }
         "wgsl" => {
             let wgsl = emit_wgsl(&prog);
             let p = out_dir.join(format!("{}.wgsl", stem));
             fs::write(&p, wgsl).expect("write wgsl");
-            println!("{{\"ok\":true,\"target\":\"wgsl\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
+            let per_kernel = emit_wgsl_per_kernel(&prog);
+            let mut kernel_files = Vec::new();
+            for (kname, ksrc) in &per_kernel {
+                let kp = out_dir.join(format!("{}_{}.wgsl", stem, kname));
+                fs::write(&kp, ksrc).expect("write per-kernel wgsl");
+                kernel_files.push(json_str(&kp.display().to_string()));
+            }
+            println!(
+                "{{\"ok\":true,\"target\":\"wgsl\",\"out\":{},\"kernels\":[{}],\"ms\":{}}}",
+                json_str(&p.display().to_string()),
+                kernel_files.join(","),
+                t0.elapsed().as_millis()
+            );
         }
         "native" => {
             let rs = emit_rust(&prog, EmitKind::NativeExe, release);
@@ -327,6 +514,9 @@ fn cmd_build(args: &[String]) {
             cmd.arg("--edition=2024");
             if release {
                 cmd.args(["-C", "opt-level=3", "-C", "lto=thin"]);
+                if native_cpu {
+                    cmd.args(["-C", "target-cpu=native"]);
+                }
             }
             let st = cmd.arg(&rs_p).arg("-o").arg(&bin_p).status().expect("rustc");
             if !st.success() {
@@ -345,6 +535,9 @@ fn cmd_build(args: &[String]) {
             cmd.args(["--edition=2024", "--crate-type=cdylib"]);
             if release {
                 cmd.args(["-C", "opt-level=3", "-C", "lto=thin"]);
+                if native_cpu {
+                    cmd.args(["-C", "target-cpu=native"]);
+                }
             }
             let st = cmd.arg(&rs_p).arg("-o").arg(&lib_p).status().expect("rustc cdylib");
             if !st.success() {
@@ -381,7 +574,16 @@ fn cmd_build(args: &[String]) {
                 "--crate-type=cdylib",
             ]);
             if release {
-                cmd.args(["-C", "opt-level=3", "-C", "lto=thin", "-C", "strip=symbols"]);
+                cmd.args([
+                    "-C",
+                    "opt-level=3",
+                    "-C",
+                    "lto=thin",
+                    "-C",
+                    "target-feature=+simd128",
+                    "-C",
+                    "strip=symbols",
+                ]);
             }
             let st = cmd.arg(&rs_p).arg("-o").arg(&wasm_p).status().expect("rustc wasm");
             if !st.success() {
@@ -392,10 +594,11 @@ fn cmd_build(args: &[String]) {
             fs::write(&js_p, js_code).expect("write mjs");
             let size = fs::metadata(&wasm_p).map(|m| m.len()).unwrap_or(0);
             println!(
-                "{{\"ok\":true,\"target\":\"wasm\",\"wasm\":{},\"wrapper\":{},\"bytes\":{},\"ms\":{}}}",
+                "{{\"ok\":true,\"target\":\"wasm\",\"wasm\":{},\"wrapper\":{},\"bytes\":{},\"simd128\":{},\"ms\":{}}}",
                 json_str(&wasm_p.display().to_string()),
                 json_str(&js_p.display().to_string()),
                 size,
+                release,
                 t0.elapsed().as_millis()
             );
         }

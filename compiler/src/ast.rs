@@ -34,8 +34,16 @@ pub enum Item {
     Enum(EnumDecl),
     Fn(FnDecl),
     Spec(SpecDecl),
+    PluginInterface(PluginInterfaceDecl),
     Const(ConstDecl),
     Test(TestDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginInterfaceDecl {
+    pub name: String,
+    pub sigs: Vec<FnSig>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +216,7 @@ pub enum Stmt {
     Let {
         is_mut: bool,
         name: String,
+        name_span: Span,
         ty: Option<TypeExpr>,
         value: Expr,
         span: Span,
@@ -363,6 +372,10 @@ pub enum ExprKind {
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
+    },
+    Supervise {
+        body: Block,
+        on_err: Option<Block>,
     },
     Try(Box<Expr>),
 }
