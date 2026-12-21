@@ -8,7 +8,7 @@ Schrimp combines **six orthogonal building blocks** that solve both raw hardware
 
 Because humans don't need to hand-edit `.SMP` files, Schrimp supports two **100% lossless representations** via `Schrimp fmt`:
 
-* **Compact Wire Mode (`--compact`):** Strips comments, blank lines, and extra indentation, separating statements with `;`. Cuts AI context & output token bills by **~25–50%** with zero ambiguity.
+* **Compact Wire Mode (`--compact`):** Strips comments, blank lines, and extra indentation, separating statements with `;`. Cuts AI context & output token bills by **~16%** on average across the 60 EVLA tasks, with zero ambiguity.
 * **Human Audit View (`--human`):** Expands the exact same syntax tree into clean 2-space blocks whenever someone wants to inspect a diff.
 
 Because Schrimp uses `{}` braces instead of indentation-sensitive whitespace (like Python), stripping whitespace never changes meaning and search/replace edits never drift.

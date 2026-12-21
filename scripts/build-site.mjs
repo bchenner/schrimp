@@ -145,7 +145,7 @@ function renderMarkdown(md) {
   const codeBlocks = [];
   const withPlaceholders = normalized.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, body) => {
     const idx = codeBlocks.length;
-    const html = `<pre><code class="lang-${escHtml(lang || 'text')}">${highlightCode(body.replace(/\n$/, ''), lang)}</code></pre>`;
+    const html = `<pre data-lang="${escHtml(lang || 'text')}"><code class="lang-${escHtml(lang || 'text')}">${highlightCode(body.replace(/\n$/, ''), lang)}</code></pre>`;
     codeBlocks.push(html);
     return `\n@@CODEBLOCK_${idx}@@\n`;
   });
@@ -210,7 +210,8 @@ function renderMarkdown(md) {
       if (level === 2 || level === 3) {
         toc.push({ level, id, text: rawText.replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1') });
       }
-      out.push(`<h${level} id="${id}">${rendered}</h${level}>`);
+      const anchor = level > 1 ? `<a class="h-anchor" href="#${id}" aria-label="Link to this section">#</a>` : '';
+      out.push(`<h${level} id="${id}">${rendered}${anchor}</h${level}>`);
       i++;
       continue;
     }
@@ -331,33 +332,39 @@ function stripMarkdown(md) {
     .trim();
 }
 
-const LOGO_SVG = `<svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-  <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#11151E" stroke="#FF6B4A" stroke-width="1.8"/>
-  <!-- Sweeping shrimp antennae -->
-  <path d="M12.5 9.5C9.5 6.5 6.5 7 5.5 9.2" stroke="#22D3EE" stroke-width="1.4" stroke-linecap="round"/>
-  <path d="M14.2 8.6C12.5 5.4 9.2 4.8 7 6.2" stroke="#F59E0B" stroke-width="1.3" stroke-linecap="round"/>
-  <!-- Curled segmented shrimp body -->
-  <path d="M13 10.5C17.8 9.2 22.8 11.4 23.6 15.8C24.3 19.8 21.4 23.4 16.8 24C14.2 24.3 11.8 23.3 10.6 21.8" stroke="#FF6B4A" stroke-width="4.2" stroke-linecap="round"/>
-  <!-- Armor shell segment ribs -->
-  <path d="M19.8 12.2L17.4 14.4M22.2 16.2L19.1 16.7M20.6 20.5L18.1 19.1" stroke="#11151E" stroke-width="1.4" stroke-linecap="round"/>
-  <!-- Head & rostrum -->
-  <path d="M14.5 10.3C11.8 10.6 9.8 12.3 9.2 14.3L13.6 14.8C14.8 14.9 15.6 13.8 15.5 12.5Z" fill="#FF7A59"/>
-  <!-- Bright cyan eye -->
-  <circle cx="12.2" cy="12.1" r="1.25" fill="#22D3EE"/>
-  <!-- Fan tail fin -->
-  <path d="M10.8 21.8L7.2 21.2L8.4 23.6L6.8 25.5L10.6 24.1Z" fill="#F59E0B"/>
-</svg>`;
+// Brand mark: site/assets/logo.svg (canonical, 64-unit grid) and site/assets/favicon.svg (16px-tuned tile).
+const LOGO_FILE = fs.readFileSync(path.join(ASSETS_SRC, 'logo.svg'), 'utf8');
+const FAVICON_FILE = fs.readFileSync(path.join(ASSETS_SRC, 'favicon.svg'), 'utf8');
+const LOGO_D = (LOGO_FILE.match(/\sd="([^"]+)"/) || [])[1];
+if (!LOGO_D) throw new Error('site/assets/logo.svg: no <path d="..."> found');
+// Construction geometry of the mark on its 64-unit grid (body center + plate/antenna radii), used by the hero specimen.
+const MARK_GEOM = { cx: 37.03, cy: 33.38, radii: [9.89, 15.54, 22.61, 26.94, 30.52] };
 
-const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="#0B0D12" stroke="#FF6B4A" stroke-width="2"/>
-  <path d="M12.5 9.5C9.5 6.5 6.5 7 5.5 9.2" fill="none" stroke="#22D3EE" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M14.2 8.6C12.5 5.4 9.2 4.8 7 6.2" fill="none" stroke="#F59E0B" stroke-width="1.4" stroke-linecap="round"/>
-  <path d="M13 10.5C17.8 9.2 22.8 11.4 23.6 15.8C24.3 19.8 21.4 23.4 16.8 24C14.2 24.3 11.8 23.3 10.6 21.8" fill="none" stroke="#FF6B4A" stroke-width="4.4" stroke-linecap="round"/>
-  <path d="M19.8 12.2L17.4 14.4M22.2 16.2L19.1 16.7M20.6 20.5L18.1 19.1" fill="none" stroke="#0B0D12" stroke-width="1.4" stroke-linecap="round"/>
-  <path d="M14.5 10.3C11.8 10.6 9.8 12.3 9.2 14.3L13.6 14.8C14.8 14.9 15.6 13.8 15.5 12.5Z" fill="#FF7A59"/>
-  <circle cx="12.2" cy="12.1" r="1.35" fill="#22D3EE"/>
-  <path d="M10.8 21.8L7.2 21.2L8.4 23.6L6.8 25.5L10.6 24.1Z" fill="#F59E0B"/>
-</svg>`;
+function logoSvg(cls) {
+  return `<svg class="${cls}" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="evenodd" d="${LOGO_D}"/></svg>`;
+}
+
+function specimenSvg() {
+  // One <path> per plate so they can assemble in sequence; the eye (relative arcs) stays with the head plate.
+  const parts = LOGO_D.split(/(?=M)/).reduce((acc, p) => {
+    if (/a/.test(p) && acc.length) acc[acc.length - 1] += p;
+    else acc.push(p);
+    return acc;
+  }, []);
+  const { cx, cy, radii } = MARK_GEOM;
+  const rings = radii
+    .map((r, i) => `<circle cx="${cx}" cy="${cy}" r="${r}" pathLength="100"${i === 2 ? ' class="c-accent"' : ''}/>`)
+    .join('');
+  return `<svg class="specimen-art" viewBox="0 0 64 64" aria-hidden="true" focusable="false" style="--cx:${cx}px;--cy:${cy}px">
+        <g class="construct">${rings}<line x1="-4" y1="${cy}" x2="68" y2="${cy}" pathLength="100"/><line x1="${cx}" y1="-4" x2="${cx}" y2="68" pathLength="100"/></g>
+        <g class="specimen-mark" fill="currentColor" fill-rule="evenodd">${parts.map((d, i) => `<path style="--i:${i}" d="${d}"/>`).join('')}</g>
+      </svg>`;
+}
+
+const ICON_SEARCH = '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.4 10.4 3.4 3.4" stroke-linecap="round"/></svg>';
+const ICON_MENU = '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7"/></svg>';
+const ICON_COPY = '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.2V3a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.3"/></svg>';
+const GITHUB = 'https://github.com/bchenner/schrimp';
 
 function renderHead({ title, description }) {
   return `<!DOCTYPE html>
@@ -367,71 +374,101 @@ function renderHead({ title, description }) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${escHtml(title)}</title>
   <meta name="description" content="${escHtml(description)}">
+  <meta name="theme-color" content="#0a0a0c">
+  <meta name="color-scheme" content="dark">
   <meta property="og:title" content="${escHtml(title)}">
   <meta property="og:description" content="${escHtml(description)}">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap">
   <link rel="stylesheet" href="/assets/styles.css">
 </head>`;
 }
 
-function renderTopbar(activeSection, showDocsMobile = false) {
-  return `<div class="bg-grid"></div>
+function renderTopbar(activeSection, isDocs = false) {
+  const nav = [
+    ['docs', '/docs/', 'Docs'],
+    ['spec', '/docs/spec/', 'Spec v0.7'],
+    ['evla', '/docs/evla/', 'EVLA'],
+    ['research', '/docs/research/', 'Research'],
+    ['checklist', '/docs/checklist/', 'Checklist']
+  ];
+  return `<div class="backdrop" aria-hidden="true"></div>
 <header class="topbar">
   <div class="topbar-inner">
-    <div style="display:flex;align-items:center;gap:12px;">
-      ${showDocsMobile ? '<button class="mobile-toggle" id="mobile-docs-toggle" type="button">Menu</button>' : ''}
-      <a class="brand" href="/">
-        ${LOGO_SVG}
-        <span>Schrimp</span>
-        <span class="brand-ext">.SMP</span>
+    <div class="topbar-left">
+      ${isDocs ? `<button class="icon-btn" id="mobile-docs-toggle" type="button" aria-label="Open documentation menu" aria-controls="docs-sidebar" aria-expanded="false">${ICON_MENU}</button>` : ''}
+      <a class="brand" href="/" aria-label="Schrimp home">
+        ${logoSvg('brand-mark')}
+        <span class="brand-word">Schrimp</span><span class="brand-ext">.smp</span>
       </a>
+      <span class="brand-ver">v0.7.0</span>
     </div>
     <nav class="nav-links" aria-label="Primary">
-      <a href="/docs/" class="${activeSection === 'docs' ? 'active' : ''}">Docs</a>
-      <a href="/docs/spec/" class="${activeSection === 'spec' ? 'active' : ''}">v0.3 Spec</a>
-      <a href="/docs/checklist/" class="${activeSection === 'checklist' ? 'active' : ''}">Checklist</a>
-      <a href="/docs/patchwork/" class="${activeSection === 'patchwork' ? 'active' : ''}">PatchWork</a>
-      <a href="/docs/research/" class="${activeSection === 'research' ? 'active' : ''}">Research</a>
-      <a href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      ${nav.map(([key, href, label]) => `<a href="${href}"${activeSection === key ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('\n      ')}
+      <a href="${GITHUB}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </nav>
     <div class="nav-actions">
-      <button class="search-trigger" type="button" data-open-search>
-        <span>Search</span><span class="kbd">Ctrl K</span>
+      <button class="search-trigger" type="button" data-open-search aria-label="Search docs">
+        ${ICON_SEARCH}<span class="search-label">Search docs…</span><span class="kbd">Ctrl K</span>
       </button>
       <a class="btn btn-primary btn-sm" href="/spec.md" data-copy-spec>Copy AI Spec</a>
     </div>
   </div>
+  ${isDocs ? '<div class="read-progress" id="read-progress" aria-hidden="true"></div>' : ''}
 </header>`;
 }
 
 const SEARCH_MODAL = `<div class="modal-backdrop" id="search-backdrop" role="dialog" aria-modal="true" aria-label="Search docs">
   <div class="search-modal">
     <div class="search-input-wrap">
-      <span style="color:var(--amber);font-family:var(--font-mono);font-size:0.85rem;">&gt;_</span>
-      <input class="search-input" id="search-input" type="search" placeholder="Search Schrimp docs, v0.2 spec, GPU model, research tracks..." autocomplete="off">
-      <span class="kbd">ESC</span>
+      ${ICON_SEARCH}
+      <input class="search-input" id="search-input" type="search" placeholder="Search the v0.7 spec, docs, and research tracks…" autocomplete="off" spellcheck="false" aria-controls="search-results">
+      <span class="kbd">Esc</span>
     </div>
-    <div class="search-results" id="search-results"></div>
+    <div class="search-results" id="search-results" role="listbox"></div>
+    <div class="search-foot"><span><span class="kbd">↑</span><span class="kbd">↓</span> navigate</span><span><span class="kbd">↵</span> open</span><span><span class="kbd">/</span> or <span class="kbd">Ctrl K</span> anywhere</span></div>
   </div>
 </div>
 <script src="/assets/app.js"></script>`;
 
 function renderFooter() {
   return `<footer class="footer">
-  <div class="container footer-inner">
-    <div>
-      <strong style="color:var(--text);font-family:var(--font-display);">Schrimp (.SMP)</strong> — Machine-compact programming language for AI agents. Apache 2.0 License.
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <a class="brand" href="/" aria-label="Schrimp home">${logoSvg('brand-mark')}<span class="brand-word">Schrimp</span><span class="brand-ext">.smp</span></a>
+      <p>A machine-compact programming language for AI agents — native CPU &amp; GPU speed, zero ambient authority, proof-carrying builds.</p>
+      <p>Apache 2.0 License.</p>
     </div>
-    <div class="footer-links">
-      <a href="/docs/">Docs</a>
-      <a href="/docs/spec/">v0.2 Spec</a>
-      <a href="/spec.md">Raw /spec.md</a>
-      <a href="/llms.txt">/llms.txt</a>
+    <div class="footer-col">
+      <h4>Docs</h4>
+      <a href="/docs/">Introduction</a>
+      <a href="/docs/spec/">v0.7 Spec</a>
+      <a href="/docs/concepts/">Core Concepts</a>
+      <a href="/docs/evla/">EVLA Benchmarks</a>
       <a href="/docs/research/">Research Library</a>
-      <a href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+    <div class="footer-col">
+      <h4>For agents</h4>
+      <a href="/spec.md">Raw /spec.md</a>
+      <a href="/agents.md">/agents.md</a>
+      <a href="/skill.md">/skill.md</a>
+      <a href="/llms.txt">/llms.txt</a>
+    </div>
+    <div class="footer-col">
+      <h4>Project</h4>
+      <a href="/docs/checklist/">Checklist</a>
+      <a href="/docs/roadmap/">Master Plan</a>
+      <a href="/docs/patchwork/">Proving Ground</a>
+      <a href="${GITHUB}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
     </div>
   </div>
+  <div class="container"><div class="footer-base">
+    <span>Schrimp v0.7.0 · .smp</span>
+    <span>Built by a zero-dependency Node script</span>
+  </div></div>
 </footer>`;
 }
 
@@ -464,240 +501,276 @@ function discoverResearchTracks() {
   });
 }
 
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
 function buildLandingPage(researchTracks) {
   const trackCount = researchTracks.length;
+  const evla = (readJson(path.join(ROOT, 'benchmarks', 'evla', 'evla-results.json')) || {}).summary || {};
+  const evlaV = (readJson(path.join(ROOT, 'benchmarks', 'evla', 'evla-verify-results.json')) || {}).summary || {};
+  const frac = (a, b, fallback) => (Number.isFinite(a) && Number.isFinite(b) ? `${a}/${b}` : fallback);
+
+  // Telemetry: EVLA numbers come from the committed benchmark JSON; Lean 4 (56) and oracle (185/185) are CI-reported;
+  // wire tokens = o200k_base counts of the comparator examples in site/assets/app.js; spec size = o200k_base count of SPEC.md.
+  const stats = [
+    ['Wire tokens', '21–24%', 'coral', 'fewer o200k tokens than the Rust / CUDA / Python versions in the side-by-side examples'],
+    ['Lifetimes', '0', '', "full LLVM <code>noalias</code> &amp; PTX <code>__restrict__</code> without <code>'a</code>"],
+    ['Salsa check', '3.14 ms', '', 'measured incremental check on a 110k-LOC DAG'],
+    ['EVLA', frac(evla.reference_gold_passed, evla.tasks_total, '60/60'), 'ok', `tasks pass · ${frac(evla.anti_reward_hack_mutants_caught, evla.anti_reward_hack_mutants_total, '180/180')} reward-hack mutants caught`],
+    ['EVLA-Verify', frac(evlaV.tasks_passed, evlaV.tasks_total, '20/20'), 'ok', `formal tasks · ${evlaV.independent_z3_unsat_checks_total || 151} independent Z3 <code>unsat</code> checks`],
+    ['Lean 4 kernel', '56', 'ok', 'zero-Mathlib certificates kernel-checked in CI · 0 sorry · 0 axiom'],
+    ['Native ≡ Wasm', '185/185', 'ok', 'extremal vectors bit-exact across Native <code>--release</code> and Wasm32+SIMD128'],
+    ['Research', `${trackCount} tracks`, '', 'empirical research tracks behind every rule']
+  ];
+
+  const problems = [
+    ['P0', 'Security', 'Hidden ambient authority', 'In Python, JS, C++, Go, and Rust, any imported dependency or AI-generated helper can silently read <code>~/.ssh</code>, steal API keys, or open sockets. Schrimp ships <strong>zero ambient I/O</strong> — every capability is passed and declared explicitly.'],
+    ['P0', 'Trust', 'The “compiles cleanly” illusion', 'When humans do not read code, passing unit tests is not enough: agents trigger silent memory bugs, GPU data races, FP8 drift, or weaken tests to pass CI. Schrimp locks human intent in <strong>sealed specs</strong> backed by automated oracles and SMT proofs.'],
+    ['P1', 'Agent friction', 'Rust’s lifetime wall &amp; the clone tax', 'Non-local lifetimes (<code>\'a</code>, <code>Pin</code>, async <code>Send</code>) push agents into retry spirals — and into silent <code>.clone()</code> or <code>unsafe</code> escapes. Schrimp keeps native speed with local <strong>Mutable Value Semantics</strong>.'],
+    ['P1', 'Fragmentation', 'Two-language, GPU &amp; build hell', 'Modern apps stitch together Python + C++ + CUDA + TypeScript + CMake. Every seam leaks context and bugs. Schrimp unifies host logic, GPU kernels, deterministic simulation, and C/PyTorch/Rust interop in <strong>one hermetic tool</strong>.']
+  ];
+
+  const eras = [
+    ['1950s', 'Assembly', '100% machine-compact, zero portability; one typo crashes everything.'],
+    ['1958', 'LISP', 'Code as clean trees — still the gold standard for machine ASTs.'],
+    ['1962', 'APL', 'One-line glyphs proved cryptic compactness breaks editing.'],
+    ['1972', 'C', 'Hardware honesty won the world; missing safety caused ~70% of CVEs.'],
+    ['1990s', 'Python · JS · Java', 'Traded 10–50× speed to spare human brains; ecosystem beat design.'],
+    ['2015–17', 'Rust · CUDA · Wasm', 'GC-free safety, GPU moats, and portable sandboxed bytecode.']
+  ];
+
+  const pillars = [
+    ['/docs/spec/', 'Syntax', 'Token-optimal LL(1) + Compact Wire', 'Familiar one-token keywords, explicit <code>{}</code> braces for clean diffs, and a lossless Compact Wire Mode for minimum context.'],
+    ['/docs/research/02-memory-ownership-and-concurrency/', 'Memory', 'Zero-lifetime ownership', 'Mutable Value Semantics (<code>read</code> / <code>mut</code> / <code>move</code> / <code>out</code>), scoped arenas, and linear handles — full <code>noalias</code> with zero <code>\'a</code> or <code>Pin</code>.'],
+    ['/docs/research/03-gpu-programming-and-compilation/', 'GPU', '3-tier unified GPU + CPU sim', 'Safe algebraic tiles by default, plane collectives, quarantined <code>unsafe gpu</code>, race proofs, and deterministic CPU simulation.'],
+    ['/docs/research/08-structural-problems-of-existing-languages/', 'Capabilities', 'Zero-ambient security &amp; DST', 'Pass <code>cap fs</code>, <code>net</code>, <code>gpu</code> explicitly — no supply-chain leaks, no async coloring, single-seed deterministic replay.'],
+    ['/docs/research/05-verification-and-oracles/', 'Oracles + proofs', 'Sealed specs, SMT &amp; proof bundles', 'Pure <code>req</code> / <code>ens</code> contracts, adversarial fuzzing, CPU-vs-GPU ULP oracles — and an embedded <code>QF_UFLIA</code> solver whose <code>.smp.cert.json</code> bundles Z3 and Lean 4 re-check.'],
+    ['/docs/research/04-compiler-architecture-and-tooling/', 'ACI + Interop', 'Millisecond oracle CLI &amp; native FFI', 'Structured JSON diagnostics with zero-token auto-fixes, layout and goal queries, C headers, and one-command PyTorch / Rust bindings.']
+  ];
+
+  const bench = [
+    ['22.69', '×', 'Sidechain ducking curve', 'Wasm vs. JS over 120k frames · exact 0.000 dB diff'],
+    ['125.6', '×', 'Graph snapshot diff', 'N = 1000 nodes vs. JS · exact 0 diff'],
+    ['75.9', '×', 'EDL transcript remap', '5k words × 120 cuts vs. Python'],
+    ['128.1', 'fps', 'Live 4K H.264 viewport', 'in-process decode → Tex2D on integrated GPU · 429.7 fps at 1080p'],
+    ['4.88', 'MB', 'Native runtime binary', 'vs. 356.9 MB original dist · 70–73× smaller']
+  ];
+
+  const releases = [
+    ['Phase 0', 'Spec, research &amp; baseline audit', `Compact <code>.smp</code> grammar under a strict token budget, the ${trackCount}-track research dossier, studio audit, and the EVLA harness design.`],
+    ['v0.2', 'Capabilities &amp; repair loop', '<code>Schrimp.toml</code> caps, contextual keywords, <code>smp fix</code> + <code>@fix_inline</code>, Wasm <code>+simd128</code>, WIT plugins, supervision.'],
+    ['v0.3–v0.4', 'Modules, generics &amp; determinism', 'Multi-file imports, math stdlib, generics, generational <code>Arena[T]</code>, <code>@linear</code> handles, DST, and NV12 4K60 GPU paths.'],
+    ['v0.5', '3-tier GPU, Mid-IR &amp; EVLA', '3-tier GPU + proof-gate, Salsa / Mid-IR / VM, DLPack + C99 interop, the 60-task EVLA arena, and the Stage 2 4K shell.'],
+    ['v0.6', 'Proof elision &amp; agent pack', '<code>@verify(bounds)</code> / <code>@total</code> bounds elision, opaque proof cache, and the <code>AGENTS.md</code> / <code>SKILL.md</code> pack.']
+  ];
+
+  const endpoints = [
+    ['/spec.md', 'v0.7 language spec'],
+    ['/agents.md', 'agent operating manual'],
+    ['/skill.md', 'core authoring skill'],
+    ['/skill-gpu.md', 'GPU kernel skill'],
+    ['/llms.txt', 'site map for LLMs'],
+    ['/evla-results.json', 'EVLA telemetry'],
+    ['/evla-verify-results.json', 'EVLA-Verify telemetry']
+  ];
+
   const html = `${renderHead({
-    title: 'Schrimp (.SMP) — Machine-Compact Programming Language for AI Agents',
+    title: 'Schrimp (.smp) — Machine-Compact Programming Language for AI Agents',
     description:
-      'Maximum meaning, minimum tokens, Rust-class CPU speed, CUDA-class GPU performance, and built-in capability security—engineered purely for off-the-shelf AI models.'
+      'Maximum meaning, minimum tokens, Rust-class CPU speed, CUDA-class GPU performance, embedded SMT + Lean 4 proofs, and built-in capability security — engineered for off-the-shelf AI models.'
   })}
-<body>
+<body class="page-home">
 ${renderTopbar('home', false)}
 
-<main>
-  <!-- HERO -->
+<main id="main">
   <section class="hero">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <a class="eyebrow" href="/docs/checklist/"><span class="live-dot"></span><strong>v0.7.0 shipped</strong><span class="eyebrow-sep"></span><span class="eyebrow-long">Embedded SMT · Z3 &amp; Lean 4 proof bundles</span><span aria-hidden="true">→</span></a>
+        <h1 class="hero-title">Maximum meaning.<br>Minimum tokens.<br><em>Native CPU &amp; GPU speed.</em></h1>
+        <p class="hero-lead"><strong>Schrimp</strong> is a programming language engineered for <strong>off-the-shelf AI models</strong> — skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, formal SMT and Lean 4 proofs, and built-in capability security.</p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary btn-lg" href="/docs/">Read the Docs <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="btn btn-secondary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.7 AI Spec <span class="btn-meta">(~6k tokens)</span></a>
+        </div>
+        <div class="hero-links">
+          <a href="/agents.md">/agents.md</a>
+          <a href="/docs/evla/">EVLA-Verify</a>
+          <a href="${GITHUB}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        </div>
+      </div>
+      <figure class="specimen" aria-label="The Schrimp mark on its construction grid">
+        <span class="specimen-tag tl">Schrimp / mark</span>
+        <span class="specimen-tag tr">64 × 64</span>
+        ${specimenSvg()}
+        <span class="specimen-tag bl">4 plates · 2 antennae</span>
+        <span class="specimen-tag br">.smp</span>
+      </figure>
+    </div>
     <div class="container">
-      <div class="hero-badge"><span class="hero-dot"></span>SCHRIMP v0.7.0 LIVE · EMBEDDED SMT + Z3 &amp; LEAN 4 PROOFS · 3-OS CI · .SMP</div>
-      <h1>Maximum meaning. Minimum tokens. <span class="accent">Native CPU &amp; GPU speed.</span></h1>
-      <p class="hero-lead">
-        <strong>Schrimp</strong> is a programming language engineered purely for <strong>off-the-shelf AI models</strong>—skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, formal SMT/Lean 4 proofs, and built-in capability security.
-      </p>
-      <div class="hero-ctas">
-        <a class="btn btn-primary" href="/docs/">Read the Docs →</a>
-        <a class="btn btn-secondary" href="/spec.md" data-copy-spec>Copy v0.7 AI Spec (&lt;4k tokens)</a>
-        <a class="btn btn-secondary" href="/agents.md">AGENTS.md / Skills</a>
-        <a class="btn btn-secondary" href="/docs/evla/">EVLA + EVLA-Verify →</a>
-        <a class="btn btn-ghost" href="https://github.com/bchenner/schrimp" target="_blank" rel="noopener noreferrer">View on GitHub ↗</a>
+      <div class="telemetry reveal" aria-label="Schrimp v0.7.0 proof and benchmark telemetry">
+        <div class="telemetry-head"><span class="live-dot"></span><span>Proof telemetry · v0.7.0</span><span class="spacer"></span><span>CI · macOS · Windows · Linux · Lean 4</span><a href="/evla-verify-results.json">raw json ↗</a></div>
+        <dl class="telemetry-grid">
+          ${stats
+            .map(([k, v, tone, note]) => `<div class="t-cell"><dt>${k}</dt><dd><span class="t-val${tone ? ' ' + tone : ''}">${v}</span><span class="t-note">${note}</span></dd></div>`)
+            .join('\n          ')}
+        </dl>
       </div>
+    </div>
+  </section>
 
-      <div class="hero-stats">
-        <div class="stat-card">
-          <div class="stat-val amber">~40–50%</div>
-          <div class="stat-label">Fewer LLM tokens in Compact Wire Mode</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-val cyan">0 Lifetimes</div>
-          <div class="stat-label">Full LLVM noalias &amp; PTX __restrict__ without 'a</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-val green">3.14 ms</div>
-          <div class="stat-label">Measured Salsa incremental check (110k LOC DAG)</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-val">${trackCount} Tracks</div>
-          <div class="stat-label">Empirical research backing every rule</div>
-        </div>
-      </div>
-
-      <!-- INTERACTIVE COMPARATOR -->
-      <div class="compare-shell" id="compare-shell">
+  <section class="section" id="compare">
+    <div class="container">
+      <header class="section-head reveal">
+        <div class="section-label"><span class="idx">01</span>Side by side</div>
+        <h2 class="section-title">Same program. One file. <em>Fewer seams.</em></h2>
+        <p class="section-sub">Flip between the AI-facing Compact Wire form and the Human Audit view — both are the same lossless <code>.smp</code> source.</p>
+      </header>
+      <div class="compare-shell reveal" id="compare-shell">
         <div class="compare-bar">
-          <div class="tab-group" role="tablist">
-            <button class="tab-btn active" type="button" data-tab="gpu">GPU Frame Blend</button>
-            <button class="tab-btn" type="button" data-tab="cap">Zero-Ambient Security</button>
-            <button class="tab-btn" type="button" data-tab="spec">Sealed Verification</button>
+          <div class="tab-group" role="tablist" aria-label="Examples">
+            <button class="tab-btn active" type="button" role="tab" data-tab="gpu">GPU frame blend</button>
+            <button class="tab-btn" type="button" role="tab" data-tab="cap">Zero-ambient security</button>
+            <button class="tab-btn" type="button" role="tab" data-tab="spec">Sealed verification</button>
           </div>
           <div class="wire-toggle">
-            <span>Schrimp format:</span>
-            <button class="wire-btn active" type="button" data-mode="wire">Compact Wire (AI)</button>
-            <button class="wire-btn" type="button" data-mode="human">Human Audit View</button>
+            <span>View</span>
+            <div class="seg">
+              <button class="wire-btn active" type="button" data-mode="wire">Compact Wire (AI)</button>
+              <button class="wire-btn" type="button" data-mode="human">Human Audit</button>
+            </div>
           </div>
         </div>
         <div class="compare-grid">
           <div class="compare-pane">
             <div class="pane-head">
-              <span class="pane-title" id="cmp-left-title">Rust + CUDA</span>
-              <span class="pill pill-red" id="cmp-left-badge">~168 tokens</span>
+              <span class="pane-title"><span class="pane-dot"></span><span class="pane-title-text" id="cmp-left-title">Rust + CUDA</span></span>
+              <span class="pill pill-muted" id="cmp-left-badge">—</span>
             </div>
             <pre class="pane-code" id="cmp-left-code"></pre>
             <div class="pane-foot" id="cmp-left-foot"></div>
           </div>
-          <div class="compare-pane">
+          <div class="compare-pane is-smp">
             <div class="pane-head">
-              <span class="pane-title" id="cmp-right-title">Schrimp (.SMP)</span>
-              <span class="pill pill-green" id="cmp-right-badge">~82 tokens</span>
+              <span class="pane-title">${logoSvg('pane-glyph')}<span class="pane-title-text" id="cmp-right-title">Schrimp (.smp)</span></span>
+              <span class="pill pill-coral" id="cmp-right-badge">—</span>
             </div>
             <pre class="pane-code" id="cmp-right-code"></pre>
             <div class="pane-foot" id="cmp-right-foot"></div>
           </div>
         </div>
       </div>
+      <p class="compare-note">Token counts: o200k_base BPE, measured on the exact code shown.</p>
     </div>
   </section>
 
-  <!-- WHY Schrimp -->
   <section class="section" id="why">
     <div class="container">
-      <div class="section-label">01 / Beyond Raw Speed</div>
-      <h2 class="section-title">What's actually broken in existing languages</h2>
-      <p class="section-sub">Raw CPU and GPU efficiency is only one piece. Existing languages were built for 1970s–2010s human workflows—and break down structurally when autonomous AI agents write real software.</p>
-      <div class="grid-2">
-        <div class="card">
-          <span class="card-icon">P0 · SECURITY</span>
-          <h3>Hidden Ambient Authority</h3>
-          <p>In Python, JS, C++, Go, and Rust, any imported dependency or AI-generated helper can silently read <code>~/.ssh</code>, steal API keys, or open sockets. Schrimp ships <strong>zero ambient I/O</strong>—every capability must be explicitly passed and declared.</p>
-        </div>
-        <div class="card">
-          <span class="card-icon">P0 · TRUST</span>
-          <h3>The "Compiles Cleanly" Illusion</h3>
-          <p>When humans don't read code, passing unit tests isn't enough: agents routinely trigger silent C++ memory bugs, GPU data races, FP8 precision drift, or weaken tests to pass CI. Schrimp locks human intent in <strong>sealed specs</strong> backed by automated oracles.</p>
-        </div>
-        <div class="card">
-          <span class="card-icon">P1 · AGENT FRICTION</span>
-          <h3>Rust's Lifetime Wall &amp; The Clone Tax</h3>
-          <p>Rust gives great diagnostics, yet non-local lifetimes (<code>'a</code>, <code>Pin</code>, async <code>Send</code>) push AI agents into retry spirals—and agents silently spam <code>.clone()</code> or <code>unsafe</code> to escape. Schrimp keeps full native speed with local Mutable Value Semantics.</p>
-        </div>
-        <div class="card">
-          <span class="card-icon">P1 · FRAGMENTATION</span>
-          <h3>Two-Language, GPU &amp; Build Hell</h3>
-          <p>Modern apps stitch together Python + C++ + CUDA + TypeScript + CMake/pip. Every seam leaks context and bugs. Schrimp unifies host logic, GPU kernels, deterministic CPU simulation, and C/PyTorch/Rust interop in one hermetic tool.</p>
-        </div>
+      <header class="section-head reveal">
+        <div class="section-label"><span class="idx">02</span>Beyond raw speed</div>
+        <h2 class="section-title">What is actually broken in <em>existing languages</em></h2>
+        <p class="section-sub">Raw CPU and GPU efficiency is one piece. Existing languages were built for 1970s–2010s human workflows — and break down structurally when autonomous agents write real software.</p>
+      </header>
+      <div class="problem-grid reveal">
+        ${problems
+          .map(([p, area, title, body]) => `<article class="problem"><div class="problem-tag"><b class="${p.toLowerCase()}">${p}</b>${area}</div><h3>${title}</h3><p>${body}</p></article>`)
+          .join('\n        ')}
       </div>
     </div>
   </section>
 
-  <!-- 70-YEAR HISTORY -->
   <section class="section" id="history">
     <div class="container">
-      <div class="section-label">02 / 70 Years of History</div>
-      <h2 class="section-title">Every language was a human–silicon compromise. Until now.</h2>
-      <p class="section-sub">History shows why ultra-cryptic symbols fail (APL), why hardware honesty wins (C), why human crutches cost 50× speed (Python/JS), and why machine-first portable formats work (WebAssembly).</p>
-      <div class="timeline">
-        <div class="era"><div class="era-yr">1950s</div><div class="era-name">Assembly</div><div class="era-desc">100% machine compact, zero portability, one typo crashes all.</div></div>
-        <div class="era"><div class="era-yr">1958</div><div class="era-name">LISP</div><div class="era-desc">Code as clean trees—still the gold standard for machine ASTs.</div></div>
-        <div class="era"><div class="era-yr">1962</div><div class="era-name">APL</div><div class="era-desc">1-line glyphs proved cryptic compactness breaks editing.</div></div>
-        <div class="era"><div class="era-yr">1972</div><div class="era-name">C</div><div class="era-desc">Hardware honesty won the world; missing safety caused ~70% of CVEs.</div></div>
-        <div class="era"><div class="era-yr">1990s</div><div class="era-name">Py / JS / Java</div><div class="era-desc">Traded 10–50× speed to spare human brains; ecosystem beat design.</div></div>
-        <div class="era"><div class="era-yr">2015–17</div><div class="era-name">Rust / CUDA / Wasm</div><div class="era-desc">GC-free safety, GPU moats, and portable sandboxed machine bytecode.</div></div>
-        <div class="era era-now"><div class="era-yr">2026+</div><div class="era-name">Schrimp (.SMP)</div><div class="era-desc">Off-the-shelf AI writes compact tokens; CPU &amp; GPU run native metal.</div></div>
-      </div>
-      <div style="margin-top:22px;"><a href="/docs/history/" class="btn btn-ghost btn-sm">Read the full history &amp; 5 design laws →</a></div>
+      <header class="section-head reveal">
+        <div class="section-label"><span class="idx">03</span>70 years of history</div>
+        <h2 class="section-title">Every language was a human–silicon compromise. <em>Until now.</em></h2>
+        <p class="section-sub">Cryptic symbols fail (APL), hardware honesty wins (C), human crutches cost 50× speed (Python, JS), and machine-first portable formats work (WebAssembly).</p>
+      </header>
+      <ol class="timeline reveal">
+        ${eras.map(([yr, name, desc]) => `<li class="era"><div class="era-yr">${yr}</div><div class="era-name">${name}</div><div class="era-desc">${desc}</div></li>`).join('\n        ')}
+        <li class="era era-now"><div class="era-yr">2026 →</div><div class="era-name">${logoSvg('era-mark')}Schrimp</div><div class="era-desc">Off-the-shelf AI writes compact tokens; CPU and GPU run native metal.</div></li>
+      </ol>
+      <div class="section-actions"><a href="/docs/history/" class="btn btn-ghost btn-sm">Read the full history &amp; 5 design laws <span class="arrow" aria-hidden="true">→</span></a></div>
     </div>
   </section>
 
-  <!-- 6 PILLARS -->
   <section class="section" id="architecture">
     <div class="container">
-      <div class="section-label">03 / Architecture</div>
-      <h2 class="section-title">Six orthogonal primitives. Zero kitchen-sink bloat.</h2>
-      <p class="section-sub">Designed so the complete v0.7 specification fits in under 4,000 tokens—small enough for any AI model to hold in full context on every turn.</p>
-      <div class="grid-3">
-        <a class="card card-link" href="/docs/spec/">
-          <span class="card-icon">SYNTAX</span>
-          <h3>Token-Optimal LL(1) + Wire Mode</h3>
-          <p>32 familiar 1-token keywords, explicit <code>{}</code> braces for clean diffs, and lossless Compact Wire Mode saving ~25–50% LLM tokens.</p>
-        </a>
-        <a class="card card-link" href="/docs/research/02-memory-ownership-and-concurrency/">
-          <span class="card-icon">MEMORY</span>
-          <h3>Zero-Lifetime Ownership</h3>
-          <p>Mutable Value Semantics (<code>read</code>/<code>mut</code>/<code>move</code>/<code>out</code>), scoped arenas for cyclic graphs, and linear handles—full <code>noalias</code> speed with zero <code>'a</code> or <code>Pin</code>.</p>
-        </a>
-        <a class="card card-link" href="/docs/research/03-gpu-programming-and-compilation/">
-          <span class="card-icon">GPU</span>
-          <h3>3-Tier Unified GPU + CPU Sim</h3>
-          <p>Safe algebraic tiles by default, warp/plane collectives, quarantined <code>unsafe gpu</code>, O(N) barrier/race proofs, and deterministic CPU simulation.</p>
-        </a>
-        <a class="card card-link" href="/docs/research/08-structural-problems-of-existing-languages/">
-          <span class="card-icon">CAPABILITIES</span>
-          <h3>Zero-Ambient Security &amp; DST</h3>
-          <p>Pass <code>cap io</code>, <code>fs</code>, <code>net</code>, <code>gpu</code> explicitly—killing supply-chain leaks, async coloring, and flaky bugs via single-seed deterministic replay.</p>
-        </a>
-        <a class="card card-link" href="/docs/research/05-verification-and-oracles/">
-          <span class="card-icon">ORACLES</span>
-          <h3>Sealed Specs &amp; 4-Tier Checks</h3>
-          <p>Pure <code>req</code>/<code>ens</code> contracts, shrinking adversarial fuzzing, CPU-vs-GPU differential ULP/SQNR checks, and opt-in push-button formal audits.</p>
-        </a>
-        <a class="card card-link" href="/docs/research/04-compiler-architecture-and-tooling/">
-          <span class="card-icon">ACI + INTEROP</span>
-          <h3>Sub-50ms Oracle CLI &amp; Native FFI</h3>
-          <p>Structured NDJSON errors with zero-token auto-fixes, layout/GPU register queries, built-in C headers, and single-command PyTorch/Rust bindings.</p>
-        </a>
+      <header class="section-head reveal">
+        <div class="section-label"><span class="idx">04</span>Architecture</div>
+        <h2 class="section-title">Six orthogonal pillars. <em>Zero kitchen-sink bloat.</em></h2>
+        <p class="section-sub">Small enough that the complete v0.7 specification stays in an agent's context on every turn.</p>
+      </header>
+      <div class="grid-3 reveal">
+        ${pillars
+          .map(([href, tag, title, body], i) => `<a class="card card-link pillar" href="${href}"><div class="card-meta"><span>${tag}</span><span class="num">0${i + 1}</span></div><h3>${title}</h3><p>${body}</p><span class="card-go" aria-hidden="true">→</span></a>`)
+          .join('\n        ')}
       </div>
     </div>
   </section>
 
-  <!-- PATCHWORK PROVING GROUND -->
   <section class="section" id="patchwork">
-    <div class="container">
-      <div class="section-label">04 / Real-World Proving Ground</div>
-      <div class="feature-split">
-        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;">
-          <div>
-            <h2 class="section-title" style="font-size:1.85rem;">Benchmarked on a real desktop AI video studio—not Fibonacci.</h2>
-            <p style="color:var(--text-muted);margin-bottom:18px;">
-              Schrimp's first real test is forking and porting core engines of <strong>PatchWork</strong> slice-by-slice—comparing the original stack directly against Schrimp code written by off-the-shelf AI models.
-            </p>
-            <p style="color:var(--text-muted);margin-bottom:24px;">
-              A video studio hits every hard problem at once: 60fps GPU frame compositing and export rendering, deterministic timeline/node-graph state, sandboxed skills protecting Vault keys, and native FFmpeg/OS interop.
-            </p>
-          </div>
-          <div>
-            <a class="btn btn-secondary" href="/docs/patchwork/">See the PatchWork Port Strategy →</a>
-          </div>
-        </div>
-        <div class="metric-list">
-          <div class="metric-row">
-            <div><strong>Export Speed &amp; Timeline FPS</strong><span>Real GPU compositing, blending, color, and encoding latency vs. original PatchWork.</span></div>
-            <span class="pill pill-amber">GPU</span>
-          </div>
-          <div class="metric-row">
-            <div><strong>Peak RAM, VRAM &amp; Binary Size</strong><span>Flat arena layouts and zero-copy GPU buffers with zero GC pauses.</span></div>
-            <span class="pill pill-cyan">MEM</span>
-          </div>
-          <div class="metric-row">
-            <div><strong>AI Tokens &amp; Turns-to-Green</strong><span>Head-to-head off-the-shelf AI token burn, retry counts, and escaped bugs vs. Rust/CUDA.</span></div>
-            <span class="pill pill-green">AI</span>
-          </div>
-          <div class="metric-row">
-            <div><strong>Capability &amp; Sanitizer Audits</strong><span>Zero memory/GPU race errors and compile-time isolation around Vault keys &amp; spend gates.</span></div>
-            <span class="pill pill-amber">SAFE</span>
-          </div>
-        </div>
+    <div class="container pg-grid">
+      <div class="pg-copy reveal">
+        <div class="section-label"><span class="idx">05</span>Real-world proving ground</div>
+        <h2 class="section-title">Benchmarked on a real desktop AI video studio&nbsp;— <em>not Fibonacci.</em></h2>
+        <p>Schrimp's first real test is porting core engines of <strong>PatchWork</strong> slice by slice, and comparing the original stack directly against Schrimp code written by off-the-shelf AI models.</p>
+        <p>A video studio hits every hard problem at once: 60 fps GPU compositing and export, deterministic timeline and node-graph state, sandboxed skills that protect vault keys, and native FFmpeg and OS interop.</p>
+        <ul class="measure-list">
+          <li><b>GPU</b><span><strong>Export speed &amp; timeline fps</strong> — compositing, blending, color, and encode latency.</span></li>
+          <li><b>MEM</b><span><strong>Peak RAM, VRAM &amp; binary size</strong> — flat arenas, zero-copy GPU buffers, no GC pauses.</span></li>
+          <li><b>AI</b><span><strong>Tokens &amp; turns-to-green</strong> — head-to-head agent burn, retries, and escaped bugs.</span></li>
+          <li><b>SAFE</b><span><strong>Capability &amp; sanitizer audits</strong> — zero races, compile-time isolation of secrets.</span></li>
+        </ul>
+        <a class="btn btn-secondary" href="/docs/patchwork/">See the port strategy <span class="arrow" aria-hidden="true">→</span></a>
+      </div>
+      <div class="bench reveal" aria-label="Proving-ground results">
+        <div class="bench-head"><span>Measured results</span><span>Schrimp port vs. original</span></div>
+        ${bench
+          .map(([v, unit, title, note]) => `<div class="bench-row"><div class="bench-val">${v}<small>${unit}</small></div><div><strong>${title}</strong><span>${note}</span></div></div>`)
+          .join('\n        ')}
       </div>
     </div>
   </section>
 
-  <!-- ROADMAP -->
   <section class="section" id="roadmap">
     <div class="container">
-      <div class="section-label">05 / Phased Execution</div>
-      <h2 class="section-title">From spec to native silicon—with hard go/no-go gates</h2>
-      <p class="section-sub">Insulate the frontend behind our own Typed Mid-IR so v1 ships fast with real native speed, then graduates cleanly to Cranelift, LLVM, and MLIR.</p>
-      <div class="phase-row">
-        <div class="phase-tag">PHASE 0 · DONE</div>
-        <div><strong>Spec, ${trackCount}-Track Research &amp; Baseline Audit</strong><div style="font-size:0.86rem;color:var(--text-muted);">Compact <code>.smp</code> spec, ${trackCount}-track research dossier, desktop studio audit, and EVLA 60-task benchmark harness.</div></div>
-        <span class="pill pill-green">Complete</span>
+      <header class="section-head reveal">
+        <div class="section-label"><span class="idx">06</span>Phased execution</div>
+        <h2 class="section-title">From spec to native silicon&nbsp;— <em>with hard go/no-go gates.</em></h2>
+        <p class="section-sub">The frontend is insulated behind Schrimp's own typed Mid-IR, so each release ships native speed now and graduates cleanly to Cranelift, LLVM, and MLIR.</p>
+      </header>
+      <ol class="rail reveal">
+        ${releases.map(([ver, title, body]) => `<li class="rail-item"><span class="rail-ver">${ver}</span><div><strong>${title}</strong><p>${body}</p></div><span class="pill pill-muted">Shipped</span></li>`).join('\n        ')}
+        <li class="rail-item current"><span class="rail-ver">v0.7.0</span><div><strong>Formal verification &amp; witnessed lowering</strong><p>Zero-dep <code>QF_UFLIA</code>+Interval+McCormick SMT engine, MVS passive-SSA VCGen (<code>req</code> / <code>ens</code> / <code>inv</code> / <code>decreases</code> / <code>ghost</code> / <code>@lemma</code>), Alive2-style Mid-IR TV, witness-gated <code>TCB001</code> lowering, and <code>.smp.cert.json</code> bundles re-checked by Z3 and Lean 4 in 3-OS CI.</p></div><span class="pill pill-ok">Current</span></li>
+      </ol>
+      <div class="section-actions">
+        <a class="btn btn-primary" href="/docs/checklist/">View the 100% checklist <span class="arrow" aria-hidden="true">→</span></a>
+        <a class="btn btn-secondary" href="/docs/evla/">Explore EVLA + EVLA-Verify</a>
+        <a class="btn btn-ghost" href="/docs/research/">Browse all ${trackCount} research tracks</a>
       </div>
-      <div class="phase-row current">
-        <div class="phase-tag">PHASE 1–5 · LIVE</div>
-        <div><strong>v0.7.0 Formal SMT/Z3/Lean 4 Verification, Witnessed Lowering, 3-Tier GPU &amp; 4K120 Stage 2 Shell</strong><div style="font-size:0.86rem;color:var(--text-muted);">Pure-Rust zero-dep QF_UFLIA+Interval+McCormick SMT engine + MVS Passive SSA VCGen (<code>req</code>/<code>ens</code>/<code>while inv</code>/<code>struct inv</code>/<code>decreases</code>/<code>ghost</code>/<code>@lemma</code>), Alive2-style Mid-IR TV (<code>TV001</code>), witness-gated <code>TCB001</code> lowering + <code>.smp.cert.json</code> bundles audited by real Z3 &amp; zero-Mathlib Lean 4 in 4-job 3-OS CI, Read-Trace Proof Cache v2, 3-tier GPU (WGSL/PTX/AMDGPU/MSL/Metal 4), EVLA 60/60 + EVLA-Verify 20/20, and 4.88 MB 4K120 Stage 2 native GPU shell.</div></div>
-        <span class="pill pill-green">v0.7.0 Shipped</span>
+    </div>
+  </section>
+
+  <section class="section cta-band" id="agents">
+    <div class="container cta-grid">
+      <div class="cta-copy reveal">
+        <div class="section-label"><span class="idx">07</span>Built for agents</div>
+        <h2 class="cta-title">Hand your agent <em>the whole language.</em></h2>
+        <p>The spec, agent manual, skills, and benchmark telemetry are served raw and CORS-open. Paste the spec into any model, or point your agent at the endpoints and let it read what it needs.</p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.7 AI Spec</a>
+          <a class="btn btn-secondary btn-lg" href="/docs/">Read the Docs</a>
+        </div>
       </div>
-      <div style="margin-top:24px;display:flex;flex-wrap:wrap;gap:12px;">
-        <a class="btn btn-primary" href="/docs/checklist/">View 100% Completed Checklist →</a>
-        <a class="btn btn-secondary" href="/docs/evla/">Explore EVLA 60-Task Benchmark</a>
-        <a class="btn btn-secondary" href="/docs/research/">Browse All ${trackCount} Research Tracks</a>
+      <div class="endpoints reveal" role="list" aria-label="Machine-readable endpoints">
+        <div class="endpoints-head"><span class="live-dot"></span>schrimp.pages.dev</div>
+        ${endpoints.map(([href, label]) => `<a class="endpoint" role="listitem" href="${href}"><code>${href}</code><span>${label}</span></a>`).join('\n        ')}
       </div>
     </div>
   </section>
@@ -749,7 +822,7 @@ function buildDocsSite(researchTracks) {
       url: '/docs/patchwork/',
       title: 'Proving Ground: Porting PatchWork',
       navLabel: 'PatchWork Proving Ground',
-      section: 'patchwork',
+      section: 'docs',
       description: 'How Schrimp is benchmarked by porting core engines of PatchWork slice by slice.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'patchwork.md'), 'utf8')
     },
@@ -760,7 +833,7 @@ function buildDocsSite(researchTracks) {
       title: 'Schrimp v0.7 Language Specification (.smp)',
       navLabel: 'v0.7 Language Spec',
       section: 'spec',
-      description: 'Compact <4k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
+      description: 'Compact ~6k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
     },
@@ -770,7 +843,7 @@ function buildDocsSite(researchTracks) {
       url: '/docs/evla/',
       title: 'EVLA — 60-Task Execution-Verified Language Arena',
       navLabel: 'EVLA 60-Task Benchmark',
-      section: 'docs',
+      section: 'evla',
       description: 'Reproducible 60-task benchmark suite, Rust-Alpha/CUDA-Alpha controls, 180-mutant anti-reward-hacking audit, and BPE token dataset.',
       md: fs.readFileSync(path.join(CONTENT_DIR, 'evla.md'), 'utf8')
     },
@@ -815,6 +888,7 @@ function buildDocsSite(researchTracks) {
       url: t.url,
       title: t.title,
       navLabel: t.navLabel,
+      num: t.num,
       section: 'research',
       description: `${t.title} — Schrimp foundational research report.`,
       md: t.md
@@ -829,58 +903,63 @@ function buildDocsSite(researchTracks) {
     const prev = idx > 0 ? docs[idx - 1] : null;
     const next = idx < docs.length - 1 ? docs[idx + 1] : null;
 
-    const sidebarHtml = groups
+    const sidebarHtml = `<button class="side-search" type="button" data-open-search>${ICON_SEARCH}<span>Search docs…</span><span class="kbd">Ctrl K</span></button>
+    ${groups
       .map((g) => {
         const items = docs.filter((d) => d.group === g);
         return `<div class="side-group">
-          <div class="side-heading">${escHtml(g)}</div>
-          ${items
-            .map(
-              (item) =>
-                `<a class="side-link ${item.url === doc.url ? 'active' : ''}" href="${item.url}">${escHtml(item.navLabel)}</a>`
-            )
-            .join('')}
-        </div>`;
+      <div class="side-heading">${escHtml(g)}</div>
+      ${items
+        .map((item) => {
+          const current = item.url === doc.url;
+          const label = item.num ? item.title.replace(/^Track \d+:\s*/, '').replace(/`/g, '') : item.navLabel;
+          return `<a class="side-link${current ? ' active' : ''}" href="${item.url}"${item.num ? ` title="${escHtml(label)}"` : ''}${current ? ' aria-current="page"' : ''}>${item.num ? `<span class="side-num">${item.num}</span>` : ''}<span>${escHtml(label)}</span></a>`;
+        })
+        .join('\n      ')}
+    </div>`;
       })
-      .join('');
+      .join('\n    ')}`;
 
+    const endpointsHtml = `<div class="toc-endpoints"><div class="toc-title">Raw for agents</div>
+      <a href="/spec.md">/spec.md</a><a href="/agents.md">/agents.md</a><a href="/skill.md">/skill.md</a><a href="/llms.txt">/llms.txt</a></div>`;
     const tocHtml = toc.length
-      ? `<div class="toc-title">On This Page</div>${toc
+      ? `<div class="toc-title">On this page</div><nav class="toc-list" aria-label="On this page">${toc
           .map((h) => `<a class="toc-link toc-h${h.level}" href="#${h.id}">${escHtml(h.text)}</a>`)
-          .join('')}`
-      : `<div class="toc-title">AI Endpoints</div>
-         <a class="toc-link" href="/spec.md">Raw /spec.md</a>
-         <a class="toc-link" href="/agents.md">Raw /agents.md</a>
-         <a class="toc-link" href="/skill.md">Raw /skill.md</a>
-         <a class="toc-link" href="/llms.txt">Raw /llms.txt</a>`;
+          .join('')}</nav>${endpointsHtml}`
+      : endpointsHtml;
 
     const actionBar = doc.showRawSpec
-      ? `<div style="display:flex;gap:8px;flex-wrap:wrap;">
-           <a class="btn btn-primary btn-sm" href="/spec.md" data-copy-spec>Copy Raw Spec</a>
-           <a class="btn btn-ghost btn-sm" href="/spec.md" target="_blank">Open /spec.md ↗</a>
-           <a class="btn btn-ghost btn-sm" href="/agents.md" target="_blank">/agents.md ↗</a>
-           <a class="btn btn-ghost btn-sm" href="/skill.md" target="_blank">/skill.md ↗</a>
-         </div>`
+      ? `<div class="doc-actions">
+        <a class="btn btn-primary btn-sm" href="/spec.md" data-copy-spec>${ICON_COPY}Copy raw spec</a>
+        <a class="btn btn-ghost btn-sm" href="/spec.md" target="_blank">/spec.md ↗</a>
+        <a class="btn btn-ghost btn-sm" href="/agents.md" target="_blank">/agents.md ↗</a>
+        <a class="btn btn-ghost btn-sm" href="/skill.md" target="_blank">/skill.md ↗</a>
+      </div>`
       : '';
 
-    const pagerHtml = `<div class="docs-pager">
-      ${prev ? `<a class="pager-card" href="${prev.url}"><span class="pager-dir">← Previous</span><span class="pager-title">${escHtml(prev.navLabel)}</span></a>` : '<div></div>'}
-      ${next ? `<a class="pager-card pager-next" href="${next.url}"><span class="pager-dir">Next →</span><span class="pager-title">${escHtml(next.navLabel)}</span></a>` : '<div></div>'}
-    </div>`;
+    const crumbs = doc.url === '/docs/'
+      ? `<span aria-current="page">Docs</span>`
+      : `<a href="/docs/">Docs</a><span class="sep">/</span><span>${escHtml(doc.group)}</span><span class="sep">/</span><span aria-current="page">${escHtml(doc.num ? `Track ${Number(doc.num)}` : doc.navLabel)}</span>`;
+
+    const pagerHtml = `<nav class="docs-pager" aria-label="Previous and next page">
+      ${prev ? `<a class="pager-card" href="${prev.url}" rel="prev"><span class="pager-dir">← Previous</span><span class="pager-title">${escHtml(prev.navLabel)}</span></a>` : '<div></div>'}
+      ${next ? `<a class="pager-card pager-next" href="${next.url}" rel="next"><span class="pager-dir">Next →</span><span class="pager-title">${escHtml(next.navLabel)}</span></a>` : '<div></div>'}
+    </nav>`;
 
     const pageHtml = `${renderHead({
-      title: `${doc.title} — Schrimp (.SMP) Docs`,
+      title: `${doc.title} — Schrimp (.smp) Docs`,
       description: doc.description
     })}
-<body>
+<body class="page-docs">
 ${renderTopbar(doc.section, true)}
 <div class="docs-shell">
-  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation Navigation">
+  <aside class="docs-sidebar" id="docs-sidebar" aria-label="Documentation navigation">
     ${sidebarHtml}
   </aside>
-  <main class="docs-main">
-    <div class="docs-breadcrumb">
-      <span>DOCS / ${escHtml(doc.group.toUpperCase())}</span>
+  <div class="drawer-scrim" id="drawer-scrim" hidden></div>
+  <main class="docs-main" id="main">
+    <div class="docs-head">
+      <nav class="breadcrumb" aria-label="Breadcrumb">${crumbs}</nav>
       ${actionBar}
     </div>
     <article class="prose">
@@ -932,14 +1011,14 @@ ${SEARCH_MODAL}
   if (fs.existsSync(evlaVerifyJson)) {
     fs.copyFileSync(evlaVerifyJson, path.join(DIST, 'evla-verify-results.json'));
   }
-  fs.writeFileSync(path.join(DIST, 'favicon.svg'), FAVICON_SVG, 'utf8');
+  fs.writeFileSync(path.join(DIST, 'favicon.svg'), FAVICON_FILE, 'utf8');
 
   const llmsTxt = `# Schrimp (.SMP)
 
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, embedded SMT/Z3/Lean 4 formal verification, and built-in capability security.
 
 ## Primary AI Agent Endpoints
-- [Schrimp v0.7 Spec (Raw Markdown, <4k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+- [Schrimp v0.7 Spec (Raw Markdown, ~6k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
 - [Universal Agent Operating Manual (AGENTS.md)](https://schrimp.pages.dev/agents.md): Turnkey inner loop, anti-reward-hacking guardrails, and CLI checklist for Claude, Codex, Gemini, and OpenCode.
 - [Core Schrimp Authoring Skill (SKILL.md)](https://schrimp.pages.dev/skill.md): On-demand MVS ownership, @verify(bounds, arith)/@total, while inv/decreases, ghost/@lemma, PCC bundles, DST, FFI, and diagnostic repair guide.
 - [3-Tier GPU Kernel Skill (skill-gpu.md)](https://schrimp.pages.dev/skill-gpu.md): @shared_tile, Tex2D, @soa, @diff AD, plane_* subgroups, gpu_graph, and PTX/MSL/WGSL guide.

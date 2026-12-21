@@ -3,7 +3,7 @@
 Universal operating manual for AI coding agents (Claude, Codex, Gemini, OpenCode) working in Schrimp repositories.
 
 ## What Schrimp Is
-- **Extension:** `.smp` · **CLI:** `smp` (or `schrimp`) · **Spec:** `SPEC.md` (fits in <4k tokens).
+- **Extension:** `.smp` · **CLI:** `smp` (or `schrimp`) · **Spec:** `SPEC.md` (~6k tokens).
 - **Zero lifetimes, zero GC, zero ambient authority:**
   - Ownership is **Mutable Value Semantics (MVS)**: read borrow (default), `mut x` (`noalias`), `move x`, `out x`. Never write `'a` lifetimes or `Pin`.
   - No global `fs`/`net`/`env`/`clock`/`rand`/`gpu`. Privileged or nondeterministic ops require explicit `cap` parameters allowed by `Schrimp.toml`.

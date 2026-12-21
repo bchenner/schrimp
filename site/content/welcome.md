@@ -17,7 +17,7 @@ Every programming language built over the last 70 years had to make painful comp
 
 **Schrimp drops the human-readability constraint completely.** Instead of making an AI write wordy English-like code invented for 1970s human programmers, Schrimp optimizes for:
 
-1. **Minimum AI tokens & zero syntax ambiguity** — Familiar single-token keywords + `{}` braces + a stripped **Compact Wire Mode** that cuts token usage ~25–50% while staying 100% lossless.
+1. **Minimum AI tokens & zero syntax ambiguity** — Familiar single-token keywords + `{}` braces + a stripped **Compact Wire Mode** that cuts token usage by ~16% on average across the 60 EVLA tasks while staying 100% lossless.
 2. **Rust-class CPU speed without lifetime puzzles** — Simple "one writer at a time" ownership rules give the compiler full optimization power with zero garbage collection and zero `'a` lifetime annotations.
 3. **First-class GPU execution** — Write CPU orchestration and GPU kernels in one `.SMP` file, test GPU code deterministically on a plain CPU without a GPU, and compile down to NVIDIA, AMD, Apple Metal, and Vulkan.
 4. **Built-in permissions & black-box trust** — If humans don't read the code, you must be able to **trust what it does**. Schrimp bans hidden file/network/secret access, seals human-written behavior specs so agents cannot weaken tests, and replays concurrent bugs deterministically from a single seed.
@@ -26,7 +26,7 @@ Every programming language built over the last 70 years had to make painful comp
 
 ## Using Schrimp With Off-the-Shelf AI Models
 
-You don't need a custom-trained model to write Schrimp. The entire v0.7 specification fits in **under 4,000 tokens** and is hosted directly at [`/spec.md`](/spec.md) alongside [`/agents.md`](/agents.md), [`/skill.md`](/skill.md), and [`/llms.txt`](/llms.txt):
+You don't need a custom-trained model to write Schrimp. The entire v0.7 specification is about **6,000 tokens** and is hosted directly at [`/spec.md`](/spec.md) alongside [`/agents.md`](/agents.md), [`/skill.md`](/skill.md), and [`/llms.txt`](/llms.txt):
 
 ```bash
 # Fetch the complete machine-compact Schrimp v0.7 spec for any AI context window
