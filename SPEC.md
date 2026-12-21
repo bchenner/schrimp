@@ -10,7 +10,7 @@
 - **Encoding:** UTF-8. Extension: `.smp`.
 - **Editions & Capability Manifest (`Schrimp.toml`):** Declares `edition = "2027-preview"` and `[caps] allow = [...]`; the compiler rejects any function requesting an undeclared package capability (`CAP003`).
 - **Two lossless views (`schrimp fmt`):**
-  - **Compact Wire Mode (`--compact`, default for AI context):** Strips comments, blank lines, and extra indentation; separates statements with `;`. Saves ~25–35% LLM tokens with zero semantic loss.
+  - **Compact Wire Mode (`--compact`, default for AI context):** Strips comments, blank lines, and extra indentation; separates statements with `;`. Saves ~16% LLM tokens on average across the 60 EVLA tasks, with zero semantic loss.
   - **Human View (`--human`):** Standard 2-space pretty-printed layout for PRs/audits.
 - **Grammar class:** Strictly **LL(1)** with explicit `{}` blocks (no indentation sensitivity, no `::<T>` turbofish, no preprocessor macros, no operator overloading).
 - **Keywords (strictly bounded, contextual wherever unambiguous):**
