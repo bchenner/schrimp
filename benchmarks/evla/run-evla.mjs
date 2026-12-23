@@ -8,16 +8,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { findSmp } from '../../scripts/lib/smp-wasm.mjs';
 import { estimateBpeTokens, fromRustAlpha, fromCudaAlpha, toRustAlpha, toCudaAlpha, passAtK } from './alpha_controls.mjs';
 
 const ROOT = process.cwd();
-const SMP = fs.existsSync(path.join(ROOT, 'compiler/target/release/smp.exe'))
-  ? path.join(ROOT, 'compiler/target/release/smp.exe')
-  : fs.existsSync(path.join(ROOT, 'compiler/target/debug/smp.exe'))
-    ? path.join(ROOT, 'compiler/target/debug/smp.exe')
-    : fs.existsSync(path.join(ROOT, 'compiler/target/release/smp'))
-      ? path.join(ROOT, 'compiler/target/release/smp')
-      : path.join(ROOT, 'compiler/target/debug/smp');
+const SMP = findSmp();
 
 const suitePath = path.join(ROOT, 'benchmarks/evla/suite.json');
 if (!fs.existsSync(suitePath)) {

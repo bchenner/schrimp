@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 mod ast;
+mod ast_walk;
 mod autodiff;
 mod c_header;
 mod check;
@@ -13,6 +14,7 @@ mod comptime_eval;
 mod db;
 mod fmt;
 mod grammar;
+mod hoist;
 mod lexer;
 mod lockfile;
 mod manifest;

@@ -222,6 +222,25 @@ where F: for<'scope> FnOnce(&SmpCpuScope<'scope, 'env>) -> R {
     }
 }
 
+// Loop bounds-check hoisting: finds the largest index a loop reaches without overflowing. Values
+// that are negative or above `isize::MAX` become `SMP_WIDE_MAX`, which is never below a slice length.
+#[cfg(target_pointer_width = "32")] type SmpWide = u64;
+#[cfg(not(target_pointer_width = "32"))] type SmpWide = u128;
+const SMP_WIDE_MAX: SmpWide = isize::MAX as SmpWide;
+trait SmpInt: Copy { const MAX_WIDE: SmpWide; fn wide(self) -> SmpWide; fn nonneg(self) -> bool; }
+macro_rules! __smp_impl_int { ($($t:ty)*) => { $(impl SmpInt for $t {
+    const MAX_WIDE: SmpWide = if (<$t>::MAX as u128) > (SMP_WIDE_MAX as u128) { SMP_WIDE_MAX } else { <$t>::MAX as SmpWide };
+    #[inline(always)] fn wide(self) -> SmpWide { let v = self as u128; if v > SMP_WIDE_MAX as u128 { SMP_WIDE_MAX } else { v as SmpWide } }
+    #[inline(always)] fn nonneg(self) -> bool { self >= 0 }
+})* } }
+__smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+#[inline(always)] fn __smp_wide<T: SmpInt>(x: T) -> SmpWide { x.wide() }
+#[inline(always)] fn __smp_wide_before<T: SmpInt>(end: T) -> SmpWide { let v = end.wide(); if v == SMP_WIDE_MAX { v } else { v.saturating_sub(1) } }
+#[inline(always)] fn __smp_nonneg<T: SmpInt>(x: T) -> bool { x.nonneg() }
+#[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
+#[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
+#[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+
 // Strict IEEE-754 NaN canonicalization & deterministic software math in --dst
 fn smp_canon_f32(x: f32) -> f32 { if x.is_nan() { f32::from_bits(0x7fc0_0000) } else { x } }
 fn smp_canon_f64(x: f64) -> f64 { if x.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { x } }

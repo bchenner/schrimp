@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
+use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop, stable_slices};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
@@ -61,7 +62,9 @@ pub fn emit_rust_with_source(
         open_rest_fields: HashMap::new(),
         mut_params: HashSet::new(),
         slice_params: HashSet::new(),
-        unchecked_slices: HashSet::new(),
+        stable_slices: HashSet::new(),
+        hoisted: HashMap::new(),
+        no_hoist: false,
         proved_index_spans: HashSet::new(),
         proved_witnesses: BTreeMap::new(),
         proved_fast_calls: BTreeMap::new(),
@@ -297,7 +300,12 @@ struct RustGen {
     open_rest_fields: HashMap<String, (String, bool)>, // struct_name -> (rest_field_name, is_str_map)
     mut_params: HashSet<String>,
     slice_params: HashSet<String>,
-    unchecked_slices: HashSet<String>,
+    /// Slice parameters that loop hoisting may reason about in the current function.
+    stable_slices: HashSet<String>,
+    /// Accesses inside the current loop copy whose check already ran before the loop.
+    hoisted: HashMap<(usize, usize), HoistCheck>,
+    /// Set while emitting the checked copy of a versioned loop.
+    no_hoist: bool,
     proved_index_spans: HashSet<(usize, usize)>,
     proved_witnesses: BTreeMap<(usize, usize), (String, String, bool)>,
     proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
@@ -712,6 +720,8 @@ impl RustGen {
                 }
             }
         }
+        self.stable_slices = stable_slices(&f.sig.params, &f.body, &|callee, i| self.param_is_mut(callee, i));
+        self.hoisted.clear();
         self.current_type_params = f.sig.type_params.iter().map(|tp| tp.name.clone()).collect();
         self.current_fn_ret = f.sig.ret.clone();
 
@@ -975,6 +985,8 @@ impl RustGen {
         for t in &tests {
             self.mut_params.clear();
             self.slice_params.clear();
+            self.stable_slices.clear();
+            self.hoisted.clear();
             self.vec_vars.clear();
             self.tile_strides.clear();
             self.line(&format!("fn __smp_test_{}() {{", t.name));
@@ -1117,8 +1129,8 @@ impl RustGen {
                                 v
                             ));
                             return;
-                        } else if self.unchecked_slices.contains(s) {
-                            let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), s.clone(), span_key);
+                        } else if let Some(h) = self.hoisted.get(&span_key) {
+                            let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
                             let i = self.expr_str(idx);
                             self.line(&format!(
                                 "{} unsafe {{ *{}.get_unchecked_mut(({}) as usize) {} {}; }}",
@@ -1174,57 +1186,57 @@ impl RustGen {
                 let e = self.expr_str(end);
                 let dots = if *inclusive { "..=" } else { ".." };
 
-                let hoisted = if self.release
-                    && !*inclusive
-                    && matches!(start.kind, ExprKind::Int(0))
-                    && !block_assigns_ident(body, var)
-                {
-                    collect_hoistable_slices(body, var, &self.slice_params, self)
-                } else {
-                    Vec::new()
-                };
-
-                if !hoisted.is_empty() {
-                    let prev_unchecked = self.unchecked_slices.clone();
-                    self.line("{");
-                    self.indent += 1;
-                    self.line(&format!("let __smp_end = ({});", e));
-                    self.line("if __smp_end > 0 {");
-                    self.indent += 1;
-                    for (slice_name, pat) in &hoisted {
-                        match pat {
-                            HoistPattern::ZeroToEnd => {
-                                self.line(&format!(
-                                    "assert!((__smp_end as usize) <= {}.len(), \"schrimp hoisted bounds check\");",
-                                    slice_name
-                                ));
-                            }
-                            HoistPattern::OffsetPlusVar(base_expr) => {
-                                self.line(&format!(
-                                    "assert!(({}) >= 0 && (({}) as usize).checked_add(__smp_end as usize).is_some_and(|hi| hi <= {}.len()), \"schrimp hoisted bounds check\");",
-                                    base_expr, base_expr, slice_name
-                                ));
-                            }
-                        }
-                        self.unchecked_slices.insert(slice_name.clone());
-                    }
-                    self.indent -= 1;
-                    self.line("}");
-                    self.line(&format!("for {} in (0){}__smp_end {{", var, dots));
-                    self.indent += 1;
-                    self.emit_block_body(body);
-                    self.indent -= 1;
-                    self.line("}");
-                    self.indent -= 1;
-                    self.line("}");
-                    self.unchecked_slices = prev_unchecked;
-                } else {
+                let Some(plan) = self.plan_hoist(var, start, end, *inclusive, body) else {
                     self.line(&format!("for {} in ({}){}({}) {{", var, s, dots, e));
                     self.indent += 1;
                     self.emit_block_body(body);
                     self.indent -= 1;
                     self.line("}");
+                    return;
+                };
+
+                // Two copies of the loop: unchecked when the test before it holds, checked otherwise.
+                self.line("{");
+                self.indent += 1;
+                let from = if matches!(start.kind, ExprKind::Int(_)) {
+                    s
+                } else {
+                    self.line(&format!("let __smp_start = ({});", s));
+                    "__smp_start".to_string()
+                };
+                self.line(&format!("let __smp_end = ({});", e));
+                self.line(&format!(
+                    "let __smp_last = {}(__smp_end);",
+                    if *inclusive { "__smp_wide" } else { "__smp_wide_before" }
+                ));
+                let mut tests: Vec<String> = plan.checks.iter().map(|c| self.hoist_test(c)).collect();
+                if from == "__smp_start" {
+                    tests.insert(0, "__smp_nonneg(__smp_start)".to_string());
                 }
+                self.line(&format!("if {} {{", tests.join(" && ")));
+                self.indent += 1;
+                let outer = self.hoisted.clone();
+                self.hoisted.extend(plan.spans);
+                self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
+                self.indent += 1;
+                self.emit_block_body(body);
+                self.indent -= 1;
+                self.line("}");
+                self.hoisted = outer;
+                self.indent -= 1;
+                self.line("} else {");
+                self.indent += 1;
+                self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
+                self.indent += 1;
+                let was = std::mem::replace(&mut self.no_hoist, true);
+                self.emit_block_body(body);
+                self.no_hoist = was;
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
+                self.indent -= 1;
+                self.line("}");
             }
             Stmt::Ret { value, .. } => {
                 if let Some(v) = value {
@@ -1247,6 +1259,64 @@ impl RustGen {
                 let s = self.expr_str(e);
                 self.line(&format!("{};", s));
             }
+        }
+    }
+
+    fn param_is_mut(&self, callee: &str, idx: usize) -> bool {
+        self.fn_params
+            .get(callee)
+            .and_then(|ps| ps.get(idx))
+            .is_some_and(|p| matches!(p.mode, ParamMode::Mut | ParamMode::Out))
+    }
+
+    fn plan_hoist(&self, var: &str, start: &Expr, end: &Expr, inclusive: bool, body: &Block) -> Option<HoistPlan> {
+        if !self.release || self.no_hoist {
+            return None;
+        }
+        plan_loop(&HoistInput {
+            loop_var: var,
+            start,
+            end,
+            inclusive,
+            body,
+            slices: &self.stable_slices,
+            done: &|sp| self.hoisted.contains_key(sp) || self.proved_index_spans.contains(sp),
+            lemma_fns: &self.lemma_fns,
+            param_is_mut: &|callee, i| self.param_is_mut(callee, i),
+        })
+    }
+
+    /// Rust test that the largest index `c` reaches is in bounds. `__smp_last` is the last loop index.
+    fn hoist_test(&self, c: &HoistCheck) -> String {
+        let loop_var = c.loop_var.as_str();
+        let read = |v: &str| {
+            if self.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
+        };
+        let wide = |v: &String| {
+            if v == loop_var { "__smp_last".to_string() } else { format!("__smp_wide({})", read(v)) }
+        };
+        let term = |coef: i64, vars: &[String]| {
+            let mut it = vars.iter().map(wide);
+            let first = it.next().expect("terms have a variable");
+            let prod = it.fold(first, |acc, v| format!("__smp_wmul({}, {})", acc, v));
+            if coef == 1 { prod } else { format!("__smp_wmul({}, {})", prod, coef) }
+        };
+        let Poly { terms, konst } = &c.index;
+        let mut sum = terms
+            .iter()
+            .map(|t| term(t.coef, &t.vars))
+            .reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t))
+            .unwrap_or_else(|| "0".to_string());
+        if *konst > 0 {
+            sum = format!("__smp_wadd({}, {})", sum, konst);
+        }
+        match c.index.any_var() {
+            // The index arithmetic itself must not overflow its own type (`i8` index 100 + 100).
+            Some(v) => {
+                let v = if v == loop_var { "__smp_end".to_string() } else { read(v) };
+                format!("__smp_index_fits({}, {}, {}.len())", sum, v, c.slice)
+            }
+            None => format!("({}) < {}.len()", sum, c.slice),
         }
     }
 
@@ -1499,13 +1569,13 @@ impl RustGen {
             ExprKind::Index(base, idx) => {
                 let b = self.expr_str_raw_ident(base);
                 let i = self.expr_str(idx);
-                if let ExprKind::Ident(s) = &base.kind {
+                if let ExprKind::Ident(_) = &base.kind {
                     let span_key = (expr.span.start, expr.span.end);
                     if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                         let w = SiteWitness::mint_bounds(wid.clone(), false, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                         return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, i);
-                    } else if self.unchecked_slices.contains(s) {
-                        let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), s.clone(), span_key);
+                    } else if let Some(h) = self.hoisted.get(&span_key) {
+                        let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
                         return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, i);
                     }
                 }
@@ -1686,7 +1756,9 @@ impl RustGen {
             open_rest_fields: self.open_rest_fields.clone(),
             mut_params: self.mut_params.clone(),
             slice_params: self.slice_params.clone(),
-            unchecked_slices: self.unchecked_slices.clone(),
+            stable_slices: self.stable_slices.clone(),
+            hoisted: self.hoisted.clone(),
+            no_hoist: self.no_hoist,
             proved_index_spans: self.proved_index_spans.clone(),
             proved_witnesses: self.proved_witnesses.clone(),
             proved_fast_calls: self.proved_fast_calls.clone(),
@@ -1953,249 +2025,6 @@ fn rust_type_in_scope(ty: &TypeExpr, mode: ParamMode, type_params: &HashSet<Stri
                 _ => mapped,
             }
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum HoistPattern {
-    ZeroToEnd,
-    OffsetPlusVar(String),
-}
-
-fn block_assigns_ident(blk: &Block, target_name: &str) -> bool {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Assign { target, .. } => {
-                if let ExprKind::Ident(n) = &target.kind {
-                    if n == target_name {
-                        return true;
-                    }
-                }
-            }
-            Stmt::If {
-                then_blk, else_blk, ..
-            } => {
-                if block_assigns_ident(then_blk, target_name)
-                    || else_blk
-                        .as_ref()
-                        .is_some_and(|eb| block_assigns_ident(eb, target_name))
-                {
-                    return true;
-                }
-            }
-            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => {
-                if block_assigns_ident(body, target_name) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(n) => n == name,
-        ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Cast(e, _) | ExprKind::Try(e) => {
-            expr_mentions_ident(e, name)
-        }
-        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
-            expr_mentions_ident(l, name) || expr_mentions_ident(r, name)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_mentions_ident(callee, name)
-                || args.iter().any(|a| expr_mentions_ident(&a.expr, name))
-        }
-        ExprKind::MethodCall { receiver, args, .. } => {
-            expr_mentions_ident(receiver, name)
-                || args.iter().any(|a| expr_mentions_ident(&a.expr, name))
-        }
-        _ => false,
-    }
-}
-
-fn collect_hoistable_slices(
-    body: &Block,
-    loop_var: &str,
-    slice_params: &HashSet<String>,
-    cg: &RustGen,
-) -> Vec<(String, HoistPattern)> {
-    let mut candidates: HashMap<String, Option<HoistPattern>> = HashMap::new();
-    let mut locals_in_body: HashSet<String> = HashSet::new();
-    scan_block_for_hoist(body, loop_var, slice_params, &mut locals_in_body, &mut candidates, cg);
-
-    let mut out: Vec<(String, HoistPattern)> = candidates
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|pat| (k, pat)))
-        .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-fn scan_block_for_hoist(
-    blk: &Block,
-    loop_var: &str,
-    slice_params: &HashSet<String>,
-    locals_in_body: &mut HashSet<String>,
-    candidates: &mut HashMap<String, Option<HoistPattern>>,
-    cg: &RustGen,
-) {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { name, value, .. } => {
-                scan_expr_for_hoist(value, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                locals_in_body.insert(name.clone());
-            }
-            Stmt::Assign { target, value, .. } => {
-                scan_expr_for_hoist(target, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                scan_expr_for_hoist(value, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-            Stmt::If {
-                cond,
-                then_blk,
-                else_blk,
-                ..
-            } => {
-                scan_expr_for_hoist(cond, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                scan_block_for_hoist(then_blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                if let Some(eb) = else_blk {
-                    scan_block_for_hoist(eb, loop_var, slice_params, locals_in_body, candidates, cg);
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                scan_expr_for_hoist(cond, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                scan_block_for_hoist(body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-            Stmt::ForRange {
-                var,
-                start,
-                end,
-                body,
-                ..
-            } => {
-                scan_expr_for_hoist(start, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                scan_expr_for_hoist(end, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-                locals_in_body.insert(var.clone());
-                scan_block_for_hoist(body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-            Stmt::Ret { value: Some(v), .. } | Stmt::Expr(v) => {
-                scan_expr_for_hoist(v, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        scan_expr_for_hoist(tail, blk, loop_var, slice_params, locals_in_body, candidates, cg);
-    }
-}
-
-fn scan_expr_for_hoist(
-    expr: &Expr,
-    outer_body: &Block,
-    loop_var: &str,
-    slice_params: &HashSet<String>,
-    locals_in_body: &HashSet<String>,
-    candidates: &mut HashMap<String, Option<HoistPattern>>,
-    cg: &RustGen,
-) {
-    match &expr.kind {
-        ExprKind::Index(base, idx) => {
-            if let ExprKind::Ident(s) = &base.kind {
-                if slice_params.contains(s)
-                    && !cg.unchecked_slices.contains(s)
-                    && !cg.proved_index_spans.contains(&(expr.span.start, expr.span.end))
-                {
-                    let pat = match &idx.kind {
-                        ExprKind::Ident(v) if v == loop_var => Some(HoistPattern::ZeroToEnd),
-                        ExprKind::Binary(BinOp::Add, l, r) => {
-                            let base_part = match (&l.kind, &r.kind) {
-                                (ExprKind::Ident(v), _) if v == loop_var => Some(r.as_ref()),
-                                (_, ExprKind::Ident(v)) if v == loop_var => Some(l.as_ref()),
-                                _ => None,
-                            };
-                            base_part.and_then(|bp| {
-                                if let ExprKind::Ident(bn) = &bp.kind {
-                                    if !locals_in_body.contains(bn)
-                                        && !expr_mentions_ident(bp, loop_var)
-                                        && !block_assigns_ident(outer_body, bn)
-                                    {
-                                        return Some(HoistPattern::OffsetPlusVar(cg.expr_str(bp)));
-                                    }
-                                }
-                                None
-                            })
-                        }
-                        _ => None,
-                    };
-                    match (candidates.get(s), pat) {
-                        (None, Some(p)) => {
-                            candidates.insert(s.clone(), Some(p));
-                        }
-                        (Some(Some(existing)), Some(p)) if *existing == p => {}
-                        _ => {
-                            candidates.insert(s.clone(), None);
-                        }
-                    }
-                }
-            }
-            scan_expr_for_hoist(base, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            scan_expr_for_hoist(idx, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-        }
-        ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Cast(e, _) | ExprKind::Try(e) => {
-            scan_expr_for_hoist(e, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-        }
-        ExprKind::Binary(_, l, r) => {
-            scan_expr_for_hoist(l, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            scan_expr_for_hoist(r, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-        }
-        ExprKind::Call { callee, args } => {
-            scan_expr_for_hoist(callee, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            for a in args {
-                scan_expr_for_hoist(&a.expr, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-        }
-        ExprKind::MethodCall { receiver, args, .. } => {
-            scan_expr_for_hoist(receiver, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            for a in args {
-                scan_expr_for_hoist(&a.expr, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-        }
-        ExprKind::StructLit { fields, rest, .. } => {
-            for (_, v) in fields {
-                scan_expr_for_hoist(v, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-            if let Some(r) = rest {
-                scan_expr_for_hoist(r, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-        }
-        ExprKind::ArrayLit(elems) => {
-            for e in elems {
-                scan_expr_for_hoist(e, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-        }
-        ExprKind::IfExpr { cond, then_blk, else_blk } => {
-            scan_expr_for_hoist(cond, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            let mut l1 = locals_in_body.clone();
-            let mut l2 = locals_in_body.clone();
-            scan_block_for_hoist(then_blk, loop_var, slice_params, &mut l1, candidates, cg);
-            scan_block_for_hoist(else_blk, loop_var, slice_params, &mut l2, candidates, cg);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            scan_expr_for_hoist(scrutinee, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            for a in arms {
-                scan_expr_for_hoist(&a.body, outer_body, loop_var, slice_params, locals_in_body, candidates, cg);
-            }
-        }
-        ExprKind::Supervise { body, on_err } => {
-            let mut l1 = locals_in_body.clone();
-            scan_block_for_hoist(body, loop_var, slice_params, &mut l1, candidates, cg);
-            if let Some(fb) = on_err {
-                let mut l2 = locals_in_body.clone();
-                scan_block_for_hoist(fb, loop_var, slice_params, &mut l2, candidates, cg);
-            }
-        }
-        _ => {}
     }
 }
 
