@@ -43,6 +43,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `LEM001` | `@lemma` mutates state, uses `cap`, or is non-total | Make `@lemma` pure, read-only, and `@total` (erased at runtime) |
 | `TOT001` | Non-total construct under `@total` | Supply `while ... decreases ...` or recursive `decreases ...` (or bounded `for`) |
 | `TV001` / `TCB001` | Mid-IR optimization refinement or unwitnessed `unsafe` | Compiler-enforced soundness gate; never bypass witness tags |
+| `SIMD001` | A lane of `swizzle`/`shuffle` is not a literal, not a lane, or the count is wrong | Write one integer literal below the lane count (twice that for `shuffle`) per lane |
 | `DST002` | Heap allocation leaked in `--dst` | Ensure every allocation drops cleanly before test exit |
 
 ## 3. Writing Verified Zero-Overhead Functions (`@verify(bounds, arith)` & `@total`)
@@ -77,7 +78,33 @@ pub fn binary_search(xs: []i64, target: i64) i64
 - **Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`):** Tracks every transitive callee `sig_sha256`, `struct inv`, `const`, and solver fingerprint so cache hits never go stale and persist exact `SiteWitness` spans.
 - **Zero-Trust Proof-Carrying Bundles (`.smp.cert.json`):** `smp verify --tv --emit-bundle=out/cert` exports non-vacuous `.smt2`, zero-Mathlib Lean 4 (`Int` + `omega`), Mid-IR TV `.smt2`, witnessed `--release` Rust, and a SHA-256 chain verifiable by zero-Schrimp `scripts/verify-cert.py`.
 
-## 4. Multi-Target Build Cheat Sheet
+## 4. Bits & SIMD (full list: `SPEC.md` section 2)
+- Shift with `shl_u32(x, k)`, `shr_u32(x, k)` and the same for `i32 u64 i64` (`shr_i32` copies the sign). `k >= width` traps in every build.
+- Methods of every integer: `rotate_left rotate_right leading_zeros trailing_zeros count_ones swap_bytes wrapping_add wrapping_sub wrapping_mul wrapping_neg saturating_add saturating_sub`. Floats: `x.to_bits()`, `f32::from_bits(u)`. Give the receiver a type: `let mut h: u32 = 5;`.
+- Vectors `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: real SIMD128/SSE2 instructions, the same bits on every target, no `unsafe`. Write the loop over whole vectors, then a scalar loop for the rest:
+
+```rust
+pub fn peak(xs: []f32) f32 {
+  let mut top = F32x4::splat(0.0);
+  let mut i: usize = 0;
+  while i + 4 <= xs.len {
+    top = F32x4::load(xs, i).abs().max(top); // a NaN sample gives the second operand: it is skipped
+    i += 4;
+  }
+  let mut best = top.hmax();
+  while i < xs.len {
+    best = max_f32(abs_f32(xs[i]), best);
+    i += 1;
+  }
+  ret best;
+}
+```
+
+- `v.store(mut out, i)` needs the `mut`. Compare gives a mask: `v.lt(w).select(a, b)`. Lanes of `swizzle(2, 1, 0, 3)` are literals.
+- Use `a.mul(b).add(c)`; `fma` rounds once on every target and is slow software without FMA hardware.
+- A plain loop over slices with no branch and no `f32` sum is often vectorized by LLVM already: measure with `node scripts/bench-simd.mjs` before you write it by hand.
+
+## 5. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`
 - Browser/Node Wasm (`+simd128`): `smp build mod.smp --target=wasm --release -o out`
 - Python zero-dep native DLL/dylib/so: `smp build mod.smp --target=py --release --native-cpu -o out`
