@@ -89,6 +89,11 @@ jobs:
           "$SCHRIMP" fix out/ci/fix_ci.smp --apply-safe --json
           "$SCHRIMP" check out/ci/fix_ci.smp --json
 
+      - name: Conformance in debug, --release and as a Rust module; every library target used by its host
+        run: |
+          node scripts/test-conformance.mjs
+          node scripts/test-targets.mjs
+
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         shell: bash
         run: |

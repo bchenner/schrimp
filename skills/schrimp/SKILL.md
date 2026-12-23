@@ -80,6 +80,7 @@ pub fn binary_search(xs: []i64, target: i64) i64
 ## 4. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`
 - Browser/Node Wasm (`+simd128`): `smp build mod.smp --target=wasm --release -o out`
+- Rust module for another crate (safe functions over slices, no allocator, no `main`): `smp build mod.smp --target=rust-module [--extern-c] -o src`, then `mod mod_name;`
 - Python zero-dep native DLL/dylib/so: `smp build mod.smp --target=py --release --native-cpu -o out`
 - Zero-copy PyTorch/NumPy DLPack wheel: `smp build mod.smp --target=wheel --release -o out`
 - Direct LLVM IR / MLIR: `smp build mod.smp --target=llvm|mlir -o out`

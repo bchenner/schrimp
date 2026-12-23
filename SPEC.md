@@ -18,6 +18,7 @@
   - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `decreases` `ghost` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
 - **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `schrimp fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
+- **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`.
 
 ### Minimal EBNF Core
 
@@ -155,7 +156,10 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - `smp test <file.smp> [--gpu] [--dst --seed=N --runs=K] [--update]` — Native test runner, multi-seed DST swarm, snapshot updater, and live GPU oracle (`schrimp-gpu`).
   - `smp verify <file.smp> [--gpu|--cpu] [--solver=builtin|z3|both] [--tv] [--no-cache] [--emit-dir=DIR] [--emit-bundle=DIR] [--fuzz]` — Parallel CPU `@verify(bounds, arith)`/`@total` + GPU `@verify(drf, uniform, bounds)` proof-gate + Mid-IR TV + Read-Trace Proof Cache v2 + `.smp.cert.json` bundles.
   - `smp lock <file.smp>` & `smp cache status|clean` — Cryptographic FIPS 180-4 SHA-256 `Schrimp.lock` (`LOCK001–004`) + hermetic `.schrimp-cache/v1/` CAS build & proof cache.
-  - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|llvm|mlir|wit|rust> [-o <dir>] [--release] [--native-cpu] [--verify-export]` — Full multi-target compiler from one `.smp` source.
+  - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|llvm|mlir|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c]` — Full multi-target compiler from one `.smp` source. An unknown option is an error.
+  - **Library targets** (`wasm`, `cdylib`, `py`, `wheel`) export every `pub fn` whose parameters are numbers, `bool` and slices of them, with such a result or none. Any other `pub fn` is named in a warning. A slice is passed as pointer and length. The export traps when a pointer is null or misaligned, or when a `mut` slice overlaps another argument.
+  - **`rust-module`** writes one Rust module to include in another crate with `mod` or `include!`: `[]T` becomes `&[T]`, `mut []T` becomes `&mut [T]`. It has no crate-level attributes, no allocator and no `main`, and holds only the runtime items the program uses. It compiles in edition 2021 and 2024 (Rust 1.82 or later). `--extern-c` adds an `extern "C"` export under the same name for each function a library target would export.
+  - **`--release` keeps the meaning of a debug build** for slice accesses: the same result, the same trap and the same memory after a trap. A loop over a slice is emitted twice, unchecked behind one test that covers every index, and checked otherwise.
   - `smp run <file.smp> [--release]` & `smp fmt <file.smp> [--compact|--human] [-w]`.
 
 ---

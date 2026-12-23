@@ -85,6 +85,23 @@ What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, 0 w
 - **Polyglot Interop & Zero-Copy ML/Audio:** pure-Rust C99/C11 header importer (`smp import-c`, zero `libclang`), zero-copy DLPack v0.8/v1.0 + PEP 427 `cp39-abi3` PyTorch/NumPy wheels (`--target=wheel`, verified live 0-copy `data_ptr()` equality on NumPy 2.5 + PyTorch 2.14!), bit-exact `f16`/`bf16`/`f8e4`/`f8e5`, portable `f32x4`/`u8x16` SIMD + `cpu_parallel_for`, WebAssembly `+simd128`, and WIT plugins.
 - **EVLA 60-Task Arena & Real Studio Proving Ground:** `60/60` tasks PASS + `180/180` (100%) adversarial reward-hack mutants caught across sealed specs (`schrimp.pages.dev/docs/evla/`); real video studio proving ground hits **22.69× faster Wasm sidechain ducking (0 diff)**, **125.6× faster graph diff**, **75.9× faster EDL remap**, and **429.7 FPS (1080p) / 128.1 FPS (4K120!)** in-process hardware-decoded Stage 2 native GPU viewport (`4.88–5.09 MB` binary vs `356.9 MB` Electron)!
 
+## Build from source
+
+You need a current stable Rust with the wasm target: `rustup target add wasm32-unknown-unknown`.
+
+```bash
+cargo build --release --manifest-path compiler/Cargo.toml   # compiler/target/release/smp
+```
+
+On Windows without the Visual Studio linker (`link.exe`), use the GNU toolchain. `smp` finds it by itself when it calls `rustc`:
+
+```bash
+rustup toolchain install stable-x86_64-pc-windows-gnu --target wasm32-unknown-unknown
+cargo +stable-x86_64-pc-windows-gnu build --release --manifest-path compiler/Cargo.toml
+```
+
+Tests: `cargo test --manifest-path compiler/Cargo.toml`, `node scripts/test-conformance.mjs`, `node scripts/test-targets.mjs`. The scripts use the compiler named by the variable `SMP`, or the one that was built.
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).

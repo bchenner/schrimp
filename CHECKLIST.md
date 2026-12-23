@@ -75,8 +75,9 @@
 ---
 
 ## 5. Polyglot Interop, Optimization & Zero-Dependency Distribution (Tracks 6, 9, 10)
-- [x] **Release static bounds-check hoisting (`0..end` & `base + k`)** — safe upfront `assert!` eliminating inner-loop bounds checks for LLVM auto-vectorization
-- [x] **WebAssembly SIMD128 (`-C target-feature=+simd128`)** + auto-generated zero-dep `.mjs` wrapper (`loadSchrimpWasm`)
+- [x] **Release bounds-check hoisting by loop versioning** — one test before the loop covers every index of the form `a*i + b*c + d`; if it fails, a fully checked copy of the loop runs, so the result, the trap and the memory after a trap match a debug build *(tests/conformance/hoist_*.smp; the earlier upfront `assert!` trapped on guarded code and could read out of bounds)*
+- [x] **Rust module for another crate (`--target=rust-module [--extern-c]`)** — safe functions over slices, only the runtime items in use, edition 2021 and 2024 *(scripts/test-targets.mjs; every conformance case also runs this way)*
+- [x] **WebAssembly SIMD128 (`-C target-feature=+simd128`)** + auto-generated zero-dep `.mjs` wrapper (`loadSchrimpWasm`) that loads from a file, a URL, a `Response` or bytes *(scripts/test-targets.mjs)*
 - [x] **Native C-ABI shared libraries (`lib*.{dll,dylib,so}`) + zero-dep Python `ctypes` wrapper (`--target=py`)** with `--native-cpu` AVX2/NEON tuning
 - [x] **Stable cross-language plugin ABI (`plugin interface` → `--target=wit`)** emitting WebAssembly Component Model `.wit` interfaces
 - [x] **Automated 3-OS GitHub Actions CI (`macos-latest` Apple Silicon, `windows-latest`, `ubuntu-latest`)** guaranteeing zero-Mac cross-platform compatibility
