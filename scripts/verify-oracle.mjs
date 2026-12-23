@@ -15,7 +15,6 @@ import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
 const SMP = findSmp();
-}
 
 function findPython() {
   for (const cmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
