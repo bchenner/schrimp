@@ -1767,6 +1767,24 @@ fn check_expr_with_ghost(
         }
         ExprKind::MethodCall { receiver, method, args } => {
             check_expr_with_ghost(receiver, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            // SIMD001: the lanes of a swizzle are part of the instruction, not values
+            if let Some(lanes) = simd_lanes(method, args) {
+                let n = lanes.len();
+                let limit = if method == "shuffle" { 2 * n } else { n };
+                let bad = lanes.iter().find(|l| !matches!(l.expr.kind, ExprKind::Int(k) if (0..limit as i128).contains(&k)));
+                if !matches!(n, 2 | 4 | 8 | 16) || bad.is_some() {
+                    diags.push(Diagnostic::error(
+                        "SIMD001",
+                        format!("`.{}()` needs one lane number per lane of the result, each an integer literal", method),
+                        bad.map_or(expr.span, |l| l.expr.span),
+                        if n == 0 {
+                            "lane numbers missing".to_string()
+                        } else {
+                            format!("with {} lanes, write literals from 0 to {}", n, limit - 1)
+                        },
+                    ));
+                }
+            }
             // SOA001: forbid mutating a single SoaVec column's length independently (`ps.life.push(...)`)
             if matches!(method.as_str(), "push" | "pop" | "clear" | "swap_remove") {
                 if let ExprKind::Field(base, col) = &receiver.kind {
@@ -2022,6 +2040,7 @@ pub fn type_size_align_by_name(name: &str) -> (usize, usize) {
         "u64" | "i64" | "f64" | "usize" | "isize" | "Vec2" => (8, 8),
         "Vec3" => (12, 4),
         "Vec4" => (16, 16),
+        _ if simd_type(name).is_some() => (16, 16),
         "str" => (16, 8),
         "Vec" | "Buf" => (24, 8),
         "Arena" | "DenseArena" => (64, 8),
