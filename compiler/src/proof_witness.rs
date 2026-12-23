@@ -370,7 +370,7 @@ pub fn write_cert_bundle(
     }
 
     let mut tv_entries = Vec::new();
-    for tv in tv_reports {
+    for tv in tv_reports.iter().filter(|t| t.covered()) {
         let tv_rel = format!("proofs/tv/{}__opt_tv.smt2", tv.fn_name);
         fs::write(dir.join(&tv_rel), &tv.smt2).map_err(|e| e.to_string())?;
         let tv_sha = sha256_hex(tv.smt2.as_bytes());

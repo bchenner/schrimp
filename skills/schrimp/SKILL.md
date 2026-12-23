@@ -89,6 +89,6 @@ pub fn binary_search(xs: []i64, target: i64) i64
 - Rust module for another crate (safe functions over slices, no allocator, no `main`): `smp build mod.smp --target=rust-module [--extern-c] -o src`, then `mod mod_name;`
 - Python zero-dep native DLL/dylib/so: `smp build mod.smp --target=py --release --native-cpu -o out`
 - Zero-copy PyTorch/NumPy DLPack wheel: `smp build mod.smp --target=wheel --release -o out`
-- Direct LLVM IR / MLIR: `smp build mod.smp --target=llvm|mlir -o out`
+- `--target=llvm|mlir` is unfinished and its output is wrong for most programs; it needs `--experimental`. Do not use it.
 - C99 header FFI import: `smp import-c header.h --json`
 - Reproducible lockfile: `smp lock app.smp` then `smp check app.smp --locked --json`

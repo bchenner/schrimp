@@ -298,7 +298,20 @@ fn parse_c_enum(d: &str, out: &mut ParsedCHeader) {
             continue;
         }
         if let Some((k, v)) = it.split_once('=') {
-            let val = eval_c_const_int(v.trim()).unwrap_or(next_val);
+            let v = v.trim();
+            let named = || {
+                let earlier = variants.iter().rev().find(|(n, _): &&(String, i64)| n == v).map(|(_, x)| *x);
+                earlier.or_else(|| out.consts.iter().rev().find(|c| c.name == v).map(|c| c.value))
+            };
+            let Some(val) = eval_c_const_int(v).or_else(named) else {
+                out.diagnostics.push(Diagnostic::error(
+                    "FFI002",
+                    format!("the value `{}` of `{}` in C enum `{}` is not a constant this importer can compute", v, k.trim(), name),
+                    Span::new(0, 0),
+                    "write the number in the header, or declare the constant in the `.smp` file",
+                ));
+                return;
+            };
             variants.push((k.trim().to_string(), val));
             next_val = val + 1;
         } else {

@@ -13,7 +13,7 @@ Load this skill whenever writing `gpu fn`, `@gpu_helper`, `@shared_tile`, `@diff
    - Bank-conflict-free `@shared_tile(tile, f32, 16, 16)` (auto `+1` stride padding + 16 KB portable WebGPU floor check `GPU004`).
    - Hardware textures: `Tex2D`, `Tex3D`, `StorageTex2D[rgba8unorm, write]`, `Sampler`, `tex_sample_2d`, `tex_store_2d` (`GPU006`).
    - `@soa struct` / `SoaVec[T]` (`SOA001–002`) + vector swizzles (`.xy`, `.rgb`, `.zyx`).
-   - `@diff @gpu_helper` automatic forward (`d_<fn>`) & reverse (`grad_<fn>`) differentiation (`AD001–004`).
+   - `@diff @gpu_helper` automatic forward (`d_<fn>`) & reverse (`grad_<fn>`) differentiation (`AD001–005`): `f32` only, `+ - * /`, constant `for` loops of at most 64 rounds, and `sin_f32 cos_f32 exp_f32 log_f32 sqrt_f32 pow_f32 clamp_f32 mix_f32`. Anything else is `AD005`.
 2. **Tier 2 (Subgroups / Warps):**
    - `plane_shuffle`, `plane_reduce_sum`, `plane_ballot` (`GPU007`), simulated across warp widths `8/16/32/64` on CPU via `PlaneSim` and compiled to WGSL `subgroupAdd` / PTX / MSL.
 3. **Tier 3 (Quarantined Hardware Escape Hatch):**
@@ -21,7 +21,7 @@ Load this skill whenever writing `gpu fn`, `@gpu_helper`, `@shared_tile`, `@diff
 
 ## 2. Mandatory GPU Verification Loop
 ```bash
-smp check kernel.smp --json                                   # GPU001-009, SOA001-002, AD001-004
+smp check kernel.smp --json                                   # GPU001-010, SOA001-002, AD001-005
 smp test kernel.smp                                           # Deterministic CPU simulator + @ref parity
 smp verify --gpu kernel.smp --emit-dir=out/proofs --fuzz      # @verify(drf, uniform, bounds) + .smt2/.lean + 194-case fuzzer
 smp build kernel.smp --target=wgsl -o out                     # Standalone @group(0) WGSL per kernel

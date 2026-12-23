@@ -1,0 +1,20 @@
+// A size in a GPU attribute that is not a number used to become 64, 256 or 16.
+//! reject GPU010 x4
+mod gpu_sizes;
+
+const N: u32 = 32;
+
+@workgroup(N)
+pub gpu fn named(mut out: []f32) { out[tid] = 1.0; }
+@workgroup(0)
+pub gpu fn zero(mut out: []f32) { out[tid] = 1.0; }
+@workgroup(8, 8)
+@shared_tile(t, f32, 8, eight)
+pub gpu fn tile(mut out: []f32) { out[tid] = 1.0; }
+@workgroup(64)
+@shared_tile(t, f32, 8)
+pub gpu fn short(mut out: []f32) { out[tid] = 1.0; }
+
+@workgroup(16, 16)
+@shared_tile(t, f32, 16, 16)
+pub gpu fn fine(mut out: []f32) { out[tid] = 1.0; }

@@ -165,6 +165,76 @@ test overflows { assert(next(255) < 1, "255 + 1"); }
     // The value of an option is not the source file.
     assert.equal(runSmp(['build', '-o', path.join(tmp, 'opts'), '--target', 'rust', SRC]).status, 0);
   },
+
+  'options with a bad value are errors'() {
+    for (const bad of [['test', SRC, '--seed=x'], ['test', SRC, '--dst', '--runs=-1'], ['verify', SRC, '--solver=Z3'], ['bench', '--loc=1k']]) {
+      const r = runSmp(bad);
+      assert.equal(r.status, 2, `${bad.join(' ')}: exit ${r.status}`);
+      assert.match(r.stderr, /^error: /);
+    }
+  },
+
+  'llvm and mlir: refused without --experimental, which names what is left out'() {
+    const f = path.join(tmp, 'mid.smp');
+    fs.writeFileSync(f, `mod mid;
+pub fn twice(x: i64) i64 { ret x * 2; }
+pub fn count(n: i64) i64 { let mut i: i64 = 0; while i < n { i += 1; } ret i; }
+`);
+    for (const t of ['llvm', 'mlir']) {
+      const r = runSmp(['build', f, `--target=${t}`, '-o', path.join(tmp, t)]);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /unfinished/);
+      assert.ok(!fs.existsSync(path.join(tmp, t)), 'nothing is written');
+    }
+    const r = runSmp(['build', f, '--target=llvm', '--experimental', '-o', path.join(tmp, 'llvm')]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /`count` is left out: it uses `while`/);
+    const ll = fs.readFileSync(path.join(tmp, 'llvm/mid.ll'), 'utf8');
+    assert.match(ll, /@twice/);
+    assert.doesNotMatch(ll, /@count/);
+  },
+
+  'verify --tv: a function Mid-IR cannot express is not covered, and has no certificate'() {
+    const f = path.join(tmp, 'tv.smp');
+    fs.writeFileSync(f, `mod tv;
+pub fn sum(xs: []i64, mut out: []i64) { for i in 0..xs.len { out[0] += xs[i]; } }
+pub fn first(xs: []i64) i64 { let mut i: usize = 0; while i < xs.len { ret xs[i]; } ret 0; }
+`);
+    const r = runSmp(['verify', f, `--emit-bundle=${path.join(tmp, 'tv')}`]);
+    const { mid_ir_tv: tv } = JSON.parse(r.stdout);
+    assert.equal(tv.covered, 1);
+    assert.deepEqual(tv.functions.map((x) => [x.fn, x.covered]), [['sum', true], ['first', false]]);
+    assert.match(tv.functions[1].detail, /not covered: uses `while`/);
+    assert.deepEqual(fs.readdirSync(path.join(tmp, 'tv/proofs/tv')), ['sum__opt_tv.smt2']);
+  },
+
+  'dev --hot: runs integers, and refuses what its VM would get wrong'() {
+    const f = path.join(tmp, 'dev.smp');
+    const dev = (src) => { fs.writeFileSync(f, `mod dev;\n${src}`); return runSmp(['dev', '--hot', f, '--ticks=3', '--interval-ms=0']); };
+    const ok = dev('fn half(t: i64) i64 { if t > 1 { ret 100; } ret t; }\npub fn tick(t: i64) i64 { ret half(t) + 1; }\n');
+    assert.deepEqual([...ok.stdout.matchAll(/"ret":(-?\d+)/g)].map((m) => m[1]), ['1', '2', '101'], ok.stdout + ok.stderr);
+    for (const [src, what] of [
+      ['pub fn tick(t: i64) i64 { let x: f64 = 0.5; ret t; }', 'floating point'],
+      ['fn n(t: i64) i64 { let mut i: i64 = 0; while i < t { i += 1; } ret i; }\npub fn tick(t: i64) i64 { ret n(t); }', '`while`'],
+      ['pub fn tick(t: i64) i64 { if t > 0 && t < 9 { ret 1; } ret 0; }', '`&&`'],
+    ]) {
+      const r = dev(src);
+      assert.equal(r.status, 1, src);
+      assert.ok(r.stderr.includes(`uses ${what}, which`), r.stderr);
+    }
+  },
+
+  'import-c: an enum value it cannot compute is an error, a named constant is not'() {
+    const h = path.join(tmp, 'e.h');
+    const values = (body) => {
+      fs.writeFileSync(h, `#define BASE 40\ntypedef enum { ${body} } Kind;\n`);
+      return runSmp(['import-c', h, '--json']);
+    };
+    const ok = values('A = BASE, B, C = A, D');
+    assert.match(ok.stdout.replace(/\s/g, ''), /A\D+40\D+B\D+41\D+C\D+40\D+D\D+41/, ok.stdout);
+    const bad = values('A = sizeof(int), B');
+    assert.match(bad.stdout + bad.stderr, /FFI002/);
+  },
 };
 
 let failed = 0;

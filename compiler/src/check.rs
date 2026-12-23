@@ -790,6 +790,29 @@ fn check_fn(
         }
     }
 
+    // `@workgroup(64)`, `@shared(name, T, 256)`, `@shared_tile(name, T, 16, 16)`: the sizes are plain numbers.
+    for attr in &f.sig.attrs {
+        let (sizes_from, needed) = match attr.name.as_str() {
+            "workgroup" => (0, 1),
+            "shared" => (2, 3),
+            "shared_tile" => (2, 4),
+            _ => continue,
+        };
+        let sizes = attr.args.get(sizes_from..).unwrap_or(&[]);
+        let wrong = sizes.iter().find(|a| !a.value.parse::<u32>().is_ok_and(|n| n > 0));
+        let what = match wrong {
+            Some(a) => format!("the size `{}`", a.value),
+            None if attr.args.len() < needed => "a missing size".to_string(),
+            None => continue,
+        };
+        diags.push(Diagnostic::error(
+            "GPU010",
+            format!("`@{}` of `{}` has {}; it needs whole numbers above 0", attr.name, f.sig.name, what),
+            attr.span,
+            "write the number itself; a constant or an expression is not looked up here",
+        ));
+    }
+
     // GPU Tier 1 signature checks
     if f.sig.is_gpu {
         for p in &f.sig.params {

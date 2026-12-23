@@ -106,6 +106,9 @@ pub struct MidFunc {
     pub stats_folded: usize,
     pub stats_dce: usize,
     pub stats_bounds_elided: usize,
+    /// What the function uses that Mid-IR has no form for. Where it stands, `insts` holds a placeholder,
+    /// so nothing may be concluded from, or run as, a function that has an entry here.
+    pub unsupported: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,15 +135,16 @@ pub fn lower_to_mid_ir_unopt(prog: &Program) -> MidModule {
         }
     }
 
-    let mut funcs = Vec::new();
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.sig.attrs.iter().any(|a| a.name == "lemma") {
-                continue;
-            }
-            funcs.push(lower_fn(f));
-        }
-    }
+    let fns: Vec<&FnDecl> = prog
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fn(f) if !f.sig.attrs.iter().any(|a| a.name == "lemma") => Some(f),
+            _ => None,
+        })
+        .collect();
+    let names: HashSet<&str> = fns.iter().map(|f| f.sig.name.as_str()).collect();
+    let funcs = fns.iter().map(|f| lower_fn(f, &names)).collect();
 
     MidModule {
         name: prog.mod_name.clone().unwrap_or_else(|| "main".to_string()),
@@ -188,15 +192,40 @@ fn map_mid_scalar(ty: &TypeExpr) -> MidScalar {
     }
 }
 
-struct FnLower {
+struct FnLower<'a> {
     insts: Vec<MidInst>,
     blocks: Vec<MidBlock>,
     cur_bb: usize,
     param_idx: HashMap<String, usize>,
     slice_params: HashMap<String, usize>,
+    fns: &'a HashSet<&'a str>,
+    unsupported: Vec<String>,
 }
 
-impl FnLower {
+impl FnLower<'_> {
+    /// Notes that `what` has no form in Mid-IR and returns a placeholder for its value.
+    fn missing(&mut self, what: impl Into<String>) -> u32 {
+        let what = what.into();
+        if !self.unsupported.contains(&what) {
+            self.unsupported.push(what);
+        }
+        self.emit(MidType::I64, MidOp::ConstInt(0))
+    }
+
+    fn slice_param(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Ident(name) => self.slice_params.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    fn checked_index(&mut self, param_idx: usize, idx: &Expr) -> u32 {
+        let iv = self.lower_expr(idx);
+        let len = self.emit(MidType::I64, MidOp::SliceLen(param_idx));
+        self.emit(MidType::Void, MidOp::BoundsCheck { idx: iv, len, elided: false });
+        iv
+    }
+
     fn emit(&mut self, ty: MidType, op: MidOp) -> u32 {
         let id = self.insts.len() as u32;
         self.insts.push(MidInst { id, ty, op });
@@ -223,6 +252,7 @@ impl FnLower {
 
     fn lower_stmt(&mut self, st: &Stmt) {
         match st {
+            Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
             Stmt::Let { name, value, .. } => {
                 let v = self.lower_expr(value);
                 self.emit(MidType::Void, MidOp::StoreLocal(name.clone(), v));
@@ -248,19 +278,28 @@ impl FnLower {
                                 self.apply_assign_op(*op, prev, rhs)
                             };
                             self.emit(MidType::Void, MidOp::SetField { base: bname.clone(), field: field.clone(), val: next });
+                        } else {
+                            self.missing("an assignment to a nested field");
                         }
                     }
-                    ExprKind::Index(base, idx) => {
-                        if let ExprKind::Ident(bname) = &base.kind {
-                            if let Some(&pidx) = self.slice_params.get(bname) {
-                                let iv = self.lower_expr(idx);
-                                let len_v = self.emit(MidType::I64, MidOp::SliceLen(pidx));
-                                self.emit(MidType::Void, MidOp::BoundsCheck { idx: iv, len: len_v, elided: false });
-                                self.emit(MidType::Void, MidOp::SliceStore { param_idx: pidx, idx: iv, val: rhs, elided: false });
-                            }
+                    ExprKind::Index(base, idx) => match self.slice_param(base) {
+                        Some(param_idx) => {
+                            let iv = self.checked_index(param_idx, idx);
+                            let val = if *op == AssignOp::Set {
+                                rhs
+                            } else {
+                                let prev = self.emit(MidType::F32, MidOp::SliceLoad { param_idx, idx: iv, elided: false });
+                                self.apply_assign_op(*op, prev, rhs)
+                            };
+                            self.emit(MidType::Void, MidOp::SliceStore { param_idx, idx: iv, val, elided: false });
                         }
+                        None => {
+                            self.missing("an assignment to an element of something that is not a slice parameter");
+                        }
+                    },
+                    _ => {
+                        self.missing("an assignment to this kind of place");
                     }
-                    _ => {}
                 }
             }
             Stmt::If { cond, then_blk, else_blk, .. } => {
@@ -272,17 +311,13 @@ impl FnLower {
 
                 self.cur_bb = then_bb;
                 self.lower_block(then_blk);
-                if matches!(self.blocks[self.cur_bb].term, MidTerm::Ret(None)) {
-                    self.blocks[self.cur_bb].term = MidTerm::Br(merge_bb);
-                }
+                self.blocks[self.cur_bb].term = MidTerm::Br(merge_bb);
 
                 self.cur_bb = else_bb;
                 if let Some(eb) = else_blk {
                     self.lower_block(eb);
                 }
-                if matches!(self.blocks[self.cur_bb].term, MidTerm::Ret(None)) {
-                    self.blocks[self.cur_bb].term = MidTerm::Br(merge_bb);
-                }
+                self.blocks[self.cur_bb].term = MidTerm::Br(merge_bb);
 
                 self.cur_bb = merge_bb;
             }
@@ -314,11 +349,21 @@ impl FnLower {
             Stmt::Ret { value, .. } => {
                 let rv = value.as_ref().map(|v| self.lower_expr(v));
                 self.blocks[self.cur_bb].term = MidTerm::Ret(rv);
+                // Nothing jumps to what follows, and it cannot change how this block ends.
+                self.cur_bb = self.new_block(format!("after_ret_{}", self.blocks.len()));
             }
             Stmt::Expr(e) => {
                 let _ = self.lower_expr(e);
             }
-            _ => {}
+            Stmt::While { .. } => {
+                self.missing("`while`");
+            }
+            Stmt::Break(_) => {
+                self.missing("`break`");
+            }
+            Stmt::Cont(_) => {
+                self.missing("`cont`");
+            }
         }
     }
 
@@ -346,24 +391,20 @@ impl FnLower {
                     self.emit(MidType::I64, MidOp::LoadLocal(s.clone()))
                 }
             }
-            ExprKind::Field(base, field) => {
-                if let ExprKind::Ident(bname) = &base.kind {
+            ExprKind::Field(base, field) => match (&base.kind, self.slice_param(base)) {
+                (_, Some(param_idx)) if field == "len" => self.emit(MidType::I64, MidOp::SliceLen(param_idx)),
+                (ExprKind::Ident(bname), None) => {
                     self.emit(MidType::I64, MidOp::GetField { base: bname.clone(), field: field.clone() })
-                } else {
-                    self.emit(MidType::I64, MidOp::ConstInt(0))
                 }
-            }
-            ExprKind::Index(base, idx) => {
-                if let ExprKind::Ident(bname) = &base.kind {
-                    if let Some(&pidx) = self.slice_params.get(bname) {
-                        let iv = self.lower_expr(idx);
-                        let len_v = self.emit(MidType::I64, MidOp::SliceLen(pidx));
-                        self.emit(MidType::Void, MidOp::BoundsCheck { idx: iv, len: len_v, elided: false });
-                        return self.emit(MidType::F32, MidOp::SliceLoad { param_idx: pidx, idx: iv, elided: false });
-                    }
+                _ => self.missing("a nested field"),
+            },
+            ExprKind::Index(base, idx) => match self.slice_param(base) {
+                Some(param_idx) => {
+                    let iv = self.checked_index(param_idx, idx);
+                    self.emit(MidType::F32, MidOp::SliceLoad { param_idx, idx: iv, elided: false })
                 }
-                self.emit(MidType::I64, MidOp::ConstInt(0))
-            }
+                None => self.missing("an element of something that is not a slice parameter"),
+            },
             ExprKind::Unary(UnOp::Neg, inner) => {
                 let v = self.lower_expr(inner);
                 self.emit(MidType::I64, MidOp::Neg(v))
@@ -381,7 +422,12 @@ impl FnLower {
                     BinOp::Mul => self.emit(MidType::I64, MidOp::Mul(lv, rv)),
                     BinOp::Div => self.emit(MidType::I64, MidOp::Div(lv, rv)),
                     BinOp::Mod => self.emit(MidType::I64, MidOp::Mod(lv, rv)),
-                    other => self.emit(MidType::Bool, MidOp::Cmp(*other, lv, rv)),
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        self.emit(MidType::Bool, MidOp::Cmp(*op, lv, rv))
+                    }
+                    BinOp::And | BinOp::Or | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                        self.missing(format!("`{}`", op.as_str()))
+                    }
                 }
             }
             ExprKind::Call { callee, args } => {
@@ -389,21 +435,47 @@ impl FnLower {
                     if name == "sync_block" {
                         return self.emit(MidType::Void, MidOp::Barrier);
                     }
+                    if name == "proof_assert" {
+                        return self.emit(MidType::Void, MidOp::Nop);
+                    }
+                    if !self.fns.contains(name.as_str()) {
+                        return self.missing(format!("the builtin `{}`", name));
+                    }
+                    if args.iter().any(|a| matches!(a.mode, ParamMode::Mut | ParamMode::Out)) {
+                        return self.missing("a `mut` argument");
+                    }
                     let vs: Vec<u32> = args.iter().map(|a| self.lower_expr(&a.expr)).collect();
                     return self.emit(MidType::I64, MidOp::Call { callee: name.clone(), args: vs });
                 }
-                self.emit(MidType::I64, MidOp::ConstInt(0))
+                self.missing("a call through a path or a value")
             }
             ExprKind::Cast(inner, ty) => {
-                let _ = map_mid_type(ty);
+                if !matches!(map_mid_type(ty), MidType::I64) {
+                    return self.missing(format!("a cast to `{}`", ty.format()));
+                }
                 self.lower_expr(inner)
             }
-            _ => self.emit(MidType::I64, MidOp::ConstInt(0)),
+            ExprKind::MethodCall { receiver, method, .. } => match self.slice_param(receiver) {
+                Some(param_idx) if method == "len" => self.emit(MidType::I64, MidOp::SliceLen(param_idx)),
+                _ => self.missing(format!("the method `{}`", method)),
+            },
+            ExprKind::Str(_) => self.missing("a string"),
+            ExprKind::Path(_) => self.missing("a path"),
+            ExprKind::SliceIndex { .. } => self.missing("a part of a slice"),
+            ExprKind::StructLit { .. } => self.missing("a struct value"),
+            ExprKind::ArrayLit(_) => self.missing("an array value"),
+            ExprKind::IfExpr { .. } => self.missing("`if` as a value"),
+            ExprKind::Match { .. } => self.missing("`match`"),
+            ExprKind::Supervise { .. } => self.missing("`supervise`"),
+            ExprKind::Comptime(_) => self.missing("`comptime`"),
+            ExprKind::Block(_) => self.missing("a block as a value"),
+            ExprKind::Closure { .. } => self.missing("a closure"),
+            ExprKind::Try(_) => self.missing("`?`"),
         }
     }
 }
 
-fn lower_fn(f: &FnDecl) -> MidFunc {
+fn lower_fn(f: &FnDecl, fns: &HashSet<&str>) -> MidFunc {
     let mut params = Vec::new();
     let mut param_idx = HashMap::new();
     let mut slice_params = HashMap::new();
@@ -450,6 +522,8 @@ fn lower_fn(f: &FnDecl) -> MidFunc {
         cur_bb: 0,
         param_idx,
         slice_params,
+        fns,
+        unsupported: Vec::new(),
     };
     if let Some(tail_v) = low.lower_block(&f.body) {
         low.blocks[low.cur_bb].term = MidTerm::Ret(Some(tail_v));
@@ -468,6 +542,7 @@ fn lower_fn(f: &FnDecl) -> MidFunc {
         stats_folded: 0,
         stats_dce: 0,
         stats_bounds_elided: 0,
+        unsupported: low.unsupported,
     }
 }
 
@@ -732,6 +807,31 @@ impl MidVm {
     }
 }
 
+/// Why the VM cannot run `init` and `tick` as written: it knows 64-bit integers and `bool` only.
+fn vm_cannot_run(module: &MidModule) -> Option<String> {
+    let mut todo = vec!["init", "tick"];
+    let mut seen: HashSet<&str> = todo.iter().copied().collect();
+    while let Some(name) = todo.pop() {
+        let Some(f) = module.funcs.iter().find(|f| f.name == name) else { continue };
+        let floats = f.insts.iter().any(|i| matches!(i.op, MidOp::ConstFloat(_)));
+        let slices = f.params.iter().any(|p| p.is_slice);
+        let narrow = f.params.iter().any(|p| matches!(p.ty, MidType::F32 | MidType::F64 | MidType::I32 | MidType::U32));
+        let why = f.unsupported.first().cloned();
+        let why = why.or(floats.then(|| "floating point".to_string())).or(slices.then(|| "a slice".to_string()));
+        if let Some(why) = why.or(narrow.then(|| "a parameter that is not a 64-bit integer".to_string())) {
+            return Some(format!("`{}` uses {}, which `dev --hot` cannot run", name, why));
+        }
+        for i in &f.insts {
+            if let MidOp::Call { callee, .. } = &i.op {
+                if seen.insert(callee) {
+                    todo.push(callee);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Runs `schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]`.
 /// Preserves live `@state` fields across on-disk edits with `<10 ms` Mid-IR VM hot-reloads!
 pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
@@ -744,7 +844,11 @@ pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
         if !lex_diags.is_empty() || !parser.diags.is_empty() {
             return Err(format!("syntax errors ({})", lex_diags.len() + parser.diags.len()));
         }
-        Ok((lower_program_to_midir(&prog), t0.elapsed().as_micros()))
+        let module = lower_program_to_midir(&prog);
+        match vm_cannot_run(&module) {
+            Some(why) => Err(why),
+            None => Ok((module, t0.elapsed().as_micros())),
+        }
     };
 
     let (init_mod, init_us) = match compile_file(file) {

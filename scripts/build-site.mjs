@@ -743,7 +743,7 @@ ${renderTopbar('home', false)}
       <header class="section-head reveal">
         <div class="section-label"><span class="idx">06</span>Phased execution</div>
         <h2 class="section-title">From spec to native silicon&nbsp;— <em>with hard go/no-go gates.</em></h2>
-        <p class="section-sub">The frontend is insulated behind Schrimp's own typed Mid-IR, so each release ships native speed now and graduates cleanly to Cranelift, LLVM, and MLIR.</p>
+        <p class="section-sub">Schrimp compiles through Rust, so each release ships native speed now. Direct LLVM and MLIR output from its own Mid-IR is unfinished.</p>
       </header>
       <ol class="rail reveal">
         ${releases.map(([ver, title, body]) => `<li class="rail-item"><span class="rail-ver">${ver}</span><div><strong>${title}</strong><p>${body}</p></div><span class="pill pill-muted">Shipped</span></li>`).join('\n        ')}
