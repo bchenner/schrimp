@@ -251,7 +251,8 @@ fn is_scalar_type(ty: &TypeExpr) -> bool {
 
 fn is_copy_value_type(ty: &TypeExpr) -> bool {
     is_scalar_type(ty)
-        || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Sampler" | "DevBuf" | "Dual" | "Vec2u" | "Vec3u" | "f16" | "bf16" | "f8e4" | "f8e5" | "F16" | "Bf16" | "F8E4" | "F8E5" | "f32x4" | "u8x16" | "F32x4" | "U8x16"))
+        || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Sampler" | "DevBuf" | "Dual" | "Vec2u" | "Vec3u" | "f16" | "bf16" | "f8e4" | "f8e5" | "F16" | "Bf16" | "F8E4" | "F8E5"))
+        || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && simd_type(n).is_some())
         || matches!(ty, TypeExpr::Named(n, _) if n == "Id")
 }
 
@@ -669,7 +670,7 @@ impl RustGen {
         }
         let mut runtime_types: Vec<&str> = idents(&types)
             .into_iter()
-            .filter(|t| !names.contains(t) && ["struct", "enum"].iter().any(|k| {
+            .filter(|t| !names.contains(t) && ["struct", "enum", "type"].iter().any(|k| {
                 [" ", "<", "(", ";"].iter().any(|end| runtime.contains(&format!("pub {} {}{}", k, t, end)))
             }))
             .collect();
@@ -1849,7 +1850,13 @@ impl RustGen {
                     return if first.is_empty() { call } else { format!("({{ {}{} }})", first, call) };
                 }
                 let c = self.expr_str(callee);
-                let a: Vec<String> = args.iter().map(|arg| self.emit_call_arg(arg, None, None)).collect();
+                let mut a: Vec<String> = args.iter().map(|arg| self.emit_call_arg(arg, None, None)).collect();
+                // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
+                if let (ExprKind::Path(p), Some(xs)) = (&callee.kind, args.first()) {
+                    if p.len() == 2 && p[1] == "load" && simd_type(&p[0]).is_some() {
+                        a[0] = format!("&{}[..]", self.expr_str_raw_ident(&xs.expr));
+                    }
+                }
                 format!("{}({})", c, a.join(", "))
             }
             ExprKind::MethodCall {
@@ -1879,6 +1886,15 @@ impl RustGen {
                     format!("{}.as_mut_slice()", r)
                 } else if matches!(method.as_str(), "reduce_sum" | "prefix_sum" | "ballot") && a.len() == 1 {
                     format!("{}.{}(&{})", r, method, a[0])
+                } else if let Some(lanes) = simd_lanes(method, args) {
+                    let lanes: Vec<String> = lanes.iter().map(|l| self.expr_str(&l.expr)).collect();
+                    let other = if method == "shuffle" { a[0].as_str() } else { "" };
+                    format!("{}.{}::<{}>({})", r, method, lanes.join(", "), other)
+                } else if method == "store" && args.len() == 2 && args[0].mode == ParamMode::Mut {
+                    // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
+                    // the index come first: both may read `xs`, as in `xs.len - 4`.
+                    let xs = self.expr_str_raw_ident(&args[0].expr);
+                    format!("{{ let __v = {}; let __at = {}; __v.store(&mut {}[..], __at) }}", r, a[1], xs)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
                 } else {
@@ -2329,8 +2345,7 @@ fn rust_type_in_scope(ty: &TypeExpr, mode: ParamMode, type_params: &HashSet<Stri
                 "bf16" => "Bf16".to_string(),
                 "f8e4" => "F8E4".to_string(),
                 "f8e5" => "F8E5".to_string(),
-                "f32x4" => "F32x4".to_string(),
-                "u8x16" => "U8x16".to_string(),
+                n if simd_type(n).is_some() => simd_type(n).unwrap_or(n).to_string(),
                 "Vec" => {
                     let elem = args
                         .first()

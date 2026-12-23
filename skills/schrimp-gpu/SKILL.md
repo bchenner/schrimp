@@ -32,4 +32,4 @@ schrimp-gpu validate out/<stem>_<kernel>.wgsl --entry <kernel> # Live Vulkan/DX1
 - Always annotate production kernels with `@verify(drf, uniform, bounds)` and a CPU reference `@ref(cpu_fn)`.
 - Never place `sync_block()` or `plane_*` inside a thread-divergent branch (`GPU002`, `PRF003`).
 - Avoid `Vec3` in storage buffers without explicit padding (`schrimp query layout` warns on 12B vs 16B WGSL alignment).
-- In `gpu fn`, use `shr_u32`/`shl_u32` (not `>>`/`<<`) and `select`-friendly pure expressions.
+- In `gpu fn`, use `shr_u32`/`shl_u32`/`shr_i32`/`shl_i32` (not `>>`/`<<`) and `select`-friendly pure expressions.

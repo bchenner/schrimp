@@ -216,10 +216,8 @@ fn is_pure_const_expr(expr: &Expr, comptime_fns: &HashMap<String, &FnDecl>) -> b
         ExprKind::Call { callee, args } => {
             if let ExprKind::Ident(name) = &callee.kind {
                 (comptime_fns.contains_key(name)
-                    || matches!(
-                        name.as_str(),
-                        "size_of" | "align_of" | "comptime_assert" | "min_i64" | "max_i64" | "shr_u32" | "shl_u32"
-                    ))
+                    || shift_builtin(name).is_some()
+                    || matches!(name.as_str(), "size_of" | "align_of" | "comptime_assert" | "min_i64" | "max_i64"))
                     && args.iter().all(|a| is_pure_const_expr(&a.expr, comptime_fns))
             } else {
                 false
@@ -776,25 +774,31 @@ impl<'a> EvalCtx<'a> {
                         }
                         return Some(ComptimeVal::Int(8));
                     }
-                    "shr_u32" => {
-                        if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
-                            (eval_args.first(), eval_args.get(1))
-                        {
-                            // Run time takes the shift amount modulo 32.
-                            let k = (*b & 31) as u32;
-                            return Some(ComptimeVal::Int(i128::from((*a as u32) >> k)));
+                    name if !self.comptime_fns.contains_key(name) && shift_builtin(name).is_some() => {
+                        let (bits, right) = shift_builtin(name)?;
+                        let [ComptimeVal::Int(x), ComptimeVal::Int(k)] = eval_args.as_slice() else {
+                            return None;
+                        };
+                        if !(0..i128::from(bits)).contains(k) {
+                            self.diags.push(Diagnostic::error(
+                                "CMP005",
+                                format!("shift amount {} is not in 0..{} in comptime `{}`", k, bits, name),
+                                expr.span,
+                                "the same call traps at run time",
+                            ));
+                            return None;
                         }
-                        return None;
-                    }
-                    "shl_u32" => {
-                        if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
-                            (eval_args.first(), eval_args.get(1))
-                        {
-                            // Run time takes the shift amount modulo 32.
-                            let k = (*b & 31) as u32;
-                            return Some(ComptimeVal::Int(i128::from((*a as u32) << k)));
-                        }
-                        return None;
+                        let ty = &name[4..];
+                        let x = *x;
+                        self.fit(ComptimeVal::Int(x), &TypeExpr::Named(ty.to_string(), Vec::new()), expr.span)?;
+                        let r = match (right, ty) {
+                            (true, _) => x >> k,
+                            (false, "u32") => i128::from((x as u32) << k),
+                            (false, "i32") => i128::from((x as i32) << k),
+                            (false, "u64") => i128::from((x as u64) << k),
+                            (false, _) => i128::from((x as i64) << k),
+                        };
+                        return Some(ComptimeVal::Int(r));
                     }
                     "min_i64" => {
                         if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =

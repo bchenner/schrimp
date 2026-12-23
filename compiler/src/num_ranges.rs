@@ -213,7 +213,12 @@ fn builtin_rets() -> &'static HashMap<&'static str, &'static str> {
 }
 
 fn is_not_int(name: &str) -> bool {
-    matches!(name, "f32" | "f64" | "bool" | "str" | "Vec2" | "Vec3" | "Vec4")
+    matches!(
+        name,
+        "f32" | "f64" | "bool" | "str" | "Vec2" | "Vec3" | "Vec4"
+            | "F32x4" | "F64x2" | "I32x4" | "U32x4" | "I16x8" | "U8x16"
+            | "M32x4" | "M64x2" | "M16x8" | "M8x16"
+    )
 }
 
 #[derive(Debug, Clone)]

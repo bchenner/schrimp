@@ -682,17 +682,11 @@ fn wgsl_expr(
                         wgsl_expr(&args[2].expr, renames, tiles)
                     );
                 }
-                if s == "shr_u32" && args.len() == 2 {
+                if let (Some((32, right)), 2) = (shift_builtin(s), args.len()) {
                     return format!(
-                        "({} >> {})",
+                        "({} {} {})",
                         wgsl_expr(&args[0].expr, renames, tiles),
-                        wgsl_expr(&args[1].expr, renames, tiles)
-                    );
-                }
-                if s == "shl_u32" && args.len() == 2 {
-                    return format!(
-                        "({} << {})",
-                        wgsl_expr(&args[0].expr, renames, tiles),
+                        if right { ">>" } else { "<<" },
                         wgsl_expr(&args[1].expr, renames, tiles)
                     );
                 }

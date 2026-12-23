@@ -1,0 +1,10 @@
+//! reject SIMD001 x6
+mod simd_lanes;
+// The lanes of a swizzle or shuffle are part of the instruction: literals, in range, one per lane.
+pub fn variable(xs: []f32, i: usize) f32 { ret F32x4::load(xs, 0).swizzle(i, 0, 0, 0).lane(0); }
+pub fn too_large(xs: []f32) f32 { ret F32x4::load(xs, 0).swizzle(0, 1, 2, 4).lane(0); }
+pub fn too_few(xs: []f32) f32 { ret F32x4::load(xs, 0).swizzle(0, 1, 2).lane(0); }
+pub fn none(xs: []f32) f32 { ret F32x4::load(xs, 0).swizzle().lane(0); }
+pub fn past_both(xs: []f32) f32 { let v = F32x4::load(xs, 0); ret v.shuffle(v, 0, 1, 2, 8).lane(0); }
+pub fn negative(xs: []f32) f32 { let v = F32x4::load(xs, 0); ret v.shuffle(v, 0, 1, 2, -1).lane(0); }
+pub fn fine(xs: []f32) f32 { let v = F32x4::load(xs, 0); ret v.shuffle(v, 0, 1, 6, 7).swizzle(3, 2, 1, 0).lane(0); }

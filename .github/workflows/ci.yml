@@ -94,6 +94,9 @@ jobs:
           node scripts/test-conformance.mjs
           node scripts/test-targets.mjs
 
+      - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
+        run: node scripts/test-simd.mjs
+
       - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
         run: node scripts/fuzz-release-diff.mjs --seed=1 --programs=40 --seconds=240
 

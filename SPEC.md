@@ -35,7 +35,7 @@ Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { 
 Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
-Type       := Prim | "[]" Type | "[" Type ";" Expr "]" | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
+Type       := Prim | "[]" Type | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
 Block      := "{" { Stmt } [ Expr ] "}" ;
 ```
 
@@ -44,16 +44,16 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 ## 2. Type System (Strict Local Reasoning)
 
 - **Primitives:**
-  - Integers: `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`. `+ - *`, unary `-` and their compound forms stop the program when the result does not fit the type, in every build and in every crate a `rust-module` is included in. Ask for wrapping with `a.wrapping_add(b)`, `.wrapping_sub`, `.wrapping_mul`, for clamping with `.saturating_add` and so on. `as` between integers truncates. Constants are checked at compile time. Arithmetic in `gpu fn` is not checked: it wraps on the device.
+  - Integers: `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`. `+ - *`, unary `-` and their compound forms stop the program when the result does not fit the type, in every build and in every crate a `rust-module` is included in. Ask for wrapping with `a.wrapping_add(b)`, `.wrapping_sub`, `.wrapping_mul`, for clamping with `.saturating_add` and so on (see *Bit Operations*). `as` between integers truncates. Constants are checked at compile time. Arithmetic in `gpu fn` is not checked: it wraps on the device.
   - Floats: `f8e4` (FP8 E4M3), `f8e5` (FP8 E5M2), `f16`, `bf16`, `f32`, `f64`
   - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`floor`/`ceil`/`round`/`trunc`/`fract`/`sqrt`/`abs`/`min`/`max`/`clamp` for `f32`/`f64`, plus `sin_f32`, `cos_f32`, `tan_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `smoothstep_f32`)
   - Other: `bool`, `str` (UTF-8 view), `void`
 - **Composites:**
   - `struct S{a:u32,b:f32}` (value type; `@repr(c)` for C ABI layout)
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
-  - `[]T` (borrowed slice), `[T;N]` (stack fixed array), `Vec[T]` (owned flat buffer)
+  - `[]T` (borrowed slice), `[a, b, c]` (array literal; an array has no type name to write), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
-  - `T?` (optional; `some(v)` / `none`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`)
+  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` guarantees `0 <= i < N` statically (zero bounds check in release).
   - `View[T, [M, K], RowMajor]` / `Buf[T, Space, Shape]` carry compile-time dimensions and strides.
@@ -64,6 +64,31 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
+
+### Bit Operations (CPU)
+
+The grammar has no `<<` and `>>`. The binary operators `&`, `|` and `^` work on every integer type.
+
+- **Shifts:** `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64`; `k` is a `u32`. `shr_i32` and `shr_i64` copy the sign bit. A `k` that is not below the width traps in a debug and in a `--release` build, and is `CMP005` in `comptime`. A constant `k` leaves no test behind. GPU kernels have the 32-bit ones only, and `k` is not checked there.
+- **Methods of every integer type:** `rotate_left(k)`, `rotate_right(k)` (modulo the width, never trap), `leading_zeros()`, `trailing_zeros()`, `count_ones()` (result `u32`; both zero counts of `0` are the width), `swap_bytes()`, `wrapping_add(y)`, `wrapping_sub(y)`, `wrapping_mul(y)`, `wrapping_neg()`, `saturating_add(y)`, `saturating_sub(y)`.
+- **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
+- A method needs a receiver of a known type: write `let h: u32 = 5;`, not `let h = 5;`, before `h.wrapping_mul(3)`.
+- `@verify` knows the result of a shift by a constant amount and the range of the other results. A shift amount that may reach the width is `OVF001` under `@verify(arith)`.
+
+### SIMD Vectors (CPU)
+
+`F32x4 F64x2 I32x4 U32x4 I16x8 U8x16` hold 128 bits. They are plain values: usable as parameters, results, struct fields and elements of `Vec`, `[]T` and array literals. A `pub fn` with a vector in its signature has no C or wasm export, so a kernel takes and returns numbers and slices. A `--release` wasm build uses SIMD128 instructions, an x86-64 build SSE2 (SSE4.1 and FMA if the build allows them, e.g. with `--native-cpu`), and every other build plain arrays. **All of them give the same bits.**
+
+- **All vectors** (`V` with lanes of type `T`): `V::new(a, b, ..)`, `V::splat(x)`, `V::load(xs, at)`, `v.store(mut xs, at)`, `v.lane(i)`, `v.with_lane(i, x)`, `v.swizzle(3, 2, 1, 0)`, `v.shuffle(w, 0, 4, 1, 5)` (lanes of `w` follow those of `v`), `min max`, `hsum hmin hmax`, and `eq ne lt le gt ge`, which give a mask. `load` and `store` trap when a lane is outside the slice, `lane` and `with_lane` when `i` is not a lane. The lanes of `swizzle` and `shuffle` are integer literals (`SIMD001`).
+- **Masks** `M32x4` (for `F32x4 I32x4 U32x4`), `M64x2`, `M16x8`, `M8x16`: `m.select(a, b)` (lanes of `a` where the mask is set), `any() all() bitmask() lane(i) and or xor not`, `M32x4::splat(true)`.
+- **Floats:** `add sub mul div neg abs sqrt floor ceil trunc round_even clamp(lo, hi)`. `F32x4` also `fma(b, c)`, `to_i32()`, `to_bits()`, `F32x4::from_bits(u)`, `widen_lo() widen_hi()` to `F64x2` and `F32x4::narrow(lo, hi)`.
+- **`I32x4` and `U32x4`:** `add sub mul` (wrapping), `shl(k) shr(k)`, `and or xor not`, `to_i32()`/`to_u32()` (same bits). `I32x4` also `neg abs to_f32()`; `U32x4` also `rotate_left(k) to_bytes()` and `U32x4::from_bytes(b)` (little-endian).
+- **`I16x8`:** `add sub mul neg abs` (wrapping), `sat_add sat_sub`, `shl shr ushr`, `and or xor not`, `dot(w)` (pairs of products summed to `I32x4`), `widen_lo() widen_hi()` to `I32x4`, `I16x8::narrow(lo, hi)` (saturating). `hsum()` is an `i32`.
+- **`U8x16`:** `add sub` (wrapping), `sat_add sat_sub`, `avg` (`(a+b+1)/2`), `and or xor not`, `widen_lo() widen_hi()` to `I16x8`, `U8x16::narrow(lo, hi)` (saturating). `hsum()` is a `u32`.
+- A shift amount that is not below the lane width traps. The integer `add sub mul neg abs` wrap by definition: they never trap.
+- **NaN:** a NaN read out of a vector (`lane store to_bits hsum hmin hmax`) always has all bits set (`0xffffffff`), whatever NaN went in, because CPUs do not agree on the bits of a NaN. `min` and `max` give the second operand when one is a NaN, like `min_f32(a, b)`; `clamp` leaves a NaN a NaN. `to_i32` rounds toward zero, saturates, and gives `0` for a NaN.
+- **`fma` is `a*b + c` with one rounding, on every target.** Wasm and SSE2 have no such instruction, and the relaxed one of wasm may round once or twice, so there it is computed in software and is slow. In a kernel write `a.mul(b).add(c)`; use `fma` for its precision.
+- `hsum` of an `F32x4` is `(l0+l1)+(l2+l3)`.
 
 ---
 
@@ -147,7 +172,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`).
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
   - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).
-  - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), `f32x4`, `u8x16`, and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
+  - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), 128-bit SIMD vectors (see *SIMD Vectors*), and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
   - **Bundled C99/C11 FFI & Zero-Copy PyTorch/DLPack:** `extern "c" "header.h"` + `smp import-c` (zero `libclang`, `FFI001–004`); `@py_export`/`@torch_op` → `--target=wheel` (`DLManagedTensor` v0.8/v1.0 zero-copy + PEP 427 `cp39-abi3`).
   - `smp check <file.smp> [--json] [--outline] [--locked]` — ~1–3 ms incremental Salsa-backed NDJSON diagnostics + `MachineApplicable` spans.
   - `smp dev <file.smp> --hot` — `<10 ms` hot-reload preserving `@state`, for `init` and `tick` functions over 64-bit integers and `bool`; anything else is refused.

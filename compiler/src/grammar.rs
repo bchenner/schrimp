@@ -113,6 +113,7 @@ fn collect_cursor_scope(prog: &Program, cursor_byte: Option<usize>) -> CursorSco
     for prim in ["i64", "i32", "u32", "u64", "usize", "f32", "f64", "bool", "str", "Vec2", "Vec3", "Vec4"] {
         inhabited_types.insert(prim.to_string());
     }
+    inhabited_types.extend(SIMD_TYPES.iter().map(|t| t.to_string()));
     for ty in live_locals.values() {
         inhabited_types.insert(ty.clone());
     }
