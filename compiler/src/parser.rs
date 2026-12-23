@@ -159,9 +159,13 @@ impl Parser {
         }
 
         while !self.at(&TokenKind::Eof) {
+            let before = self.pos;
             match self.parse_item() {
                 Some(it) => items.push(it),
                 None => self.sync_item(),
+            }
+            if self.pos == before {
+                self.advance();
             }
         }
 
@@ -555,19 +559,30 @@ impl Parser {
         }
     }
 
+    /// The signatures between the braces of `spec` and `plugin interface`.
+    fn parse_sigs(&mut self) -> Vec<FnSig> {
+        let mut sigs = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let before = self.pos;
+            let attrs = self.parse_attrs();
+            let is_pub = self.eat(&TokenKind::Pub);
+            sigs.push(self.parse_fn_sig(attrs, is_pub));
+            self.eat(&TokenKind::Semi);
+            // No signature can start here: without this the loop would report the same token forever.
+            if self.pos == before {
+                break;
+            }
+        }
+        sigs
+    }
+
     fn parse_spec(&mut self) -> SpecDecl {
         let start = self.peek().span;
         let is_sealed = self.eat(&TokenKind::Sealed);
         self.expect(&TokenKind::Spec, "`spec`");
         let (name, _) = self.expect_ident();
         self.expect(&TokenKind::LBrace, "`{`");
-        let mut sigs = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            let attrs = self.parse_attrs();
-            let is_pub = self.eat(&TokenKind::Pub);
-            sigs.push(self.parse_fn_sig(attrs, is_pub));
-            self.eat(&TokenKind::Semi);
-        }
+        let sigs = self.parse_sigs();
         let end = self.expect(&TokenKind::RBrace, "`}`");
         SpecDecl {
             is_sealed,
@@ -582,13 +597,7 @@ impl Parser {
         self.expect(&TokenKind::Interface, "`interface`");
         let (name, _) = self.expect_ident();
         self.expect(&TokenKind::LBrace, "`{`");
-        let mut sigs = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            let attrs = self.parse_attrs();
-            let is_pub = self.eat(&TokenKind::Pub);
-            sigs.push(self.parse_fn_sig(attrs, is_pub));
-            self.eat(&TokenKind::Semi);
-        }
+        let sigs = self.parse_sigs();
         let end = self.expect(&TokenKind::RBrace, "`}`");
         PluginInterfaceDecl {
             name,
