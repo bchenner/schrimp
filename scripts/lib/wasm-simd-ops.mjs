@@ -28,7 +28,8 @@ table(0xba, 'i32x4.dot_i16x8_s');
 ['f32x4', 'f64x2'].forEach((t, i) => table(0xe0 + 12 * i, 'abs neg - sqrt add sub mul div min max pmin pmax'.split(' ').map((o) => (o === '-' ? o : `${t}.${o}`)).join(' ')));
 table(0xf8, 'i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u');
 
-/** For every exported function: the SIMD instructions in it and in the functions it calls. */
+/** For every exported function: the SIMD instructions in it and in the functions it calls, and whether its
+ * own body is `straight`: no branch, no call, no trap. */
 export function simdInstructions(bytes) {
   let at = 8;
   const u8 = () => bytes[at++];
@@ -54,11 +55,12 @@ export function simdInstructions(bytes) {
   at = sections.get(10);
   vec(() => {
     const end = leb() + at;
-    const fn = { simd: new Set(), calls: new Set() };
+    const fn = { simd: new Set(), calls: new Set(), straight: true };
     vec(() => { leb(); u8(); });
     const memarg = () => { if (leb() & 64) leb(); leb(); };
     while (at < end) {
       const op = u8();
+      if (op === 0x00 || op === 0x04 || (op >= 0x0c && op <= 0x11)) fn.straight = false;
       if (op >= 0x02 && op <= 0x04) leb();
       else if (op === 0x0c || op === 0x0d || op === 0xd2) leb();
       else if (op === 0x0e) { vec(leb); leb(); }
@@ -88,6 +90,6 @@ export function simdInstructions(bytes) {
     const seen = new Set();
     const visit = (i) => { if (i < imported || seen.has(i)) return; seen.add(i); fns[i - imported].calls.forEach(visit); };
     visit(index);
-    return [name, { fns: seen, simd: (skip = new Set()) => new Set([...seen].filter((i) => !skip.has(i)).flatMap((i) => [...fns[i - imported].simd])) }];
+    return [name, { fns: seen, straight: !!fns[index - imported]?.straight, simd: (skip = new Set()) => new Set([...seen].filter((i) => !skip.has(i)).flatMap((i) => [...fns[i - imported].simd])) }];
   }));
 }

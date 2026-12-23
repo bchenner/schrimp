@@ -108,6 +108,8 @@ op('u8x16_narrow', ['I16x8', 'I16x8'], 'U8x16', 'U8x16::narrow(a, b)', 'i8x16.na
 const picked = ops.filter((o) => o.name.includes(filter));
 const width = (o) => (o.ins[0] === 'I16x8' ? 16 : 32);
 let src = 'mod simd_ops;\n// Traps, and does nothing else: tells the code of a panic from the code of an operation.\npub fn only_trap(xs: []f32, i: usize) f32 { ret F32x4::splat(xs[i]).lane(i); }\n';
+src += 'pub fn shift_by_constant(x: u32, y: i64) i64 { ret shr_i64(y, 63) ^ ((shr_u32(x, 8) ^ shl_u32(x, 3)) as i64); }\n';
+src += 'pub fn shift_by_amount(x: u32, k: u32) u32 { ret shl_u32(x, k); }\n';
 for (const o of picked) {
   const vs = ['a', 'b', 'c'].slice(0, o.ins.length);
   const isVec = !!LANES[o.out];
@@ -261,6 +263,8 @@ for (const o of picked) {
     if (!want.split('|').some((w) => has.has(w))) failures.push(`${o.name}: no ${want} in the wasm code, only ${[...has].join(' ')}`);
   }
 }
+if (!code.get('shift_by_constant').straight) failures.push('a shift by a constant amount should leave no test in the code');
+if (code.get('shift_by_amount').straight) failures.push('a shift by a variable amount should test it');
 const debugOps = [...simdInstructions(fs.readFileSync(path.join(tmp, 'wasm-debug', 'simd_ops.wasm'))).values()].flatMap((f) => [...f.simd()]);
 if (debugOps.length) failures.push(`the debug build should hold no SIMD instructions, it has ${[...new Set(debugOps)].join(' ')}`);
 
