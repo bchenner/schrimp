@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::span::Diagnostic;
+use crate::span::{Diagnostic, Span};
 
 /// Emits WGSL Dual structs and forward (`d_<fn>`) + reverse (`grad_<fn>`) differentiated functions
 /// for all `@diff`-annotated functions. Modeled on Khronos Slang (`Slang.D`) source-to-source AD.
