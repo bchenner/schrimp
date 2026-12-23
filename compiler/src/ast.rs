@@ -137,6 +137,20 @@ pub struct VariantDecl {
     pub span: Span,
 }
 
+/// `shl_u32`, `shr_i64`, ...: the width in bits, and whether it shifts right. The amount is a `u32`
+/// and must be below the width: the call traps otherwise, in every build.
+pub fn shift_builtin(name: &str) -> Option<(u32, bool)> {
+    let (right, ty) = match name.strip_prefix("shr_") {
+        Some(ty) => (true, ty),
+        None => (false, name.strip_prefix("shl_")?),
+    };
+    match ty {
+        "u32" | "i32" => Some((32, right)),
+        "u64" | "i64" => Some((64, right)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamMode {
     Read,

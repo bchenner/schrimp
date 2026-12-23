@@ -295,8 +295,20 @@ fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi 
 fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
 fn min_u32(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
 fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
-fn shr_u32(x: u32, s: u32) -> u32 { x >> s }
-fn shl_u32(x: u32, s: u32) -> u32 { x << s }
+// === @smp-bits-begin ===
+// A shift by the width of the value or more traps in every build; `>>` alone would mask the amount in
+// a release build. A constant amount leaves no test behind. `shr_i32` and `shr_i64` copy the sign bit.
+#[cold] #[inline(never)] const fn __smp_bad_shift() -> ! { panic!("shift amount is not below the width of the value") }
+#[inline(always)] const fn __smp_shift_by(s: u32, bits: u32) -> u32 { if s >= bits { __smp_bad_shift() } s }
+#[inline(always)] const fn shl_u32(x: u32, s: u32) -> u32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
+#[inline(always)] const fn shr_u32(x: u32, s: u32) -> u32 { x.wrapping_shr(__smp_shift_by(s, 32)) }
+#[inline(always)] const fn shl_i32(x: i32, s: u32) -> i32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
+#[inline(always)] const fn shr_i32(x: i32, s: u32) -> i32 { x.wrapping_shr(__smp_shift_by(s, 32)) }
+#[inline(always)] const fn shl_u64(x: u64, s: u32) -> u64 { x.wrapping_shl(__smp_shift_by(s, 64)) }
+#[inline(always)] const fn shr_u64(x: u64, s: u32) -> u64 { x.wrapping_shr(__smp_shift_by(s, 64)) }
+#[inline(always)] const fn shl_i64(x: i64, s: u32) -> i64 { x.wrapping_shl(__smp_shift_by(s, 64)) }
+#[inline(always)] const fn shr_i64(x: i64, s: u32) -> i64 { x.wrapping_shr(__smp_shift_by(s, 64)) }
+// === @smp-bits-end ===
 fn floor_f32(x: f32) -> f32 { x.floor() }
 fn ceil_f32(x: f32) -> f32 { x.ceil() }
 fn round_f32(x: f32) -> f32 { x.round() }
