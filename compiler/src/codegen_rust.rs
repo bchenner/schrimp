@@ -1552,8 +1552,10 @@ impl RustGen {
                     let other = if method == "shuffle" { a[0].as_str() } else { "" };
                     format!("{}.{}::<{}>({})", r, method, lanes.join(", "), other)
                 } else if method == "store" && args.len() == 2 && args[0].mode == ParamMode::Mut {
-                    // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well.
-                    format!("{}.store(&mut {}[..], {})", r, self.expr_str_raw_ident(&args[0].expr), a[1])
+                    // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
+                    // the index come first: both may read `xs`, as in `xs.len - 4`.
+                    let xs = self.expr_str_raw_ident(&args[0].expr);
+                    format!("{{ let __v = {}; let __at = {}; __v.store(&mut {}[..], __at) }}", r, a[1], xs)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
                 } else {

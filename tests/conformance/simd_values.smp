@@ -40,6 +40,15 @@ pub fn vec_as_memory() f32 {
   F32x4::splat(2.0).store(mut buf, 2);
   ret F32x4::load(buf, 0).hsum();
 }
+//= store_last([1, 2, 3, 4, 5, 6]) -> 28; xs=[1, 2, 6, 8, 10, 12]
+//= store_last([1, 2, 3]) -> trap; xs=[1, 2, 3]
+pub fn store_last(mut xs: []f32) f32 {
+  let mut v: Vec[f32] = vec_new();
+  for i in 0..xs.len { v.push(xs[i]); }
+  F32x4::load(xs, xs.len.wrapping_sub(4)).mul(F32x4::splat(2.0)).store(mut xs, xs.len.wrapping_sub(4));
+  F32x4::load(v, v.len - 4).add(F32x4::load(v, 0)).store(mut v, v.len - 4);
+  ret v[v.len - 1] + v[2] + v[3] + v[4];
+}
 //= vec_too_short() -> trap
 pub fn vec_too_short() f32 {
   let mut buf: Vec[f32] = vec_filled(1.0, 6);
