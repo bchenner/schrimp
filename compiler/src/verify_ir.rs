@@ -234,7 +234,7 @@ impl<'a> ProgramIndex<'a> {
                 }
                 Item::Const(c) => {
                     if let ExprKind::Int(n) = c.value.kind {
-                        consts.insert(c.name.clone(), ExactInt::from_i64(n));
+                        consts.insert(c.name.clone(), ExactInt::from_i128(n));
                     }
                 }
                 _ => {}
@@ -830,7 +830,7 @@ impl<'a> VcGen<'a> {
         len_subst: Option<&HashMap<String, Term>>,
     ) -> Option<Term> {
         match &expr.kind {
-            ExprKind::Int(n) => Some(Term::Const(ExactInt::from_i64(*n))),
+            ExprKind::Int(n) => Some(Term::Const(ExactInt::from_i128(*n))),
             ExprKind::Ident(name) => {
                 if let Some(s) = subst {
                     if let Some(t) = s.get(name) {
@@ -1075,7 +1075,7 @@ impl<'a> VcGen<'a> {
 
     fn verify_expr(&mut self, expr: &Expr, env: &mut SsaEnv, in_ghost: bool) -> Option<Term> {
         match &expr.kind {
-            ExprKind::Int(n) => Some(Term::Const(ExactInt::from_i64(*n))),
+            ExprKind::Int(n) => Some(Term::Const(ExactInt::from_i128(*n))),
             ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => None,
             ExprKind::Ident(n) => {
                 if env.bool_vars.contains(n) || env.float_vars.contains(n) {

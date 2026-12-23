@@ -46,7 +46,7 @@ pub fn resolve_program(entry_file: &str, entry_prog: Program) -> (Program, Vec<D
                             is_pub: true,
                             name: c.name,
                             ty: TypeExpr::Named("i64".to_string(), vec![]),
-                            value: Expr { kind: ExprKind::Int(c.value), span: *span },
+                            value: Expr { kind: ExprKind::Int(i128::from(c.value)), span: *span },
                             span: *span,
                         }));
                     }
@@ -56,7 +56,7 @@ pub fn resolve_program(entry_file: &str, entry_prog: Program) -> (Program, Vec<D
                                 is_pub: true,
                                 name: vname,
                                 ty: TypeExpr::Named("i32".to_string(), vec![]),
-                                value: Expr { kind: ExprKind::Int(val), span: *span },
+                                value: Expr { kind: ExprKind::Int(i128::from(val)), span: *span },
                                 span: *span,
                             }));
                         }

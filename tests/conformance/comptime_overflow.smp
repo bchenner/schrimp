@@ -1,0 +1,7 @@
+//! reject CMP005 x4
+mod comptime_overflow;
+const A: u8 = 256;
+const B: u32 = 5 - 6;
+const C: u64 = 18446744073709551615 + 1;
+comptime fn small(x: u8) u8 { ret x; }
+pub fn d() u8 { ret comptime { small(300) }; }

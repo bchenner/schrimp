@@ -45,7 +45,7 @@ pub struct MidParam {
 
 #[derive(Debug, Clone)]
 pub enum MidOp {
-    ConstInt(i64),
+    ConstInt(i128),
     ConstFloat(f64),
     ConstBool(bool),
     Param(usize),
@@ -474,7 +474,9 @@ fn lower_fn(f: &FnDecl) -> MidFunc {
 /// Runs Constant Folding, Sound Bounds-Check Range Analysis, and Dead-Code Elimination on a `MidFunc`.
 pub fn optimize_mid_func(mf: &mut MidFunc) {
     // Pass 1: Constant Folding & Algebraic Identities
-    let mut const_ints: HashMap<u32, i64> = HashMap::new();
+    let mut const_ints: HashMap<u32, i128> = HashMap::new();
+    // An overflowing fold would turn a trap into a value, so it is left for run time.
+    let fits = |v: i128| i64::try_from(v).is_ok();
     for inst in &mut mf.insts {
         match inst.op {
             MidOp::ConstInt(n) => {
@@ -482,26 +484,29 @@ pub fn optimize_mid_func(mf: &mut MidFunc) {
             }
             MidOp::Add(a, b) => {
                 if let (Some(&va), Some(&vb)) = (const_ints.get(&a), const_ints.get(&b)) {
-                    let v = va.wrapping_add(vb);
-                    inst.op = MidOp::ConstInt(v);
-                    const_ints.insert(inst.id, v);
-                    mf.stats_folded += 1;
+                    if let Some(v) = va.checked_add(vb).filter(|&v| fits(v)) {
+                        inst.op = MidOp::ConstInt(v);
+                        const_ints.insert(inst.id, v);
+                        mf.stats_folded += 1;
+                    }
                 }
             }
             MidOp::Sub(a, b) => {
                 if let (Some(&va), Some(&vb)) = (const_ints.get(&a), const_ints.get(&b)) {
-                    let v = va.wrapping_sub(vb);
-                    inst.op = MidOp::ConstInt(v);
-                    const_ints.insert(inst.id, v);
-                    mf.stats_folded += 1;
+                    if let Some(v) = va.checked_sub(vb).filter(|&v| fits(v)) {
+                        inst.op = MidOp::ConstInt(v);
+                        const_ints.insert(inst.id, v);
+                        mf.stats_folded += 1;
+                    }
                 }
             }
             MidOp::Mul(a, b) => {
                 if let (Some(&va), Some(&vb)) = (const_ints.get(&a), const_ints.get(&b)) {
-                    let v = va.wrapping_mul(vb);
-                    inst.op = MidOp::ConstInt(v);
-                    const_ints.insert(inst.id, v);
-                    mf.stats_folded += 1;
+                    if let Some(v) = va.checked_mul(vb).filter(|&v| fits(v)) {
+                        inst.op = MidOp::ConstInt(v);
+                        const_ints.insert(inst.id, v);
+                        mf.stats_folded += 1;
+                    }
                 }
             }
             _ => {}
@@ -665,7 +670,7 @@ impl MidVm {
             for &iid in &bb.insts {
                 let inst = &mf.insts[iid as usize];
                 let val = match &inst.op {
-                    MidOp::ConstInt(n) => VmVal::Int(*n),
+                    MidOp::ConstInt(n) => VmVal::Int(*n as i64),
                     MidOp::ConstFloat(f) => VmVal::Float(*f),
                     MidOp::ConstBool(b) => VmVal::Bool(*b),
                     MidOp::Param(i) => args.get(*i).copied().unwrap_or(VmVal::Int(0)),

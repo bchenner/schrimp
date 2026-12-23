@@ -48,7 +48,7 @@ pub enum TokenKind {
 
     // Identifiers & Literals
     Ident(String),
-    Int(i64),
+    Int(i128),
     Float(f64),
     Str(String),
 
@@ -102,6 +102,40 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+}
+
+/// The value of an integer literal. One that no Schrimp integer type can hold is an error at the
+/// literal, never a different value: `u64::MAX` is the largest, a leading `-` is a separate token.
+fn int_literal(digits: &str, radix: u32, span: Span, diags: &mut Vec<Diagnostic>) -> i128 {
+    match u64::from_str_radix(digits, radix) {
+        Ok(v) => i128::from(v),
+        Err(_) => {
+            let why = if digits.is_empty() { "has no digits" } else { "does not fit in any integer type" };
+            diags.push(Diagnostic::error(
+                "LEX004",
+                format!("integer literal {}", why),
+                span,
+                "the largest integer literal is 18446744073709551615 (0xffffffffffffffff, `u64`)",
+            ));
+            0
+        }
+    }
+}
+
+fn float_literal(text: &str, span: Span, diags: &mut Vec<Diagnostic>) -> f64 {
+    match text.parse::<f64>() {
+        Ok(v) if v.is_finite() => v,
+        parsed => {
+            let why = if parsed.is_ok() { "is too large for `f64`" } else { "is malformed" };
+            diags.push(Diagnostic::error(
+                "LEX005",
+                format!("float literal `{}` {}", text, why),
+                span,
+                "write a finite literal such as `1.5` or `1e300`",
+            ));
+            0.0
+        }
+    }
 }
 
 pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
@@ -212,7 +246,7 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                     i += 1;
                 }
                 let cleaned: String = src[hex_start..i].chars().filter(|&c| c != '_').collect();
-                let val = i64::from_str_radix(&cleaned, 16).unwrap_or(0);
+                let val = int_literal(&cleaned, 16, Span::new(start, i), &mut diags);
                 tokens.push(Token {
                     kind: TokenKind::Int(val),
                     span: Span::new(start, i),
@@ -242,9 +276,9 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
             }
             let cleaned: String = src[start..i].chars().filter(|&c| c != '_').collect();
             let kind = if is_float {
-                TokenKind::Float(cleaned.parse::<f64>().unwrap_or(0.0))
+                TokenKind::Float(float_literal(&cleaned, Span::new(start, i), &mut diags))
             } else {
-                TokenKind::Int(cleaned.parse::<i64>().unwrap_or(0))
+                TokenKind::Int(int_literal(&cleaned, 10, Span::new(start, i), &mut diags))
             };
             tokens.push(Token {
                 kind,

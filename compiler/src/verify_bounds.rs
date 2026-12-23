@@ -17,9 +17,9 @@ const PROOF_CACHE_SCHEMA: &str = "schrimp-proof-cache-v1:0.6.0";
 enum SymTerm {
     Var(String),
     Len(String),
-    Const(i64),
+    Const(i128),
     /// Represents `base - k` where `k > 0` (e.g., `xs.len - 1`)
-    SubConst(Box<SymTerm>, i64),
+    SubConst(Box<SymTerm>, i128),
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +171,7 @@ impl RangeFacts {
         }
 
         let len_term = SymTerm::Len(base_name.to_string());
-        let fixed_term = self.fixed_lens.get(base_name).map(|&n| SymTerm::Const(n));
+        let fixed_term = self.fixed_lens.get(base_name).map(|&n| SymTerm::Const(i128::from(n)));
 
         // 3. Direct term reachability: `idx < base.len` or `idx < fixed_len`
         if let Some(t) = expr_to_term(idx_expr) {
@@ -429,7 +429,7 @@ pub fn analyze_cpu_fn_bounds(f: &FnDecl) -> CpuBoundsAnalysis {
                 if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
                     if let Ok(k) = sz_s.parse::<i64>() {
                         facts.fixed_lens.insert(p.name.clone(), k);
-                        facts.add_eq(SymTerm::Len(p.name.clone()), SymTerm::Const(k), false);
+                        facts.add_eq(SymTerm::Len(p.name.clone()), SymTerm::Const(i128::from(k)), false);
                     }
                 }
             }
@@ -441,7 +441,7 @@ pub fn analyze_cpu_fn_bounds(f: &FnDecl) -> CpuBoundsAnalysis {
                 facts.non_neg.insert(p.name.clone());
                 if let Some(TypeExpr::Named(bound_name, _)) = args.first() {
                     if let Ok(k) = bound_name.parse::<i64>() {
-                        facts.add_lt(SymTerm::Var(p.name.clone()), SymTerm::Const(k), false);
+                        facts.add_lt(SymTerm::Var(p.name.clone()), SymTerm::Const(i128::from(k)), false);
                     } else {
                         facts.add_lt(SymTerm::Var(p.name.clone()), SymTerm::Var(bound_name.clone()), false);
                     }
@@ -533,7 +533,7 @@ fn check_block(
                             if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
                                 if let Ok(k) = sz_s.parse::<i64>() {
                                     facts.fixed_lens.insert(name.clone(), k);
-                                    facts.add_eq(SymTerm::Len(name.clone()), SymTerm::Const(k), false);
+                                    facts.add_eq(SymTerm::Len(name.clone()), SymTerm::Const(i128::from(k)), false);
                                 }
                             }
                         }
@@ -543,7 +543,7 @@ fn check_block(
                     indexable.insert(name.clone());
                     let n = elems.len() as i64;
                     facts.fixed_lens.insert(name.clone(), n);
-                    facts.add_eq(SymTerm::Len(name.clone()), SymTerm::Const(n), false);
+                    facts.add_eq(SymTerm::Len(name.clone()), SymTerm::Const(i128::from(n)), false);
                 }
                 if facts.is_non_neg(value) {
                     facts.non_neg.insert(name.clone());

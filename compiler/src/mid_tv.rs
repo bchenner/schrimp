@@ -59,7 +59,7 @@ fn encode_mid_func_semantics(
     for inst in &mf.insts {
         let vname = format!("{}_v{}", prefix, inst.id);
         let term = match &inst.op {
-            MidOp::ConstInt(n) => Term::Const(ExactInt::from_i64(*n)),
+            MidOp::ConstInt(n) => Term::Const(ExactInt::from_i128(*n)),
             MidOp::ConstBool(b) => Term::int(if *b { 1 } else { 0 }),
             MidOp::ConstFloat(_) => Term::Var(format!("flt_{}", inst.id)),
             MidOp::Param(i) => {

@@ -416,7 +416,8 @@ pub enum SliceArg {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
-    Int(i64),
+    /// Wide enough for every `i64` and `u64` value; the lexer rejects anything larger.
+    Int(i128),
     Float(f64),
     Bool(bool),
     Str(String),
@@ -478,7 +479,7 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum Pattern {
     Wildcard,
-    Int(i64),
+    Int(i128),
     Bool(bool),
     Str(String),
     EnumVariant {

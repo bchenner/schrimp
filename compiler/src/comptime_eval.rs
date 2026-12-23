@@ -11,7 +11,8 @@ const MAX_ALLOC_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ComptimeVal {
-    Int(i64),
+    /// Always between `i64::MIN` and `u64::MAX`; see `EvalCtx::int`.
+    Int(i128),
     Float(f64),
     Bool(bool),
     Str(String),
@@ -63,6 +64,24 @@ impl ComptimeVal {
         };
         Expr { kind, span }
     }
+}
+
+/// The values an integer type can hold. `usize` counts as 64-bit here: comptime does not know the
+/// target, and a value too large for a 32-bit one is rejected when that target is built.
+pub fn int_type_range(ty: &TypeExpr) -> Option<(i128, i128)> {
+    let TypeExpr::Named(n, _) = ty else { return None };
+    let (bits, signed) = match n.as_str() {
+        "u8" => (8, false),
+        "u16" => (16, false),
+        "u32" => (32, false),
+        "u64" | "usize" => (64, false),
+        "i8" => (8, true),
+        "i16" => (16, true),
+        "i32" => (32, true),
+        "i64" | "isize" => (64, true),
+        _ => return None,
+    };
+    Some(if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) })
 }
 
 enum Flow {
@@ -134,7 +153,7 @@ pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
                 }
             };
             ctx.evaluating_consts.remove(&c.name);
-            if let Some(val) = val_opt {
+            if let Some(val) = val_opt.and_then(|v| ctx.fit(v, &c.ty, c.value.span)) {
                 c.value = val.to_expr(c.value.span);
                 ctx.consts.insert(c.name.clone(), val);
             }
@@ -357,6 +376,36 @@ impl<'a> EvalCtx<'a> {
         true
     }
 
+    /// An integer result, or an overflow error when neither `i64` nor `u64` can hold it.
+    fn int(&mut self, v: i128, op: &str, span: Span) -> Option<ComptimeVal> {
+        if (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&v) {
+            return Some(ComptimeVal::Int(v));
+        }
+        self.diags.push(Diagnostic::error(
+            "CMP005",
+            format!("integer overflow in comptime `{}`", op),
+            span,
+            "overflow",
+        ));
+        None
+    }
+
+    /// Checks a value against a declared integer type, so comptime traps where run time would.
+    fn fit(&mut self, v: ComptimeVal, ty: &TypeExpr, span: Span) -> Option<ComptimeVal> {
+        if let (ComptimeVal::Int(n), Some((lo, hi))) = (&v, int_type_range(ty)) {
+            if *n < lo || *n > hi {
+                self.diags.push(Diagnostic::error(
+                    "CMP005",
+                    format!("comptime value {} does not fit in `{}`", n, ty.format()),
+                    span,
+                    "overflow",
+                ));
+                return None;
+            }
+        }
+        Some(v)
+    }
+
     fn charge_alloc(&mut self, bytes: usize, span: Span) -> bool {
         self.alloc_bytes = self.alloc_bytes.saturating_add(bytes);
         if self.alloc_bytes > MAX_ALLOC_BYTES {
@@ -397,8 +446,12 @@ impl<'a> EvalCtx<'a> {
             }
             match st {
                 Stmt::GhostBlock { .. } => {}
-                Stmt::Let { name, value, .. } => {
+                Stmt::Let { name, ty, value, .. } => {
                     let v = self.eval_expr(value, env)?;
+                    let v = match ty {
+                        Some(t) => self.fit(v, t, value.span)?,
+                        None => v,
+                    };
                     env.insert(name.clone(), v);
                     locals.push(name.clone());
                 }
@@ -583,7 +636,7 @@ impl<'a> EvalCtx<'a> {
             ExprKind::Unary(op, inner) => {
                 let v = self.eval_expr(inner, env)?;
                 match (op, v) {
-                    (UnOp::Neg, ComptimeVal::Int(n)) => Some(ComptimeVal::Int(n.wrapping_neg())),
+                    (UnOp::Neg, ComptimeVal::Int(n)) => self.int(-n, "-", expr.span),
                     (UnOp::Neg, ComptimeVal::Float(f)) => Some(ComptimeVal::Float(-f)),
                     (UnOp::Not, ComptimeVal::Bool(b)) => Some(ComptimeVal::Bool(!b)),
                     _ => None,
@@ -600,11 +653,18 @@ impl<'a> EvalCtx<'a> {
                     (ComptimeVal::Int(n), TypeExpr::Named(t, _)) if t == "f32" || t == "f64" => {
                         Some(ComptimeVal::Float(n as f64))
                     }
-                    (ComptimeVal::Float(f), TypeExpr::Named(t, _))
-                        if matches!(t.as_str(), "i64" | "i32" | "u64" | "u32" | "usize" | "u8") =>
-                    {
-                        Some(ComptimeVal::Int(f as i64))
+                    // `as` has the run-time meaning: integers wrap, floats truncate and saturate.
+                    (ComptimeVal::Int(n), ty) => match int_type_range(ty) {
+                        Some((lo, hi)) => Some(ComptimeVal::Int((n - lo).rem_euclid(hi - lo + 1) + lo)),
+                        None => Some(ComptimeVal::Int(n)),
+                    },
+                    (ComptimeVal::Float(f), TypeExpr::Named(t, _)) if t == "f32" => {
+                        Some(ComptimeVal::Float(f64::from(f as f32)))
                     }
+                    (ComptimeVal::Float(f), ty) => match int_type_range(ty) {
+                        Some((lo, hi)) => Some(ComptimeVal::Int((f as i128).clamp(lo, hi))),
+                        None => Some(ComptimeVal::Float(f)),
+                    },
                     (other, _) => Some(other),
                 }
             }
@@ -651,8 +711,8 @@ impl<'a> EvalCtx<'a> {
             ExprKind::Field(base, field) => {
                 let bv = self.eval_expr(base, env)?;
                 match bv {
-                    ComptimeVal::Array(arr) if field == "len" => Some(ComptimeVal::Int(arr.len() as i64)),
-                    ComptimeVal::Str(s) if field == "len" => Some(ComptimeVal::Int(s.len() as i64)),
+                    ComptimeVal::Array(arr) if field == "len" => Some(ComptimeVal::Int(arr.len() as i128)),
+                    ComptimeVal::Str(s) if field == "len" => Some(ComptimeVal::Int(s.len() as i128)),
                     ComptimeVal::Struct { fields, .. } => fields.get(field).cloned(),
                     _ => None,
                 }
@@ -705,14 +765,14 @@ impl<'a> EvalCtx<'a> {
                     "size_of" | "sizeof" => {
                         if let Some(ComptimeVal::Str(ty_name)) = eval_args.first() {
                             let (sz, _) = type_size_align_by_name(ty_name);
-                            return Some(ComptimeVal::Int(sz as i64));
+                            return Some(ComptimeVal::Int(sz as i128));
                         }
                         return Some(ComptimeVal::Int(8));
                     }
                     "align_of" | "alignof" => {
                         if let Some(ComptimeVal::Str(ty_name)) = eval_args.first() {
                             let (_, al) = type_size_align_by_name(ty_name);
-                            return Some(ComptimeVal::Int(al as i64));
+                            return Some(ComptimeVal::Int(al as i128));
                         }
                         return Some(ComptimeVal::Int(8));
                     }
@@ -720,7 +780,9 @@ impl<'a> EvalCtx<'a> {
                         if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
                             (eval_args.first(), eval_args.get(1))
                         {
-                            return Some(ComptimeVal::Int(((*a as u32) >> (*b as u32)) as i64));
+                            // Run time takes the shift amount modulo 32.
+                            let k = (*b & 31) as u32;
+                            return Some(ComptimeVal::Int(i128::from((*a as u32) >> k)));
                         }
                         return None;
                     }
@@ -728,7 +790,9 @@ impl<'a> EvalCtx<'a> {
                         if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
                             (eval_args.first(), eval_args.get(1))
                         {
-                            return Some(ComptimeVal::Int(((*a as u32) << (*b as u32)) as i64));
+                            // Run time takes the shift amount modulo 32.
+                            let k = (*b & 31) as u32;
+                            return Some(ComptimeVal::Int(i128::from((*a as u32) << k)));
                         }
                         return None;
                     }
@@ -771,11 +835,12 @@ impl<'a> EvalCtx<'a> {
                 self.call_depth += 1;
                 let mut fn_env = HashMap::new();
                 for (p, v) in fdecl.sig.params.iter().zip(eval_args.into_iter()) {
+                    let v = self.fit(v, &p.ty, expr.span)?;
                     fn_env.insert(p.name.clone(), v);
                 }
                 let res = self.eval_block_value(&fdecl.body, &mut fn_env);
                 self.call_depth -= 1;
-                res
+                self.fit(res?, &fdecl.sig.ret, expr.span)
             }
             _ => {
                 self.diags.push(Diagnostic::error(
@@ -798,24 +863,15 @@ impl<'a> EvalCtx<'a> {
     ) -> Option<ComptimeVal> {
         match (l, r) {
             (ComptimeVal::Int(a), ComptimeVal::Int(b)) => match op {
-                BinOp::Add => a.checked_add(b).map(ComptimeVal::Int).or_else(|| {
-                    self.diags.push(Diagnostic::error("CMP005", "integer overflow in comptime `+`", span, "overflow"));
-                    None
-                }),
-                BinOp::Sub => a.checked_sub(b).map(ComptimeVal::Int).or_else(|| {
-                    self.diags.push(Diagnostic::error("CMP005", "integer overflow in comptime `-`", span, "overflow"));
-                    None
-                }),
-                BinOp::Mul => a.checked_mul(b).map(ComptimeVal::Int).or_else(|| {
-                    self.diags.push(Diagnostic::error("CMP005", "integer overflow in comptime `*`", span, "overflow"));
-                    None
-                }),
+                BinOp::Add => self.int(a.checked_add(b).unwrap_or(i128::MAX), "+", span),
+                BinOp::Sub => self.int(a.checked_sub(b).unwrap_or(i128::MAX), "-", span),
+                BinOp::Mul => self.int(a.checked_mul(b).unwrap_or(i128::MAX), "*", span),
                 BinOp::Div => {
                     if b == 0 {
                         self.diags.push(Diagnostic::error("CMP005", "division by zero in comptime", span, "div by zero"));
                         None
                     } else {
-                        a.checked_div(b).map(ComptimeVal::Int)
+                        self.int(a / b, "/", span)
                     }
                 }
                 BinOp::Mod => {
@@ -823,7 +879,7 @@ impl<'a> EvalCtx<'a> {
                         self.diags.push(Diagnostic::error("CMP005", "modulo by zero in comptime", span, "mod by zero"));
                         None
                     } else {
-                        a.checked_rem(b).map(ComptimeVal::Int)
+                        Some(ComptimeVal::Int(a % b))
                     }
                 }
                 BinOp::BitAnd => Some(ComptimeVal::Int(a & b)),
