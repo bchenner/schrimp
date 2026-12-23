@@ -445,6 +445,16 @@ impl NumEnv {
         }
     }
 
+    /// `e as usize` keeps the value on every target, or turns it into one no length reaches.
+    pub fn fits_usize(&self, e: &Expr) -> bool {
+        match self.num(e) {
+            Num::Int { ty: Some(t), range } => t.ptr || t.bits <= 32 || range.within(Range { lo: i32::MIN as i128, hi: u32::MAX as i128 }),
+            Num::Int { ty: None, range } => range.within(Range { lo: i32::MIN as i128, hi: u32::MAX as i128 }),
+            Num::NotInt => true,
+            Num::Unknown => false,
+        }
+    }
+
     fn is_bool(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Bool(_) => true,

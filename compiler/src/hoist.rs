@@ -1,8 +1,8 @@
 //! Moves slice bounds checks out of `for` loops in `--release`, by loop versioning.
 //!
 //! For a loop whose indexes are polynomials in the loop variable with non-negative terms
-//! (`xs[i]`, `xs[off + i]`, `pos[3 * i + 1]`, `src[row * w + i]`), the largest index is reached at
-//! the last iteration. Codegen computes it once, before the loop, and picks one of two copies:
+//! (`xs[i]`, `xs[off + i]`, `pos[3 * i + 1]`, `src[row * w + i]`, or `let o = 12 * t;` and then
+//! `rows[o + 3]`), the largest index is reached at the last iteration. Codegen computes it once, before the loop, and picks one of two copies:
 //!
 //! ```text
 //! if last_index_of_every_hoisted_access_is_in_bounds { loop without those checks }
@@ -11,16 +11,16 @@
 //!
 //! The second copy is what makes this safe. A failed test before the loop does not mean the program
 //! is wrong: the access may sit under a condition, or after a `break`, and never run. An `assert!`
-//! there would stop a correct program, and would also stop an incorrect one before the writes it
-//! should have made. With two copies, `--release` does exactly what debug does.
+//! there would stop a correct program. With two copies, `--release` traps exactly when debug does.
 //!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
 //! lose their check, and each was proved from names that nothing in the body can rebind or write.
+//! The same goes for the overflow checks of the index arithmetic (`HoistPlan::fits`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{NameEffects, Visit, name_effects, walk_block, walk_expr, walk_stmt};
+use crate::ast_walk::{NameEffects, ParamUses, Visit, name_effects, walk_block, walk_expr, walk_stmt};
 
 /// Largest literal allowed in a hoisted index, so the emitted arithmetic fits its wide type.
 const MAX_LIT: i64 = i32::MAX as i64;
@@ -132,6 +132,8 @@ pub struct HoistPlan {
     pub checks: Vec<HoistCheck>,
     /// The accesses those tests cover, and the index each one uses.
     pub spans: HashMap<(usize, usize), HoistCheck>,
+    /// Arithmetic in those indexes that is no larger than an index that fits its type.
+    pub fits: HashSet<(usize, usize)>,
 }
 
 pub struct HoistInput<'a> {
@@ -140,39 +142,30 @@ pub struct HoistInput<'a> {
     pub end: &'a Expr,
     pub inclusive: bool,
     pub body: &'a Block,
-    /// Slice parameters that keep their meaning in the whole function (see `stable_slices`).
-    pub slices: &'a HashSet<String>,
+    /// Slices and `Vec`s in scope before the loop.
+    pub arrays: &'a HashSet<String>,
     /// Accesses that already lost their check (an SMT proof or an outer hoisted loop).
     pub done: &'a dyn Fn(&(usize, usize)) -> bool,
     pub lemma_fns: &'a HashSet<String>,
-    pub param_is_mut: &'a dyn Fn(&str, usize) -> bool,
-}
-
-/// Slice parameters that no `let`, pattern or assignment in the function gives a second meaning.
-pub fn stable_slices(params: &[Param], body: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> HashSet<String> {
-    let fx = name_effects(body, param_is_mut);
-    params
-        .iter()
-        .filter(|p| matches!(p.ty, TypeExpr::Slice(_)))
-        .filter(|p| !fx.bound.contains(&p.name) && !fx.reassigned.contains(&p.name))
-        .map(|p| p.name.clone())
-        .collect()
+    pub param_uses: ParamUses<'a>,
 }
 
 struct Access {
     slice: String,
     span: (usize, usize),
     index: Poly,
+    /// Arithmetic that fits its type if the index does.
+    fits: Vec<(usize, usize)>,
     /// May be skipped in an iteration that starts.
     conditional: bool,
 }
 
 pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
-    let fx = name_effects(inp.body, inp.param_is_mut);
+    let fx = name_effects(inp.body, inp.param_uses);
     if fx.bound.contains(inp.loop_var) || fx.written.contains(inp.loop_var) {
         return None;
     }
-    let mut sc = Scanner { inp, fx: &fx, conditional: false, accesses: Vec::new(), all_spans: Vec::new() };
+    let mut sc = Scanner { inp, fx: &fx, conditional: false, lets: Vec::new(), accesses: Vec::new(), all_spans: Vec::new() };
     sc.block(inp.body);
     let Scanner { accesses, all_spans, .. } = sc;
 
@@ -205,6 +198,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         }
         let k = tests.entry((a.slice.clone(), a.index.terms.clone())).or_insert(0);
         *k = (*k).max(a.index.konst);
+        plan.fits.extend(a.fits);
         plan.spans.insert(a.span, HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: a.index });
     }
     plan.checks = tests
@@ -218,30 +212,53 @@ struct Scanner<'a> {
     inp: &'a HoistInput<'a>,
     fx: &'a NameEffects,
     conditional: bool,
+    /// The body's own names in scope, innermost last.
+    lets: Vec<Local<'a>>,
     accesses: Vec<Access>,
     all_spans: Vec<(usize, usize)>,
 }
 
-impl Scanner<'_> {
+/// `index` is what an immutable `let` stands for, in names from outside the body.
+struct Local<'a> {
+    name: &'a str,
+    index: Option<Poly>,
+    value: Option<&'a Expr>,
+}
+
+impl<'a> Scanner<'a> {
     fn maybe(&mut self, f: impl FnOnce(&mut Self)) {
         let prev = std::mem::replace(&mut self.conditional, true);
         f(self);
         self.conditional = prev;
     }
 
-    fn block(&mut self, b: &Block) {
-        for st in &b.stmts {
-            self.stmt(st);
-        }
-        if let Some(t) = &b.tail {
-            self.expr(t);
-        }
+    fn block(&mut self, b: &'a Block) {
+        self.scoped(&[], |s| {
+            for st in &b.stmts {
+                s.stmt(st);
+            }
+            if let Some(t) = &b.tail {
+                s.expr(t);
+            }
+        });
     }
 
-    fn stmt(&mut self, st: &Stmt) {
+    /// Runs `f` with `names` bound to values that are not known here.
+    fn scoped(&mut self, names: &[&'a str], f: impl FnOnce(&mut Self)) {
+        let outer = self.lets.len();
+        self.lets.extend(names.iter().map(|&name| Local { name, index: None, value: None }));
+        f(self);
+        self.lets.truncate(outer);
+    }
+
+    fn stmt(&mut self, st: &'a Stmt) {
         match st {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
-            Stmt::Let { value, .. } => self.expr(value),
+            Stmt::Let { is_mut, name, value, .. } => {
+                self.expr(value);
+                let index = if *is_mut { None } else { self.index_poly(value) };
+                self.lets.push(Local { name, index, value: Some(value) });
+            }
             Stmt::Assign { target, value, .. } => {
                 self.expr(value);
                 self.expr(target);
@@ -259,10 +276,10 @@ impl Scanner<'_> {
                 self.expr(cond);
                 self.maybe(|s| s.block(body));
             }
-            Stmt::ForRange { start, end, body, .. } => {
+            Stmt::ForRange { var, start, end, body, .. } => {
                 self.expr(start);
                 self.expr(end);
-                self.maybe(|s| s.block(body));
+                self.maybe(|s| s.scoped(&[var], |s| s.block(body)));
             }
             Stmt::Ret { value, .. } => {
                 if let Some(v) = value {
@@ -287,7 +304,7 @@ impl Scanner<'_> {
         }
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'a Expr) {
         match &e.kind {
             ExprKind::Index(base, idx) => {
                 self.expr(base);
@@ -295,9 +312,11 @@ impl Scanner<'_> {
                 let span = (e.span.start, e.span.end);
                 self.all_spans.push(span);
                 if let ExprKind::Ident(s) = &base.kind {
-                    if self.inp.slices.contains(s) {
+                    if self.inp.arrays.contains(s) && !self.fx.bound.contains(s) && !self.fx.resized.contains(s) {
                         if let Some(index) = self.index_poly(idx) {
-                            self.accesses.push(Access { slice: s.clone(), span, index, conditional: self.conditional });
+                            let mut fits = Vec::new();
+                            self.parts_that_fit(idx, self.lets.len(), &mut fits);
+                            self.accesses.push(Access { slice: s.clone(), span, index, fits, conditional: self.conditional });
                         }
                     }
                 }
@@ -315,7 +334,15 @@ impl Scanner<'_> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
-                self.maybe(|s| arms.iter().for_each(|a| s.expr(&a.body)));
+                self.maybe(|s| {
+                    for a in arms {
+                        let bound: &[&str] = match &a.pattern {
+                            Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => &[n],
+                            _ => &[],
+                        };
+                        s.scoped(bound, |s| s.expr(&a.body));
+                    }
+                });
             }
             ExprKind::Supervise { body, on_err } => self.maybe(|s| {
                 s.block(body);
@@ -323,7 +350,10 @@ impl Scanner<'_> {
                     s.block(b);
                 }
             }),
-            ExprKind::Closure { body, .. } => self.maybe(|s| s.expr(body)),
+            ExprKind::Closure { params, body } => {
+                let names: Vec<&str> = params.iter().map(|p| p.as_str()).collect();
+                self.maybe(|s| s.scoped(&names, |s| s.expr(body)));
+            }
             ExprKind::Comptime(b) | ExprKind::Block(b) => self.block(b),
             ExprKind::Try(x) => {
                 self.expr(x);
@@ -374,12 +404,39 @@ impl Scanner<'_> {
         match &e.kind {
             ExprKind::Int(n) => Poly::lit(i64::try_from(*n).ok()?),
             ExprKind::Ident(n) => {
+                if let Some(l) = self.lets.iter().rev().find(|l| l.name == n) {
+                    return l.index.clone();
+                }
                 let fixed = n == self.inp.loop_var || !(self.fx.bound.contains(n) || self.fx.written.contains(n));
                 fixed.then(|| Poly::var(n))
             }
             ExprKind::Binary(BinOp::Add, l, r) => self.index_poly(l)?.add(&self.index_poly(r)?),
             ExprKind::Binary(BinOp::Mul, l, r) => self.index_poly(l)?.mul(&self.index_poly(r)?),
             _ => None,
+        }
+    }
+
+    /// The operators in `e` whose result is no larger than `e`: every name in an index is non-negative
+    /// once the test before the loop passed. `scope` is how many of `lets` the expression sees.
+    fn parts_that_fit(&self, e: &Expr, scope: usize, out: &mut Vec<(usize, usize)>) {
+        match &e.kind {
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Mul), l, r) => {
+                out.push((e.span.start, e.span.end));
+                for (part, other) in [(l, r), (r, l)] {
+                    // `(a + b) * c` is smaller than `a + b` when `c` is zero.
+                    if *op == BinOp::Add || matches!(other.kind, ExprKind::Int(n) if n > 0) {
+                        self.parts_that_fit(part, scope, out);
+                    }
+                }
+            }
+            ExprKind::Ident(n) => {
+                if let Some(at) = self.lets[..scope].iter().rposition(|l| l.name == n) {
+                    if let Some(value) = self.lets[at].value {
+                        self.parts_that_fit(value, at, out);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

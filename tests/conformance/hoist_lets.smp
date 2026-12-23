@@ -1,0 +1,153 @@
+mod hoist_lets;
+// A loop index may reach the slice through immutable `let`s, and the array may be a local `Vec`.
+// Neither may change what a bad index, a shadowed name or a moved length does.
+
+//= rows([1, 2, 3, 4, 5, 6], 2) -> 30
+//= rows([1, 2, 3, 4, 5], 2) -> trap
+//= rows([1, 2, 3, 4, 5], 1) -> 9
+pub fn rows(xs: []u32, n: usize) u32 {
+  let mut s: u32 = 0;
+  for t in 0..n { let o: usize = 3 * t; let last = o + 2; s += xs[o] + xs[o + 1] + xs[last] + xs[o + 2]; }
+  ret s;
+}
+//= rows_guarded([1, 2, 3, 4, 5], 9) -> 7
+pub fn rows_guarded(xs: []u32, n: usize) u32 {
+  let mut s: u32 = 0;
+  for t in 0..n { let o: usize = 3 * t; if o + 2 < xs.len { s += xs[o] + xs[o + 1] + xs[o + 2] + xs[2 * o]; } }
+  ret s;
+}
+//= let_changes_meaning([1, 2, 3, 4], 2) -> trap
+pub fn let_changes_meaning(xs: []u32, n: usize) u32 {
+  let mut s: u32 = 0;
+  for t in 0..n { let o: usize = t; s += xs[o]; let o: usize = t + 100; s += xs[o]; }
+  ret s;
+}
+//= let_in_a_branch([1, 2, 3, 4], 2, 100) -> trap
+//= let_in_a_branch([1, 2, 3, 4], 2, 1) -> 6
+pub fn let_in_a_branch(xs: []u32, n: usize, k: usize) u32 {
+  let o: usize = 0;
+  let mut s: u32 = 0;
+  for t in 0..n { if t == 1 { let o: usize = k; s += xs[o + t]; } s += xs[o + t]; }
+  ret s;
+}
+//= outer_name_shadowed_later([1, 2, 3, 4], 2) -> 3
+pub fn outer_name_shadowed_later(xs: []u32, n: usize) u32 {
+  let base: usize = 0;
+  let mut s: u32 = 0;
+  for t in 0..n { let o: usize = base + t; let base: usize = 50; s += xs[o] + (base as u32) - 50; }
+  ret s;
+}
+//= mut_let([1, 2, 3, 4], 3) -> trap
+pub fn mut_let(xs: []u32, n: usize) u32 {
+  let mut s: u32 = 0;
+  for t in 0..n { let mut o: usize = t; if t == 2 { o += 90; } s += xs[o]; }
+  ret s;
+}
+// `(t + k) * w` is 0 when `w` is, but `t + k` still overflows.
+//= sum_times_zero([7], 1, 4294967295, 0) -> 7
+//= sum_times_zero([7], 2, 4294967295, 0) -> trap
+pub fn sum_times_zero(xs: []u32, n: usize, k: usize, w: usize) u32 {
+  let mut s: u32 = 0;
+  for t in 0..n { let o: usize = t + k; s += xs[o * w]; }
+  ret s;
+}
+//= narrow_let([1, 2, 3, 4], 100) -> trap
+pub fn narrow_let(xs: []u32, n: u8) u32 {
+  let mut s: u32 = 0;
+  for t in 0..n { let o: u8 = t * 3; if t == 86 { s += xs[o]; } }
+  ret s;
+}
+
+//= local_vec(5, 5) -> 10
+//= local_vec(5, 6) -> trap
+pub fn local_vec(len: usize, n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(0, len);
+  for i in 0..n { v[i] = i as u32; }
+  let mut s: u32 = 0;
+  for i in 0..len { s += v[i]; }
+  ret s;
+}
+// Constant positions, read in a loop.
+//= constants([1, 2, 3], 4) -> 20
+//= constants([1, 2], 4) -> trap
+//= constants([], 0) -> 0
+pub fn constants(xs: []u32, n: usize) u32 {
+  let mut s: u32 = 0;
+  for i in 0..n { s += xs[0] + 2 * xs[1]; if i == 3 { cont; } s += xs[2] - xs[2]; }
+  ret s;
+}
+//= constants_of_vec([1, 2, 3, 4, 5, 6]) -> 53
+pub fn constants_of_vec(xs: []u32) u32 {
+  let mut low: Vec[u32] = vec_filled(1, 3);
+  for j in 0..3 { low[j] = (j + 1) as u32; }
+  let mut s: u32 = 0;
+  for i in 0..(xs.len / 3) { s += xs[3 * i] * low[0] + xs[3 * i + 1] * low[1] + xs[3 * i + 2] * low[2]; }
+  ret s + low[2] + low[1] + low[1];
+}
+//= huge_constant([1, 2], 0) -> 0
+//= huge_constant([1, 2], 1) -> trap
+pub fn huge_constant(xs: []u32, n: usize) u32 {
+  let mut s: u32 = 0;
+  for i in 0..n { s += xs[5000000000]; }
+  ret s;
+}
+//= grows(6) -> 15
+pub fn grows(n: usize) u32 {
+  let mut v: Vec[u32] = vec_new();
+  let mut s: u32 = 0;
+  for i in 0..n { v.push(i as u32); s += v[i]; }
+  ret s;
+}
+//= shrinks(4) -> trap
+pub fn shrinks(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  let mut s: u32 = 0;
+  for i in 0..n { s += v[i]; v.pop(); }
+  ret s;
+}
+fn cut(mut v: Vec[u32]) { v.clear(); }
+fn write(mut v: []u32, i: usize) { v[i] = 5; }
+//= cleared_by_call(3) -> trap
+pub fn cleared_by_call(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  let mut s: u32 = 0;
+  for i in 0..n { s += v[i]; cut(mut v); }
+  ret s;
+}
+//= written_by_call(3) -> 11
+pub fn written_by_call(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  let mut s: u32 = 0;
+  for i in 0..n { s += v[i]; write(mut v, n - 1); }
+  ret s + 4;
+}
+//= replaced(3) -> trap
+pub fn replaced(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  let mut s: u32 = 0;
+  for i in 0..n { s += v[i]; if i == 0 { v = vec_filled(2, 1); } }
+  ret s;
+}
+//= index_reads_the_vec(4) -> 8
+pub fn index_reads_the_vec(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  for i in 0..n { v[v.len - 1 - i] += 1; }
+  let mut s: u32 = 0;
+  for i in 0..n { s += v[i]; }
+  ret s;
+}
+
+// A `let` with the name of a `mut` parameter is a plain variable.
+//= shadows_mut_param(3) -> 9
+fn plus(mut p: u32) u32 { p += 1; let p: u32 = p * 2; ret p + 1; }
+pub fn shadows_mut_param(a: u32) u32 { let mut x: u32 = a; ret plus(mut x); }
+//= shadows_slice([1, 2, 3], 2) -> 12
+pub fn shadows_slice(xs: []u32, n: usize) u32 {
+  let xs: Vec[u32] = vec_filled(6, n);
+  let mut s: u32 = 0;
+  for i in 0..n { s += xs[i]; }
+  ret s;
+}
+//= always_fails(true) -> trap
+//= always_fails(false) -> 1
+pub fn always_fails(c: bool) i64 { let z: i64 = 0; if c { ret 1 / z; } ret 1; }

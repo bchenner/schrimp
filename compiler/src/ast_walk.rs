@@ -150,6 +150,39 @@ pub fn place_root(e: &Expr) -> Option<&str> {
     }
 }
 
+/// What a function does with an argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamUse {
+    Read,
+    /// `mut []T`: may write the elements but not change the length.
+    WriteElements,
+    /// `mut T`, `out T`.
+    Write,
+    /// `move T`.
+    Take,
+}
+
+/// `(callee, i)` to the use of argument `i`; `None` for a function that is not in the program.
+pub type ParamUses<'a> = &'a dyn Fn(&str, usize) -> Option<ParamUse>;
+
+/// What a call does with argument `i`. The callee's word counts even when the call site leaves out
+/// `mut`: codegen passes `&mut` there all the same.
+pub fn use_of_arg(callee: &str, i: usize, arg: &CallArg, uses: ParamUses) -> ParamUse {
+    uses(callee, i).unwrap_or(match arg.mode {
+        ParamMode::Mut | ParamMode::Out => ParamUse::Write,
+        ParamMode::Move => ParamUse::Take,
+        ParamMode::Read | ParamMode::Cap => ParamUse::Read,
+    })
+}
+
+/// The name of a called function, or `""` for anything else.
+pub fn callee_name(callee: &Expr) -> &str {
+    match &callee.kind {
+        ExprKind::Ident(n) => n,
+        _ => "",
+    }
+}
+
 /// Names that `blk` introduces, and names it may write to.
 #[derive(Debug, Default, Clone)]
 pub struct NameEffects {
@@ -157,24 +190,30 @@ pub struct NameEffects {
     pub bound: HashSet<String>,
     /// Root of an assignment, or of an argument a callee may write through.
     pub written: HashSet<String>,
-    /// Assigned as a whole (`x = ...`), not through a field or index.
-    pub reassigned: HashSet<String>,
+    /// Slices and `Vec`s that may be another one, or have another length, afterwards.
+    pub resized: HashSet<String>,
 }
 
-/// `param_is_mut(callee, i)` says whether the callee takes argument `i` as `mut`/`out`; codegen passes
-/// `&mut` for those even when the call site leaves out the `mut` keyword.
-pub fn name_effects(blk: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> NameEffects {
+/// Methods that leave the length of a `Vec` alone.
+fn keeps_length(method: &str) -> bool {
+    matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
+}
+
+pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
     struct V<'a> {
         fx: NameEffects,
-        param_is_mut: &'a dyn Fn(&str, usize) -> bool,
+        uses: ParamUses<'a>,
     }
     impl V<'_> {
-        fn args(&mut self, callee: Option<&str>, args: &[CallArg]) {
+        fn args(&mut self, callee: &str, args: &[CallArg]) {
             for (i, a) in args.iter().enumerate() {
-                if matches!(a.mode, ParamMode::Mut | ParamMode::Out) || callee.is_some_and(|c| (self.param_is_mut)(c, i)) {
-                    if let Some(r) = place_root(&a.expr) {
-                        self.fx.written.insert(r.to_string());
-                    }
+                let Some(r) = place_root(&a.expr) else { continue };
+                let u = use_of_arg(callee, i, a, self.uses);
+                if matches!(u, ParamUse::Write | ParamUse::WriteElements) {
+                    self.fx.written.insert(r.to_string());
+                }
+                if matches!(u, ParamUse::Write | ParamUse::Take) {
+                    self.fx.resized.insert(r.to_string());
                 }
             }
         }
@@ -193,7 +232,7 @@ pub fn name_effects(blk: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> 
                         self.fx.written.insert(r.to_string());
                     }
                     if let ExprKind::Ident(n) = &target.kind {
-                        self.fx.reassigned.insert(n.clone());
+                        self.fx.resized.insert(n.clone());
                     }
                 }
                 _ => {}
@@ -202,14 +241,13 @@ pub fn name_effects(blk: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> 
         }
         fn expr(&mut self, e: &Expr) -> bool {
             match &e.kind {
-                ExprKind::Call { callee, args } => {
-                    let name = match &callee.kind {
-                        ExprKind::Ident(n) => Some(n.as_str()),
-                        _ => None,
-                    };
-                    self.args(name, args);
+                ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
+                ExprKind::MethodCall { receiver, method, args } => {
+                    if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
+                        self.fx.resized.insert(n.clone());
+                    }
+                    self.args("", args);
                 }
-                ExprKind::MethodCall { args, .. } => self.args(None, args),
                 ExprKind::Closure { params, .. } => self.fx.bound.extend(params.iter().cloned()),
                 ExprKind::Match { arms, .. } => {
                     for a in arms {
@@ -229,7 +267,7 @@ pub fn name_effects(blk: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> 
             true
         }
     }
-    let mut v = V { fx: NameEffects::default(), param_is_mut };
+    let mut v = V { fx: NameEffects::default(), uses };
     walk_block(&mut v, blk);
     v.fx
 }

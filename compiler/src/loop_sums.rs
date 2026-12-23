@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, name_effects, walk_block};
+use crate::ast_walk::{ParamUse, ParamUses, Visit, callee_name, name_effects, use_of_arg, walk_block};
 use crate::num_ranges::{ArithOp, Num, NumEnv, Range};
 use crate::span::Span;
 
@@ -29,9 +29,9 @@ pub struct SumPlan {
 }
 
 /// `env` holds the names in scope just before the loop body, the loop variable included.
-pub fn plan_sums(body: &Block, env: &NumEnv, param_is_mut: &dyn Fn(&str, usize) -> bool) -> SumPlan {
-    let Some(writes) = count_writes(body, param_is_mut) else { return SumPlan::default() };
-    let fx = name_effects(body, param_is_mut);
+pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
+    let Some(writes) = count_writes(body, uses) else { return SumPlan::default() };
+    let fx = name_effects(body, uses);
     let mut w = Walk { env: env.clone(), steps: HashMap::new() };
     w.block(body);
 
@@ -68,11 +68,11 @@ struct Writes {
 }
 
 /// `None` when the body has a loop or a closure: how often those run is not known here.
-fn count_writes(body: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> Option<Writes> {
+fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
     struct V<'a> {
         w: Writes,
         repeats: bool,
-        param_is_mut: &'a dyn Fn(&str, usize) -> bool,
+        uses: ParamUses<'a>,
     }
     impl Visit for V<'_> {
         fn stmt(&mut self, st: &Stmt) -> bool {
@@ -90,13 +90,7 @@ fn count_writes(body: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> Opt
         fn expr(&mut self, e: &Expr) -> bool {
             match &e.kind {
                 ExprKind::Closure { .. } | ExprKind::Supervise { .. } => self.repeats = true,
-                ExprKind::Call { callee, args } => {
-                    let callee = match &callee.kind {
-                        ExprKind::Ident(n) => n.as_str(),
-                        _ => "",
-                    };
-                    self.args(callee, args);
-                }
+                ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { args, .. } => self.args("", args),
                 _ => {}
             }
@@ -107,14 +101,14 @@ fn count_writes(body: &Block, param_is_mut: &dyn Fn(&str, usize) -> bool) -> Opt
         fn args(&mut self, callee: &str, args: &[CallArg]) {
             for (i, a) in args.iter().enumerate() {
                 if let ExprKind::Ident(n) = &a.expr.kind {
-                    if a.mode != ParamMode::Read || (self.param_is_mut)(callee, i) {
+                    if use_of_arg(callee, i, a, self.uses) != ParamUse::Read {
                         self.w.passed.insert(n.clone());
                     }
                 }
             }
         }
     }
-    let mut v = V { w: Writes { assigns: HashMap::new(), passed: HashSet::new() }, repeats: false, param_is_mut };
+    let mut v = V { w: Writes { assigns: HashMap::new(), passed: HashSet::new() }, repeats: false, uses };
     walk_block(&mut v, body);
     (!v.repeats).then_some(v.w)
 }

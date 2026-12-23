@@ -1576,7 +1576,9 @@ fn check_expr_with_ghost(
             let mut read_roots: HashMap<String, Span> = HashMap::new();
             let mut mut_roots: HashMap<String, Span> = HashMap::new();
             for arg in args {
-                if let Some(root) = root_ident(&arg.expr) {
+                // `f(mut xs, xs.len)` passes a number, not a view.
+                let is_len = matches!(&arg.expr.kind, ExprKind::Field(_, f) if f == "len");
+                if let Some(root) = root_ident(&arg.expr).filter(|_| !is_len) {
                     if matches!(arg.mode, ParamMode::Mut | ParamMode::Out) {
                         if let Some(&prev) = mut_roots.get(&root) {
                             diags.push(

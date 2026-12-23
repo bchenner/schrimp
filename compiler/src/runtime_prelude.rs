@@ -242,6 +242,11 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
 #[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+// `x as usize`, with every value a 32-bit `usize` cannot hold sent to one that is out of any bounds.
+#[inline(always)] fn __smp_usize<T: SmpInt>(x: T) -> usize {
+    if std::mem::size_of::<T>() > std::mem::size_of::<usize>() { usize::try_from(x.exact()).unwrap_or(usize::MAX) } else { x.exact() as usize }
+}
+
 // Running totals: does `acc` stay in its type when every iteration changes it by `lo..=hi`?
 #[inline(always)] fn __smp_sum_fits<T: SmpInt, I: SmpInt>(acc: T, from: I, end: I, inclusive: bool, lo: i128, hi: i128) -> bool {
     let n = (end.exact() - from.exact() + inclusive as i128).max(0);

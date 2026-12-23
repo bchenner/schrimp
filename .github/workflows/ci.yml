@@ -94,6 +94,9 @@ jobs:
           node scripts/test-conformance.mjs
           node scripts/test-targets.mjs
 
+      - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
+        run: node scripts/fuzz-release-diff.mjs --seed=1 --programs=40 --seconds=240
+
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         shell: bash
         run: |

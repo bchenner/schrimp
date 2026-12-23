@@ -1,0 +1,37 @@
+mod calls_and_indexes;
+
+// A call may take a variable as `mut` and its old value as another argument.
+fn add_to(mut x: u32, by: u32, times: usize) u32 { x += by * (times as u32); ret x; }
+//= mut_and_value(3) -> 13
+pub fn mut_and_value(a: u32) u32 { let mut x: u32 = a; add_to(mut x, x + 2, 2); ret x; }
+//= used_as_value(3) -> 12
+pub fn used_as_value(a: u32) u32 { let mut x: u32 = a; let y = add_to(mut x, x * 1, 1); ret x + y; }
+fn fill_to(mut xs: []u32, n: usize) { for i in 0..n { xs[i] = 7; } }
+//= vec_and_its_len(3) -> 21
+pub fn vec_and_its_len(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  fill_to(mut v, v.len);
+  let mut s: u32 = 0;
+  for i in 0..v.len { s += v[i]; }
+  ret s;
+}
+//= slice_and_its_len([1, 2]) -> void; xs=[7, 7]
+pub fn slice_and_its_len(mut xs: []u32) { fill_to(mut xs, xs.len); }
+
+// 2^32 is not index 0, on a 32-bit target either.
+//= index_i64([5, 6], 1n) -> 6
+//= index_i64([5, 6], -1n) -> trap
+//= index_i64([5, 6], 4294967296n) -> trap
+//= index_i64([5, 6], -4294967296n) -> trap
+pub fn index_i64(xs: []u32, i: i64) u32 { ret xs[i]; }
+//= index_u64([5, 6], 4294967297n) -> trap
+pub fn index_u64(xs: []u32, i: u64) u32 { ret xs[i]; }
+//= store_i64([5, 6], 4294967296n) -> trap; xs=[5, 6]
+//= store_i64([5, 6], 0n) -> void; xs=[9, 6]
+pub fn store_i64(mut xs: []u32, i: i64) { xs[i] = 9; }
+//= loop_i64([5, 6, 7], 4294967296n, 4294967298n) -> trap
+//= loop_i64([5, 6, 7], 1n, 3n) -> 13
+pub fn loop_i64(xs: []u32, a: i64, b: i64) u32 { let mut s: u32 = 0; for i in a..b { s += xs[i]; } ret s; }
+//= huge_vec(4294967297n) -> trap
+//= huge_vec(2n) -> 2
+pub fn huge_vec(n: i64) usize { let v: Vec[u8] = vec_filled(0, n); ret v.len; }

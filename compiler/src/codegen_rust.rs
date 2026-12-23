@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{Visit, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, place_root, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
-use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop, stable_slices};
+use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
@@ -73,9 +73,7 @@ pub fn emit_rust_with_source(
         inspect_impls: String::new(),
         lemma_fns: HashSet::new(),
         open_rest_fields: HashMap::new(),
-        mut_params: HashSet::new(),
-        slice_params: HashSet::new(),
-        stable_slices: HashSet::new(),
+        names: Names::default(),
         hoisted: HashMap::new(),
         no_hoist: false,
         nums: NumEnv::new(prog),
@@ -89,10 +87,8 @@ pub fn emit_rust_with_source(
         current_fn_name: String::new(),
         current_type_params: HashSet::new(),
         current_fn_ret: TypeExpr::Void,
-        vec_vars: HashMap::new(),
         tile_strides: HashMap::new(),
         structs_with_len_field: HashSet::new(),
-        struct_len_vars: HashSet::new(),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -359,19 +355,42 @@ enum Checked {
 
 impl Checked {
     /// `*place op= value`, where `place` is a `&mut` expression. The value is evaluated first, as Rust does.
-    fn assign(&self, place: &str, value: &str) -> String {
+    /// `index` is evaluated before the borrow, which it may need to read (`v[v.len - 1] += 1`).
+    fn assign(&self, index: &str, place: &str, value: &str) -> String {
+        let set = |step: String| format!("{{ let __r = {}; {}let __p = {}; {} }}", value, index, place, step);
         match self {
-            Checked::Same(f) => format!("{{ let __r = {}; let __p = {}; *__p = {}(*__p, __r); }}", value, place, f),
+            Checked::Same(f) => set(format!("*__p = {}(*__p, __r);", f)),
             Checked::Any(op) => {
                 let sign = match op {
                     ArithOp::Add => "+=",
                     ArithOp::Sub => "-=",
                     ArithOp::Mul => "*=",
                 };
-                format!("{{ let __r = {}; let __p = {}; __smp_{}_ok(&*__p, &__r); *__p {} __r; }}", value, place, op.name(), sign)
+                set(format!("__smp_{}_ok(&*__p, &__r); *__p {} __r;", op.name(), sign))
             }
         }
     }
+}
+
+fn is_array_type(t: &TypeExpr) -> bool {
+    matches!(t, TypeExpr::Slice(_)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec")
+}
+
+fn makes_vec(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if matches!(n.as_str(), "vec_new" | "vec_filled" | "vec_with_cap")))
+}
+
+fn mentions(e: &Expr, name: &str) -> bool {
+    struct V<'a>(&'a str, bool);
+    impl Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.1 |= matches!(&e.kind, ExprKind::Ident(n) if n == self.0);
+            !self.1
+        }
+    }
+    let mut v = V(name, false);
+    walk_expr(&mut v, e);
+    v.1
 }
 
 fn may_have_effects(e: &Expr) -> bool {
@@ -397,6 +416,29 @@ fn may_have_effects(e: &Expr) -> bool {
     v.0
 }
 
+/// What the names in scope stand for in the emitted Rust.
+#[derive(Clone, Default)]
+struct Names {
+    /// `mut` parameters: `&mut T` in Rust, so a use of the value is written `*x`.
+    mut_params: HashSet<String>,
+    slice_params: HashSet<String>,
+    /// Slices and `Vec`s: `x[i]` is an element and `x.len()` counts them.
+    arrays: HashSet<String>,
+    vec_vars: HashMap<String, u8>,
+    struct_len_vars: HashSet<String>,
+}
+
+impl Names {
+    /// A new binding hides whatever had this name.
+    fn hide(&mut self, name: &str) {
+        self.mut_params.remove(name);
+        self.slice_params.remove(name);
+        self.arrays.remove(name);
+        self.vec_vars.remove(name);
+        self.struct_len_vars.remove(name);
+    }
+}
+
 struct RustGen {
     out: String,
     indent: usize,
@@ -410,10 +452,7 @@ struct RustGen {
     inspect_impls: String,
     lemma_fns: HashSet<String>,
     open_rest_fields: HashMap<String, (String, bool)>, // struct_name -> (rest_field_name, is_str_map)
-    mut_params: HashSet<String>,
-    slice_params: HashSet<String>,
-    /// Slice parameters that loop hoisting may reason about in the current function.
-    stable_slices: HashSet<String>,
+    names: Names,
     /// Accesses inside the current loop copy whose check already ran before the loop.
     hoisted: HashMap<(usize, usize), HoistCheck>,
     /// Set while emitting the checked copy of a versioned loop.
@@ -432,10 +471,8 @@ struct RustGen {
     current_fn_name: String,
     current_type_params: HashSet<String>,
     current_fn_ret: TypeExpr,
-    vec_vars: HashMap<String, u8>,
     tile_strides: HashMap<String, usize>,
     structs_with_len_field: HashSet<String>,
-    struct_len_vars: HashSet<String>,
 }
 
 impl RustGen {
@@ -531,7 +568,8 @@ impl RustGen {
         });
 
         self.line("// Generated by Schrimp v0.7 compiler (Mid-IR -> Witnessed Rust native/Wasm-SIMD/FFI)");
-        let lints = "unused, unused_comparisons, non_snake_case, non_camel_case_types, non_upper_case_globals, private_interfaces, unreachable_pub, missing_docs, clippy::all, clippy::pedantic";
+        // Whether an operation always fails is not for rustc to say: it may stand in code that never runs.
+        let lints = "unconditional_panic, arithmetic_overflow, unused, unused_comparisons, non_snake_case, non_camel_case_types, non_upper_case_globals, private_interfaces, unreachable_pub, missing_docs, clippy::all, clippy::pedantic";
         let module = match self.kind {
             EmitKind::Module { .. } => {
                 let name = module_ident(&self.source_file);
@@ -877,14 +915,11 @@ impl RustGen {
         if f.sig.attrs.iter().any(|a| a.name == "lemma") {
             return;
         }
-        self.mut_params.clear();
-        self.slice_params.clear();
+        self.names = Names::default();
         self.proved_index_spans.clear();
         self.proved_witnesses.clear();
         self.proved_fast_calls.clear();
-        self.vec_vars.clear();
         self.tile_strides.clear();
-        self.struct_len_vars.clear();
         self.current_fn_name = f.sig.name.clone();
 
         self.nums.clear();
@@ -911,15 +946,14 @@ impl RustGen {
         for p in &f.sig.params {
             self.nums.bind_param(p, &f.sig.type_params);
             if let Some(rank) = vec_rank_of_type(&p.ty) {
-                self.vec_vars.insert(p.name.clone(), rank);
+                self.names.vec_vars.insert(p.name.clone(), rank);
             }
             if let TypeExpr::Named(sn, _) = &p.ty {
                 if self.structs_with_len_field.contains(sn) {
-                    self.struct_len_vars.insert(p.name.clone());
+                    self.names.struct_len_vars.insert(p.name.clone());
                 }
             }
         }
-        self.stable_slices = stable_slices(&f.sig.params, &f.body, &|callee, i| self.param_is_mut(callee, i));
         self.hoisted.clear();
         self.current_type_params = f.sig.type_params.iter().map(|tp| tp.name.clone()).collect();
         self.current_fn_ret = f.sig.ret.clone();
@@ -927,10 +961,13 @@ impl RustGen {
         let mut params_str = Vec::new();
         for p in &f.sig.params {
             if p.mode == ParamMode::Mut || p.mode == ParamMode::Out {
-                self.mut_params.insert(p.name.clone());
+                self.names.mut_params.insert(p.name.clone());
             }
             if matches!(p.ty, TypeExpr::Slice(_)) {
-                self.slice_params.insert(p.name.clone());
+                self.names.slice_params.insert(p.name.clone());
+            }
+            if is_array_type(&p.ty) {
+                self.names.arrays.insert(p.name.clone());
             }
             let rty = rust_type_in_scope(&p.ty, p.mode, &self.current_type_params);
             let mut_kw = if p.mode == ParamMode::Move { "mut " } else { "" };
@@ -1184,11 +1221,8 @@ impl RustGen {
             }
         }
         for t in &tests {
-            self.mut_params.clear();
-            self.slice_params.clear();
-            self.stable_slices.clear();
+            self.names = Names::default();
             self.hoisted.clear();
-            self.vec_vars.clear();
             self.tile_strides.clear();
             self.nums.clear();
             self.fits_proved.clear();
@@ -1254,6 +1288,7 @@ impl RustGen {
 
     fn emit_block_body(&mut self, blk: &Block) {
         let scope = self.nums.mark();
+        let names = self.names.clone();
         for st in &blk.stmts {
             self.emit_stmt(st);
         }
@@ -1262,6 +1297,7 @@ impl RustGen {
             self.line(&s);
         }
         self.nums.leave(scope);
+        self.names = names;
     }
 
     fn emit_stmt(&mut self, st: &Stmt) {
@@ -1278,16 +1314,8 @@ impl RustGen {
                     return;
                 }
                 let mut_kw = if *is_mut { "mut " } else { "" };
-                if let Some(rank) = ty
-                    .as_ref()
-                    .and_then(vec_rank_of_type)
-                    .or_else(|| self.infer_vec_rank(value))
-                {
-                    self.vec_vars.insert(name.clone(), rank);
-                }
-                if self.expr_or_ty_has_len_field(ty.as_ref(), value) {
-                    self.struct_len_vars.insert(name.clone());
-                }
+                let rank = ty.as_ref().and_then(vec_rank_of_type).or_else(|| self.infer_vec_rank(value));
+                let has_len = self.expr_or_ty_has_len_field(ty.as_ref(), value);
                 let ty_str = ty
                     .as_ref()
                     .map(|t| format!(": {}", rust_type(t, ParamMode::Move)))
@@ -1295,6 +1323,16 @@ impl RustGen {
                 let val_str = self.expr_str(value);
                 self.line(&format!("let {}{}{} = {};", mut_kw, name, ty_str, val_str));
                 self.nums.bind_let(name, *is_mut, ty.as_ref(), value);
+                self.names.hide(name);
+                if ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
+                    self.names.arrays.insert(name.clone());
+                }
+                if let Some(rank) = rank {
+                    self.names.vec_vars.insert(name.clone(), rank);
+                }
+                if has_len {
+                    self.names.struct_len_vars.insert(name.clone());
+                }
             }
             Stmt::Assign {
                 target, op, value, span,
@@ -1330,16 +1368,16 @@ impl RustGen {
                             let i = self.proved_index_str(idx);
                             let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
                             self.line(&match checked {
-                                Some(c) => c.assign(&format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
+                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
                                 None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
                             });
                             return;
                         } else if let Some(h) = self.hoisted.get(&span_key) {
                             let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                            let i = self.hoisted_index_str(idx);
+                            let i = self.expr_str(idx);
                             let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
                             self.line(&match checked {
-                                Some(c) => c.assign(&format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
+                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
                                 None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
                             });
                             return;
@@ -1352,8 +1390,22 @@ impl RustGen {
                     Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
                         format!("{} = {}({}, {});", t, f, t, v)
                     }
-                    Some(c) => c.assign(&format!("&mut {}", t), &v),
-                    None => format!("{} {} {};", t, op.as_str(), v),
+                    Some(c) => match &target.kind {
+                        ExprKind::Index(base, idx) => c.assign(
+                            &format!("let __i = {}; ", self.usize_str(idx)),
+                            &format!("&mut {}[__i]", self.expr_str_raw_ident(base)),
+                            &v,
+                        ),
+                        _ => c.assign("", &format!("&mut {}", t), &v),
+                    },
+                    None => match &target.kind {
+                        // `v[v.len - 1] = x`: the index reads what the store borrows.
+                        ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
+                            "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
+                            v, self.usize_str(idx), self.expr_str_raw_ident(base), op.as_str()
+                        ),
+                        _ => format!("{} {} {};", t, op.as_str(), v),
+                    },
                 });
             }
             Stmt::If {
@@ -1396,7 +1448,9 @@ impl RustGen {
                 let dots = if *inclusive { "..=" } else { ".." };
 
                 let scope = self.nums.mark();
+                let names = self.names.clone();
                 self.nums.bind_for(var, start, end, *inclusive);
+                self.names.hide(var);
                 let plan = self.plan_hoist(var, start, end, *inclusive, body).unwrap_or_default();
                 let sums = self.plan_loop_sums(body);
                 if plan.checks.is_empty() && sums.sums.is_empty() {
@@ -1406,6 +1460,7 @@ impl RustGen {
                     self.indent -= 1;
                     self.line("}");
                     self.nums.leave(scope);
+                    self.names = names;
                     return;
                 }
 
@@ -1441,6 +1496,7 @@ impl RustGen {
                 let outer = self.hoisted.clone();
                 self.hoisted.extend(plan.spans);
                 let outer_fits = self.fits_proved.clone();
+                self.fits_proved.extend(plan.fits);
                 self.fits_proved.extend(sums.spans);
                 self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
                 self.indent += 1;
@@ -1464,6 +1520,7 @@ impl RustGen {
                 self.indent -= 1;
                 self.line("}");
                 self.nums.leave(scope);
+                self.names = names;
             }
             Stmt::Ret { value, .. } => {
                 if let Some(v) = value {
@@ -1489,11 +1546,14 @@ impl RustGen {
         }
     }
 
-    fn param_is_mut(&self, callee: &str, idx: usize) -> bool {
-        self.fn_params
-            .get(callee)
-            .and_then(|ps| ps.get(idx))
-            .is_some_and(|p| matches!(p.mode, ParamMode::Mut | ParamMode::Out))
+    fn param_use(&self, callee: &str, idx: usize) -> Option<ParamUse> {
+        let p = self.fn_params.get(callee)?.get(idx)?;
+        Some(match p.mode {
+            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_)) => ParamUse::WriteElements,
+            ParamMode::Mut | ParamMode::Out => ParamUse::Write,
+            ParamMode::Move => ParamUse::Take,
+            ParamMode::Read | ParamMode::Cap => ParamUse::Read,
+        })
     }
 
     fn plan_hoist(&self, var: &str, start: &Expr, end: &Expr, inclusive: bool, body: &Block) -> Option<HoistPlan> {
@@ -1506,10 +1566,10 @@ impl RustGen {
             end,
             inclusive,
             body,
-            slices: &self.stable_slices,
+            arrays: &self.names.arrays,
             done: &|sp| self.hoisted.contains_key(sp) || self.proved_index_spans.contains(sp),
             lemma_fns: &self.lemma_fns,
-            param_is_mut: &|callee, i| self.param_is_mut(callee, i),
+            param_uses: &|callee, i| self.param_use(callee, i),
         })
     }
 
@@ -1517,11 +1577,11 @@ impl RustGen {
         if !self.release || self.no_hoist || self.plain_arith {
             return SumPlan::default();
         }
-        plan_sums(body, &self.nums, &|callee, i| self.param_is_mut(callee, i))
+        plan_sums(body, &self.nums, &|callee, i| self.param_use(callee, i))
     }
 
     fn read_name(&self, v: &str) -> String {
-        if self.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
+        if self.names.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
     }
 
     /// How `l op r` has to be written so that an overflow stops the program; `None` if it cannot overflow.
@@ -1543,19 +1603,6 @@ impl RustGen {
 
     fn assign_check(&self, target: &Expr, op: AssignOp, value: &Expr, span: Span) -> Option<Checked> {
         self.arith_check(ArithOp::of_assign(op)?, target, value, span)
-    }
-
-    /// An index of a hoisted access. The test before the loop showed that no name in it is negative
-    /// and that its value fits the type, so a part that is no larger than the whole fits as well.
-    fn hoisted_index_str(&self, e: &Expr) -> String {
-        let ExprKind::Binary(op, l, r) = &e.kind else { return self.expr_str(e) };
-        let part = |x: &Expr, other: &Expr| match (op, &other.kind) {
-            (BinOp::Add, _) => self.hoisted_index_str(x),
-            (_, ExprKind::Int(n)) if *n > 0 => self.hoisted_index_str(x),
-            // `(a + b) * c` is smaller than `a + b` when `c` is zero.
-            _ => self.expr_str(x),
-        };
-        format!("({} {} {})", part(l, r), op.as_str(), part(r, l))
     }
 
     /// An index that `@verify(bounds)` showed to be in bounds: its value is no more than a length.
@@ -1586,22 +1633,17 @@ impl RustGen {
             if coef == 1 { prod } else { format!("__smp_wmul({}, {})", prod, coef) }
         };
         let Poly { terms, konst } = &c.index;
-        let mut sum = terms
-            .iter()
-            .map(|t| term(t.coef, &t.vars))
-            .reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t))
-            .unwrap_or_else(|| "0".to_string());
+        let sum = terms.iter().map(|t| term(t.coef, &t.vars)).reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t));
+        let (Some(mut sum), Some(v)) = (sum, c.index.any_var()) else {
+            // A constant index, which may not fit a 32-bit `usize`.
+            return format!("{}u64 < {}.len() as u64", konst, c.slice);
+        };
         if *konst > 0 {
             sum = format!("__smp_wadd({}, {})", sum, konst);
         }
-        match c.index.any_var() {
-            // The index arithmetic itself must not overflow its own type (`i8` index 100 + 100).
-            Some(v) => {
-                let v = if v == loop_var { "__smp_end".to_string() } else { read(v) };
-                format!("__smp_index_fits({}, {}, {}.len())", sum, v, c.slice)
-            }
-            None => format!("({}) < {}.len()", sum, c.slice),
-        }
+        // The index arithmetic itself must not overflow its own type (`i8` index 100 + 100).
+        let v = if v == loop_var { "__smp_end".to_string() } else { read(v) };
+        format!("__smp_index_fits({}, {}, {}.len())", sum, v, c.slice)
     }
 
     fn expr_str(&self, expr: &Expr) -> String {
@@ -1619,7 +1661,7 @@ impl RustGen {
             ExprKind::Str(s) => format!("{:?}.to_string()", s),
             ExprKind::Ident(s) => {
                 // Auto-dereference scalar `&mut T` params on expression read/write
-                if self.mut_params.contains(s) && !self.slice_params.contains(s) {
+                if self.names.mut_params.contains(s) && !self.names.slice_params.contains(s) {
                     format!("(*{})", s)
                 } else {
                     s.clone()
@@ -1709,7 +1751,7 @@ impl RustGen {
                     if name == "cpu_parallel_chunks_mut" && args.len() == 3 {
                         let c0 = self.expr_str(&args[0].expr);
                         let buf = self.expr_str_raw_ident(&args[1].expr);
-                        let target = if self.mut_params.contains(&buf) { buf } else { format!("&mut {}", buf) };
+                        let target = if self.names.mut_params.contains(&buf) { buf } else { format!("&mut {}", buf) };
                         let cl = self.expr_str(&args[2].expr);
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
@@ -1727,7 +1769,7 @@ impl RustGen {
                     }
                     if name == "tex_store_2d" && args.len() == 3 {
                         let a0 = self.expr_str_raw_ident(&args[0].expr);
-                        let target = if self.mut_params.contains(&a0) { a0 } else { format!("&mut {}", a0) };
+                        let target = if self.names.mut_params.contains(&a0) { a0 } else { format!("&mut {}", a0) };
                         return format!("tex_store_2d({}, {}, {})", target, self.expr_str(&args[1].expr), self.expr_str(&args[2].expr));
                     }
                     if name == "view_1d" || name == "view_2d" || name == "broadcast_2d" {
@@ -1758,13 +1800,13 @@ impl RustGen {
                         return "Vec::new()".to_string();
                     }
                     if name == "vec_with_cap" {
-                        let cap = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "0".to_string());
-                        return format!("Vec::with_capacity(({}) as usize)", cap);
+                        let cap = args.first().map(|a| self.usize_str(&a.expr)).unwrap_or_else(|| "0".to_string());
+                        return format!("Vec::with_capacity({})", cap);
                     }
                     if name == "vec_filled" {
                         let val = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "0".to_string());
-                        let n = args.get(1).map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "0".to_string());
-                        return format!("vec![{}; ({}) as usize]", val, n);
+                        let n = args.get(1).map(|a| self.usize_str(&a.expr)).unwrap_or_else(|| "0".to_string());
+                        return format!("vec![{}; {}]", val, n);
                     }
                     if name == "some" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "()".to_string());
@@ -1796,11 +1838,15 @@ impl RustGen {
                         let expected_param = sig_params.and_then(|ps| ps.get(idx));
                         rendered_args.push(self.emit_call_arg(arg, expected_param, callee_tps));
                     }
-                    if let Some((cn, vc_sha)) = fast_witness {
-                        let w = SiteWitness::mint_fast_call(self.current_fn_name.clone(), cn, call_span, vc_sha);
-                        return format!("({} {}({}))", w.inline_tag(), target_name, rendered_args.join(", "));
-                    }
-                    return format!("{}({})", target_name, rendered_args.join(", "));
+                    let first = self.values_before_borrows(args, sig_params, &mut rendered_args);
+                    let call = match fast_witness {
+                        Some((cn, vc_sha)) => {
+                            let w = SiteWitness::mint_fast_call(self.current_fn_name.clone(), cn, call_span, vc_sha);
+                            format!("({} {}({}))", w.inline_tag(), target_name, rendered_args.join(", "))
+                        }
+                        None => format!("{}({})", target_name, rendered_args.join(", ")),
+                    };
+                    return if first.is_empty() { call } else { format!("({{ {}{} }})", first, call) };
                 }
                 let c = self.expr_str(callee);
                 let a: Vec<String> = args.iter().map(|arg| self.emit_call_arg(arg, None, None)).collect();
@@ -1868,10 +1914,10 @@ impl RustGen {
                         return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.proved_index_str(idx));
                     } else if let Some(h) = self.hoisted.get(&span_key) {
                         let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.hoisted_index_str(idx));
+                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.expr_str(idx));
                     }
                 }
-                format!("{}[({}) as usize]", b, self.expr_str(idx))
+                format!("{}[{}]", b, self.usize_str(idx))
             }
             ExprKind::SliceIndex { base, args } => {
                 let b = self.expr_str_raw_ident(base);
@@ -1902,7 +1948,7 @@ impl RustGen {
                                 inclusive
                             )
                         }
-                        SliceArg::Index(e) => format!("{}[({}) as usize]", b, self.expr_str(e)),
+                        SliceArg::Index(e) => format!("{}[{}]", b, self.usize_str(e)),
                     }
                 } else if args.len() == 2 {
                     match (&args[0], &args[1]) {
@@ -1990,6 +2036,7 @@ impl RustGen {
                         Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => {
                             let mut g = self.sub_gen();
                             g.nums.bind_unknown(n);
+                            g.names.hide(n);
                             g.expr_str(&a.body)
                         }
                         _ => self.expr_str(&a.body),
@@ -2025,7 +2072,10 @@ impl RustGen {
             ExprKind::Closure { params, body } => {
                 let mv = if params.is_empty() { "move " } else { "" };
                 let mut inner = self.sub_gen();
-                params.iter().for_each(|p| inner.nums.bind_unknown(p));
+                for p in params {
+                    inner.nums.bind_unknown(p);
+                    inner.names.hide(p);
+                }
                 if let ExprKind::IfExpr { cond, then_blk, else_blk } = &body.kind {
                     if matches!(cond.kind, ExprKind::Bool(true)) && else_blk.stmts.is_empty() && else_blk.tail.is_none() {
                         inner.emit_block_body(then_blk);
@@ -2036,6 +2086,39 @@ impl RustGen {
             }
             ExprKind::Try(inner) => format!("({})?", self.expr_str(inner)),
         }
+    }
+
+    /// `f(mut x, x + 1)` reads `x` before `f` may write it. Rust rejects that read once `&mut x` is
+    /// taken, so the plain values are put in names first. Returns the `let`s.
+    fn values_before_borrows(&self, args: &[CallArg], params: Option<&Vec<Param>>, rendered: &mut [String]) -> String {
+        let mode = |i: usize| params.and_then(|ps| ps.get(i)).map_or(args[i].mode, |p| p.mode);
+        let is_mut = |i: usize| matches!(mode(i), ParamMode::Mut | ParamMode::Out);
+        let borrowed: Vec<&str> = (0..args.len()).filter(|&i| is_mut(i)).filter_map(|i| place_root(&args[i].expr)).collect();
+        let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&');
+        let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().any(|b| mentions(&args[i].expr, b)));
+        if !clash {
+            return String::new();
+        }
+        let values: Vec<usize> = (0..args.len()).filter(|&i| is_value(i)).collect();
+        let mut lets = String::new();
+        for i in values {
+            let name = format!("__a{}", i);
+            lets.push_str(&format!("let {} = {}; ", name, rendered[i]));
+            rendered[i] = name;
+        }
+        lets
+    }
+
+    /// An index or a size as `usize`. A 64-bit value that a 32-bit `usize` cannot hold must not turn
+    /// into a small one.
+    fn usize_str(&self, e: &Expr) -> String {
+        let s = self.expr_str(e);
+        if self.nums.fits_usize(e) {
+            return format!("({}) as usize", s);
+        }
+        // Rust would read a bare literal as `i32`.
+        let suffix = if matches!(e.kind, ExprKind::Int(_)) { "u64" } else { "" };
+        format!("__smp_usize({}{})", s, suffix)
     }
 
     fn neg_check(&self, x: &Expr, span: Span) -> Option<Checked> {
@@ -2063,9 +2146,7 @@ impl RustGen {
             inspect_impls: String::new(),
             lemma_fns: self.lemma_fns.clone(),
             open_rest_fields: self.open_rest_fields.clone(),
-            mut_params: self.mut_params.clone(),
-            slice_params: self.slice_params.clone(),
-            stable_slices: self.stable_slices.clone(),
+            names: self.names.clone(),
             hoisted: self.hoisted.clone(),
             no_hoist: self.no_hoist,
             nums: self.nums.clone(),
@@ -2079,16 +2160,14 @@ impl RustGen {
             current_fn_name: self.current_fn_name.clone(),
             current_type_params: self.current_type_params.clone(),
             current_fn_ret: self.current_fn_ret.clone(),
-            vec_vars: self.vec_vars.clone(),
             tile_strides: self.tile_strides.clone(),
             structs_with_len_field: self.structs_with_len_field.clone(),
-            struct_len_vars: self.struct_len_vars.clone(),
         }
     }
 
     fn is_struct_with_len_field(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Ident(n) => self.struct_len_vars.contains(n),
+            ExprKind::Ident(n) => self.names.struct_len_vars.contains(n),
             ExprKind::StructLit { name, .. } => self.structs_with_len_field.contains(name),
             ExprKind::Call { callee, .. } => {
                 if let ExprKind::Ident(fn_name) = &callee.kind {
@@ -2113,7 +2192,7 @@ impl RustGen {
 
     fn infer_vec_rank(&self, expr: &Expr) -> Option<u8> {
         match &expr.kind {
-            ExprKind::Ident(name) => self.vec_vars.get(name).copied(),
+            ExprKind::Ident(name) => self.names.vec_vars.get(name).copied(),
             ExprKind::Call { callee, .. } => {
                 if let ExprKind::Ident(n) = &callee.kind {
                     match n.as_str() {
@@ -2159,8 +2238,8 @@ impl RustGen {
         });
         let expect_non_scalar_ref = expected.is_some_and(|p| !is_copy_value_type(&p.ty) && !expect_generic_param);
         let raw = self.expr_str_raw_ident(&arg.expr);
-        let is_already_mut_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.mut_params.contains(n));
-        let is_already_slice_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.slice_params.contains(n));
+        let is_already_mut_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.mut_params.contains(n));
+        let is_already_slice_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.slice_params.contains(n));
 
         match mode {
             ParamMode::Mut | ParamMode::Out => {

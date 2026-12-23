@@ -1,6 +1,7 @@
 // Language conformance tests: every `//= call(args) -> expected` line in tests/conformance/*.smp
 // must hold in debug, in --release and as a --target=rust-module inside another crate, with the
-// same slice contents afterwards.
+// same slice contents afterwards. Contents after a trap are checked in debug only: an optimized
+// build may miss writes that came before it.
 //
 //   //= sum([1, 2, 3]) -> 6          returns 6
 //   //= get([1, 2, 3], 9) -> trap    traps in both modes
@@ -58,7 +59,7 @@ for (const file of fs.readdirSync(DIR).filter((f) => f.endsWith('.smp') && f.inc
       let ok = w === 'trap' ? !!got.trap
         : !got.trap && (w === 'void' ? ret === 'void' : sameValue(got.ret, normalize(evalArgs(w)[0], ret)));
       for (const s of got.slices) if (!s.guard) ok = false;
-      if (after) {
+      if (after && (mode === 'debug' || !got.trap)) {
         for (const m of after.matchAll(/(\w+)=(\[[^\]]*\])/g)) {
           const s = got.slices.find((x) => x.name === m[1]);
           const ty = sigs.get(name).params.find((p) => p.name === m[1])?.ty;
