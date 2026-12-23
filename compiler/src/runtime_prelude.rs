@@ -44,7 +44,7 @@ fn __smp_alloc_arena_id() -> u16 {
 #[derive(Clone, Copy, Debug, Default)] pub struct Clock;
 impl Clock {
     pub fn now_ms(&self) -> u64 {
-        if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        if __smp_dst_on() {
             SCHRIMP_DST_TIME_MS.load(std::sync::atomic::Ordering::Relaxed)
         } else {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -92,7 +92,7 @@ fn __smp_reset_dst_state(seed: u64) {
 }
 
 pub fn buggify(tag: &str) -> bool {
-    if !SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { return false; }
+    if !__smp_dst_on() { return false; }
     let seed = SCHRIMP_DST_SEED.load(std::sync::atomic::Ordering::Relaxed);
     let enable_h = __smp_splitmix64(seed ^ __smp_fnv1a64(tag.as_bytes()));
     if (enable_h % 1000) >= 250 { return false; }
@@ -122,7 +122,7 @@ impl<T> Task<T> {
 #[derive(Clone, Copy, Debug, Default)] pub struct Io;
 impl Io {
     pub fn sleep_ms(&self, dt: u64) {
-        if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        if __smp_dst_on() {
             Clock.advance_ms(dt);
         } else {
             std::thread::sleep(std::time::Duration::from_millis(dt));
@@ -132,7 +132,7 @@ impl Io {
         let chan = chan.as_ref().to_string();
         let msg = msg.as_ref().to_string();
         let now = Clock.now_ms();
-        let latency = if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        let latency = if __smp_dst_on() {
             let drop_pct = SCHRIMP_DST_IO_DROP_PCT.load(std::sync::atomic::Ordering::Relaxed);
             if drop_pct > 0 && (Rng.next_u64() % 100) < drop_pct && buggify("io_drop") {
                 return false;
@@ -164,19 +164,19 @@ impl Io {
             for t in temp { q.push(t); }
         }
         if let Some((deliver_ms, msg)) = found {
-            if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) && deliver_ms > now {
+            if __smp_dst_on() && deliver_ms > now {
                 SCHRIMP_DST_TIME_MS.store(deliver_ms, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(msg)
         } else {
-            if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            if __smp_dst_on() {
                 SCHRIMP_DST_TIME_MS.store(deadline, std::sync::atomic::Ordering::Relaxed);
             }
             Err("timeout".to_string())
         }
     }
     pub fn spawn<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(&self, f: F) -> Task<T> {
-        if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        if __smp_dst_on() {
             Task { ready: Some(f()), handle: None }
         } else {
             Task { ready: None, handle: Some(std::thread::spawn(f)) }
@@ -211,7 +211,7 @@ impl<'scope, 'env: 'scope> SmpCpuScope<'scope, 'env> {
 }
 fn cpu_scope<'env, R, F>(_cpu: CpuPool, f: F) -> R
 where F: for<'scope> FnOnce(&SmpCpuScope<'scope, 'env>) -> R {
-    if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+    if __smp_dst_on() {
         let s = SmpCpuScope::Dst(std::marker::PhantomData);
         f(&s)
     } else {
@@ -240,6 +240,16 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
 #[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+
+// What an extern "C" export checks before it builds a slice from a pointer and a length.
+fn __smp_ffi_slice_ok<T>(ptr: usize, len: usize) -> bool {
+    ptr != 0 && ptr % std::mem::align_of::<T>() == 0 && len <= (isize::MAX as usize) / std::mem::size_of::<T>().max(1)
+}
+fn __smp_ffi_disjoint<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize) -> bool {
+    let (p, q) = (a as usize, b as usize);
+    let (n, m) = (a_len.saturating_mul(std::mem::size_of::<A>()), b_len.saturating_mul(std::mem::size_of::<B>()));
+    n == 0 || m == 0 || if p <= q { q - p >= n } else { p - q >= m }
+}
 
 // Strict IEEE-754 NaN canonicalization & deterministic software math in --dst
 fn smp_canon_f32(x: f32) -> f32 { if x.is_nan() { f32::from_bits(0x7fc0_0000) } else { x } }
@@ -308,9 +318,9 @@ fn round_f64(x: f64) -> f64 { x.round() }
 fn trunc_f64(x: f64) -> f64 { x.trunc() }
 fn fract_f64(x: f64) -> f64 { x - x.floor() }
 fn sqrt_f64(x: f64) -> f64 { x.sqrt() }
-fn sin_f32(x: f32) -> f32 { if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { __smp_det_sin_f32(x) } else { x.sin() } }
-fn cos_f32(x: f32) -> f32 { if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { __smp_det_cos_f32(x) } else { x.cos() } }
-fn tan_f32(x: f32) -> f32 { if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { __smp_det_sin_f32(x) / __smp_det_cos_f32(x) } else { x.tan() } }
+fn sin_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_sin_f32(x) } else { x.sin() } }
+fn cos_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_cos_f32(x) } else { x.cos() } }
+fn tan_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_sin_f32(x) / __smp_det_cos_f32(x) } else { x.tan() } }
 fn sqrt_f32(x: f32) -> f32 { smp_canon_f32(x.sqrt()) }
 fn pow_f32(a: f32, b: f32) -> f32 { smp_canon_f32(a.powf(b)) }
 fn exp_f32(x: f32) -> f32 { smp_canon_f32(x.exp()) }
@@ -395,7 +405,7 @@ impl std::hash::BuildHasher for SmpFxBuildHasher {
 pub struct FastDetMap<K: Eq + std::hash::Hash, V> { inner: std::collections::HashMap<K, V, SmpFxBuildHasher> }
 impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn new() -> Self {
-        let seed = if SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { Rng.next_u64() } else { 0x9E3779B97F4A7C15 };
+        let seed = if __smp_dst_on() { Rng.next_u64() } else { 0x9E3779B97F4A7C15 };
         Self { inner: std::collections::HashMap::with_hasher(SmpFxBuildHasher { seed }) }
     }
     pub fn insert(&mut self, k: K, v: V) -> Option<V> { self.inner.insert(k, v) }
@@ -1258,7 +1268,7 @@ impl U8x16 {
 }
 
 fn cpu_parallel_chunks_mut<T: Send, F: Fn(usize, &mut [T]) + Sync>(_cpu: CpuPool, data: &mut [T], f: F) {
-    let dst = SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let dst = __smp_dst_on();
     let len = data.len();
     #[cfg(target_arch = "wasm32")]
     { f(0, data); return; }
@@ -1280,7 +1290,7 @@ fn cpu_parallel_chunks_mut<T: Send, F: Fn(usize, &mut [T]) + Sync>(_cpu: CpuPool
     }
 }
 fn cpu_parallel_for<F: Fn(usize) + Sync>(_cpu: CpuPool, n: usize, f: F) {
-    let dst = SCHRIMP_DST_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let dst = __smp_dst_on();
     #[cfg(target_arch = "wasm32")]
     { for i in 0..n { f(i); } return; }
     #[cfg(not(target_arch = "wasm32"))]

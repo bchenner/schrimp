@@ -1,0 +1,34 @@
+// Used by scripts/test-targets.mjs through every library target.
+mod kernels;
+
+pub fn gain(xs: []f32, k: f32, mut out: []f32) {
+  for i in 0..xs.len { out[i] = xs[i] * k; }
+}
+
+pub fn sum(xs: []f64) f64 {
+  let mut s: f64 = 0.0;
+  for i in 0..xs.len { s += xs[i]; }
+  ret s;
+}
+
+pub fn peak_at(xs: []i16) usize {
+  let mut best: usize = 0;
+  for i in 0..xs.len { if xs[i] > xs[best] { best = i; } }
+  ret best;
+}
+
+pub fn mix_u64(h: u64) u64 { ret h ^ 11400714819323198485; }
+
+// No C form: a Rust host can call them, a C or wasm host cannot.
+pub struct Peak { at: usize, value: f32 }
+pub fn peak(xs: []f32) Peak {
+  let mut p = Peak { at: 0, value: 0.0 };
+  for i in 0..xs.len { if xs[i] > p.value { p.at = i; p.value = xs[i]; } }
+  ret p;
+}
+pub fn repeat(xs: []u8, n: usize) Vec[u8] {
+  let mut v: Vec[u8] = vec_new();
+  for _k in 0..n { for i in 0..xs.len { v.push(xs[i]); } }
+  ret v;
+}
+pub fn middle(a: Vec3, b: Vec3) Vec3 { ret scale_v3(a + b, 0.5); }

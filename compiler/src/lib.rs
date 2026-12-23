@@ -21,6 +21,7 @@ mod manifest;
 mod mid_ir;
 mod mid_tv;
 mod parser;
+mod prelude_parts;
 mod proof_witness;
 mod resolver;
 mod runtime_prelude;
@@ -50,9 +51,10 @@ use crate::check::{
 };
 use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
 use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
+use crate::sha256::sha256_hex;
 use crate::codegen_rust::{
     EmitKind, emit_python_wrapper, emit_rust_with_file, emit_rust_with_source,
-    emit_wasm_js_wrapper,
+    emit_wasm_js_wrapper, fns_without_c_export,
 };
 use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
 use crate::codegen_wheel::emit_python_wheel_package;
@@ -129,7 +131,7 @@ fn print_help() {
          \x20 schrimp cache <status|clean>\n\
          \x20 schrimp bench --incremental [--loc=100000]\n\
          \x20 schrimp import-c <header.h> [--json]\n\
-         \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust> [-o <dir>] [--release] [--native-cpu] [--locked]\n\
+         \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c] [--locked]\n\
          \x20 schrimp run <file.smp> [--release]"
     );
 }
@@ -911,28 +913,39 @@ fn cmd_init(args: &[String]) {
     );
 }
 
+const BUILD_USAGE: &str = "usage: schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c]\n\
+  --target=rust-module  one Rust module to put into another crate (`mod` or `include!`)\n\
+  --extern-c            with rust-module: also export every `pub fn` under its own name for C and wasm hosts";
+
 fn cmd_build(args: &[String]) {
-    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]");
+    // An option the build does not know is an error: `--relase` must not quietly give a debug build.
+    fn usage(why: &str) -> ! {
+        eprintln!("error: {}\n{}", why, BUILD_USAGE);
         exit(2);
-    });
+    }
+    let mut file: Option<&String> = None;
     let mut target = "native".to_string();
     let mut out_dir = PathBuf::from("out");
-    let release = args.iter().any(|a| a == "--release");
-    let native_cpu = args.iter().any(|a| a == "--native-cpu");
-
-    let mut idx = 0;
-    while idx < args.len() {
-        if let Some(t) = args[idx].strip_prefix("--target=") {
-            target = t.to_string();
-        } else if args[idx] == "--target" && idx + 1 < args.len() {
-            target = args[idx + 1].clone();
-            idx += 1;
-        } else if args[idx] == "-o" && idx + 1 < args.len() {
-            out_dir = PathBuf::from(&args[idx + 1]);
-            idx += 1;
+    let (mut release, mut native_cpu, mut extern_c) = (false, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" => out_dir = PathBuf::from(it.next().unwrap_or_else(|| usage("`-o` needs a folder"))),
+            "--target" => target = it.next().unwrap_or_else(|| usage("`--target` needs a value")).clone(),
+            "--release" => release = true,
+            "--native-cpu" => native_cpu = true,
+            "--extern-c" => extern_c = true,
+            "--json" | "--locked" => {}
+            _ if a.starts_with("--target=") => target = a["--target=".len()..].to_string(),
+            _ if a.starts_with("--lockfile=") => {}
+            _ if a.starts_with('-') => usage(&format!("unknown option `{}`", a)),
+            _ if file.is_some() => usage(&format!("unexpected argument `{}`", a)),
+            _ => file = Some(a),
         }
-        idx += 1;
+    }
+    let Some(file) = file else { usage("no source file") };
+    if extern_c && target != "rust-module" {
+        usage("`--extern-c` belongs to `--target=rust-module`; the other library targets always export");
     }
 
     let t0 = Instant::now();
@@ -952,7 +965,39 @@ fn cmd_build(args: &[String]) {
         .and_then(|s| s.to_str())
         .unwrap_or("out");
 
+    let exports_c = extern_c || matches!(target.as_str(), "wasm" | "cdylib" | "py" | "wheel");
+    let not_exported = if exports_c { fns_without_c_export(&prog) } else { Vec::new() };
+    for (name, why) in &not_exported {
+        eprintln!("warning: `pub fn {}` is not exported: {}", name, why);
+    }
+
     match target.as_str() {
+        "rust-module" => {
+            // Always the release form: it behaves like the debug form and is what a host crate ships.
+            let rs = emit_rust_with_source(&prog, EmitKind::Module { extern_c }, true, file, &src);
+            let audit = audit_emitted_rust(&rs);
+            if !audit.ok {
+                for (ln, msg) in &audit.untagged_violations {
+                    eprintln!("TCB001 at line {}: {}", ln, msg);
+                }
+                exit(1);
+            }
+            let p = out_dir.join(format!("{}.rs", stem));
+            let head = format!(
+                "// Do not edit: made from {}.smp (sha256 {}) by `smp build {}.smp --target=rust-module{}`.\n",
+                stem,
+                &sha256_hex(src.replace("\r\n", "\n").as_bytes())[..16],
+                stem,
+                if extern_c { " --extern-c" } else { "" }
+            );
+            fs::write(&p, head + &rs).expect("write rs");
+            println!(
+                "{{\"ok\":true,\"target\":\"rust-module\",\"out\":{},\"extern_c\":{},\"ms\":{}}}",
+                json_str(&p.display().to_string()),
+                extern_c,
+                t0.elapsed().as_millis()
+            );
+        }
         "rust" => {
             let rs = emit_rust_with_source(&prog, EmitKind::NativeExe, release, file, &src);
             let audit = audit_emitted_rust(&rs);
@@ -1180,7 +1225,7 @@ fn cmd_build(args: &[String]) {
             );
         }
         other => {
-            eprintln!("unknown target `{}`", other);
+            eprintln!("error: unknown target `{}`\n{}", other, BUILD_USAGE);
             exit(2);
         }
     }

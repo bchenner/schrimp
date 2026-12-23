@@ -1,0 +1,169 @@
+// Uses every library target the way its host would: a Rust crate (native and wasm), Python, a
+// wheel, and the JavaScript loader from a file and over HTTP.
+//
+// usage: node scripts/test-targets.mjs
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { runRustc, runSmp } from './lib/smp-wasm.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const SRC = path.join(ROOT, 'tests/targets/kernels.smp');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-targets-'));
+const exe = process.platform === 'win32' ? '.exe' : '';
+
+function build(dir, ...args) {
+  const out = path.join(tmp, dir);
+  const r = runSmp(['build', SRC, '-o', out, ...args]);
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  return { out, warnings: r.stderr };
+}
+function rustc(...args) {
+  const r = runRustc(args);
+  assert.ok(r.ok, r.log);
+}
+const wasmExports = (f) => WebAssembly.Module.exports(new WebAssembly.Module(fs.readFileSync(f))).filter((e) => e.kind === 'function').map((e) => e.name).sort();
+const python = ['python3', 'python'].find((p) => spawnSync(p, ['--version']).status === 0);
+
+const tests = {
+  // The host sees plain functions over slices, vectors and its own copies of the types.
+  'rust-module: safe functions in a native crate'() {
+    const { out } = build('module', '--target=rust-module');
+    fs.copyFileSync(path.join(out, 'kernels.rs'), path.join(out, 'second.rs'));
+    const host = `
+      #![deny(warnings)]
+      mod kernels;
+      mod second;
+      fn main() {
+        let mut out = [0.0f32; 3];
+        kernels::gain(&[1.0, 2.0, 3.0], 2.0, &mut out);
+        assert_eq!(out, [2.0, 4.0, 6.0]);
+        assert_eq!(kernels::sum(&[1.5, 2.5]), 4.0);
+        assert_eq!(kernels::peak_at(&[1, 9, 3]), 1);
+        assert_eq!(kernels::mix_u64(0), 11400714819323198485);
+        let p: kernels::Peak = kernels::peak(&[1.0, 5.0]);
+        assert_eq!((p.at, p.value), (1, 5.0));
+        assert_eq!(second::repeat(&[1, 2], 2), vec![1, 2, 1, 2]);
+        let m = kernels::middle(kernels::Vec3 { x: 0.0, y: 2.0, z: 4.0 }, kernels::Vec3 { x: 2.0, y: 2.0, z: 0.0 });
+        assert_eq!((m.x, m.y, m.z), (1.0, 2.0, 2.0));
+        assert!(std::panic::catch_unwind(|| kernels::gain(&[1.0; 4], 2.0, &mut [0.0; 3])).is_err());
+      }`;
+    fs.writeFileSync(path.join(out, 'main.rs'), host);
+    for (const edition of ['2021', '2024']) {
+      const bin = path.join(out, `host${edition}${exe}`);
+      rustc(`--edition=${edition}`, '-O', path.join(out, 'main.rs'), '-o', bin);
+      const r = spawnSync(bin, { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    }
+  },
+
+  'rust-module: nothing in the text but one module'() {
+    const text = fs.readFileSync(path.join(build('module', '--target=rust-module', '--extern-c').out, 'kernels.rs'), 'utf8');
+    for (const bad of ['#![', 'schrimp_alloc', 'global_allocator', 'fn main', 'DetMap', 'Tex2D']) {
+      assert.ok(!text.includes(bad), `the module contains ${bad}`);
+    }
+    assert.equal(text, fs.readFileSync(path.join(build('again', '--target=rust-module', '--extern-c').out, 'kernels.rs'), 'utf8'));
+  },
+
+  'rust-module --extern-c: only the program\'s names, next to the host\'s own'() {
+    const { out, warnings } = build('extern', '--target=rust-module', '--extern-c');
+    assert.match(warnings, /pub fn peak` is not exported: it returns `Peak`/);
+    fs.writeFileSync(path.join(out, 'lib.rs'), '#![deny(warnings)]\nmod a { include!("kernels.rs"); }\n#[no_mangle] pub extern "C" fn host_fn() -> f64 { a::sum(&[1.0, 2.0]) }\n');
+    const wasm = path.join(out, 'host.wasm');
+    rustc('--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-O', path.join(out, 'lib.rs'), '-o', wasm);
+    assert.deepEqual(wasmExports(wasm), ['gain', 'host_fn', 'mix_u64', 'peak_at', 'sum']);
+  },
+
+  async 'wasm: loader from a file, a URL, a Response and bytes'() {
+    const { out } = build('wasm', '--target=wasm', '--release');
+    const wasm = path.join(out, 'kernels.wasm');
+    assert.deepEqual(wasmExports(wasm), ['gain', 'mix_u64', 'peak_at', 'schrimp_alloc', 'schrimp_free', 'sum']);
+    const text = fs.readFileSync(path.join(out, 'kernels.mjs'), 'utf8');
+    assert.ok(!/^\s*(import|export)\b[^(]*\bfrom\b/m.test(text), 'a browser cannot resolve a static import of node:');
+
+    const server = http.createServer((q, s) => {
+      if (q.url !== '/kernels.wasm') { s.writeHead(404).end(); return; }
+      s.writeHead(200, { 'content-type': 'application/wasm' }).end(fs.readFileSync(wasm));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${server.address().port}/kernels.wasm`;
+    const { loadSchrimpWasm } = await import(pathToFileURL(path.join(out, 'kernels.mjs')));
+    try {
+      for (const source of [undefined, wasm, pathToFileURL(wasm), url, new URL(url), await fetch(url), fs.readFileSync(wasm)]) {
+        const m = await loadSchrimpWasm(source);
+        const p = m.alloc(24);
+        new Float32Array(m.memory.buffer, p, 3).set([1, 2, 3]);
+        assert.equal(m.gain(p, 3, 2, p + 12, 3), undefined);
+        assert.deepEqual([...new Float32Array(m.memory.buffer, p + 12, 3)], [2, 4, 6]);
+        m.free(p, 24);
+      }
+      await assert.rejects(loadSchrimpWasm(url.replace('kernels', 'missing')), /HTTP 404/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+
+  // `mut` promises the kernel that nothing else points there.
+  async 'wasm: overlapping slices trap when one of them is written'() {
+    const { loadSchrimpWasm } = await import(pathToFileURL(path.join(build('wasm', '--target=wasm', '--release').out, 'kernels.mjs')));
+    const m = await loadSchrimpWasm();
+    const p = m.alloc(64);
+    m.gain(p, 4, 1, p + 16, 4);
+    m.gain(p + 16, 4, 1, p, 4);
+    m.gain(p, 0, 1, p, 4);
+    assert.throws(() => m.gain(p, 4, 1, p, 4), WebAssembly.RuntimeError);
+    assert.throws(() => m.gain(p, 4, 1, p + 12, 4), WebAssembly.RuntimeError);
+    assert.throws(() => m.gain(p + 12, 4, 1, p, 4), WebAssembly.RuntimeError);
+  },
+
+  'py and wheel: every exported function works, a void one too'() {
+    if (!python) return 'skipped: no python';
+    const call = (mod) => `
+import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import ${mod} as k
+f3 = ctypes.c_float * 3
+out = f3()
+gain = getattr(k, '_lib', k).gain
+assert gain(f3(1, 2, 3), 3, 2.0, out, 3) is None
+assert list(out) == [2, 4, 6]
+assert k.sum((ctypes.c_double * 2)(1.5, 2.5), 2) == 4
+assert k.peak_at((ctypes.c_int16 * 3)(1, 9, 3), 3) == 1
+assert k.mix_u64(0) == 11400714819323198485
+`;
+    const py = spawnSync(python, ['-c', call('kernels'), build('py', '--target=py', '--release').out], { encoding: 'utf8' });
+    assert.equal(py.status, 0, py.stderr);
+    const w = build('wheel', '--target=wheel', '--release').out;
+    const r = spawnSync(python, ['-c', `import sys\nsys.path.insert(0, sys.argv[1])\nimport kernels\nprint(sorted(n for n in dir(kernels) if n in ('gain', 'sum', 'peak_at', 'mix_u64', 'peak', 'repeat')))`, w], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "['gain', 'mix_u64', 'peak_at', 'sum']");
+  },
+
+  'build: unknown options and targets are errors'() {
+    const rust = (...more) => runSmp(['build', SRC, '-o', path.join(tmp, 'opts'), '--target=rust', ...more]).status;
+    assert.equal(rust(), 0);
+    for (const bad of [['--relase'], ['--target=wasn'], ['--extern-c'], ['x.smp']]) assert.notEqual(rust(...bad), 0, bad.join(' '));
+    // The value of an option is not the source file.
+    assert.equal(runSmp(['build', '-o', path.join(tmp, 'opts'), '--target', 'rust', SRC]).status, 0);
+  },
+};
+
+let failed = 0;
+for (const [name, run] of Object.entries(tests)) {
+  try {
+    const note = await run();
+    console.log(`ok   ${name}${note ? ` (${note})` : ''}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}\n${String(e.message ?? e).slice(0, 3000)}`);
+  }
+}
+fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+console.log(JSON.stringify({ ok: failed === 0, passed: Object.keys(tests).length - failed, failed }));
+process.exit(failed ? 1 : 0);

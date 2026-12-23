@@ -3,6 +3,7 @@
 // Used by scripts/test-conformance.mjs and scripts/fuzz-release-diff.mjs.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -159,6 +160,38 @@ export function showOutcome(o) {
   const s = o.slices.filter((x) => x.mode !== 'read' || !x.guard)
     .map((x) => `${x.name}=${show(x.data)}${x.guard ? '' : ' GUARD OVERWRITTEN'}`).join(' ');
   return `${o.trap ? `trap(${o.trap})` : show(o.ret)}${s ? ` ${s}` : ''}`;
+}
+
+// `node` finds rustc through PATH; a rustup install that is not on PATH is found as well.
+export function runRustc(args) {
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const home = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
+  const local = path.join(home, 'bin', `rustc${exe}`);
+  // Without the MSVC linker the GNU toolchain is the one that links on Windows.
+  const gnu = path.join(process.env.RUSTUP_HOME || path.join(os.homedir(), '.rustup'), 'toolchains/stable-x86_64-pc-windows-gnu/bin/rustc.exe');
+  const rustc = process.env.RUSTC || (process.platform === 'win32' && fs.existsSync(gnu) ? gnu : fs.existsSync(local) ? local : 'rustc');
+  const r = spawnSync(rustc, args, { encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.error) throw r.error;
+  return { ok: r.status === 0, log: `${r.stdout}\n${r.stderr}` };
+}
+
+const HOST_ALLOC = `
+#[no_mangle] pub extern "C" fn schrimp_alloc(n: usize) -> *mut u8 { let mut v = Vec::<u8>::with_capacity(n); let p = v.as_mut_ptr(); core::mem::forget(v); p }
+#[no_mangle] pub unsafe extern "C" fn schrimp_free(p: *mut u8, n: usize) { drop(Vec::from_raw_parts(p, 0, n)); }
+`;
+
+// The same program as a module inside another crate: edition 2021, warnings are errors, and the
+// crate is built without overflow checks, as a host's release profile is.
+export function buildWasmModuleHost(smpFile, outDir) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const r = runSmp(['build', smpFile, '--target=rust-module', '--extern-c', '-o', outDir]);
+  const stem = path.basename(smpFile, '.smp');
+  if (r.status !== 0) return { ok: false, log: `${r.stdout}\n${r.stderr}` };
+  const host = path.join(outDir, `${stem}_host.rs`);
+  fs.writeFileSync(host, `#![deny(warnings)]\ninclude!("${stem}.rs");\n${HOST_ALLOC}`);
+  const wasm = path.join(outDir, `${stem}.wasm`);
+  const c = runRustc(['--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-Copt-level=3', '-Ctarget-feature=+simd128', '-Coverflow-checks=off', host, '-o', wasm]);
+  return { ok: c.ok, wasm, stem, log: c.log };
 }
 
 export function buildWasm(smpFile, outDir, release) {
