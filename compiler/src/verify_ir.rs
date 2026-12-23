@@ -144,6 +144,24 @@ impl FnVerificationReport {
             .all(|o| matches!(o.status, SmtStatus::Proved { .. }))
     }
 
+    /// Spans of `+ - *` and unary `-` shown not to overflow, and whether that used a `req` clause.
+    /// A span counts only if every overflow obligation on it was proved.
+    pub fn proved_arith_spans(&self) -> (HashSet<(usize, usize)>, bool) {
+        let mut proved = HashSet::new();
+        let mut open = HashSet::new();
+        let mut used_req = false;
+        for o in self.obligations.iter().filter(|o| o.kind == ObligationKind::Overflow) {
+            let key = (o.span.start, o.span.end);
+            if !matches!(o.status, SmtStatus::Proved { .. }) {
+                open.insert(key);
+            } else if o.label.starts_with("arith_") || o.label.starts_with("assign_") || o.label == "neg_overflow" {
+                proved.insert(key);
+                used_req |= o.relied_on_req;
+            }
+        }
+        (proved.difference(&open).copied().collect(), used_req)
+    }
+
     pub fn total_proved(&self) -> bool {
         self.totality_violations.is_empty()
             && self.obligations.iter().all(|o| matches!(o.status, SmtStatus::Proved { .. }))

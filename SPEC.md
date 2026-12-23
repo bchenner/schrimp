@@ -44,7 +44,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 ## 2. Type System (Strict Local Reasoning)
 
 - **Primitives:**
-  - Integers (checked overflow by default; wrapping via `.wrap_add` etc.): `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`
+  - Integers: `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`. `+ - *`, unary `-` and their compound forms stop the program when the result does not fit the type, in every build and in every crate a `rust-module` is included in. Ask for wrapping with `a.wrapping_add(b)`, `.wrapping_sub`, `.wrapping_mul`, for clamping with `.saturating_add` and so on. `as` between integers truncates. Constants are checked at compile time. Arithmetic in `gpu fn` is not checked: it wraps on the device.
   - Floats: `f8e4` (FP8 E4M3), `f8e5` (FP8 E5M2), `f16`, `bf16`, `f32`, `f64`
   - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`floor`/`ceil`/`round`/`trunc`/`fract`/`sqrt`/`abs`/`min`/`max`/`clamp` for `f32`/`f64`, plus `sin_f32`, `cos_f32`, `tan_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `smoothstep_f32`)
   - Other: `bool`, `str` (UTF-8 view), `void`
@@ -159,7 +159,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|llvm|mlir|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c]` — Full multi-target compiler from one `.smp` source. An unknown option is an error.
   - **Library targets** (`wasm`, `cdylib`, `py`, `wheel`) export every `pub fn` whose parameters are numbers, `bool` and slices of them, with such a result or none. Any other `pub fn` is named in a warning. A slice is passed as pointer and length. The export traps when a pointer is null or misaligned, or when a `mut` slice overlaps another argument.
   - **`rust-module`** writes one Rust module to include in another crate with `mod` or `include!`: `[]T` becomes `&[T]`, `mut []T` becomes `&mut [T]`. It has no crate-level attributes, no allocator and no `main`, and holds only the runtime items the program uses. It compiles in edition 2021 and 2024 (Rust 1.82 or later). `--extern-c` adds an `extern "C"` export under the same name for each function a library target would export.
-  - **`--release` keeps the meaning of a debug build** for slice accesses: the same result, the same trap and the same memory after a trap. A loop over a slice is emitted twice, unchecked behind one test that covers every index, and checked otherwise.
+  - **`--release` keeps the meaning of a debug build** for slice accesses and integer overflow: the same result, the same trap and the same memory after a trap. A loop over a slice is emitted twice, unchecked behind one test that covers every index and every running total whose step has known bounds (`count += 1`, `sum += xs[i] as i64`), and checked otherwise. No overflow check is emitted where the types rule an overflow out (`(px as u32) * 77`) or `@verify(arith)` proved there is none.
   - `smp run <file.smp> [--release]` & `smp fmt <file.smp> [--compact|--human] [-w]`.
 
 ---

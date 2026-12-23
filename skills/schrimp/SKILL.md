@@ -45,6 +45,12 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TV001` / `TCB001` | Mid-IR optimization refinement or unwitnessed `unsafe` | Compiler-enforced soundness gate; never bypass witness tags |
 | `DST002` | Heap allocation leaked in `--dst` | Ensure every allocation drops cleanly before test exit |
 
+### Integer overflow
+`+ - *` and unary `-` on integers trap when the result does not fit, in debug, `--release` and `rust-module` alike. Write what you mean:
+- **Hashes, checksums, random numbers:** `h.wrapping_mul(16777619)`, `.wrapping_add`, `.wrapping_sub`.
+- **Pixels and samples that must clamp:** `.saturating_add`, `.saturating_sub`.
+- **Fast integer loops:** widen before you compute. `s += (a[i] as i64) * (b[i] as i64)` on `[]i16` needs no check in the loop and vectorizes. Adding full-range values (`s += xs[i]` on `[]i64`, `out[i] = a[i] + b[i]` on `[]u32`) keeps a check per element and runs about 4x slower than wrapping: widen, use a wrapping method, or prove it with `@verify(bounds, arith)`.
+
 ## 3. Writing Verified Zero-Overhead Functions (`@verify(bounds, arith)` & `@total`)
 Schrimp's zero-lifetime MVS (`noalias`) eliminates prophecy variables and heap framing clauses, letting the embedded `QF_UFLIA` + Interval + McCormick SMT solver verify loops, recursion, struct invariants, and modular contracts in milliseconds:
 

@@ -227,9 +227,11 @@ where F: for<'scope> FnOnce(&SmpCpuScope<'scope, 'env>) -> R {
 #[cfg(target_pointer_width = "32")] type SmpWide = u64;
 #[cfg(not(target_pointer_width = "32"))] type SmpWide = u128;
 const SMP_WIDE_MAX: SmpWide = isize::MAX as SmpWide;
-trait SmpInt: Copy { const MAX_WIDE: SmpWide; fn wide(self) -> SmpWide; fn nonneg(self) -> bool; }
+trait SmpInt: Copy { const MAX_WIDE: SmpWide; const LIMITS: (i128, i128); fn wide(self) -> SmpWide; fn nonneg(self) -> bool; fn exact(self) -> i128; }
 macro_rules! __smp_impl_int { ($($t:ty)*) => { $(impl SmpInt for $t {
     const MAX_WIDE: SmpWide = if (<$t>::MAX as u128) > (SMP_WIDE_MAX as u128) { SMP_WIDE_MAX } else { <$t>::MAX as SmpWide };
+    const LIMITS: (i128, i128) = (<$t>::MIN as i128, <$t>::MAX as i128);
+    #[inline(always)] fn exact(self) -> i128 { self as i128 }
     #[inline(always)] fn wide(self) -> SmpWide { let v = self as u128; if v > SMP_WIDE_MAX as u128 { SMP_WIDE_MAX } else { v as SmpWide } }
     #[inline(always)] fn nonneg(self) -> bool { self >= 0 }
 })* } }
@@ -240,6 +242,60 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
 #[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+// Running totals: does `acc` stay in its type when every iteration changes it by `lo..=hi`?
+#[inline(always)] fn __smp_sum_fits<T: SmpInt, I: SmpInt>(acc: T, from: I, end: I, inclusive: bool, lo: i128, hi: i128) -> bool {
+    let n = (end.exact() - from.exact() + inclusive as i128).max(0);
+    acc.exact() + n * hi <= T::LIMITS.1 && acc.exact() + n * lo >= T::LIMITS.0
+}
+
+// Integer `+ - *` and unary `-` stop the program when the result does not fit its type, in every
+// build and whatever flags the surrounding crate uses. `wrapping_add` and the like ask for wrapping.
+#[cold] #[inline(never)] fn __smp_overflow(op: &str) -> ! { panic!("attempt to {} with overflow", op) }
+trait SmpNum<R = Self> { fn add_fits(&self, r: &R) -> bool; fn sub_fits(&self, r: &R) -> bool; fn mul_fits(&self, r: &R) -> bool; }
+trait SmpNeg { fn neg_fits(&self) -> bool; }
+impl<T: SmpNum> SmpNum<&T> for T {
+    #[inline(always)] fn add_fits(&self, r: &&T) -> bool { self.add_fits(*r) }
+    #[inline(always)] fn sub_fits(&self, r: &&T) -> bool { self.sub_fits(*r) }
+    #[inline(always)] fn mul_fits(&self, r: &&T) -> bool { self.mul_fits(*r) }
+}
+impl<T: SmpNum> SmpNum<T> for &T {
+    #[inline(always)] fn add_fits(&self, r: &T) -> bool { (**self).add_fits(r) }
+    #[inline(always)] fn sub_fits(&self, r: &T) -> bool { (**self).sub_fits(r) }
+    #[inline(always)] fn mul_fits(&self, r: &T) -> bool { (**self).mul_fits(r) }
+}
+impl<T: SmpNum> SmpNum for &T {
+    #[inline(always)] fn add_fits(&self, r: &&T) -> bool { (**self).add_fits(*r) }
+    #[inline(always)] fn sub_fits(&self, r: &&T) -> bool { (**self).sub_fits(*r) }
+    #[inline(always)] fn mul_fits(&self, r: &&T) -> bool { (**self).mul_fits(*r) }
+}
+impl<T: SmpNeg> SmpNeg for &T { #[inline(always)] fn neg_fits(&self) -> bool { (**self).neg_fits() } }
+macro_rules! __smp_num_int { ($($t:ty)*) => { $(impl SmpNum for $t {
+    #[inline(always)] fn add_fits(&self, r: &$t) -> bool { self.checked_add(*r).is_some() }
+    #[inline(always)] fn sub_fits(&self, r: &$t) -> bool { self.checked_sub(*r).is_some() }
+    #[inline(always)] fn mul_fits(&self, r: &$t) -> bool { self.checked_mul(*r).is_some() }
+})* } }
+__smp_num_int!(u8 u16 u32 u64 usize u128 i8 i16 i32 i64 isize i128);
+macro_rules! __smp_num_other { ($($t:ty)*) => { $(impl SmpNum for $t {
+    #[inline(always)] fn add_fits(&self, _: &$t) -> bool { true }
+    #[inline(always)] fn sub_fits(&self, _: &$t) -> bool { true }
+    #[inline(always)] fn mul_fits(&self, _: &$t) -> bool { true }
+})* } }
+__smp_num_other!(f32 f64);
+impl SmpNum for Vec2 { fn add_fits(&self, _: &Vec2) -> bool { true } fn sub_fits(&self, _: &Vec2) -> bool { true } fn mul_fits(&self, _: &Vec2) -> bool { true } }
+impl SmpNum for Vec3 { fn add_fits(&self, _: &Vec3) -> bool { true } fn sub_fits(&self, _: &Vec3) -> bool { true } fn mul_fits(&self, _: &Vec3) -> bool { true } }
+impl SmpNum for Vec4 { fn add_fits(&self, _: &Vec4) -> bool { true } fn sub_fits(&self, _: &Vec4) -> bool { true } fn mul_fits(&self, _: &Vec4) -> bool { true } }
+macro_rules! __smp_neg_int { ($($t:ty)*) => { $(impl SmpNeg for $t { #[inline(always)] fn neg_fits(&self) -> bool { *self != <$t>::MIN } })* } }
+__smp_neg_int!(i8 i16 i32 i64 isize i128);
+macro_rules! __smp_neg_float { ($($t:ty)*) => { $(impl SmpNeg for $t { #[inline(always)] fn neg_fits(&self) -> bool { true } })* } }
+__smp_neg_float!(f32 f64);
+#[inline(always)] fn __smp_add_ok<A: SmpNum<B>, B>(a: &A, b: &B) { if !a.add_fits(b) { __smp_overflow("add") } }
+#[inline(always)] fn __smp_sub_ok<A: SmpNum<B>, B>(a: &A, b: &B) { if !a.sub_fits(b) { __smp_overflow("subtract") } }
+#[inline(always)] fn __smp_mul_ok<A: SmpNum<B>, B>(a: &A, b: &B) { if !a.mul_fits(b) { __smp_overflow("multiply") } }
+#[inline(always)] fn __smp_neg_ok<A: SmpNeg>(a: &A) { if !a.neg_fits() { __smp_overflow("negate") } }
+#[inline(always)] fn __smp_add<T: SmpNum + std::ops::Add<Output = T>>(a: T, b: T) -> T { __smp_add_ok(&a, &b); a + b }
+#[inline(always)] fn __smp_sub<T: SmpNum + std::ops::Sub<Output = T>>(a: T, b: T) -> T { __smp_sub_ok(&a, &b); a - b }
+#[inline(always)] fn __smp_mul<T: SmpNum + std::ops::Mul<Output = T>>(a: T, b: T) -> T { __smp_mul_ok(&a, &b); a * b }
+#[inline(always)] fn __smp_neg<T: SmpNeg + std::ops::Neg<Output = T>>(a: T) -> T { __smp_neg_ok(&a); -a }
 
 // What an extern "C" export checks before it builds a slice from a pointer and a length.
 fn __smp_ffi_slice_ok<T>(ptr: usize, len: usize) -> bool {

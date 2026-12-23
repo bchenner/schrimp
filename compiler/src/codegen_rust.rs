@@ -2,11 +2,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
+use crate::ast_walk::{Visit, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop, stable_slices};
+use crate::loop_sums::{SumPlan, plan_sums};
+use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
+use crate::span::Span;
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
 
@@ -74,6 +78,9 @@ pub fn emit_rust_with_source(
         stable_slices: HashSet::new(),
         hoisted: HashMap::new(),
         no_hoist: false,
+        nums: NumEnv::new(prog),
+        fits_proved: HashSet::new(),
+        plain_arith: false,
         proved_index_spans: HashSet::new(),
         proved_witnesses: BTreeMap::new(),
         proved_fast_calls: BTreeMap::new(),
@@ -341,6 +348,55 @@ pub extern "C" fn schrimp_free(ptr: *mut u8, len: usize) {
 }
 "#;
 
+/// How checked arithmetic is written.
+enum Checked {
+    /// Both sides are integers of one type: `__smp_add(a, b)`.
+    Same(&'static str),
+    /// The types are not known here: a test beside the plain operator, which leaves rustc's type
+    /// inference as it was. It is empty for floats and vectors.
+    Any(ArithOp),
+}
+
+impl Checked {
+    /// `*place op= value`, where `place` is a `&mut` expression. The value is evaluated first, as Rust does.
+    fn assign(&self, place: &str, value: &str) -> String {
+        match self {
+            Checked::Same(f) => format!("{{ let __r = {}; let __p = {}; *__p = {}(*__p, __r); }}", value, place, f),
+            Checked::Any(op) => {
+                let sign = match op {
+                    ArithOp::Add => "+=",
+                    ArithOp::Sub => "-=",
+                    ArithOp::Mul => "*=",
+                };
+                format!("{{ let __r = {}; let __p = {}; __smp_{}_ok(&*__p, &__r); *__p {} __r; }}", value, place, op.name(), sign)
+            }
+        }
+    }
+}
+
+fn may_have_effects(e: &Expr) -> bool {
+    struct V(bool);
+    impl Visit for V {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.0 |= matches!(
+                e.kind,
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall { .. }
+                    | ExprKind::Block(_)
+                    | ExprKind::Comptime(_)
+                    | ExprKind::IfExpr { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Supervise { .. }
+                    | ExprKind::Try(_)
+            );
+            !self.0
+        }
+    }
+    let mut v = V(false);
+    walk_expr(&mut v, e);
+    v.0
+}
+
 struct RustGen {
     out: String,
     indent: usize,
@@ -362,6 +418,12 @@ struct RustGen {
     hoisted: HashMap<(usize, usize), HoistCheck>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
+    /// Integer types and value bounds of the names in scope.
+    nums: NumEnv,
+    /// Arithmetic that a proof or a test before the loop showed to fit its type.
+    fits_proved: HashSet<(usize, usize)>,
+    /// Set where overflow is not ours to check: rustc rejects it in constants, and GPU code wraps.
+    plain_arith: bool,
     proved_index_spans: HashSet<(usize, usize)>,
     proved_witnesses: BTreeMap<(usize, usize), (String, String, bool)>,
     proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
@@ -585,7 +647,9 @@ impl RustGen {
     fn emit_const(&mut self, c: &ConstDecl) {
         let vis = if c.is_pub { "pub " } else { "" };
         let ty = rust_type(&c.ty, ParamMode::Move);
+        self.plain_arith = true;
         let val = self.expr_str(&c.value);
+        self.plain_arith = false;
         self.line(&format!("{}const {}: {} = {};", vis, c.name, ty, val));
     }
 
@@ -823,13 +887,18 @@ impl RustGen {
         self.struct_len_vars.clear();
         self.current_fn_name = f.sig.name.clone();
 
+        self.nums.clear();
+        self.fits_proved.clear();
+        self.plain_arith = f.sig.is_gpu;
         let used_req_for_proof = if self.release && !f.sig.is_gpu {
             if let Some(rep) = self.verify_reports.get(&f.sig.name).cloned() {
                 if rep.all_proved() {
+                    let (fits, fits_by_req) = rep.proved_arith_spans();
+                    self.fits_proved = fits;
                     self.proved_witnesses = rep.proved_bounds_witnesses.clone();
                     self.proved_index_spans = rep.proved_bounds_witnesses.keys().copied().collect();
                     self.proved_fast_calls = rep.proved_fast_calls.clone();
-                    rep.used_req_for_bounds_proof
+                    rep.used_req_for_bounds_proof || fits_by_req
                 } else {
                     false
                 }
@@ -840,6 +909,7 @@ impl RustGen {
             false
         };
         for p in &f.sig.params {
+            self.nums.bind_param(p, &f.sig.type_params);
             if let Some(rank) = vec_rank_of_type(&p.ty) {
                 self.vec_vars.insert(p.name.clone(), rank);
             }
@@ -1120,6 +1190,9 @@ impl RustGen {
             self.hoisted.clear();
             self.vec_vars.clear();
             self.tile_strides.clear();
+            self.nums.clear();
+            self.fits_proved.clear();
+            self.plain_arith = false;
             self.line(&format!("fn __smp_test_{}() {{", t.name));
             self.indent += 1;
             self.emit_block_body(&t.body);
@@ -1180,6 +1253,7 @@ impl RustGen {
     }
 
     fn emit_block_body(&mut self, blk: &Block) {
+        let scope = self.nums.mark();
         for st in &blk.stmts {
             self.emit_stmt(st);
         }
@@ -1187,6 +1261,7 @@ impl RustGen {
             let s = self.expr_str(tail);
             self.line(&s);
         }
+        self.nums.leave(scope);
     }
 
     fn emit_stmt(&mut self, st: &Stmt) {
@@ -1219,11 +1294,13 @@ impl RustGen {
                     .unwrap_or_default();
                 let val_str = self.expr_str(value);
                 self.line(&format!("let {}{}{} = {};", mut_kw, name, ty_str, val_str));
+                self.nums.bind_let(name, *is_mut, ty.as_ref(), value);
             }
             Stmt::Assign {
-                target, op, value, ..
+                target, op, value, span,
             } => {
                 let v = self.expr_str(value);
+                let checked = self.assign_check(target, *op, value, *span);
                 // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
                 if let ExprKind::Field(base, swiz) = &target.kind {
                     if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
@@ -1250,33 +1327,34 @@ impl RustGen {
                         let span_key = (target.span.start, target.span.end);
                         if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                             let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                            let i = self.expr_str(idx);
-                            self.line(&format!(
-                                "{} unsafe {{ *{}.get_unchecked_mut(({}) as usize) {} {}; }}",
-                                w.inline_tag(),
-                                s,
-                                i,
-                                op.as_str(),
-                                v
-                            ));
+                            let i = self.proved_index_str(idx);
+                            let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
+                            self.line(&match checked {
+                                Some(c) => c.assign(&format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
+                                None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
+                            });
                             return;
                         } else if let Some(h) = self.hoisted.get(&span_key) {
                             let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                            let i = self.expr_str(idx);
-                            self.line(&format!(
-                                "{} unsafe {{ *{}.get_unchecked_mut(({}) as usize) {} {}; }}",
-                                w.inline_tag(),
-                                s,
-                                i,
-                                op.as_str(),
-                                v
-                            ));
+                            let i = self.hoisted_index_str(idx);
+                            let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
+                            self.line(&match checked {
+                                Some(c) => c.assign(&format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
+                                None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
+                            });
                             return;
                         }
                     }
                 }
                 let t = self.expr_str(target);
-                self.line(&format!("{} {} {};", t, op.as_str(), v));
+                self.line(&match checked {
+                    // Reading a name twice is free; Rust evaluates the right side of `x += f()` first.
+                    Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
+                        format!("{} = {}({}, {});", t, f, t, v)
+                    }
+                    Some(c) => c.assign(&format!("&mut {}", t), &v),
+                    None => format!("{} {} {};", t, op.as_str(), v),
+                });
             }
             Stmt::If {
                 cond,
@@ -1317,14 +1395,19 @@ impl RustGen {
                 let e = self.expr_str(end);
                 let dots = if *inclusive { "..=" } else { ".." };
 
-                let Some(plan) = self.plan_hoist(var, start, end, *inclusive, body) else {
+                let scope = self.nums.mark();
+                self.nums.bind_for(var, start, end, *inclusive);
+                let plan = self.plan_hoist(var, start, end, *inclusive, body).unwrap_or_default();
+                let sums = self.plan_loop_sums(body);
+                if plan.checks.is_empty() && sums.sums.is_empty() {
                     self.line(&format!("for {} in ({}){}({}) {{", var, s, dots, e));
                     self.indent += 1;
                     self.emit_block_body(body);
                     self.indent -= 1;
                     self.line("}");
+                    self.nums.leave(scope);
                     return;
-                };
+                }
 
                 // Two copies of the loop: unchecked when the test before it holds, checked otherwise.
                 self.line("{");
@@ -1336,24 +1419,36 @@ impl RustGen {
                     "__smp_start".to_string()
                 };
                 self.line(&format!("let __smp_end = ({});", e));
-                self.line(&format!(
-                    "let __smp_last = {}(__smp_end);",
-                    if *inclusive { "__smp_wide" } else { "__smp_wide_before" }
-                ));
-                let mut tests: Vec<String> = plan.checks.iter().map(|c| self.hoist_test(c)).collect();
-                if from == "__smp_start" {
-                    tests.insert(0, "__smp_nonneg(__smp_start)".to_string());
+                let mut tests: Vec<String> = Vec::new();
+                if !plan.checks.is_empty() {
+                    self.line(&format!(
+                        "let __smp_last = {}(__smp_end);",
+                        if *inclusive { "__smp_wide" } else { "__smp_wide_before" }
+                    ));
+                    if from == "__smp_start" {
+                        tests.push("__smp_nonneg(__smp_start)".to_string());
+                    }
+                    tests.extend(plan.checks.iter().map(|c| self.hoist_test(c)));
+                }
+                for s in &sums.sums {
+                    tests.push(format!(
+                        "__smp_sum_fits({}, {}, __smp_end, {}, {}, {})",
+                        self.read_name(&s.name), from, inclusive, s.lo, s.hi
+                    ));
                 }
                 self.line(&format!("if {} {{", tests.join(" && ")));
                 self.indent += 1;
                 let outer = self.hoisted.clone();
                 self.hoisted.extend(plan.spans);
+                let outer_fits = self.fits_proved.clone();
+                self.fits_proved.extend(sums.spans);
                 self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
                 self.indent += 1;
                 self.emit_block_body(body);
                 self.indent -= 1;
                 self.line("}");
                 self.hoisted = outer;
+                self.fits_proved = outer_fits;
                 self.indent -= 1;
                 self.line("} else {");
                 self.indent += 1;
@@ -1368,6 +1463,7 @@ impl RustGen {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                self.nums.leave(scope);
             }
             Stmt::Ret { value, .. } => {
                 if let Some(v) = value {
@@ -1417,12 +1513,69 @@ impl RustGen {
         })
     }
 
+    fn plan_loop_sums(&self, body: &Block) -> SumPlan {
+        if !self.release || self.no_hoist || self.plain_arith {
+            return SumPlan::default();
+        }
+        plan_sums(body, &self.nums, &|callee, i| self.param_is_mut(callee, i))
+    }
+
+    fn read_name(&self, v: &str) -> String {
+        if self.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
+    }
+
+    /// How `l op r` has to be written so that an overflow stops the program; `None` if it cannot overflow.
+    fn arith_check(&self, op: ArithOp, l: &Expr, r: &Expr, span: Span) -> Option<Checked> {
+        if self.plain_arith || self.fits_proved.contains(&(span.start, span.end)) {
+            return None;
+        }
+        match (self.nums.num(l), self.nums.num(r)) {
+            (Num::NotInt, _) | (_, Num::NotInt) => None,
+            (Num::Int { .. }, Num::Int { .. }) if self.nums.always_fits(op, l, r) => None,
+            (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(match op {
+                ArithOp::Add => "__smp_add",
+                ArithOp::Sub => "__smp_sub",
+                ArithOp::Mul => "__smp_mul",
+            })),
+            _ => Some(Checked::Any(op)),
+        }
+    }
+
+    fn assign_check(&self, target: &Expr, op: AssignOp, value: &Expr, span: Span) -> Option<Checked> {
+        self.arith_check(ArithOp::of_assign(op)?, target, value, span)
+    }
+
+    /// An index of a hoisted access. The test before the loop showed that no name in it is negative
+    /// and that its value fits the type, so a part that is no larger than the whole fits as well.
+    fn hoisted_index_str(&self, e: &Expr) -> String {
+        let ExprKind::Binary(op, l, r) = &e.kind else { return self.expr_str(e) };
+        let part = |x: &Expr, other: &Expr| match (op, &other.kind) {
+            (BinOp::Add, _) => self.hoisted_index_str(x),
+            (_, ExprKind::Int(n)) if *n > 0 => self.hoisted_index_str(x),
+            // `(a + b) * c` is smaller than `a + b` when `c` is zero.
+            _ => self.expr_str(x),
+        };
+        format!("({} {} {})", part(l, r), op.as_str(), part(r, l))
+    }
+
+    /// An index that `@verify(bounds)` showed to be in bounds: its value is no more than a length.
+    fn proved_index_str(&self, e: &Expr) -> String {
+        if let ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) = &e.kind {
+            let int_ty = |x: &Expr| match self.nums.num(x) {
+                Num::Int { ty, .. } => ty,
+                _ => None,
+            };
+            if int_ty(l).or(int_ty(r)).is_some_and(IntTy::holds_lengths) {
+                return format!("({} {} {})", self.expr_str(l), op.as_str(), self.expr_str(r));
+            }
+        }
+        self.expr_str(e)
+    }
+
     /// Rust test that the largest index `c` reaches is in bounds. `__smp_last` is the last loop index.
     fn hoist_test(&self, c: &HoistCheck) -> String {
         let loop_var = c.loop_var.as_str();
-        let read = |v: &str| {
-            if self.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
-        };
+        let read = |v: &str| self.read_name(v);
         let wide = |v: &String| {
             if v == loop_var { "__smp_last".to_string() } else { format!("__smp_wide({})", read(v)) }
         };
@@ -1473,6 +1626,13 @@ impl RustGen {
                 }
             }
             ExprKind::Path(segs) => segs.join("::"),
+            ExprKind::Unary(UnOp::Neg, inner) if self.neg_check(inner, expr.span).is_some() => {
+                let x = self.expr_str(inner);
+                match self.neg_check(inner, expr.span) {
+                    Some(Checked::Same(f)) => format!("{}({})", f, x),
+                    _ => format!("({{ let __o = {}; __smp_neg_ok(&__o); -__o }})", x),
+                }
+            }
             ExprKind::Unary(op, inner) => format!(
                 "({}{})",
                 match op {
@@ -1482,7 +1642,14 @@ impl RustGen {
                 self.expr_str(inner)
             ),
             ExprKind::Binary(op, l, r) => {
-                format!("({} {} {})", self.expr_str(l), op.as_str(), self.expr_str(r))
+                let (a, b) = (self.expr_str(l), self.expr_str(r));
+                match ArithOp::of_bin(*op).and_then(|o| self.arith_check(o, l, r, expr.span)) {
+                    Some(Checked::Same(f)) => format!("{}({}, {})", f, a, b),
+                    Some(Checked::Any(o)) => {
+                        format!("({{ let __o = ({}, {}); __smp_{}_ok(&__o.0, &__o.1); __o.0 {} __o.1 }})", a, b, o.name(), op.as_str())
+                    }
+                    None => format!("({} {} {})", a, op.as_str(), b),
+                }
             }
             ExprKind::Cast(inner, ty) => {
                 format!("(({}) as {})", self.expr_str(inner), rust_type(ty, ParamMode::Move))
@@ -1694,18 +1861,17 @@ impl RustGen {
             }
             ExprKind::Index(base, idx) => {
                 let b = self.expr_str_raw_ident(base);
-                let i = self.expr_str(idx);
                 if let ExprKind::Ident(_) = &base.kind {
                     let span_key = (expr.span.start, expr.span.end);
                     if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                         let w = SiteWitness::mint_bounds(wid.clone(), false, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, i);
+                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.proved_index_str(idx));
                     } else if let Some(h) = self.hoisted.get(&span_key) {
                         let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, i);
+                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.hoisted_index_str(idx));
                     }
                 }
-                format!("{}[({}) as usize]", b, i)
+                format!("{}[({}) as usize]", b, self.expr_str(idx))
             }
             ExprKind::SliceIndex { base, args } => {
                 let b = self.expr_str_raw_ident(base);
@@ -1820,7 +1986,15 @@ impl RustGen {
                             }
                         }
                     };
-                    s.push_str(&format!("{} => {}, ", pat, self.expr_str(&a.body)));
+                    let body = match &a.pattern {
+                        Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => {
+                            let mut g = self.sub_gen();
+                            g.nums.bind_unknown(n);
+                            g.expr_str(&a.body)
+                        }
+                        _ => self.expr_str(&a.body),
+                    };
+                    s.push_str(&format!("{} => {}, ", pat, body));
                 }
                 s.push('}');
                 s
@@ -1850,16 +2024,29 @@ impl RustGen {
             }
             ExprKind::Closure { params, body } => {
                 let mv = if params.is_empty() { "move " } else { "" };
+                let mut inner = self.sub_gen();
+                params.iter().for_each(|p| inner.nums.bind_unknown(p));
                 if let ExprKind::IfExpr { cond, then_blk, else_blk } = &body.kind {
                     if matches!(cond.kind, ExprKind::Bool(true)) && else_blk.stmts.is_empty() && else_blk.tail.is_none() {
-                        let mut g1 = self.sub_gen();
-                        g1.emit_block_body(then_blk);
-                        return format!("{}|{}| {{ {} }}", mv, params.join(", "), g1.out.trim());
+                        inner.emit_block_body(then_blk);
+                        return format!("{}|{}| {{ {} }}", mv, params.join(", "), inner.out.trim());
                     }
                 }
-                format!("{}|{}| ({})", mv, params.join(", "), self.expr_str(body))
+                format!("{}|{}| ({})", mv, params.join(", "), inner.expr_str(body))
             }
             ExprKind::Try(inner) => format!("({})?", self.expr_str(inner)),
+        }
+    }
+
+    fn neg_check(&self, x: &Expr, span: Span) -> Option<Checked> {
+        if self.plain_arith || matches!(x.kind, ExprKind::Int(_)) || self.fits_proved.contains(&(span.start, span.end)) {
+            return None;
+        }
+        match self.nums.num(x) {
+            Num::NotInt => None,
+            Num::Int { .. } if self.nums.neg_always_fits(x) => None,
+            Num::Int { .. } => Some(Checked::Same("__smp_neg")),
+            Num::Unknown => Some(Checked::Any(ArithOp::Sub)),
         }
     }
 
@@ -1881,6 +2068,9 @@ impl RustGen {
             stable_slices: self.stable_slices.clone(),
             hoisted: self.hoisted.clone(),
             no_hoist: self.no_hoist,
+            nums: self.nums.clone(),
+            fits_proved: self.fits_proved.clone(),
+            plain_arith: self.plain_arith,
             proved_index_spans: self.proved_index_spans.clone(),
             proved_witnesses: self.proved_witnesses.clone(),
             proved_fast_calls: self.proved_fast_calls.clone(),
@@ -2017,7 +2207,7 @@ fn format_rust_type_params(tps: &[TypeParam]) -> String {
                         "Ord" => "PartialOrd".to_string(),
                         "Eq" => "PartialEq".to_string(),
                         "Num" => format!(
-                            "Copy + PartialOrd + std::ops::Add<Output = {0}> + std::ops::Sub<Output = {0}> + std::ops::Mul<Output = {0}>",
+                            "Copy + PartialOrd + SmpNum + std::ops::Add<Output = {0}> + std::ops::Sub<Output = {0}> + std::ops::Mul<Output = {0}>",
                             tp.name
                         ),
                         "Debug" => "std::fmt::Debug".to_string(),

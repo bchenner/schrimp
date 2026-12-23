@@ -145,6 +145,19 @@ assert k.mix_u64(0) == 11400714819323198485
     assert.equal(r.stdout.trim(), "['gain', 'mix_u64', 'peak_at', 'sum']");
   },
 
+  // `smp test` compiles with optimizations, where rustc leaves its own overflow checks out.
+  'smp test: an integer overflow fails the test'() {
+    const f = path.join(tmp, 'wraps.smp');
+    fs.writeFileSync(f, `mod wraps;
+fn next(x: u8) u8 { ret x + 1; }
+test fits { assert(next(254) == 255, "254 + 1"); }
+test overflows { assert(next(255) < 1, "255 + 1"); }
+`);
+    const r = runSmp(['test', f]);
+    assert.match(r.stdout, /"passed":1,"failed":1/, r.stdout + r.stderr);
+    assert.notEqual(r.status, 0);
+  },
+
   'build: unknown options and targets are errors'() {
     const rust = (...more) => runSmp(['build', SRC, '-o', path.join(tmp, 'opts'), '--target=rust', ...more]).status;
     assert.equal(rust(), 0);
