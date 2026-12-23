@@ -1,0 +1,234 @@
+mod simd_kernels;
+// Eight CPU kernels, each once with plain numbers and once with 128-bit vectors. Both give the same
+// bits for finite input. scripts/bench-simd.mjs times them and compares the results.
+
+// --- out = a * b for column-major 4x4 matrices, one after the other ---
+pub fn mat4_mul_scalar(a: []f32, b: []f32, mut out: []f32) u32 {
+  for m in 0..(out.len / 16) {
+    let o: usize = m * 16;
+    for c in 0..4 {
+      let k: usize = o + c * 4;
+      for r in 0..4 {
+        out[k + r] = a[o + r] * b[k] + a[o + 4 + r] * b[k + 1] + a[o + 8 + r] * b[k + 2] + a[o + 12 + r] * b[k + 3];
+      }
+    }
+  }
+  ret 0;
+}
+pub fn mat4_mul_simd(a: []f32, b: []f32, mut out: []f32) u32 {
+  for m in 0..(out.len / 16) {
+    let o: usize = m * 16;
+    let a0 = F32x4::load(a, o);
+    let a1 = F32x4::load(a, o + 4);
+    let a2 = F32x4::load(a, o + 8);
+    let a3 = F32x4::load(a, o + 12);
+    for c in 0..4 {
+      let col = F32x4::load(b, o + c * 4);
+      let low = a0.mul(col.swizzle(0, 0, 0, 0)).add(a1.mul(col.swizzle(1, 1, 1, 1)));
+      low.add(a2.mul(col.swizzle(2, 2, 2, 2))).add(a3.mul(col.swizzle(3, 3, 3, 3))).store(mut out, o + c * 4);
+    }
+  }
+  ret 0;
+}
+
+// --- the box around x y z x y z ... : out = min x, y, z, max x, y, z ---
+pub fn bounds_scalar(xyz: []f32, mut out: []f32) u32 {
+  let mut lx: f32 = xyz[0]; let mut ly: f32 = xyz[1]; let mut lz: f32 = xyz[2];
+  let mut hx: f32 = lx; let mut hy: f32 = ly; let mut hz: f32 = lz;
+  for i in 0..(xyz.len / 3) {
+    let x = xyz[i * 3]; let y = xyz[i * 3 + 1]; let z = xyz[i * 3 + 2];
+    lx = min_f32(lx, x); ly = min_f32(ly, y); lz = min_f32(lz, z);
+    hx = max_f32(hx, x); hy = max_f32(hy, y); hz = max_f32(hz, z);
+  }
+  out[0] = lx; out[1] = ly; out[2] = lz; out[3] = hx; out[4] = hy; out[5] = hz;
+  ret 0;
+}
+pub fn bounds_simd(xyz: []f32, mut out: []f32) u32 {
+  // Four points are three vectors: x y z x, y z x y, z x y z.
+  let mut l0 = F32x4::load(xyz, 0); let mut l1 = F32x4::load(xyz, 4); let mut l2 = F32x4::load(xyz, 8);
+  let mut h0 = l0; let mut h1 = l1; let mut h2 = l2;
+  let whole: usize = xyz.len / 12 * 12;
+  let mut i: usize = 12;
+  while i < whole {
+    let a = F32x4::load(xyz, i); let b = F32x4::load(xyz, i + 4); let c = F32x4::load(xyz, i + 8);
+    l0 = l0.min(a); l1 = l1.min(b); l2 = l2.min(c);
+    h0 = h0.max(a); h1 = h1.max(b); h2 = h2.max(c);
+    i += 12;
+  }
+  // All of them as x y z _.
+  let mut lo = l0.min(l0.shuffle(l1, 3, 4, 5, 3)).min(l1.shuffle(l2, 2, 3, 4, 2)).min(l2.swizzle(1, 2, 3, 1));
+  let mut hi = h0.max(h0.shuffle(h1, 3, 4, 5, 3)).max(h1.shuffle(h2, 2, 3, 4, 2)).max(h2.swizzle(1, 2, 3, 1));
+  while i + 2 < xyz.len {
+    let p = F32x4::new(xyz[i], xyz[i + 1], xyz[i + 2], 0.0);
+    lo = lo.min(p); hi = hi.max(p);
+    i += 3;
+  }
+  for k in 0..3 { out[k] = lo.lane(k); out[k + 3] = hi.lane(k); }
+  ret 0;
+}
+
+// --- y = a * x + y ---
+pub fn saxpy_scalar(a: f32, x: []f32, mut y: []f32) u32 { for i in 0..x.len { y[i] = a * x[i] + y[i]; } ret 0; }
+pub fn saxpy_simd(a: f32, x: []f32, mut y: []f32) u32 {
+  let k = F32x4::splat(a);
+  let mut i: usize = 0;
+  while i + 4 <= x.len { k.mul(F32x4::load(x, i)).add(F32x4::load(y, i)).store(mut y, i); i += 4; }
+  while i < x.len { y[i] = a * x[i] + y[i]; i += 1; }
+  ret 0;
+}
+
+// --- RGBA to BGRA ---
+pub fn bgra_scalar(src: []u8, mut out: []u8) u32 {
+  for p in 0..(src.len / 4) {
+    let i: usize = p * 4;
+    out[i] = src[i + 2]; out[i + 1] = src[i + 1]; out[i + 2] = src[i]; out[i + 3] = src[i + 3];
+  }
+  ret 0;
+}
+pub fn bgra_simd(src: []u8, mut out: []u8) u32 {
+  let mut i: usize = 0;
+  while i + 16 <= src.len {
+    U8x16::load(src, i).swizzle(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15).store(mut out, i);
+    i += 16;
+  }
+  while i + 4 <= src.len {
+    out[i] = src[i + 2]; out[i + 1] = src[i + 1]; out[i + 2] = src[i]; out[i + 3] = src[i + 3];
+    i += 4;
+  }
+  ret 0;
+}
+
+// --- src over dst with the alpha of src, 8 bits per channel, x / 255 rounded to the nearest ---
+fn over(s: u8, d: u8, a: u8) u8 {
+  let t: u32 = (s as u32) * (a as u32) + (d as u32) * (255 - (a as u32)) + 128;
+  ret shr_u32(t + shr_u32(t, 8), 8) as u8;
+}
+pub fn blend_scalar(src: []u8, mut dst: []u8) u32 {
+  for p in 0..(src.len / 4) {
+    let i: usize = p * 4;
+    let a = src[i + 3];
+    for c in 0..4 { dst[i + c] = over(src[i + c], dst[i + c], a); }
+  }
+  ret 0;
+}
+// The lanes hold unsigned 16-bit values: `mul` and `add` keep all their bits, `ushr` shifts in zeros.
+fn over_lanes(s: I16x8, d: I16x8, a: I16x8) I16x8 {
+  let t = s.mul(a).add(d.mul(I16x8::splat(255).sub(a))).add(I16x8::splat(128));
+  ret t.add(t.ushr(8)).ushr(8);
+}
+pub fn blend_simd(src: []u8, mut dst: []u8) u32 {
+  let mut i: usize = 0;
+  while i + 16 <= src.len {
+    let s = U8x16::load(src, i);
+    let d = U8x16::load(dst, i);
+    let a = s.swizzle(3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+    let lo = over_lanes(s.widen_lo(), d.widen_lo(), a.widen_lo());
+    let hi = over_lanes(s.widen_hi(), d.widen_hi(), a.widen_hi());
+    U8x16::narrow(lo, hi).store(mut dst, i);
+    i += 16;
+  }
+  while i + 4 <= src.len {
+    let a = src[i + 3];
+    for c in 0..4 { dst[i + c] = over(src[i + c], dst[i + c], a); }
+    i += 4;
+  }
+  ret 0;
+}
+
+// --- one row of video: Y per pixel, U and V per two pixels, to RGBA (BT.601, limited range) ---
+fn byte_of(x: i32) u8 { ret (if x < 0 { 0 } else { if x > 255 { 255 } else { x } }) as u8; }
+fn yuv_pixel(y: u8, u: u8, v: u8, mut out: []u8, at: usize) {
+  let c: i32 = 298 * ((y as i32) - 16) + 128;
+  let d: i32 = (u as i32) - 128;
+  let e: i32 = (v as i32) - 128;
+  out[at] = byte_of(shr_i32(c + 409 * e, 8));
+  out[at + 1] = byte_of(shr_i32(c - 100 * d - 208 * e, 8));
+  out[at + 2] = byte_of(shr_i32(c + 516 * d, 8));
+  out[at + 3] = 255;
+}
+pub fn yuv_scalar(y: []u8, u: []u8, v: []u8, mut out: []u8) u32 {
+  for i in 0..y.len { yuv_pixel(y[i], u[i / 2], v[i / 2], mut out, i * 4); }
+  ret 0;
+}
+// (y * ky + c * kc + 128) >> 8 in 32 bits, for eight pixels.
+fn weigh(y: I16x8, c: I16x8, ky: i16, kc: i16, more: I16x8, km: i16) I16x8 {
+  let k = I16x8::new(ky, kc, ky, kc, ky, kc, ky, kc);
+  let round = I32x4::splat(128);
+  let lo = y.shuffle(c, 0, 8, 1, 9, 2, 10, 3, 11).dot(k).add(more.swizzle(0, 0, 1, 1, 2, 2, 3, 3).dot(I16x8::new(km, 0, km, 0, km, 0, km, 0)));
+  let hi = y.shuffle(c, 4, 12, 5, 13, 6, 14, 7, 15).dot(k).add(more.swizzle(4, 4, 5, 5, 6, 6, 7, 7).dot(I16x8::new(km, 0, km, 0, km, 0, km, 0)));
+  ret I16x8::narrow(lo.add(round).shr(8), hi.add(round).shr(8));
+}
+fn yuv_eight(y: I16x8, u: I16x8, v: I16x8, mut out: []u8, at: usize) {
+  let l = y.sub(I16x8::splat(16));
+  let d = u.sub(I16x8::splat(128));
+  let e = v.sub(I16x8::splat(128));
+  let zero = I16x8::splat(0);
+  let r = weigh(l, e, 298, 409, zero, 0);
+  let g = weigh(l, d, 298, -100, e, -208);
+  let b = weigh(l, d, 298, 516, zero, 0);
+  let rg = U8x16::narrow(r, g);
+  let ba = U8x16::narrow(b, I16x8::splat(255));
+  let rgrg = rg.swizzle(0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15);
+  let baba = ba.swizzle(0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15);
+  rgrg.shuffle(baba, 0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23).store(mut out, at);
+  rgrg.shuffle(baba, 8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31).store(mut out, at + 16);
+}
+pub fn yuv_simd(y: []u8, u: []u8, v: []u8, mut out: []u8) u32 {
+  let mut i: usize = 0;
+  while i + 32 <= y.len {
+    let cu = U8x16::load(u, i / 2);
+    let cv = U8x16::load(v, i / 2);
+    let y0 = U8x16::load(y, i);
+    let y1 = U8x16::load(y, i + 16);
+    let u0 = cu.swizzle(0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7);
+    let v0 = cv.swizzle(0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7);
+    let u1 = cu.swizzle(8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15);
+    let v1 = cv.swizzle(8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15);
+    yuv_eight(y0.widen_lo(), u0.widen_lo(), v0.widen_lo(), mut out, i * 4);
+    yuv_eight(y0.widen_hi(), u0.widen_hi(), v0.widen_hi(), mut out, i * 4 + 32);
+    yuv_eight(y1.widen_lo(), u1.widen_lo(), v1.widen_lo(), mut out, i * 4 + 64);
+    yuv_eight(y1.widen_hi(), u1.widen_hi(), v1.widen_hi(), mut out, i * 4 + 96);
+    i += 32;
+  }
+  while i < y.len { yuv_pixel(y[i], u[i / 2], v[i / 2], mut out, i * 4); i += 1; }
+  ret 0;
+}
+
+// --- two tracks with their gains, clamped to -1..1, as 16-bit samples ---
+fn sample(x: f32) i16 { ret ((clamp_f32(x, -1.0, 1.0) * 32767.0) as i32) as i16; }
+pub fn mix_scalar(a: []f32, b: []f32, ga: f32, gb: f32, mut out: []i16) u32 {
+  for i in 0..out.len { out[i] = sample(a[i] * ga + b[i] * gb); }
+  ret 0;
+}
+pub fn mix_simd(a: []f32, b: []f32, ga: f32, gb: f32, mut out: []i16) u32 {
+  let ka = F32x4::splat(ga);
+  let kb = F32x4::splat(gb);
+  let one = F32x4::splat(1.0);
+  let low = F32x4::splat(-1.0);
+  let full = F32x4::splat(32767.0);
+  let mut i: usize = 0;
+  while i + 8 <= out.len {
+    let x = F32x4::load(a, i).mul(ka).add(F32x4::load(b, i).mul(kb)).clamp(low, one).mul(full).to_i32();
+    let y = F32x4::load(a, i + 4).mul(ka).add(F32x4::load(b, i + 4).mul(kb)).clamp(low, one).mul(full).to_i32();
+    I16x8::narrow(x, y).store(mut out, i);
+    i += 8;
+  }
+  while i < out.len { out[i] = sample(a[i] * ga + b[i] * gb); i += 1; }
+  ret 0;
+}
+
+// --- the largest absolute value ---
+pub fn peak_scalar(xs: []f32) f32 {
+  let mut m: f32 = 0.0;
+  for i in 0..xs.len { m = max_f32(m, abs_f32(xs[i])); }
+  ret m;
+}
+pub fn peak_simd(xs: []f32) f32 {
+  let mut p = F32x4::splat(0.0);
+  let mut q = p;
+  let mut i: usize = 0;
+  while i + 8 <= xs.len { p = p.max(F32x4::load(xs, i).abs()); q = q.max(F32x4::load(xs, i + 4).abs()); i += 8; }
+  let mut m: f32 = p.max(q).hmax();
+  while i < xs.len { m = max_f32(m, abs_f32(xs[i])); i += 1; }
+  ret m;
+}
