@@ -14,7 +14,7 @@ use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::counted_loops::count_while_loops;
 use crate::harmless::Harmless;
-use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
+use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears, OfType, Poly, plan_loop};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
@@ -1487,16 +1487,51 @@ impl RustGen {
     fn emit_block_body(&mut self, blk: &Block) {
         let scope = self.nums.mark();
         let names = self.names.clone();
+        let nears = (self.release && !self.no_hoist && !self.seen_after_trap).then(|| Nears::new(blk));
+        let mut open = Vec::new();
         for (i, st) in blk.stmts.iter().enumerate() {
+            self.emit_nears(blk, nears.as_ref(), &mut open, i);
             self.emit_stmt(st);
             self.nums.assume_after(st, &blk.stmts[i + 1..], blk.tail.as_deref());
         }
         if let Some(tail) = &blk.tail {
+            self.emit_nears(blk, nears.as_ref(), &mut open, blk.stmts.len());
             let s = self.expr_str(tail);
             self.line(&s);
         }
+        open.iter().for_each(|t| self.end_near(t));
         self.nums.leave(scope);
         self.names = names;
+    }
+
+    /// Writes the tests before statement `k` that stand for several accesses after it, and forgets those that end there.
+    fn emit_nears<'b>(&mut self, blk: &'b Block, nears: Option<&Nears<'b>>, open: &mut Vec<NearTest>, k: usize) {
+        let Some(nears) = nears else { return };
+        open.retain(|t| {
+            let ends = t.until == k;
+            if ends {
+                self.end_near(t);
+            }
+            !ends
+        });
+        let zero = Expr { kind: ExprKind::Int(0), span: Span::default() };
+        let head = ForHead { var: "", start: &zero, end: &zero, inclusive: false, from: String::new(), to: String::new() };
+        let fixed = |e: &Expr| matches!(self.ty(e), Ty::Array(..));
+        let tests = self.hoist_input(&head, blk, false, false, |inp| nears.plan(k, inp, &self.harmless, &fixed));
+        for mut t in tests {
+            let at = if matches!(t.at.kind, ExprKind::Int(_)) { format!("{}usize", self.expr_str(&t.at)) } else { self.expr_str(&t.at) };
+            self.line(&format!("__smp_must_near({}, {}, {}.len());", at, t.more, t.slice));
+            t.fits.retain(|sp| self.fits_proved.insert(*sp));
+            self.hoisted.extend(t.spans.iter().cloned());
+            open.push(t);
+        }
+    }
+
+    fn end_near(&mut self, t: &NearTest) {
+        t.spans.iter().for_each(|(sp, _)| drop(self.hoisted.remove(sp)));
+        for sp in &t.fits {
+            self.fits_proved.remove(sp);
+        }
     }
 
     fn emit_stmt(&mut self, st: &Stmt) {
@@ -1981,7 +2016,11 @@ impl RustGen {
         if !self.release || self.no_hoist {
             return None;
         }
-        plan_loop(&HoistInput {
+        self.hoist_input(head, body, in_blocks, !self.seen_after_trap && self.harmless.block(body), plan_loop)
+    }
+
+    fn hoist_input<R>(&self, head: &ForHead, body: &Block, in_blocks: bool, harmless: bool, plan: impl FnOnce(&HoistInput) -> R) -> R {
+        plan(&HoistInput {
             loop_var: head.var,
             start: head.start,
             end: head.end,
@@ -1995,7 +2034,7 @@ impl RustGen {
             lanes_of: &|name| self.nums.lanes_of(name),
             in_blocks,
             int_type_of: &|name| self.nums.int_type_of(name),
-            harmless: !self.seen_after_trap && self.harmless.block(body),
+            harmless,
         })
     }
 

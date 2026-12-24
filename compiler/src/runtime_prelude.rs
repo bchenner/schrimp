@@ -244,6 +244,13 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
 // For an access that every iteration makes: a last index that does not fit is a trap that is sure to come.
 #[inline(always)] fn __smp_must_index<T: SmpInt>(last: SmpWide, of_type: T, len: usize, slice: &str) { if !__smp_index_fits(last, of_type, len) { __smp_loop_index(slice, last, len) } }
+// For neighbours like `xs[p]`, `xs[p + 1]` and `xs[p + 2]`, of which the last is sure to come: `at + more` is an index and fits in the type of `at`, which is never negative.
+#[inline(always)] fn __smp_must_near<T: SmpInt>(at: T, more: usize, len: usize) {
+    let end = if len as u128 > T::LIMITS.1 as u128 { (T::LIMITS.1 as usize).wrapping_add(1) } else { len };
+    // The room is the same for every `at`, so a loop computes it once.
+    if at.exact() as u128 >= end.saturating_sub(more) as u128 { __smp_not_near(at.exact(), more, len) }
+}
+#[cold] #[inline(never)] fn __smp_not_near(at: i128, more: usize, len: usize) -> ! { panic!("index out of bounds: the len is {} but the index is {}", len, at + more as i128) }
 #[inline(always)] fn __smp_must_fit<T: SmpInt>(last: SmpWide, of_type: T) { if !__smp_value_fits(last, 0, of_type) { __smp_overflow("compute an index") } }
 #[cold] #[inline(never)] fn __smp_loop_index(slice: &str, last: SmpWide, len: usize) -> ! { panic!("index out of bounds: the loop goes up to `{}[{}]` but the length is {}", slice, last, len) }
 // The same for an index of `plus - minus`; a side of `SMP_WIDE_MAX` stands for a value that is not known.

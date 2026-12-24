@@ -18,7 +18,7 @@
 //!
 //! There is no second copy for an access that every iteration makes (`HoistPlan::must`): if its largest
 //! index is out of bounds, the last iteration is sure to trap, so the program stops before the loop. See
-//! `Scanner::is_certain` for what "sure" takes. Loops of a few rounds (`FEW_ROUNDS`) keep both copies.
+//! `Scanner::is_exact` for what "sure" takes. Loops of a few rounds (`FEW_ROUNDS`) keep both copies.
 //!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
 //! lose their check, and each was proved from names that nothing in the body can rebind or write. For a path
@@ -30,8 +30,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod near;
+pub use near::{NearTest, Nears};
+
 use crate::ast::*;
 use crate::ast_walk::{NameEffects, ParamUses, Visit, field_path, name_effects, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
+use crate::harmless::Harmless;
 use crate::num_ranges::IntTy;
 use crate::span::Span;
 
@@ -222,8 +226,13 @@ pub struct HoistInput<'a> {
     pub harmless: bool,
 }
 
-struct Access {
+struct Access<'a> {
     slice: String,
+    base: &'a Expr,
+    /// The index as it is written.
+    at: &'a Expr,
+    /// Whether all names in `at` are from outside the body.
+    outside: bool,
     span: (usize, usize),
     index: Poly,
     /// The type of the index, unless it is a constant.
@@ -232,7 +241,9 @@ struct Access {
     cover: Cover,
     /// May be skipped in an iteration that starts.
     conditional: bool,
-    /// When a test of this access fails, the last iteration traps if it makes the access.
+    /// When a test of this access fails, an iteration that makes the access traps (`Scanner::is_exact`).
+    exact: bool,
+    /// The same, and the last iteration does make it.
     certain: bool,
 }
 
@@ -368,13 +379,13 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     (!plan.spans.is_empty()).then_some(plan)
 }
 
-struct Scanner<'a> {
+struct Scanner<'a, 'f> {
     inp: &'a HoistInput<'a>,
-    fx: &'a NameEffects,
+    fx: &'f NameEffects,
     conditional: bool,
     /// The body's own names in scope, innermost last.
     lets: Vec<Local<'a>>,
-    accesses: Vec<Access>,
+    accesses: Vec<Access<'a>>,
     all_spans: Vec<(usize, usize)>,
 }
 
@@ -385,7 +396,7 @@ struct Local<'a> {
     value: Option<&'a Expr>,
 }
 
-impl<'a> Scanner<'a> {
+impl<'a> Scanner<'a, '_> {
     fn maybe(&mut self, f: impl FnOnce(&mut Self)) {
         let prev = std::mem::replace(&mut self.conditional, true);
         f(self);
@@ -558,7 +569,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// `lanes` elements of `base` from `at` on are read or written.
-    fn access(&mut self, base: &Expr, at: &'a Expr, lanes: Option<i64>, span: Span) {
+    fn access(&mut self, base: &'a Expr, at: &'a Expr, lanes: Option<i64>, span: Span) {
         let span = (span.start, span.end);
         self.all_spans.push(span);
         let (Some(slice), Some(lanes)) = (field_path(base), lanes) else { return };
@@ -573,16 +584,16 @@ impl<'a> Scanner<'a> {
         let mut cover = Cover::default();
         let ty = self.type_of(at, scope);
         if (index.terms.is_empty() || ty.is_some()) && self.cover(at, scope, true, &mut cover).is_some() {
-            let certain = !self.conditional && self.is_certain(&cover);
-            self.accesses.push(Access { slice, span, index, ty, lanes, cover, conditional: self.conditional, certain });
+            let (exact, conditional) = (self.is_exact(&cover), self.conditional);
+            self.accesses.push(Access { slice, base, at, outside: scope == 0, span, index, ty, lanes, cover, conditional, exact, certain: exact && !conditional });
         }
     }
 
-    /// Whether a failed test means that the last iteration traps, in an access with this `cover` or on the
+    /// Whether a failed test means that the last iteration traps if it makes an access with this `cover`, there or on the
     /// way to its index. The tests are about sums of products of names. They are exact when no name is
     /// negative, nothing is taken away or cut off, and no step is larger than the index: numbers too large
     /// for the tests are also too large for an index.
-    fn is_certain(&self, cover: &Cover) -> bool {
+    fn is_exact(&self, cover: &Cover) -> bool {
         let never_negative = |n: &String| {
             (self.inp.int_type_of)(n).is_some_and(|t| !t.is_signed())
                 || n == self.inp.loop_var && matches!(self.inp.start.kind, ExprKind::Int(n) if n >= 0)
@@ -795,8 +806,12 @@ impl Visit for Exits {
 }
 
 fn stmt_ends_iteration(st: &Stmt) -> bool {
+    ends_iteration(|v| walk_stmt(v, st))
+}
+
+fn ends_iteration(walk: impl FnOnce(&mut Exits)) -> bool {
     let mut v = Exits::default();
-    walk_stmt(&mut v, st);
+    walk(&mut v);
     v.breaks || v.returns || v.conts
 }
 

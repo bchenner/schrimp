@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), near: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -324,6 +324,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
       const s = list(sc, stores);
       if (s) return [s];
     }
+    if (cfg.near && R.chance(0.12) && vars(sc, isArray).length) return neighbours(sc, depth, loops);
     if (c < 16 || !muts.length) {
       const ty = anyTy();
       const e = expr(sc, ty, 2);
@@ -389,6 +390,39 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     if (call) return [call];
     const x = R.pick(muts);
     return [{ k: 'set', name: x.name, op: '=', e: expr(sc, x.ty, 2) }];
+  }
+
+  // Accesses to `xs[p]`, `xs[p + 1]` and `xs[p + 2]`, with anything in between.
+  function neighbours(sc, depth, loops) {
+    const a = R.pick(vars(sc, isArray));
+    const ty = R.pick(['usize', 'usize', ...cfg.ints.filter((t) => !INT[t][0])]);
+    const far = R.range(1, 3);
+    let from = index(sc, a);
+    if (a.size > far && R.chance(0.7)) from = bin('%', typed(from) ? from : num(from.ty, 0), num(from.ty, a.size - far));
+    const p = { name: fresh('p'), ty, kind: R.chance(0.8) ? 'val' : 'mut' };
+    const start = { k: 'let', name: p.name, mut: p.kind === 'mut', ty, e: from.ty === ty ? from : from.k === 'lit' ? num(ty, from.v) : cast(from, ty) };
+    sc.push(p);
+    const at = (k) => (k ? bin('+', v(p), num(ty, k)) : v(p));
+    const inner = sc.slice();
+    const one = () => {
+      const sums = vars(inner, (x) => x.kind === 'mut' && x.ty === a.ty);
+      const i = at(R.range(0, far));
+      if (a.kind !== 'slice' && R.chance(0.5)) return { k: 'put', arr: a.name, i, op: accOp(a.ty), e: expr(inner, a.ty, 1) };
+      const e = { k: 'idx', arr: a.name, i, ty: a.ty };
+      if (sums.length) return { k: 'set', name: R.pick(sums).name, op: isInt(a.ty) ? '^=' : '+=', e };
+      const t = { name: fresh('t'), ty: a.ty, kind: 'val' };
+      inner.push(t);
+      return { k: 'let', name: t.name, mut: false, ty: a.ty, e };
+    };
+    const body = [];
+    for (let n = R.range(2, 4); n > 0; n--) {
+      const s = one();
+      body.push(s.k !== 'let' && R.chance(0.2) ? { k: 'if', c: cond(sc, 1), t: [s], e: null } : s);
+      if (R.chance(0.3)) body.push(...stmt(inner, Math.min(depth, 1), loops));
+    }
+    const fits = { k: 'cmp', op: '<', l: cast(v(p), 'usize'), r: { k: 'limit', what: 'max', args: [len(a), num('usize', far)], ty: 'usize' }, ty: 'bool' };
+    fits.r = bin('-', fits.r, num('usize', far));
+    return [start, { k: 'if', c: R.chance(0.6) ? fits : { k: 'cmp', op: '>=', l: v(p), r: num(ty, 0), ty: 'bool' }, t: body, e: null }];
   }
 
   // A list that keeps its length: an array, or a `Vec` that the compiler may turn into one. Or a use of one.
