@@ -172,6 +172,7 @@ pub(crate) fn run_fn(f: &FnDecl, idx: &ProgramIndex<'_>, src: &str, backend: Sol
     let learned = dry.learned_types();
     let mut gen_ = VcGen::new(f, idx, src, backend, learned, false);
     let (has_req, vacuous_req) = gen_.function();
+    gen_.check_untyped();
     Outcome {
         obligations: gen_.obligations,
         violations: gen_.violations,
@@ -278,6 +279,8 @@ struct VcGen<'a> {
     tvars: Vec<(Option<TypeExpr>, bool, bool)>,
     holes: Vec<(HoleKey, TypeExpr)>,
     learned: HashMap<HoleKey, TypeExpr>,
+    /// Results of arithmetic whose type only shows later, as in `let x: u8 = 200 + 100;`.
+    untyped: Vec<(Env, TypeExpr, Term, String, Span)>,
 
     frames: Vec<Frame>,
     old_slots: Vec<Slot>,
@@ -592,6 +595,7 @@ impl<'a> VcGen<'a> {
             tvars: Vec::new(),
             holes: Vec::new(),
             learned,
+            untyped: Vec::new(),
             frames: Vec::new(),
             old_slots: Vec::new(),
             closures: 0,
@@ -1045,6 +1049,23 @@ impl<'a> VcGen<'a> {
         within(&self.range(t)) || (typed && src.is_some_and(|s| within(&s.interval())))
     }
 
+    /// Checks the arithmetic of which the type was not known yet when it was met.
+    fn check_untyped(&mut self) {
+        for (env, ty, t, label, span) in std::mem::take(&mut self.untyped) {
+            let ty = self.default_ints(&ty);
+            let w = width(&ty);
+            if w != Some(IntWidth::MathInt) && !w.is_some_and(|w| self.always_fits(&t, None, w, Mode::Run)) {
+                let goal = self.fits(&t, w, true, true);
+                let text = self.text(span);
+                let hint = match w {
+                    None => format!("the type of `{text}` is not known here; write it in a `let`"),
+                    Some(_) => format!("`{text}` can leave the range of `{}`", ty.format()),
+                };
+                self.oblige(&env, ObligationKind::Overflow, label, span, text, goal, &hint, None);
+            }
+        }
+    }
+
     /// `t` lies in `w` on every target. An unknown type may be the smallest one.
     fn fits(&self, t: &Term, w: Option<IntWidth>, lower: bool, upper: bool) -> Formula {
         let word = || Term::var(WORD_MAX);
@@ -1081,11 +1102,34 @@ impl<'a> VcGen<'a> {
         if sp.start < sp.end { self.src.get(sp.start..sp.end).unwrap_or("").trim().to_string() } else { String::new() }
     }
 
-    /// Everything the solver may use for `goal`, and the types of the variables in it.
-    fn problem(&self, env: &Env, goal: &Formula) -> (Vec<NamedAssumption>, BTreeMap<String, IntWidth>) {
-        let mut facts: Vec<NamedAssumption> = env.facts.iter().map(|f| f.a.clone()).collect();
+    /// The facts to prove `goal` with. Most goals follow from the types, or from what is said about their own
+    /// variables; the solver has a limit, and on a long path all the facts together can reach it.
+    fn enough(&self, env: &Env, goal: &Formula) -> (Vec<NamedAssumption>, BTreeMap<String, IntWidth>, SmtStatus) {
+        let mut near = BTreeSet::new();
+        goal.collect_vars(&mut near);
+        let all: Vec<&Rc<Fact>> = env.facts.iter().collect();
+        let close: Vec<&Rc<Fact>> = all.iter().filter(|f| f.vars.iter().any(|v| near.contains(v))).copied().collect();
+        let attempt = |some: &[&Rc<Fact>]| {
+            let (facts, widths) = self.problem(some, goal);
+            let status = check_obligation(&facts, goal, &widths);
+            (facts, widths, status)
+        };
+        for some in [&all[..0], &close[..]] {
+            if some.len() < all.len() && (some.is_empty() || !close.is_empty()) {
+                let found = attempt(some);
+                if matches!(found.2, SmtStatus::Proved { .. }) {
+                    return found;
+                }
+            }
+        }
+        attempt(&all)
+    }
+
+    /// `known` in the form the solver takes, with what the types say about the variables.
+    fn problem(&self, known: &[&Rc<Fact>], goal: &Formula) -> (Vec<NamedAssumption>, BTreeMap<String, IntWidth>) {
+        let mut facts: Vec<NamedAssumption> = known.iter().map(|f| f.a.clone()).collect();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        let mut todo: BTreeSet<String> = env.facts.iter().flat_map(|f| f.vars.iter().cloned()).collect();
+        let mut todo: BTreeSet<String> = known.iter().flat_map(|f| f.vars.iter().cloned()).collect();
         goal.collect_vars(&mut todo);
         while let Some(v) = todo.pop_first() {
             if !seen.insert(v.clone()) {
@@ -1161,9 +1205,8 @@ impl<'a> VcGen<'a> {
         if self.dry || env.dead {
             return true;
         }
-        let (facts, widths) = self.problem(env, &goal);
-        let quiet = (!report).then(|| check_obligation(&facts, &goal, &widths));
-        if quiet.as_ref().is_some_and(|s| !matches!(s, SmtStatus::Proved { .. })) {
+        let (facts, widths, found) = self.enough(env, &goal);
+        if !report && !matches!(found, SmtStatus::Proved { .. }) {
             return false;
         }
         let id = format!("{}#ob{}", self.f.sig.name, self.next_ob);
@@ -1186,9 +1229,9 @@ impl<'a> VcGen<'a> {
         };
         let smt2_vc = emit_single_obligation_smt2(&self.f.sig.name, &cert);
         let vc_smt2_sha256 = sha256_hex(smt2_vc.as_bytes());
-        let mut status = match quiet {
-            Some(s) if self.backend == SolverBackend::Builtin => s,
-            _ => solve(self.backend, &facts, &goal, &widths, &smt2_vc),
+        let mut status = match self.backend {
+            SolverBackend::Builtin => found,
+            backend => solve(backend, found, &smt2_vc),
         };
         let proved = matches!(status, SmtStatus::Proved { .. });
 
@@ -1493,9 +1536,6 @@ impl<'a> VcGen<'a> {
 
     fn write(&mut self, p: &Place, v: V, env: &mut Env) {
         let slot = env.slots[p.slot].clone();
-        if p.steps.is_empty() && slot.borrowed {
-            env.slots[p.slot].wild = true;
-        }
         let new = self.put(slot.v, &p.steps, v, env, &slot.name);
         env.slots[p.slot].v = new;
     }
@@ -1829,7 +1869,8 @@ impl<'a> VcGen<'a> {
             }
             (UnOp::Neg, Val::Int(t)) => {
                 let w = width(&ty);
-                if m == Mode::Run && self.wants_arith && !matches!(t, Term::Const(_)) && !w.is_some_and(IntWidth::is_unsigned) {
+                let literal = w.is_none() && matches!(t, Term::Const(_));
+                if m == Mode::Run && self.wants_arith && !literal && !w.is_some_and(IntWidth::is_unsigned) {
                     let goal = match w {
                         None => Formula::Ge(t.clone(), Term::int(-127)),
                         Some(IntWidth::Isize) => Formula::Gt(
@@ -1986,16 +2027,13 @@ impl<'a> VcGen<'a> {
             _ => return V { val: Val::Int(self.bit_op(op, x, y, w)), ty: ta },
         };
         let t = fold(t);
-        // rustc itself rejects an overflow between literals.
-        let literals = w.is_none() && matches!(t, Term::Const(_));
-        if can_overflow && run && self.wants_arith && w != Some(IntWidth::MathInt) && !literals {
-            let goal = self.fits(&t, w, !unsigned || op == BinOp::Sub, !unsigned || op != BinOp::Sub);
-            let hint = match w {
-                None => format!("the type of `{text}` is not known here; write it in a `let`"),
-                Some(w) => format!(
-                    "arithmetic `{text}` can overflow/underflow `{w:?}`; tighten `req`/`inv` or rewrite without overflow (e.g. `lo + (hi - lo) / 2`)"
-                ),
-            };
+        if can_overflow && run && self.wants_arith && w.is_none() {
+            self.untyped.push((env.clone(), ta.clone(), t.clone(), label.to_string(), span));
+        } else if let (true, Some(w)) = (can_overflow && run && self.wants_arith && w != Some(IntWidth::MathInt), w) {
+            let goal = self.fits(&t, Some(w), !unsigned || op == BinOp::Sub, !unsigned || op != BinOp::Sub);
+            let hint = format!(
+                "arithmetic `{text}` can overflow/underflow `{w:?}`; tighten `req`/`inv` or rewrite without overflow (e.g. `lo + (hi - lo) / 2`)"
+            );
             self.oblige(env, ObligationKind::Overflow, label.to_string(), span, text, goal, &hint, None);
         }
         V { ty: ta, val: Val::Int(t) }
@@ -3058,6 +3096,10 @@ impl<'a> VcGen<'a> {
         let v = self.typed(v, &ty, &name, ghost);
         let v = self.bind(&name, v, env, ghost);
         self.write(&p, v, env);
+        // `xs = ys` on a `mut xs: []T`: from now on both names stand for the same elements.
+        if p.steps.is_empty() && env.slots[p.slot].borrowed {
+            env.slots[p.slot].wild = true;
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -3280,7 +3322,7 @@ impl<'a> VcGen<'a> {
             env.assume(label, req);
         }
         let vacuous = has_req && !self.dry && {
-            let (facts, widths) = self.problem(&env, &Formula::True);
+            let (facts, widths) = self.problem(&env.facts.iter().collect::<Vec<_>>(), &Formula::True);
             !check_assumptions_sat(&facts, &widths)
         };
 
@@ -3327,36 +3369,27 @@ fn subst(ty: &TypeExpr, map: &HashMap<String, TypeExpr>) -> TypeExpr {
     }
 }
 
-/// Asks the built-in solver, Z3, or both. When they disagree, Z3 is right.
-fn solve(
-    backend: SolverBackend,
-    facts: &[NamedAssumption],
-    goal: &Formula,
-    widths: &BTreeMap<String, IntWidth>,
-    smt2: &str,
-) -> SmtStatus {
-    let builtin = || check_obligation(facts, goal, widths);
-    let refuted = |solver: &str, other: &str| match builtin() {
+/// The answer of Z3 alone, or of both solvers: when they disagree, Z3 is right. `builtin` is the answer of
+/// the built-in one.
+fn solve(backend: SolverBackend, builtin: SmtStatus, smt2: &str) -> SmtStatus {
+    let refuted = |solver: &str, other: &str| match &builtin {
         SmtStatus::Falsified { counterexample, verified_model, .. } => {
-            SmtStatus::Falsified { counterexample, verified_model, solver: solver.to_string() }
+            SmtStatus::Falsified { counterexample: counterexample.clone(), verified_model: *verified_model, solver: solver.to_string() }
         }
         _ => SmtStatus::Falsified { counterexample: BTreeMap::new(), verified_model: false, solver: other.to_string() },
     };
     let proved = |solver: &str| SmtStatus::Proved { unsat_core: vec!["z3_unsat".to_string()], solver: solver.to_string() };
-    if backend == SolverBackend::Builtin {
-        return builtin();
-    }
     let answer = run_external_z3_smt2(smt2).map(|lines| lines.first().cloned().unwrap_or_default());
     match (backend, answer.as_deref()) {
         (SolverBackend::Z3, Ok("unsat")) => proved("z3"),
         (SolverBackend::Z3, Ok("sat")) => refuted("z3", "z3"),
         (SolverBackend::Z3, Ok(_)) => SmtStatus::Unknown { reason: "z3 returned unknown".to_string(), solver: "z3".to_string() },
         (SolverBackend::Z3, Err(e)) => SmtStatus::Unknown { reason: e.to_string(), solver: "z3".to_string() },
-        (_, Ok("unsat")) => match builtin() {
+        (_, Ok("unsat")) => match builtin {
             SmtStatus::Proved { unsat_core, .. } => SmtStatus::Proved { unsat_core, solver: "builtin+z3".to_string() },
             _ => proved("z3_fallback"),
         },
         (_, Ok("sat")) => refuted("builtin+z3", "z3_refuted"),
-        _ => builtin(),
+        _ => builtin,
     }
 }
