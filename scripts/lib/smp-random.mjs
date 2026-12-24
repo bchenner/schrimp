@@ -149,7 +149,9 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
   function index(sc, arr) {
     const i = anyIndex(sc, arr);
     if (i.k === 'lit' && arr.n) i.v %= BigInt(arr.n);
-    return i.k !== 'lit' && arr.size < 100 && R.chance(0.6) ? bin('%', i, num(i.ty, arr.size)) : i;
+    // `(i - 1) % 1` of an `i` without a type is 0 for the first `i`, an `i32`, and this file takes it for a `usize`.
+    const known = () => typed(i) || !(i.k === 'bin' && i.op === '-');
+    return i.k !== 'lit' && arr.size < 100 && R.chance(0.6) && known() ? bin('%', i, num(i.ty, arr.size)) : i;
   }
   // An index as an argument, which must be a `usize`.
   const place = (sc, arr) => { const i = index(sc, arr); return i.k === 'lit' ? num('usize', i.v) : i.ty === 'usize' ? i : cast(i, 'usize'); };
