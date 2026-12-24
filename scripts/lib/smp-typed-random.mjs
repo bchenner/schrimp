@@ -623,7 +623,7 @@ class Fn {
         ];
         if (t === USIZE) {
           ways.push(() => `${this.use(this.placeToRead(long), 'read')}.len`, () => `${this.use(this.placeToRead((x) => x === SOA), 'read')}.len()`);
-          ways.push(() => `count(${this.borrowed(slice(this.p.type(1, false)))})`);
+          ways.push(() => `count(${this.oneOf([() => this.use(this.placeToRead(isList), 'read')], () => this.borrowed(slice(this.p.copyType(0))))})`);
           ways.push(() => `${this.chain(this.p.copyType(1))}.count()`);
           ways.push(() => {
             const p = this.placeToRead((x) => isList(x) && this.copies(x.of));
@@ -790,10 +790,12 @@ class Fn {
       const two = [1, 2].map(() => this.use(this.placeToRead((x) => x === t), 'read'));
       return two.join(` ${R.pick(ordered ? ['==', '<', '>='] : ['==', '!='])} `);
     }
+    // Nothing tells the types in `Either::Neither == Either::Left(1)`.
+    const named = t.k === 'struct' || (t.k === 'enum' && t.args);
     const side = () => this.oneOf([
       () => this.use(this.placeToRead((x) => x === t), 'read'),
-      ...(t.k === 'struct' || d <= 0 ? [] : [() => this.expr(t, d - 1)]),
-    ], () => (t.k === 'struct' ? `copy(${this.use(this.placeToRead((x) => x === t), 'read')})` : this.leaf(t)));
+      ...(named || d <= 0 ? [] : [() => this.expr(t, d - 1)]),
+    ], () => (named ? `copy(${this.use(this.placeToRead((x) => x === t), 'read')})` : this.leaf(t)));
     return `${side()} ${R.pick(ordered ? ['==', '!=', '<', '<=', '>', '>='] : ['==', '!='])} ${side()}`;
   }
 
@@ -936,7 +938,8 @@ class Fn {
           // `move n` of a number makes `n` unusable as well.
           const v = this.visible().find((x) => x.name === text);
           const word = p.mode === 'move' && this.R.chance(0.4) && (!v || v.moved || this.may(this.takeable(v)));
-          if (word && v) v.moved = true;
+          if (p.t.k === 'slice' && v && !this.may(v.loop === this.loops && v.closure === this.closures)) throw new Stuck();
+          if ((word || p.t.k === 'slice') && v) v.moved = true;
           args[i] = word ? `move ${text}` : text;
         } else if (p.t.k === 'slice') {
           args[i] = this.borrowed(p.t);
