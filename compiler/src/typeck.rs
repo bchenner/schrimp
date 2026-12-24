@@ -1146,6 +1146,7 @@ impl<'w> Checker<'w> {
                 label = format!("{}; convert with `as {}`", label, w)
             }
             (_, Ty::Option(w), g) if **w == *g => label = format!("{}; wrap it in `some(..)`", label),
+            (_, w, Ty::Option(g)) if *w == **g => label = format!("{}; `unwrap_or(x)` takes the value out, or gives `x` if there is none", label),
             (_, Ty::Array(..), Ty::Vec(_)) => label = format!("{}; `[a, b]` is a `Vec` unless its variable has the type `[T; N]`", label),
             (_, Ty::Vec(_), Ty::Array(..)) => label = format!("{}; `copy(x[..])` makes a `Vec`", label),
             _ => {}
@@ -3554,8 +3555,8 @@ pub fn h36(s: str, b: []u8) u32? {
         "gpu_graph", "GpuGraphBuilder.up", "GpuGraphBuilder.alloc", "GpuGraphBuilder.dispatch_1d", "GpuGraphBuilder.down",
         "GpuGraph.node_count", "GpuGraph.to_dag_json", "GpuGraph.join", "Io.spawn", "Io.join", "copy", "view_mut",
         "tile_mma", "vector.store", "mask.select", "lanes2.swizzle", "lanes4.swizzle", "lanes8.swizzle", "lanes16.swizzle",
-        "lanes2.shuffle", "lanes4.shuffle", "lanes4::gather", "lanes8.shuffle", "lanes16.shuffle", "str.push_str", "StridedView1.slice", "StridedView2.slice_2d", "[]f32.sort_f32", "[]f64.sort_f64",
-        "[]str.join",
+        "lanes2.shuffle", "lanes4.shuffle", "lanes4::gather", "lanes8.shuffle", "lanes16.shuffle", "str.push_str",
+        "StridedView1.slice", "StridedView2.slice_2d", "[]f32.sort_f32", "[]f64.sort_f64", "[]str.join",
     ];
     /// One function per row, with the arguments as its parameters and the result stored in a
     /// variable of the type the row says.
