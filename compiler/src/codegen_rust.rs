@@ -1544,7 +1544,7 @@ impl RustGen {
                 let same_ref = ty.is_none() && self.names.refs.contains(from);
                 let is_slice = match ty {
                     Some(t) => matches!(t, TypeExpr::Slice(_)),
-                    None => matches!(self.ty(value), Ty::Slice(_)),
+                    None => matches!(self.ty(value), Ty::Slice(_)) || self.facts.is_lent_vec(&self.current_fn_name, value.span),
                 };
                 let val_str = if takes_over { from.to_string() } else { self.expr_str(value) };
                 // Calling a closure that changes something needs a `mut` name.

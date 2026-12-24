@@ -20,7 +20,7 @@
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 - **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
 - **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
-- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. Elements must copy; go over the indexes of a `Vec[str]`.
+- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `rows[i]`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. Elements must copy; go over the indexes of a `Vec[str]`.
 - **Syntax errors:** `smp check` reports the first one of each function or other item (`SYN001`-`SYN004`) and nothing else until the file can be read. `return` and `continue` are reported each time, with the edit that `smp fix` applies.
 
 ### Minimal EBNF Core

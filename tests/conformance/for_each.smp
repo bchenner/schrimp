@@ -18,6 +18,15 @@ pub fn of_a_field(n: usize) f32 { let m = Mesh { points: vec_filled(2.0, n), at:
 fn squares(n: u32) Vec[u32] { let mut v: Vec[u32] = vec_new(); for i in 0..n { v.push(i * i); } ret v; }
 //= of_a_call(5) -> 30
 pub fn of_a_call(n: u32) u32 { let mut s: u32 = 0; for q in squares(n) { s += q; } ret s; }
+//= of_rows() -> 12367
+pub fn of_rows() f32 {
+  let rows: Vec[Vec[f32]] = [[1.0, 2.0], [3.0]];
+  let ms = [Mesh { points: [6.0, 7.0], at: vec3(0.0, 0.0, 0.0) }];
+  let mut s: f32 = 0.0;
+  for i in 0..rows.len { for x in rows[i] { s = s * 10.0 + x; } }
+  for p in ms[0].points { s = s * 10.0 + p; }
+  ret s;
+}
 //= pairs([1, 2], [10, 20]) -> 90
 pub fn pairs(xs: []i32, ys: []i32) i32 { let mut s: i32 = 0; for x in xs { for y in ys { s += x * y; } } ret s; }
 //= one_name([3, 4]) -> 143

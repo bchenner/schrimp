@@ -16,11 +16,12 @@ use std::sync::{Arc, OnceLock};
 use crate::abilities::{Can, Runtime, of_runtime_type};
 use crate::array_lens::ARRAY_LENGTH;
 use crate::ast::*;
+use crate::ast_walk::place_root;
 use crate::builtins::{self, Operators, Place};
 use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lexer::lex;
-use crate::parser::Parser;
+use crate::parser::{EACH_IN, Parser};
 use crate::resolver::IMPORT_BY_NAME;
 use crate::sources::Sources;
 use crate::span::{Applicability, Diagnostic, Span};
@@ -1673,7 +1674,17 @@ impl<'w> Checker<'w> {
                             self.spans.push((value.span, t.clone()));
                             t
                         }
-                        _ => self.infer(value),
+                        _ => {
+                            let t = self.infer(value);
+                            match self.shallow(&t) {
+                                // `for x in rows[i]` lends the row. Nothing takes it out of its list.
+                                Ty::Vec(of) if name.starts_with(EACH_IN) && place_root(value).is_some() => {
+                                    self.as_slices.insert((value.span.start, value.span.end));
+                                    Ty::Slice(of)
+                                }
+                                _ => t,
+                            }
+                        }
                     },
                 };
                 let t = if t == Ty::Never { Ty::Unknown } else { t };
@@ -2045,7 +2056,8 @@ impl<'w> Checker<'w> {
             ExprKind::Closure { params, body } => self.closure(params, body, e.span, &[], None),
             ExprKind::Try(x) => {
                 let t = self.infer(x);
-                if let Ty::Result(t, _) = self.shallow(&t) {
+                let is_err = matches!(&x.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(f) if f == "err" || f == "Err"));
+                if let (Ty::Result(t, _), true) = (self.shallow(&t), is_err) {
                     if let Ty::Var(v) = self.shallow(&t) {
                         // `err(e)?` leaves here, so its value needs no type.
                         self.vars[v].loose = true;
@@ -2491,8 +2503,12 @@ impl<'w> Checker<'w> {
             return Some(t);
         }
         let (a, b) = (self.seen(l.1), self.seen(r.1));
+        // Only an integer goes with an integer, and `x *= ..` leaves a number what it is.
+        let is_int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::AnyInt);
+        let is_open = |t: &Ty| matches!(self.shallow(t), Ty::Var(_));
+        let told = is_open(r.1) && (is_int(&a) || is_number(&a) && sign.ends_with('=')) || is_open(l.1) && is_int(&b);
         let ok = match (&a, &b) {
-            _ if is_number(&a) && is_number(&b) => {
+            _ if told || is_number(&a) && is_number(&b) => {
                 let ok = self.unify(l.1, r.1);
                 if ok {
                     return Some(l.1.clone());
@@ -3168,9 +3184,7 @@ impl<'w> Checker<'w> {
         loop {
             let outermost = std::ptr::eq(at, whole);
             at = match &at.kind {
-                ExprKind::Ident(n) if !assigned || self.local(n).is_some() || !self.w.fns.contains_key(n) && self.type_of(at) == Ty::Unknown => return,
-                // check.rs says what to do with a constant.
-                ExprKind::Ident(n) if self.w.consts.contains_key(n) => return,
+                ExprKind::Ident(n) if !assigned || self.local(n).is_some() || !self.w.fns.contains_key(n) => return,
                 ExprKind::Field(base, f) => {
                     let on = self.type_of(base);
                     let own_field = |n: &String| {

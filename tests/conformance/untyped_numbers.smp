@@ -19,6 +19,14 @@ pub fn narrow(x: u8) u8 { let top = 255; let sum = top + x; ret sum; }
 //= from_a_block(4) -> 536870912
 pub fn from_a_block(x: u32) u32 { let h = if x > 3 { 1 } else { 2 }; ret h.rotate_right(x - 1); }
 
+fn summed(xs: []str) i64!str {
+    let mut s: i64 = 0;
+    for i in 0..xs.len { s += xs[i].parse().ok_or("no number")?; s = 2 * xs[i].parse().unwrap_or(0) + s; }
+    ret ok(s);
+}
+//= read_from_text() -> 15000000018
+pub fn read_from_text() i64 { ret summed(["1", "5000000005"]).unwrap_or(0); }
+
 struct Duo[A, B] { left: A, right: B }
 enum Way { One, Two }
 //= named_in_an_arm(7) -> 7
