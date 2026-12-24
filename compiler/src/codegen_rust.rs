@@ -251,14 +251,41 @@ fn expr_mentions_spec_only(e: &Expr) -> bool {
     }
 }
 
-/// `s[i] op= v` without a bounds check. An index that reads `s` (`v[v.len - 1] = x`) is made first: a
-/// `Vec` cannot be read while the store borrows it.
-fn unchecked_store(s: &str, reads_s: bool, i: &str, tag: &str, checked: Option<Checked>, op: AssignOp, v: &str) -> String {
+/// Only names, numbers and operators. Anything else is evaluated before the `unsafe` block of an unchecked
+/// access: inside it, rustc would accept a call of an unsafe function that nothing proved.
+fn calls_nothing(e: &Expr) -> bool {
+    struct V(bool);
+    impl Visit for V {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.0 &= matches!(
+                e.kind,
+                ExprKind::Ident(_)
+                    | ExprKind::Path(_)
+                    | ExprKind::Int(_)
+                    | ExprKind::Float(_)
+                    | ExprKind::Bool(_)
+                    | ExprKind::Field(..)
+                    | ExprKind::Index(..)
+                    | ExprKind::Unary(..)
+                    | ExprKind::Binary(..)
+                    | ExprKind::Cast(..)
+            );
+            self.0
+        }
+    }
+    let mut v = V(true);
+    walk_expr(&mut v, e);
+    v.0
+}
+
+/// `s[i] op= v` without a bounds check. With `apart`, the index and the value are made first: a `Vec`
+/// cannot be read while the store borrows it (`v[v.len - 1] = x`), and see `calls_nothing`.
+fn unchecked_store(s: &str, apart: bool, i: &str, tag: &str, checked: Option<Checked>, op: AssignOp, v: &str) -> String {
     let index = format!("({}) as usize", i);
-    let (first, at) = if reads_s { (format!("let __i = {}; ", index), "__i") } else { (String::new(), index.as_str()) };
+    let (first, at) = if apart { (format!("let __i = {}; ", index), "__i") } else { (String::new(), index.as_str()) };
     match checked {
         Some(c) => c.assign(&first, &format!("{} unsafe {{ {}.get_unchecked_mut({}) }}", tag, s, at), op, v),
-        None if reads_s => format!("{{ let __r = {}; {}{} unsafe {{ *{}.get_unchecked_mut({}) {} __r; }} }}", v, first, tag, s, at, op.as_str()),
+        None if apart => format!("{{ let __r = {}; {}{} unsafe {{ *{}.get_unchecked_mut({}) {} __r; }} }}", v, first, tag, s, at, op.as_str()),
         None => format!("{} unsafe {{ *{}.get_unchecked_mut({}) {} {}; }}", tag, s, at, op.as_str(), v),
     }
 }
@@ -1426,15 +1453,16 @@ impl RustGen {
                 if let ExprKind::Index(base, idx) = &target.kind {
                     if let ExprKind::Ident(s) = &base.kind {
                         let span_key = (target.span.start, target.span.end);
+                        let apart = mentions(idx, s) || !calls_nothing(idx) || !calls_nothing(value);
                         if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                             let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                             let i = self.proved_index_str(idx);
-                            self.line(&unchecked_store(s, mentions(idx, s), &i, &w.inline_tag(), checked, *op, &v));
+                            self.line(&unchecked_store(s, apart, &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         } else if let Some(h) = self.hoisted.get(&span_key) {
                             let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
                             let i = self.expr_str(idx);
-                            self.line(&unchecked_store(s, mentions(idx, s), &i, &w.inline_tag(), checked, *op, &v));
+                            self.line(&unchecked_store(s, apart, &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         }
                     }
@@ -1940,8 +1968,9 @@ impl RustGen {
                 let c = self.expr_str(callee);
                 // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
                 if let Some((xs, at, _)) = vector_load(callee, args) {
+                    let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs) && calls_nothing(at));
                     let (xs, at) = (self.expr_str_raw_ident(xs), self.expr_str(at));
-                    return match self.hoisted_tag(expr.span) {
+                    return match tag {
                         Some(tag) => format!("({} unsafe {{ {}_unchecked(&{}[..], {}) }})", tag, c, xs, at),
                         None => format!("{}(&{}[..], {})", c, xs, at),
                     };
@@ -1986,8 +2015,9 @@ impl RustGen {
                 } else if let Some((xs, _)) = vector_store(method, args) {
                     // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
                     // the index come first: both may read `xs`, as in `xs.len - 4`.
+                    let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs));
                     let xs = self.expr_str_raw_ident(xs);
-                    let store = match self.hoisted_tag(expr.span) {
+                    let store = match tag {
                         Some(tag) => format!("{} unsafe {{ __v.store_unchecked(&mut {}[..], __at) }}", tag, xs),
                         None => format!("__v.store(&mut {}[..], __at)", xs),
                     };
@@ -2022,12 +2052,19 @@ impl RustGen {
                 let b = self.expr_str_raw_ident(base);
                 if let ExprKind::Ident(_) = &base.kind {
                     let span_key = (expr.span.start, expr.span.end);
+                    let read = |tag: String, i: String| {
+                        if calls_nothing(idx) {
+                            format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", tag, b, i)
+                        } else {
+                            format!("(*{{ let __i = ({}) as usize; {} unsafe {{ {}.get_unchecked(__i) }} }})", i, tag, b)
+                        }
+                    };
                     if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                         let w = SiteWitness::mint_bounds(wid.clone(), false, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.proved_index_str(idx));
+                        return read(w.inline_tag(), self.proved_index_str(idx));
                     } else if let Some(h) = self.hoisted.get(&span_key) {
                         let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                        return format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", w.inline_tag(), b, self.expr_str(idx));
+                        return read(w.inline_tag(), self.expr_str(idx));
                     }
                 }
                 format!("{}[{}]", b, self.usize_str(idx))
@@ -2579,4 +2616,32 @@ fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::Parser;
+    use crate::proof_witness::GENERATED_USER_CODE_MARKER;
+
+    /// rustc refuses an unsafe function outside an `unsafe` block, so a call must not get into one.
+    #[test]
+    fn no_call_of_the_program_is_in_an_unsafe_block() {
+        let source = "@verify(bounds) pub fn f(xs: []u32, k: usize) u32 req xs.len > 3 {
+            let mut v: Vec[u32] = vec_filled(1, 4);
+            v[k.min(3)] = 5;
+            v[k & 3] = xs[k.min(2)].max(7);
+            v[k & 1] += xs[k & 3].min(9);
+            ret v[xs[k.min(1)].min(3) as usize];
+        }";
+        let prog = Parser::new(lex(source).0).parse_program();
+        let rust = emit_rust(&prog, EmitKind::Module { extern_c: false }, true);
+        let code = rust.split(GENERATED_USER_CODE_MARKER).nth(1).expect("the code of the program");
+        let blocks: Vec<&str> = code.split("unsafe {").skip(1).map(|b| b.split('}').next().unwrap_or("")).collect();
+        assert_eq!(blocks.len(), 7, "{code}");
+        for b in blocks {
+            assert!(!b.contains(".min(") && !b.contains(".max("), "{b}");
+        }
+    }
 }

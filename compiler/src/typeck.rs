@@ -965,7 +965,8 @@ impl<'w> Checker<'w> {
             || ix.names.contains(n)
             || self.is_autodiff(n)
             || matches!(n, "Some" | "Ok" | "Err" | "drop")
-            || ["__smp", "SCHRIMP_", "SMP_"].iter().any(|p| n.starts_with(p));
+            // Only the compiler may go past the `req` of a function.
+            || ["__smp", "SCHRIMP_", "SMP_"].iter().any(|p| n.starts_with(p)) && !n.starts_with("__smp_unchecked_");
         known.then_some(Ty::Unknown)
     }
 
