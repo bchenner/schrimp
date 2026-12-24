@@ -32,3 +32,39 @@ pub fn normals(pos: []f32, mut out: []f32) i32 {
   ret 0;
 }
 pub fn collatz(n: u32) u32 { let mut m: u32 = 0; for s in 1..n { let mut x: u32 = s; let mut c: u32 = 0; while x != 1 { if x % 2 == 0 { x = x / 2; } else { x = x * 3 + 1; } c += 1; } if c > m { m = c; } } ret m; }
+// Pixels, 8 bits a channel, with whole numbers in between.
+pub fn blend8(top: []u8, mut under: []u8, alpha: u32) i32 {
+  for i in 0..top.len { under[i] = (((top[i] as u32) * alpha + (under[i] as u32) * (255 - alpha) + 127) / 255) as u8; }
+  ret 0;
+}
+fn clamp8(x: i32) u8 { if x < 0 { ret 0; } if x > 255 { ret 255; } ret x as u8; }
+pub fn yuv(ys: []u8, us: []u8, vs: []u8, mut rgb: []u8) i32 {
+  for i in 0..ys.len {
+    let y: i32 = ((ys[i] as i32) - 16) * 298; let u: i32 = (us[i] as i32) - 128; let v: i32 = (vs[i] as i32) - 128;
+    rgb[3 * i] = clamp8((y + 409 * v + 128) / 256);
+    rgb[3 * i + 1] = clamp8((y - 100 * u - 208 * v + 128) / 256);
+    rgb[3 * i + 2] = clamp8((y + 516 * u + 128) / 256);
+  }
+  ret 0;
+}
+pub fn sad(a: []u8, b: []u8) u32 {
+  let mut s: u32 = 0;
+  for i in 0..a.len { let x: i32 = (a[i] as i32) - (b[i] as i32); s += (if x < 0 { -x } else { x }) as u32; }
+  ret s;
+}
+pub fn sobel(src: []u8, w: usize, h: usize, mut out: []u8) i32 {
+  for y in 1..(h - 1) {
+    for x in 1..(w - 1) {
+      let i: usize = y * w + x;
+      let gx: i32 = (src[i - w + 1] as i32) + 2 * (src[i + 1] as i32) + (src[i + w + 1] as i32) - (src[i - w - 1] as i32) - 2 * (src[i - 1] as i32) - (src[i + w - 1] as i32);
+      out[i] = clamp8(if gx < 0 { -gx } else { gx });
+    }
+  }
+  ret 0;
+}
+pub fn flip(src: []f32, mut out: []f32) i32 { let n: usize = src.len; for i in 0..n { out[i] = src[n - 1 - i]; } ret 0; }
+pub fn dot_i32(a: []i32, b: []i32) i32 { let mut s: i32 = 0; for i in 0..a.len { s += a[i] * b[i]; } ret s; }
+pub fn gather(xs: []f32, index: []u32, mut out: []f32) i32 {
+  for i in 0..index.len { let p: usize = 3 * (index[i] as usize); out[i] = xs[p] + xs[p + 1] + xs[p + 2]; }
+  ret 0;
+}

@@ -44,6 +44,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo build --release --manifest-path compiler/Cargo.toml
 
+      # The compiler of this commit, for people who cannot build it themselves.
+      - name: Keep the compiler
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: schrimp-${{ matrix.os }}
+          path: |
+            compiler/target/release/schrimp
+            compiler/target/release/schrimp.exe
+          retention-days: 14
+
       - name: Check valid .smp + reject all 7 safety violations
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash

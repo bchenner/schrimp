@@ -21,6 +21,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-loops-'));
 let seed = 7;
 const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
 const f32 = (n) => Float32Array.from({ length: n }, () => rnd() - 0.5);
+const i32 = (n, below) => Int32Array.from({ length: n }, () => (rnd() - 0.5) * 2 * below);
 const u32 = (n, below) => Uint32Array.from({ length: n }, () => rnd() * below);
 const u8 = (n) => Uint8Array.from({ length: n }, () => rnd() * 256);
 const N = 1 << 16;
@@ -39,6 +40,13 @@ const FILES = {
     ['matmul', f32(96 * 96), f32(96 * 96), 96, new Float32Array(96 * 96)],
     ['normals', f32(9 * 8000), new Float32Array(3 * 8000)],
     ['collatz', 5000],
+    ['blend8', u8(N), u8(N), 90],
+    ['yuv', u8(N), u8(N), u8(N), new Uint8Array(3 * N)],
+    ['sad', u8(N), u8(N)],
+    ['sobel', u8(256 * 256), 256, 256, new Uint8Array(256 * 256)],
+    ['flip', f32(N), new Float32Array(N)],
+    ['dot_i32', i32(N, 100), i32(N, 100)],
+    ['gather', f32(3 * 4096), u32(N, 4096), new Float32Array(N)],
   ],
   vector_loops: [
     ['gain', f32(N), new Float32Array(N), N, 0.7],
