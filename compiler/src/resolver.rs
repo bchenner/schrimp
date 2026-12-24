@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::array_lens::resolve_array_lens;
 use crate::ast::*;
 use crate::ast_walk::{VisitMut, walk_contract_mut, walk_item_mut};
+use crate::builtins::is_known_type;
 use crate::c_header::parse_c_header_file;
 use crate::declarations::DEFINED_TWICE;
 use crate::lexer::lex;
@@ -302,7 +303,10 @@ impl Loader {
         }
         // The hosts of `main` and of a kernel know them by name.
         let host_calls = |item: &Item| matches!(item, Item::Fn(f) if f.sig.is_gpu || f.sig.name == "main");
-        let taken: Vec<String> = self.modules[0].prog.items.iter().filter(|i| declared(i).is_some_and(|(n, _)| free.contains(n)) && !host_calls(i)).flat_map(names_of).collect();
+        // `struct Net { .. }` must not be taken for the capability.
+        let is_type = |item: &Item| matches!(item, Item::Struct(_) | Item::Enum(_) | Item::Declare(DeclareItem::Struct { .. } | DeclareItem::Enum { .. }));
+        let is_taken = |item: &&Item| declared(item).is_some_and(|(n, _)| free.contains(n) && !host_calls(item) || is_type(item) && is_known_type(n));
+        let taken: Vec<String> = self.modules[0].prog.items.iter().filter(is_taken).flat_map(names_of).collect();
         if !taken.is_empty() {
             let suffix = self.suffix(&self.files[0].module);
             self.files[0].names.extend(taken.into_iter().map(|n| (n.clone(), n + &suffix)));

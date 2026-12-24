@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, walk_block};
+use crate::ast_walk::{Visit, VisitMut, walk_block, walk_expr_mut, walk_item_mut};
 use crate::autodiff::emit_wgsl_autodiff;
+use crate::typeck::{Ty, check_types};
 
 #[derive(Clone, Debug)]
 struct SharedTileMeta {
@@ -12,12 +13,63 @@ struct SharedTileMeta {
     xor_swizzle: bool,
 }
 
+/// WGSL converts no number by itself, and a whole number is written there as a `u32`. This makes `1` an
+/// `i32` or an `f32` where the program means one, and counts in `i32` from `for k in -2..3`.
+fn with_number_types(prog: &Program) -> Program {
+    type Types = HashMap<(usize, usize), Ty>;
+    let is_i32 = |of: &Types, e: &Expr| of.get(&(e.span.start, e.span.end)) == Some(&Ty::Int("i32"));
+    let as_i32 = |e: Expr| Expr { span: e.span, kind: ExprKind::Cast(Box::new(e), TypeExpr::Named("i32".to_string(), vec![])) };
+
+    struct Literals<'a, F>(&'a Types, F);
+    impl<F: Fn(Expr) -> Expr> VisitMut for Literals<'_, F> {
+        fn expr(&mut self, e: &mut Expr) {
+            let ExprKind::Int(n) = e.kind else { return walk_expr_mut(self, e) };
+            match self.0.get(&(e.span.start, e.span.end)) {
+                Some(Ty::Int("i32")) => *e = (self.1)(e.clone()),
+                Some(Ty::Float("f32")) => e.kind = ExprKind::Float(n as f64),
+                _ => {}
+            }
+        }
+    }
+    fn counters(b: &mut Block, signed: &dyn Fn(&Expr) -> bool, as_i32: &dyn Fn(Expr) -> Expr) {
+        for st in &mut b.stmts {
+            match st {
+                Stmt::ForRange { start, end, body, .. } => {
+                    if signed(start) || signed(end) {
+                        *start = as_i32(start.clone());
+                    }
+                    counters(body, signed, as_i32);
+                }
+                Stmt::While { body, .. } => counters(body, signed, as_i32),
+                Stmt::If { then_blk, else_blk, .. } => {
+                    counters(then_blk, signed, as_i32);
+                    if let Some(b) = else_blk {
+                        counters(b, signed, as_i32);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let info = check_types(prog);
+    let mut prog = prog.clone();
+    for item in &mut prog.items {
+        let Item::Fn(f) = item else { continue };
+        let Some(of) = info.types.get(&f.sig.name) else { continue };
+        counters(&mut f.body, &|e| is_i32(of, e), &as_i32);
+        walk_item_mut(&mut Literals(of, as_i32), item);
+    }
+    prog
+}
+
 /// Emits portable WebGPU Shading Language (WGSL) compute shaders for all `gpu fn` kernels
 /// (and any pure `@gpu_helper` / `@diff` functions shared between CPU and GPU).
 /// Supports 1D/2D workgroups, auto `+1` bank-conflict-free `@shared_tile` padding & XOR swizzle,
 /// `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` handle bindings, vector swizzle rvalue + core-WGSL
 /// lvalue desugaring, `@diff` forward/reverse shader AD, and Tier-2 `plane_*` subgroup collectives.
-pub fn emit_wgsl(prog: &Program) -> String {
+pub fn emit_wgsl(source: &Program) -> String {
+    let prog = &with_number_types(source);
     let mut out = String::new();
     let helpers = collect_gpu_helpers(prog);
     let kernels = collect_gpu_kernels(prog);
@@ -36,7 +88,7 @@ pub fn emit_wgsl(prog: &Program) -> String {
     }
 
     emit_constants(&mut out, prog, &[&kernels[..], &helpers[..]].concat());
-    let ad_src = emit_wgsl_autodiff(prog);
+    let ad_src = emit_wgsl_autodiff(source);
     if !ad_src.is_empty() {
         out.push_str(&ad_src);
     }
@@ -53,10 +105,11 @@ pub fn emit_wgsl(prog: &Program) -> String {
 }
 
 /// Emits standalone `@group(0)` WGSL shader strings keyed by kernel name (for direct wgpu dispatch).
-pub fn emit_wgsl_per_kernel(prog: &Program) -> Vec<(String, String)> {
+pub fn emit_wgsl_per_kernel(source: &Program) -> Vec<(String, String)> {
+    let prog = &with_number_types(source);
     let helpers = collect_gpu_helpers(prog);
     let kernels = collect_gpu_kernels(prog);
-    let ad_src = emit_wgsl_autodiff(prog);
+    let ad_src = emit_wgsl_autodiff(source);
     let mut result = Vec::new();
     for f in kernels {
         let mut s = String::new();
@@ -588,16 +641,15 @@ fn emit_wgsl_block(
                 ..
             } => {
                 let cmp = if *inclusive { "<=" } else { "<" };
+                let (start, of) = match &start.kind {
+                    ExprKind::Cast(x, TypeExpr::Named(n, _)) if n == "i32" => (&**x, "i32"),
+                    _ => (start, "u32"),
+                };
                 out.push_str(&format!(
-                    "{}for (var {}: u32 = u32({}); {} {} u32({}); {} = {} + 1u) {{\n",
-                    pad,
-                    var,
+                    "{pad}for (var {var}: {of} = {of}({}); {var} {cmp} {of}({}); {var} = {var} + 1{}) {{\n",
                     wgsl_expr(start, renames, tiles),
-                    var,
-                    cmp,
                     wgsl_expr(end, renames, tiles),
-                    var,
-                    var
+                    &of[..1]
                 ));
                 emit_wgsl_block(out, body, indent + 1, renames, tiles);
                 out.push_str(&format!("{}}}\n", pad));
@@ -666,8 +718,9 @@ fn wgsl_tile_index(
 
 /// A shift amount: WGSL takes a `u32` only.
 fn wgsl_amount(k: &Expr, renames: &HashMap<String, String>, tiles: &HashMap<String, SharedTileMeta>) -> String {
-    match k.kind {
+    match &k.kind {
         ExprKind::Int(n) => format!("{}u", n),
+        ExprKind::Cast(x, _) if matches!(x.kind, ExprKind::Int(_)) => wgsl_amount(x, renames, tiles),
         _ => format!("u32({})", wgsl_expr(k, renames, tiles)),
     }
 }
@@ -709,6 +762,13 @@ fn wgsl_expr(
             op.as_str(),
             if op.is_shift() { wgsl_amount(r, renames, tiles) } else { wgsl_expr(r, renames, tiles) }
         ),
+        ExprKind::Cast(x, TypeExpr::Named(n, _)) if n == "i32" && matches!(x.kind, ExprKind::Int(v) if i32::try_from(v).is_ok()) => {
+            match x.kind {
+                ExprKind::Int(v) if v == i128::from(i32::MIN) => "(-2147483647i - 1i)".to_string(),
+                ExprKind::Int(v) => format!("{}i", v),
+                _ => unreachable!("the guard says so"),
+            }
+        }
         ExprKind::Cast(inner, ty) => format!("{}({})", wgsl_value_type(ty), wgsl_expr(inner, renames, tiles)),
         ExprKind::Index(base, idx) => format!(
             "{}[{}]",

@@ -462,6 +462,33 @@ gpu fn mix(xs: []u32, ks: []i32, mut out: []u32) {
     assert.match(text, /h %= /);
   },
 
+  'wgsl: whole numbers have the type they have in the program'() {
+    const src = path.join(tmp, 'gtypes.smp');
+    fs.writeFileSync(src, `mod gtypes;
+gpu fn blur(xs: []i32, mut out: []i32, mut far: []f32) {
+  let mut s: i32 = 0;
+  let mut n: u32 = 0;
+  for k in -2..3 { let at = clamp_i32(tid as i32 + k, 0, 99); s += xs[at as u32] * 3; }
+  for k in 0..4 { n += k * 2; }
+  if s > -1 { s = max_i32(s, 7) - 1; }
+  let least: i32 = -2147483648;
+  out[tid] = s << 2;
+  far[tid] = (n as f32) * 2.0;
+}
+`);
+    const r = runSmp(['build', src, '--target=wgsl', '-o', tmp]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'gtypes.wgsl'), 'utf8').replace(/[ ()]/g, '');
+    for (const want of [
+      'vars=0i;', 'varn=0u;', 'vark:i32=i32-2i;k<i323i;k=k+1i', ',0i,99i;', '*3i;', 'vark:u32=u320u;k<u324u;k=k+1u', 'n+=k*2u;',
+      'ifs>-1i{', 's=maxs,7i-1i;', '=s<<2u;', '*2.0;',
+    ]) {
+      assert.ok(text.includes(want), `${want}\n${text}`);
+    }
+    // 2147483648i is no number of WGSL, with or without a minus.
+    assert.match(text, /letleast=(-i322147483648u|-2147483647i-1i);/);
+  },
+
   'imports: two kernels that share a file, in one crate with --extern-c'() {
     const { out } = program('share', {
       'shared.smp': `mod shared;

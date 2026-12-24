@@ -249,6 +249,16 @@ pub const OPAQUE_TYPES: &[&str] = &[
     "Tile", "SharedTile", "Shared", "Cap", "Scope", "Fence", "atomic", "AtomicU32", "AtomicI32",
 ];
 
+/// A name that some stage takes for a type of the runtime, of the language or of the generated code.
+pub fn is_known_type(name: &str) -> bool {
+    const OTHERS: &str = "Vec String Option Result SoaVec Index Num Int Float Some None Ok Err Tuple HashMap BTreeMap HashSet Rc Arc \
+Clone Copy Debug Default PartialEq Eq PartialOrd Ord Hash Iterator From Into Fn FnMut FnOnce Drop Send Sync Sized Sort Inspect Places";
+    TYPES.iter().any(|t| t.split(' ').nth(1).is_some_and(|t| t.split('[').next() == Some(name)))
+        || TYPE_ALIASES.iter().any(|(other, _)| *other == name)
+        || OPAQUE_TYPES.contains(&name)
+        || OTHERS.split_whitespace().any(|t| t == name)
+}
+
 /// Operators of a runtime type. They work lane by lane and give the same type.
 pub struct Operators {
     pub on: &'static str,

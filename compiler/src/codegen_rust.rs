@@ -1161,7 +1161,7 @@ impl RustGen {
         }
         for p in &f.sig.params {
             self.nums.bind_param(p, &f.sig.type_params);
-            if let Some(rank) = self.vec_rank(&p.ty) {
+            if let Some(rank) = vec_rank_of_type(&p.ty) {
                 self.names.vec_vars.insert(p.name.clone(), rank);
             }
             if let TypeExpr::Named(sn, _) = &p.ty {
@@ -1537,7 +1537,7 @@ impl RustGen {
                     return;
                 }
                 let mut_kw = if *is_mut { "mut " } else { "" };
-                let rank = ty.as_ref().and_then(|t| self.vec_rank(t)).or_else(|| self.infer_vec_rank(value));
+                let rank = ty.as_ref().and_then(vec_rank_of_type).or_else(|| self.infer_vec_rank(value));
                 let has_len = self.expr_or_ty_has_len_field(ty.as_ref(), value);
                 let ty_str = ty
                     .as_ref()
@@ -3045,14 +3045,9 @@ impl RustGen {
         self.is_struct_with_len_field(val)
     }
 
-    /// `None` for a struct of the program that has the name `Vec3`.
-    fn vec_rank(&self, ty: &TypeExpr) -> Option<u8> {
-        vec_rank_of_type(ty).filter(|_| !matches!(ty, TypeExpr::Named(n, _) if self.struct_fields.contains_key(n)))
-    }
-
     fn infer_vec_rank(&self, expr: &Expr) -> Option<u8> {
         if let Ty::Named(n, _) = self.ty(expr) {
-            return self.vec_rank(&TypeExpr::Named(n.clone(), Vec::new()));
+            return vec_rank_of_type(&TypeExpr::Named(n.clone(), Vec::new()));
         }
         match &expr.kind {
             ExprKind::Ident(name) => self.names.vec_vars.get(name).copied(),
@@ -3062,7 +3057,7 @@ impl RustGen {
                         "vec2" | "scale_v2" | "norm2" => Some(2),
                         "vec3" | "scale_v3" | "norm3" | "cross3" | "mix_v3" | "clamp_v3" => Some(3),
                         "vec4" | "scale_v4" | "tex_sample_2d" | "tex_sample_3d" | "tex_load_2d" | "tex_load_3d" | "tex_load_storage_2d" => Some(4),
-                        other => self.fn_rets.get(other).and_then(|t| self.vec_rank(t)),
+                        other => self.fn_rets.get(other).and_then(vec_rank_of_type),
                     }
                 } else {
                     None

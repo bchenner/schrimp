@@ -599,11 +599,11 @@ export function printProgram(prog) {
 
 /// The same program as two files: the helpers in `shared.smp`, next to private functions with the names of the first file.
 export function printInTwoFiles(prog) {
-  const names = prog.helpers.map((h) => h.name);
+  const names = [...Object.keys(prog.structs ?? {}), ...prog.helpers.map((h) => h.name)];
   const shared = printProgram({ ...prog, helpers: [], fns: prog.helpers.map((h) => ({ ...h, pub: true })), traps: [] });
   const others = prog.fns.map((f) => `fn ${f.name}() bool { ret true; }\n`).join('');
-  const text = printProgram({ ...prog, helpers: [] });
-  return [names.length ? text.replace('\n', `\nuse shared::{${names.join(', ')}};\n`) : text, shared.replace('mod fuzz;', 'mod shared;') + others];
+  const text = printProgram({ ...prog, helpers: [] }).replace(/^struct .*\n/gm, '');
+  return [names.length ? text.replace('\n', `\nuse shared::{${names.join(', ')}};\n`) : text, shared.replace('mod fuzz;', 'mod shared;').replace(/^struct /gm, 'pub struct ') + others];
 }
 
 // ---- interpreter ------------------------------------------------------------------------------

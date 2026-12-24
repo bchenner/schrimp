@@ -29,6 +29,8 @@
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
 - [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
 - [x] **`for x in xs`** over slices, lists and arrays *(tests/conformance/for_each.smp)*
+- [x] **`min_T`, `max_T` and `clamp_T` for every integer type**, also at compile time and in shaders; proofs and overflow checks know the limits *(tests/conformance/integer_limits.smp, verify_proved.smp, verify_false_methods.smp; random programs)*
+- [x] **A type may have the name of a runtime type**: `struct Net`, `struct Vec3`, `enum Result` *(tests/conformance/names_of_types.smp)*
 - [x] **What `smp check` accepts, rustc accepts:** random typed programs in CI, and programs with one mistake made on purpose *(scripts/fuzz-check-rustc.mjs)*
 - [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T`, views, capabilities and running jobs inside structs and enums *(tests/conformance/cannot_store.smp)*
 - [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam), and `@copy` structs and enums that copy when used (`OWN005` if a field cannot) *(tests/conformance/copies.smp, copies_not_plain.smp)*
@@ -46,7 +48,7 @@
 ## 3. GPU Compilation, Shaders & Hardware Execution (Tracks 3, 5)
 - [x] **Unified host + `gpu fn` syntax in one `.smp` file**
 - [x] **Static GPU safety checks:** host capability ban (`GPU001`), O(N) WGSL barrier uniformity check (`GPU002`), `@ref` CPU reference validation (`GPU003`)
-- [x] **Portable WGSL compute codegen (`--target=wgsl`)** with per-kernel standalone `@group(0)` files, multi-kernel `@group(k)` isolation, and automatic 16-byte uniform struct padding
+- [x] **Portable WGSL compute codegen (`--target=wgsl`)** with per-kernel standalone `@group(0)` files, multi-kernel `@group(k)` isolation, and automatic 16-byte uniform struct padding; whole numbers and loop counters are `i32`, `u32` or `f32` as in the program *(scripts/test-targets.mjs looks at the text of the shader; no shader compiler runs in CI)*
 - [x] **Native hardware GPU runner (`schrimp-gpu` via `wgpu`)** executing real Schrimp `.wgsl` kernels on Vulkan/DX12/Metal silicon
 - [x] **Differential CPU `@ref` vs. Hardware GPU precision oracle** measuring max channel error (LSB/ULP), SQNR (dB), and exact pixel diff counts
 - [x] **`schrimp test --gpu`** validating every `gpu fn` directly against real GPU drivers
