@@ -251,6 +251,18 @@ fn expr_mentions_spec_only(e: &Expr) -> bool {
     }
 }
 
+/// `s[i] op= v` without a bounds check. An index that reads `s` (`v[v.len - 1] = x`) is made first: a
+/// `Vec` cannot be read while the store borrows it.
+fn unchecked_store(s: &str, reads_s: bool, i: &str, tag: &str, checked: Option<Checked>, op: AssignOp, v: &str) -> String {
+    let index = format!("({}) as usize", i);
+    let (first, at) = if reads_s { (format!("let __i = {}; ", index), "__i") } else { (String::new(), index.as_str()) };
+    match checked {
+        Some(c) => c.assign(&first, &format!("{} unsafe {{ {}.get_unchecked_mut({}) }}", tag, s, at), op, v),
+        None if reads_s => format!("{{ let __r = {}; {}{} unsafe {{ *{}.get_unchecked_mut({}) {} __r; }} }}", v, first, tag, s, at, op.as_str()),
+        None => format!("{} unsafe {{ *{}.get_unchecked_mut({}) {} {}; }}", tag, s, at, op.as_str(), v),
+    }
+}
+
 fn is_scalar_type(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(
         n.as_str(),
@@ -1417,20 +1429,12 @@ impl RustGen {
                         if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                             let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                             let i = self.proved_index_str(idx);
-                            let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
-                            self.line(&match checked {
-                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), *op, &v),
-                                None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
-                            });
+                            self.line(&unchecked_store(s, mentions(idx, s), &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         } else if let Some(h) = self.hoisted.get(&span_key) {
                             let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
                             let i = self.expr_str(idx);
-                            let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
-                            self.line(&match checked {
-                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), *op, &v),
-                                None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
-                            });
+                            self.line(&unchecked_store(s, mentions(idx, s), &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         }
                     }
