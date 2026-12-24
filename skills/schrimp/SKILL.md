@@ -135,6 +135,8 @@ pub fn peak(xs: []f32) f32 {
 }
 ```
 
+- Do not write a Taylor series: `F32x4` and `F64x2` have `sin cos tan sin_cos exp exp2 ln log2`, `F32x4` also `pow(y) atan2(x) asin acos`, with the same bits on every target and errors in `SPEC.md` (*Math on Vectors*). `let t = v.sin_cos();` has `t.sin` and `t.cos`. The scalar `sin_f32(x)`, `exp_f64(x)` .. are those of the system, and the last bits differ between systems.
+- A table: `F32x4::gather(xs, at)` with `at` a `U32x4` or `I32x4`. Keep some lanes: `v.pack(m).store(mut out, n); n += m.count() as usize;`. A sound that fades out: `y = y.mul(k).flush();`, also on a scalar.
 - `v.store(mut out, i)` needs the `mut`. Compare gives a mask: `v.lt(w).select(a, b)`. Lanes of `swizzle(2, 1, 0, 3)` are literals.
 - Use `a.mul(b).add(c)`; `fma` rounds once on every target and is slow software without FMA hardware.
 - A plain loop over slices with no branch and no `f32` sum is often vectorized by LLVM already: measure with `node scripts/bench-simd.mjs` before you write it by hand.

@@ -92,6 +92,7 @@
 - [x] **Zero-copy PyTorch / NumPy DLPack (`DLManagedTensor` v0.8/v1.0) & PEP 427 `cp39-abi3` wheel export (`@py_export`, `@torch_op`, `--target=wheel`)** *(verified LIVE on Python 3.12 + NumPy 2.5.4 + PyTorch 2.14.1+cpu: exact `data_ptr()` match = 0-copy + `torch.library.custom_op` PASS in v0.5 Wave 4)*
 - [x] **First-class bit-exact `f16` / `bf16` / `f8e4` (OCP E4M3FN, NO Inf, max `448.0`, NaN `0x7F`) / `f8e5` (OCP E5M2)** RNE storage & math *(verified on exact IEEE/OCP bit vectors & tie boundaries in v0.5 Wave 4)*
 - [x] **Explicit portable SIMD vector intrinsics (`f32x4`, `u8x16`, `#[repr(C, align(16))]`) & multi-threaded `cpu_parallel_chunks_mut` / `cpu_parallel_for`** (multi-core native + deterministic sequential under `--dst` and Wasm32) *(verified in v0.5 Wave 4)*
+- [x] **Math on vectors (`sin cos tan sin_cos exp exp2 ln log2`, `pow atan2 asin acos` on `F32x4`), `gather`, `pack`, `flush`, and an `f64` twin of every `f32` function** *(error, edges and a fixed digest of the bits: `scripts/test-math.mjs`; the same bits in debug, `--release`, wasm and native: `scripts/test-simd.mjs`; `tests/conformance/float_f64.smp`, `simd_places.smp`)*
 - [x] **Prebuilt 3-OS release binary distribution (`.github/workflows/release.yml` + `scripts/install.sh` + `scripts/install.ps1`)** packaging `schrimp`, `smp`, and `schrimp-gpu` for macOS arm64 (post-strip `codesign -s -`), Ubuntu 22.04 glibc 2.35+, and Windows x64 + `SHA256SUMS.txt` *(ready & verified in v0.5 Wave 4)*
 
 ---

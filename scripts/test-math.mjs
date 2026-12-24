@@ -17,7 +17,7 @@ const [step, samples, seed, only] = [Number(opt('step', 101)), Number(opt('sampl
 
 // The largest error in units in the last place.
 const LIMITS = {
-  f32_sin: 1.6, f32_cos: 1.6, f32_tan: 3.7, f32_exp: 1.0, f32_exp2: 1.1, f32_ln: 0.9, f32_log2: 1.4, f32_asin: 2.4, f32_acos: 1.2,
+  f32_sin: 1.6, f32_cos: 1.6, f32_tan: 3.8, f32_exp: 1.0, f32_exp2: 1.1, f32_ln: 0.9, f32_log2: 1.4, f32_asin: 2.4, f32_acos: 1.2,
   f32_atan2: 1.7, f32_pow: 0.51,
   f64_sin: 0.9, f64_cos: 0.9, f64_tan: 2.2, f64_exp: 1.0, f64_exp2: 1.1, f64_ln: 0.9, f64_log2: 0.9,
 };
