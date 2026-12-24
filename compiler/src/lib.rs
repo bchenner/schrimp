@@ -1362,6 +1362,9 @@ fn cmd_import_c(args: &[String]) {
                 println!("{}", format_c_header_json(&hdr));
             } else {
                 println!("{}", emit_schrimp_bindings_from_c(&hdr));
+                for d in &hdr.diagnostics {
+                    eprintln!("{}[{}]: {}", d.severity.as_str(), d.code, d.message);
+                }
             }
             if hdr.diagnostics.iter().any(|d| d.severity == Severity::Error) {
                 exit(1);
