@@ -718,6 +718,11 @@ impl NumEnv {
                 exact((r, Some(f)))
             }
             ExprKind::Unary(UnOp::Neg, x) => Some(self.calc(ArithOp::Sub, number(0), self.int(x)?)),
+            // A square is never negative.
+            ExprKind::Binary(BinOp::Mul, l, r) if same_number(l, r) => {
+                let m = self.range(l)?.magnitude();
+                Some((ArithOp::Mul.on(m, m), None))
+            }
             ExprKind::Binary(op, l, r) => match (ArithOp::of_bin(*op), &r.kind) {
                 (Some(op), _) => Some(self.calc(op, self.int(l)?, self.int(r)?)),
                 (None, ExprKind::Int(n @ 0..64)) if *op == BinOp::Shl => exact(self.calc(ArithOp::Mul, self.int(l)?, number(1 << n))),
@@ -855,6 +860,20 @@ impl NumEnv {
             Num::Int { ty, range } => range.negated().within(limits(ty)),
             _ => false,
         }
+    }
+}
+
+/// Both are the same names, numbers, arithmetic and elements of lists, so they have the same value at one moment.
+pub fn same_number(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
+        (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
+        (ExprKind::Field(x, f), ExprKind::Field(y, g)) => f == g && same_number(x, y),
+        (ExprKind::Cast(x, t), ExprKind::Cast(y, u)) => t == u && same_number(x, y),
+        (ExprKind::Unary(o, x), ExprKind::Unary(p, y)) => o == p && same_number(x, y),
+        (ExprKind::Binary(o, x, i), ExprKind::Binary(p, y, k)) => o == p && same_number(x, y) && same_number(i, k),
+        (ExprKind::Index(x, i), ExprKind::Index(y, k)) => same_number(x, y) && same_number(i, k),
+        _ => false,
     }
 }
 

@@ -29,6 +29,7 @@ use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
+use crate::table_loops::bounded_indexes;
 use crate::typeck::{Ty, check_types, closure_block};
 use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
@@ -1785,16 +1786,24 @@ impl RustGen {
     /// Writes a loop in up to three copies: without the checks that tests before it make needless, the same
     /// with overflow checks, and with every check.
     fn emit_for(&mut self, head: &ForHead, body: &Block) {
-        let sums = self.plan_loop_sums(body);
-        let plan = self.plan_hoist(head, body, true).unwrap_or_default();
+        let mut sums = self.plan_loop_sums(body);
+        let lists = std::mem::take(&mut sums.lists);
+        let mut plan = self.plan_hoist(head, body, true).unwrap_or_default();
         if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
             return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_measured(head, from, body, &m));
         }
-        if let Some(n) = self.plan_narrow(head, body, &sums) {
-            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_narrow(head, from, body, &n));
+        let narrow = self.plan_narrow(head, body, &sums);
+        if narrow.is_none() {
+            plan = self.plan_hoist(head, body, false).unwrap_or_default();
         }
-        let plan = self.plan_hoist(head, body, false).unwrap_or_default();
-        if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() {
+        // A short loop fails the test of the lists, and would lose what other tests can do for it.
+        if plan.tests.is_empty() || plan.only_tables {
+            sums.spans.extend(lists.iter().flat_map(|l| l.steps.iter().copied()));
+            sums.lists = lists;
+        }
+        if let Some(n) = narrow {
+            self.emit_copies(head, body, plan, &sums, |g, from| g.emit_narrow(head, from, body, &n));
+        } else if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() && sums.lists.is_empty() {
             self.emit_loop(head, &head.from, &head.to, body);
         } else {
             self.emit_copies(head, body, plan, &sums, |g, from| g.emit_loop(head, from, "__smp_end", body));
@@ -1844,6 +1853,9 @@ impl RustGen {
                 "__smp_sum_fits({}, {}, __smp_end, {}, {}, {})",
                 self.read_name(&s.name), from, head.inclusive, s.lo, s.hi
             ));
+        }
+        for s in &sums.lists {
+            tests.push(format!("__smp_counts_fit(&{}[..], {}, __smp_end, {}, {}, {})", s.list, from, head.inclusive, s.lo, s.hi));
         }
         if !tests.is_empty() {
             self.line(&format!("if {} {{", tests.join(" && ")));
@@ -1936,7 +1948,7 @@ impl RustGen {
         if self.narrowed.is_empty() {
             return None;
         }
-        let change = change_of(&field_path(target)?, op, value, span)?;
+        let change = change_of(target, op, value, span)?;
         let (small, ty) = self.narrowed.get(&change.span)?;
         let x = self.expr_str(change.amount);
         // A number whose type only the total tells would become an `i32`.
@@ -2118,7 +2130,9 @@ impl RustGen {
         if !self.release || self.no_hoist {
             return None;
         }
-        self.hoist_input(head, body, in_blocks, !self.seen_after_trap && self.harmless.block(body), plan_loop)
+        let harmless = !self.seen_after_trap && self.harmless.block(body);
+        let tables = bounded_indexes(body, &self.nums, &|e| is_erased_proof_expr(e, &self.lemma_fns));
+        self.hoist_input(head, body, in_blocks, harmless, |inp| plan_loop(&HoistInput { tables, ..*inp }))
     }
 
     fn hoist_input<R>(&self, head: &ForHead, body: &Block, in_blocks: bool, harmless: bool, plan: impl FnOnce(&HoistInput) -> R) -> R {
@@ -2136,6 +2150,7 @@ impl RustGen {
             lanes_of: &|name| self.nums.lanes_of(name),
             in_blocks,
             int_type_of: &|name| self.nums.int_type_of(name),
+            tables: BTreeMap::new(),
             harmless,
         })
     }
