@@ -6,14 +6,15 @@
 //! always a correct answer: it costs a check that the optimizer may still remove.
 //!
 //! Bounds come from types (`src[i] as i32` is at most 255 for a slice of `u8`), from conditions
-//! (`if x < 0 { -x }`, or whatever follows `if n > 64 { ret 0; }`) and from the results of functions.
+//! (`if x < 0 { -x }`, or whatever follows `if n > 64 { ret 0; }`) and from the results of functions. A number
+//! in a struct is known by its path (`p.w`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::ast::*;
-use crate::ast_walk::{ParamUse, Visit, name_effects, plain_range, walk_block};
+use crate::ast_walk::{ParamUse, Visit, field_path, is_in, name_effects, plain_range, root_of, walk_block};
 use crate::runtime_prelude::CORE_RUNTIME_PRELUDE;
 
 /// Inclusive bounds. Arithmetic on them saturates, which only makes them wider than needed.
@@ -245,6 +246,7 @@ fn is_not_int(name: &str) -> bool {
 
 #[derive(Debug, Clone)]
 struct Var {
+    /// A path (`p.w`) where a condition says more about a field.
     name: String,
     ty: Ty,
     /// Bounds tighter than the type's, for names that are never written.
@@ -336,21 +338,50 @@ impl NumEnv {
         self.vars.push(Var { name: var.to_string(), ty, range });
     }
 
-    pub fn knows(&self, name: &str) -> bool {
-        self.var(name).is_some()
+    /// The variable of `place` is in scope.
+    pub fn knows(&self, place: &str) -> bool {
+        self.var(root_of(place)).is_some()
     }
 
-    /// A number, a truth value or a small vector, which copying does not take away.
-    pub fn is_plain_number(&self, name: &str) -> bool {
-        self.var(name).is_some_and(|v| match &v.ty {
-            Ty::SomeInt => true,
-            Ty::Known(TypeExpr::Named(n, args)) => args.is_empty() && n != "str" && (IntTy::named(n).is_some() || is_not_int(n)),
+    /// The number, truth value or small vector that `place` is, or is a lane of. Copying one does not take it away.
+    pub fn plain_number<'p>(&self, place: &'p str) -> Option<&'p str> {
+        let ends = place.match_indices('.').map(|(k, _)| k).chain([place.len()]);
+        ends.map(|k| &place[..k]).find(|p| match self.place(p) {
+            Some((Ty::SomeInt, _)) => true,
+            Some((Ty::Known(TypeExpr::Named(n, args)), _)) => args.is_empty() && n != "str" && (IntTy::named(&n).is_some() || is_not_int(&n)),
             _ => false,
         })
     }
 
+    /// `place` is a slice, an array or a `Vec`.
+    pub fn is_list(&self, place: &str) -> bool {
+        match self.place(place) {
+            Some((Ty::Known(TypeExpr::Slice(_) | TypeExpr::Array(..)) | Ty::VecOf(_), _)) => true,
+            Some((Ty::Known(TypeExpr::Named(n, args)), _)) => n == "Vec" && args.len() == 1,
+            _ => false,
+        }
+    }
+
     fn var(&self, name: &str) -> Option<&Var> {
         self.vars.iter().rev().find(|v| v.name == name)
+    }
+
+    /// The type of a variable or of a field of one, and what is known about its value. The innermost name
+    /// counts, whether that is the variable or something a condition said about the field.
+    fn place(&self, place: &str) -> Option<(Ty, Option<Range>)> {
+        let v = self.vars.iter().rev().find(|v| is_in(place, &v.name))?;
+        let fields = place[v.name.len()..].split('.').skip(1);
+        let ty = fields.fold(v.ty.clone(), |t, f| self.field_ty(&t, f));
+        Some((ty, v.range.filter(|_| v.name == place)))
+    }
+
+    fn field_ty(&self, of: &Ty, f: &str) -> Ty {
+        let Ty::Known(TypeExpr::Named(s, _)) = of else { return Ty::Unknown };
+        match self.sigs.structs.get(s) {
+            Some(fields) => fields.iter().find(|(n, _)| n == f).map_or(Ty::Unknown, |(_, t)| Ty::Known(t.clone())),
+            None if matches!(s.as_str(), "Vec2" | "Vec3" | "Vec4") => Ty::NotInt,
+            None => Ty::Unknown,
+        }
     }
 
     /// Narrows the names in `cond` to what they can be when it is true (`holds`) or false, until the
@@ -364,16 +395,15 @@ impl NumEnv {
         let uses = |callee: &str, i: usize| self.sigs.fn_uses.get(callee)?.get(i).copied();
         let effects = name_effects(code, &uses);
         let while_testing = name_effects(&Block { stmts: Vec::new(), tail: Some(Box::new(cond.clone())), span: cond.span }, &uses);
-        let writes = |n: &String| [&effects, &while_testing].iter().any(|fx| fx.written.contains(n) || fx.resized.contains(n));
+        let writes = |n: &String| [&effects, &while_testing].iter().any(|fx| fx.writes(n) || fx.resizes(n));
         for (name, r) in facts {
             if writes(&name) {
                 continue;
             }
-            let Some(v) = self.var(&name) else { continue };
-            let Num::Int { range: all, .. } = self.num_of(&v.ty) else { continue };
-            let range = Some(v.range.map_or(all, |x| x.clip(all)).clip(r));
-            let narrower = Var { name, ty: v.ty.clone(), range };
-            self.vars.push(narrower);
+            let Some((ty, known)) = self.place(&name) else { continue };
+            let Num::Int { range: all, .. } = self.num_of(&ty) else { continue };
+            let range = Some(known.map_or(all, |x| x.clip(all)).clip(r));
+            self.vars.push(Var { name, ty, range });
         }
     }
 
@@ -416,8 +446,8 @@ impl NumEnv {
                     same => same,
                 };
                 for (x, x_op, y) in [(l, op, b), (r, mirrored, a)] {
-                    let ExprKind::Ident(n) = &x.kind else { continue };
-                    out.push((n.clone(), match x_op {
+                    let Some(n) = field_path(x) else { continue };
+                    out.push((n, match x_op {
                         Lt => Range { lo: i128::MIN, hi: y.hi.saturating_sub(1) },
                         Le => Range { lo: i128::MIN, hi: y.hi },
                         Gt => Range { lo: y.lo.saturating_add(1), hi: i128::MAX },
@@ -458,11 +488,11 @@ impl NumEnv {
         env
     }
 
-    /// The declared or inferred integer type of a variable or a constant.
-    pub fn int_type_of(&self, name: &str) -> Option<IntTy> {
-        let num = match self.var(name) {
-            Some(v) => self.num_of(&v.ty),
-            None => self.num_of(&Ty::Known(self.sigs.consts.get(name)?.clone())),
+    /// The declared or inferred integer type of a variable, a field of one, or a constant.
+    pub fn int_type_of(&self, place: &str) -> Option<IntTy> {
+        let num = match self.place(place) {
+            Some((ty, _)) => self.num_of(&ty),
+            None => self.num_of(&Ty::Known(self.sigs.consts.get(place)?.clone())),
         };
         match num {
             Num::Int { ty, .. } => ty,
@@ -470,10 +500,10 @@ impl NumEnv {
         }
     }
 
-    /// How many elements of the slice or `Vec` `name` make a 128-bit vector.
-    pub fn lanes_of(&self, name: &str) -> Option<i64> {
-        let Ty::Known(ty) = &self.var(name)?.ty else { return None };
-        let of = match ty {
+    /// How many elements of the slice or `Vec` at `place` make a 128-bit vector.
+    pub fn lanes_of(&self, place: &str) -> Option<i64> {
+        let Ty::Known(ty) = self.place(place)?.0 else { return None };
+        let of = match &ty {
             TypeExpr::Slice(t) | TypeExpr::Array(t, _) => t.as_ref(),
             TypeExpr::Named(n, args) if n == "Vec" => args.first()?,
             _ => return None,
@@ -549,14 +579,9 @@ impl NumEnv {
                 _ => Ty::Unknown,
             },
             ExprKind::Field(base, f) => match self.ty(base) {
-                Ty::Known(TypeExpr::Named(s, _)) if self.sigs.structs.contains_key(&s) => self.sigs.structs[&s]
-                    .iter()
-                    .find(|(n, _)| n == f)
-                    .map_or(Ty::Unknown, |(_, t)| Ty::Known(t.clone())),
-                Ty::Known(TypeExpr::Named(s, _)) if matches!(s.as_str(), "Vec2" | "Vec3" | "Vec4") => Ty::NotInt,
                 Ty::Known(TypeExpr::Slice(_) | TypeExpr::Array(..)) | Ty::VecOf(_) if f == "len" => named("usize"),
                 Ty::Known(TypeExpr::Named(s, _)) if f == "len" && matches!(s.as_str(), "Vec" | "str") => named("usize"),
-                _ => Ty::Unknown,
+                of => self.field_ty(&of, f),
             },
             ExprKind::Index(base, _) => match self.ty(base) {
                 Ty::Known(TypeExpr::Slice(t) | TypeExpr::Array(t, _)) => Ty::Known(*t),
@@ -650,11 +675,12 @@ impl NumEnv {
                     _ => None,
                 }
             }
-            // No slice is longer than `isize::MAX` bytes.
-            ExprKind::Field(base, f) if f == "len" => match (self.ty(base), self.ty(e)) {
-                (Ty::Known(TypeExpr::Array(_, ArrayLen::Is(n))), _) => Some(Range { lo: n as i128, hi: n as i128 }),
-                (_, Ty::Known(TypeExpr::Named(n, _))) if n == "usize" => Some(Range { lo: 0, hi: i64::MAX as i128 }),
-                _ => None,
+            ExprKind::Field(base, f) => match self.ty(base) {
+                Ty::Known(TypeExpr::Array(_, ArrayLen::Is(n))) if f == "len" => Some(Range { lo: n as i128, hi: n as i128 }),
+                // No slice is longer than `isize::MAX` bytes.
+                Ty::Known(TypeExpr::Slice(_) | TypeExpr::Array(..)) | Ty::VecOf(_) if f == "len" => Some(Range { lo: 0, hi: i64::MAX as i128 }),
+                Ty::Known(TypeExpr::Named(s, _)) if f == "len" && matches!(s.as_str(), "Vec" | "str") => Some(Range { lo: 0, hi: i64::MAX as i128 }),
+                _ => self.place(&field_path(e)?)?.1,
             },
             ExprKind::MethodCall { receiver, method, args } => match (method.as_str(), &args[..]) {
                 ("len", _) => Some(Range { lo: 0, hi: i64::MAX as i128 }),

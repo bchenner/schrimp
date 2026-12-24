@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::ast_walk::{
+    ParamUse, Visit, callee_name, comptime_fns_called, field_path, mentions, place_root, plain_range, root_of, vector_load, vector_store, walk_expr,
+};
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::harmless::Harmless;
@@ -1603,18 +1605,18 @@ impl RustGen {
                     }
                 }
                 if let ExprKind::Index(base, idx) = &target.kind {
-                    if let ExprKind::Ident(s) = &base.kind {
+                    if let Some(s) = field_path(base) {
                         let span_key = (target.span.start, target.span.end);
-                        let apart = mentions(idx, s) || !calls_nothing(idx) || !calls_nothing(value);
+                        let apart = mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
                         if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                             let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                             let i = self.proved_index_str(idx);
-                            self.line(&unchecked_store(s, apart, &i, &w.inline_tag(), checked, *op, &v));
+                            self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         } else if let Some(h) = self.hoisted.get(&span_key) {
                             let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
                             let i = self.expr_str(idx);
-                            self.line(&unchecked_store(s, apart, &i, &w.inline_tag(), checked, *op, &v));
+                            self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         }
                     }
@@ -1992,7 +1994,7 @@ impl RustGen {
             end: head.end,
             inclusive: head.inclusive,
             body,
-            arrays: &self.names.arrays,
+            is_list: &|p| if p.contains('.') { self.nums.is_list(p) } else { self.names.arrays.contains(p) },
             // In blocks the index of a proved access is needed too.
             done: &|sp| self.hoisted.contains_key(sp) || !in_blocks && self.proved_index_spans.contains(sp),
             lemma_fns: &self.lemma_fns,
@@ -2552,7 +2554,7 @@ impl RustGen {
             }
             ExprKind::Field(base, f) => {
                 let b = self.expr_str_raw_ident(base);
-                let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf");
+                let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf") || self.structs_with_len_field.contains(n);
                 if f == "len" && matches!(self.ty(base), Ty::Named(n, _) if has_field(n)) {
                     format!("{}.len", b)
                 } else if f == "len" && !self.is_struct_with_len_field(base) {
@@ -2575,7 +2577,7 @@ impl RustGen {
             }
             ExprKind::Index(base, idx) => {
                 let b = self.expr_str_raw_ident(base);
-                if let ExprKind::Ident(_) = &base.kind {
+                if field_path(base).is_some() {
                     let span_key = (expr.span.start, expr.span.end);
                     let read = |tag: String, i: String| {
                         if calls_nothing(idx) {
@@ -2715,7 +2717,11 @@ impl RustGen {
     fn place_str(&self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Ident(_) => self.expr_str_raw_ident(e),
-            ExprKind::Field(b, f) => format!("{}.{}", self.place_str(b), f),
+            ExprKind::Field(b, f) => match parse_swizzle_lanes(f).as_deref() {
+                // `v.r` is `v.x`.
+                Some([lane]) if self.infer_vec_rank(b).is_some() => format!("{}.{}", self.place_str(b), lane),
+                _ => format!("{}.{}", self.place_str(b), f),
+            },
             ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
             _ => self.plain_str(e),
         }
@@ -3282,7 +3288,7 @@ fn vec_rank_of_type(ty: &TypeExpr) -> Option<u8> {
     }
 }
 
-fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
+pub fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
     if name.is_empty() || name.len() > 4 {
         return None;
     }

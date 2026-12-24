@@ -186,6 +186,37 @@ pub fn place_root(e: &Expr) -> Option<&str> {
     }
 }
 
+/// The way from a variable to a place, without what the indexes are: `p.xs`, `ps[].all`. A part `xs[a..b]`
+/// is `xs[]` too.
+pub fn place_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(n) => Some(n.clone()),
+        ExprKind::Field(b, f) => Some(format!("{}.{}", place_name(b)?, f)),
+        ExprKind::Index(b, _) | ExprKind::SliceIndex { base: b, .. } => Some(format!("{}[]", place_name(b)?)),
+        _ => None,
+    }
+}
+
+/// `p.a.b`: a variable, or a field that is reached without an index.
+pub fn field_path(e: &Expr) -> Option<String> {
+    place_name(e).filter(|p| !p.contains('['))
+}
+
+/// The variable in the name of a place.
+pub fn root_of(place: &str) -> &str {
+    place.split(['.', '[']).next().unwrap_or(place)
+}
+
+/// `part` is `whole`, or something in it.
+pub fn is_in(part: &str, whole: &str) -> bool {
+    part.strip_prefix(whole).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// One of two places is in the other. Different fields are never the same place, two elements may be.
+pub fn overlap(a: &str, b: &str) -> bool {
+    is_in(a, b) || is_in(b, a)
+}
+
 /// The start, the end and "end included" of `xs[a..b]`: one range without a step, so its elements are
 /// next to each other and the result is a slice like `xs`.
 pub fn plain_range(args: &[SliceArg]) -> Option<(Option<&Expr>, Option<&Expr>, bool)> {
@@ -263,6 +294,21 @@ pub fn mentions(e: &Expr, name: &str) -> bool {
     v.1
 }
 
+/// Whether `e` reads `place`, a part of it, or something that it is a part of.
+pub fn reads_place(e: &Expr, place: &str) -> bool {
+    struct V<'a>(&'a str, bool);
+    impl Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            let path = field_path(e);
+            self.1 |= path.as_ref().is_some_and(|p| overlap(p, self.0));
+            !self.1 && path.is_none()
+        }
+    }
+    let mut v = V(place, false);
+    walk_expr(&mut v, e);
+    v.1
+}
+
 /// The name of a called function, or `""` for anything else.
 pub fn callee_name(callee: &Expr) -> &str {
     match &callee.kind {
@@ -271,15 +317,43 @@ pub fn callee_name(callee: &Expr) -> &str {
     }
 }
 
-/// Names that `blk` introduces, and names it may write to.
+/// Names that `blk` introduces, and places it may write to. A place here ends before the first index:
+/// `p.xs[i] = 1` writes `p.xs`.
 #[derive(Debug, Default, Clone)]
 pub struct NameEffects {
     /// Bound by `let`, `for`, a closure parameter or a match pattern anywhere inside.
     pub bound: HashSet<String>,
-    /// Root of an assignment, or of an argument a callee may write through.
+    /// Targets of an assignment, or of an argument a callee may write through.
     pub written: HashSet<String>,
-    /// Slices and `Vec`s that may be another one, or have another length, afterwards.
-    pub resized: HashSet<String>,
+    /// What may be another value, or a slice or `Vec` of another length, afterwards.
+    resized: HashSet<String>,
+}
+
+impl NameEffects {
+    /// `place` may mean something else inside, because its variable is bound there.
+    pub fn binds(&self, place: &str) -> bool {
+        self.bound.contains(root_of(place))
+    }
+
+    /// `place`, a part of it or something around it may be written.
+    pub fn writes(&self, place: &str) -> bool {
+        self.written.iter().any(|w| overlap(w, place))
+    }
+
+    /// The list at `place` may be another one or have another length afterwards.
+    pub fn resizes(&self, place: &str) -> bool {
+        self.resized.iter().any(|r| is_in(place, r))
+    }
+
+    /// A struct with `place` in it may be another one afterwards.
+    pub fn replaces_around(&self, place: &str) -> bool {
+        self.resized.iter().any(|r| r != place && is_in(place, r))
+    }
+
+    /// `place` names one number, before the block and anywhere in it.
+    pub fn keeps(&self, place: &str) -> bool {
+        !self.binds(place) && !self.writes(place) && !self.replaces_around(place)
+    }
 }
 
 /// Methods of a number that change it.
@@ -292,6 +366,11 @@ fn keeps_length(method: &str) -> bool {
     matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
 }
 
+/// The place of `e`, up to the first index.
+fn before_index(e: &Expr) -> Option<String> {
+    place_name(e).and_then(|p| Some(p.split('[').next()?.to_string()))
+}
+
 pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
     struct V<'a> {
         fx: NameEffects,
@@ -300,15 +379,18 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
     impl V<'_> {
         fn args(&mut self, callee: &str, args: &[CallArg]) {
             for (i, a) in args.iter().enumerate() {
-                let Some(r) = place_root(&a.expr) else { continue };
                 let u = use_of_arg(callee, i, a, self.uses);
                 if matches!(u, ParamUse::Write | ParamUse::WriteElements) {
-                    self.fx.written.insert(r.to_string());
+                    self.write(&a.expr);
                 }
                 if matches!(u, ParamUse::Write | ParamUse::Take) {
-                    self.fx.resized.insert(r.to_string());
+                    self.fx.resized.extend(before_index(&a.expr));
                 }
             }
+        }
+
+        fn write(&mut self, e: &Expr) {
+            self.fx.written.extend(before_index(e));
         }
     }
     impl Visit for V<'_> {
@@ -321,12 +403,8 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                     self.fx.bound.insert(var.clone());
                 }
                 Stmt::Assign { target, .. } => {
-                    if let Some(r) = place_root(target) {
-                        self.fx.written.insert(r.to_string());
-                    }
-                    if let ExprKind::Ident(n) = &target.kind {
-                        self.fx.resized.insert(n.clone());
-                    }
+                    self.write(target);
+                    self.fx.resized.extend(field_path(target));
                 }
                 _ => {}
             }
@@ -336,14 +414,14 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
             match &e.kind {
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { receiver, method, args } => {
-                    if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
-                        self.fx.resized.insert(n.clone());
-                        if changes_number(method) {
-                            self.fx.written.insert(n.clone());
-                        }
+                    if let (Some(p), false) = (field_path(receiver), keeps_length(method)) {
+                        self.fx.resized.insert(p);
+                    }
+                    if changes_number(method) {
+                        self.write(receiver);
                     }
                     match vector_store(method, args) {
-                        Some((xs, _)) => self.fx.written.extend(place_root(xs).map(String::from)),
+                        Some((xs, _)) => self.write(xs),
                         None => self.args("", args),
                     }
                 }
