@@ -1,11 +1,12 @@
 mod errors_of_numbers;
 // `?` may stand behind a result whose error is a number that nothing else gives a type.
 
-//= of_an_option(some(3)) -> 4
-//= of_an_option(none) -> 68
-pub fn of_an_option(x: u32?) u32 { ret match plus_one(x) { Ok(v) => v, Err(e) => e as u32 }; }
-fn plus_one(x: u32?) u32!u8 { let v = x.ok_or(68)?; ret ok(v + 1); }
-//= changed(some(3)) -> 4
-//= changed(none) -> 37
-pub fn changed(x: u32?) u32 { ret match other(x) { Ok(v) => v, Err(e) => e as u32 }; }
-fn other(x: u32?) u32!u16 { let v = x.ok_or(true).map_err(|e| 37)?; ret ok(v + 1); }
+fn positive(x: u32) u32? { ret if x > 0 { some(x) } else { None }; }
+//= of_an_option(3) -> 4
+//= of_an_option(0) -> 68
+pub fn of_an_option(x: u32) u32 { ret match plus_one(x) { Ok(v) => v, Err(e) => e as u32 }; }
+fn plus_one(x: u32) u32!u8 { let v = positive(x).ok_or(68)?; ret ok(v + 1); }
+//= changed(3) -> 5
+//= changed(0) -> 37
+pub fn changed(x: u32) u32 { ret match other(x) { Ok(v) => v, Err(e) => e as u32 }; }
+fn other(x: u32) u32!u16 { let v = positive(x).ok_or(true).map_err(|e| 37)?; ret ok(v + 2); }

@@ -70,4 +70,4 @@ pub fn checked(xs: []f32, k: f32) f32 { ret if xs.len >= 4 { proved(xs, k) } els
 struct Step { lanes: I16x8, most: usize }
 const STEP: Step = Step { lanes: I16x8::splat(3), most: usize::MAX };
 //= of_a_constant_struct(2) -> 5
-pub fn of_a_constant_struct(x: i16) i16 { ret (STEP.lanes + x)[STEP.most - usize::MAX]; }
+pub fn of_a_constant_struct(x: i16) i16 { ret STEP.lanes.add(I16x8::splat(x)).lane(STEP.most - usize::MAX); }

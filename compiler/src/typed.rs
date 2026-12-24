@@ -84,6 +84,8 @@ struct Types<'a> {
     /// The structs and enums of the program.
     own: &'a HashSet<String>,
     fields: &'a HashMap<String, Vec<FieldDecl>>,
+    /// Where a `Vec` is lent as a slice.
+    lent: Option<&'a HashSet<(usize, usize)>>,
 }
 
 /// `let` without a type gets the one the type checker found, if that is a number or made of plain values.
@@ -120,7 +122,7 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
             if complete {
                 all_known.insert(name.clone());
             }
-            Types { of, complete, own: &own, fields: &fields }.block(body);
+            Types { of, complete, own: &own, fields: &fields, lent: info.as_slices.get(&name) }.block(body);
         }
     }
     (prog, Facts { types: info, ownership, consts, copy_types, complete: all_known })
@@ -236,7 +238,8 @@ impl Types<'_> {
             Ty::Named(n, args) => !args.is_empty() || simd_type(n).is_some(),
             _ => false,
         };
-        if !has_parts || parts_look_the_same || may_be_name(e) || !self.is_plain(ty) {
+        let is_lent = self.lent.is_some_and(|l| l.contains(&(e.span.start, e.span.end)));
+        if !has_parts || parts_look_the_same || is_lent || may_be_name(e) || !self.is_plain(ty) {
             return None;
         }
         ty.written(self.complete)

@@ -2511,8 +2511,9 @@ impl RustGen {
                     _ => self.expr_str(callee),
                 };
                 // In a constant only `new` works.
-                if let (true, Some(v), Ty::Named(n, _), [x]) = (self.plain_arith, c.strip_suffix("::splat"), self.ty(expr), &args[..]) {
-                    let lanes = builtins::VECTORS.iter().find(|v| v.name == n).map_or(0, |v| 16 / type_size_align_by_name(v.lane).0);
+                let vector = c.strip_suffix("::splat").and_then(|v| Some((v, builtins::VECTORS.iter().find(|t| v.ends_with(t.name))?)));
+                if let (true, Some((v, of)), [x]) = (self.plain_arith, vector, &args[..]) {
+                    let lanes = 16 / type_size_align_by_name(of.lane).0;
                     return format!("{}::new({})", v, vec![self.expr_str(&x.expr); lanes].join(", "));
                 }
                 // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
