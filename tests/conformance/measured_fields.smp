@@ -10,22 +10,31 @@ fn made(xs: []i32, n: usize) T {
   ret T { sum: 0, few: 0, k: 1, xs: v, ys: vec_filled(1, n), inner: Inner { few: 0, big: 0 }, len: n as u32 };
 }
 
-//= counted(255) -> 255
-//= counted(256) -> trap
-pub fn counted(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.few += 1; } ret t.few as i32; }
-//= counted_deep(255) -> 255
-//= counted_deep(256) -> trap
-pub fn counted_deep(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.inner.few += 1; } ret t.inner.few as i32; }
-//= part_replaced(1) -> 255
+// One test before the loop is for all of these additions, if nothing else changes the total.
+//= counted(1000) -> 2000000000
+//= counted(1100) -> trap
+pub fn counted(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.sum += 2000000; } ret t.sum; }
+//= counted_deep(1000) -> 2000000000
+//= counted_deep(1100) -> trap
+pub fn counted_deep(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.inner.big += 2000000; } ret t.inner.big; }
+//= part_replaced(1) -> 2147483647
 //= part_replaced(2) -> trap
-pub fn part_replaced(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.inner.few += 1; t.inner = Inner { few: 254, big: 0 }; t.inner.few += 1; } ret t.inner.few as i32; }
-fn set(mut q: Inner) { q.few = 250; }
-//= part_set(3) -> 251
+pub fn part_replaced(n: usize) i32 {
+  let mut t = made([1], n);
+  for i in 0..n { t.inner.big += 1; t.inner = Inner { few: 0, big: 2147483646 }; t.inner.big += 1; }
+  ret t.inner.big;
+}
+fn set(mut q: Inner) { q.few = 250; q.big = 2147483640; }
+//= part_set(3) -> 2147483647
 //= part_set_too_far(3) -> trap
-pub fn part_set(n: usize) i32 { let mut t = made([1], n); for i in 0..n { set(mut t.inner); t.inner.few += 1; } ret t.inner.few as i32; }
-pub fn part_set_too_far(n: usize) i32 { let mut t = made([1], n); for i in 0..n { set(mut t.inner); t.inner.few += 6; } ret t.inner.few as i32; }
+pub fn part_set(n: usize) i32 { let mut t = made([1], n); for i in 0..n { set(mut t.inner); t.inner.big += 7; } ret t.inner.big; }
+pub fn part_set_too_far(n: usize) i32 { let mut t = made([1], n); for i in 0..n { set(mut t.inner); t.inner.big += 8; } ret t.inner.big; }
 //= shadowed_total(3) -> trap
-pub fn shadowed_total(n: usize) i32 { let mut t = Inner { few: 0, big: 0 }; for i in 0..n { let mut t = Inner { few: 250, big: 0 }; t.few += 6; } ret t.few as i32; }
+pub fn shadowed_total(n: usize) i32 {
+  let mut t = Inner { few: 0, big: 0 };
+  for i in 0..n { t.big += 1; let mut t = Inner { few: 0, big: 2147483646 }; t.big += 2; }
+  ret t.big;
+}
 
 // The first block of numbers does not fit, so it runs again with its tests, from the old total.
 //= summed([1, 2, 3], 600) -> 1200
