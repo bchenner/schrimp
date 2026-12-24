@@ -148,3 +148,59 @@ pub fn of_a_member(xs: []u32, first: usize) u32 {
 //= member_moves([1, 2, 3, 4], 1) -> trap
 //= member_moves([1, 2, 3, 4], 0) -> 5
 pub fn member_moves(xs: []u32, first: usize) u32 { let mut m = Mesh { pos: copy(xs), first: first }; let a = m.pos[m.first]; m.first += 2; ret a + m.pos[m.first + 1]; }
+
+// A loop between two literals counts as all its rounds.
+//= four_rounds([1, 2, 3, 4, 5], 0) -> 10
+//= four_rounds([1, 2, 3, 4, 5], 1) -> 14
+//= four_rounds([1, 2, 3, 4, 5], 2) -> trap
+//= four_rounds([1, 2, 3, 4, 5], 4294967295) -> trap
+pub fn four_rounds(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { s += xs[p + k]; } ret s; }
+//= not_from_zero([1, 2, 3, 4, 5], 0) -> 9
+//= not_from_zero([1, 2, 3, 4, 5], 1) -> trap
+pub fn not_from_zero(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 2..=4 { s += xs[p + k] - p as u32; } ret s - 3; }
+//= in_steps([1, 2, 3, 4, 5, 6, 7], 0) -> 12
+//= in_steps([1, 2, 3, 4, 5, 6, 7], 1) -> 15
+//= in_steps([1, 2, 3, 4, 5, 6, 7], 2) -> trap
+pub fn in_steps(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..3 { let q = p + 2 * k; s += xs[q + 1]; } ret s; }
+//= only_numbers([1, 2, 3, 4, 5, 6]) -> 12
+//= only_numbers([1, 2, 3, 4, 5]) -> trap
+pub fn only_numbers(xs: []u32) u32 { let mut s: u32 = 0; for k in 0..3 { s += xs[2 * k + 1]; } ret s; }
+//= no_rounds([1], 5) -> 0
+pub fn no_rounds(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 3..3 { s += xs[p + k]; } ret s; }
+//= breaks([1, 2, 0], 1) -> 2
+//= breaks([1, 2, 1], 1) -> trap
+pub fn breaks(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { if xs[p + k] == 0 { break; } s += xs[p + k]; } ret s; }
+//= skips([1, 2], 1) -> 2
+pub fn skips(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { if k > 0 { cont; } s += xs[p + k]; } ret s; }
+//= sometimes([1, 2], 1) -> 2
+pub fn sometimes(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { if k < 1 { s += xs[p + k]; } } ret s; }
+//= times_a_name([1, 2, 3, 4, 5], 2, 0) -> 9
+//= times_a_name([1, 2, 3, 4, 5], 2, 1) -> trap
+//= times_a_name([1, 2, 3, 4, 5], 0, 4) -> 15
+pub fn times_a_name(xs: []u32, w: usize, p: usize) u32 { let mut s: u32 = 0; for k in 0..3 { s += xs[k * w + p]; } ret s; }
+//= downwards([1, 2, 3, 4], 3) -> 4321
+//= downwards([1, 2, 3, 4], 4) -> trap
+//= downwards([1, 2, 3, 4], 2) -> trap
+pub fn downwards(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { s = 10 * s + xs[p - k]; } ret s; }
+//= name_used_twice([1, 2, 3, 4, 5, 6], 1) -> 15
+//= name_used_twice([1, 2, 3, 4, 5, 6], 2) -> trap
+pub fn name_used_twice(xs: []u32, k: usize) u32 { let p = k; let mut s: u32 = 0; for k in 0..3 { let q = p + k; let k = q + 2; s += xs[k]; } ret s; }
+//= rounds_in_u8(400, 250) -> 6
+//= rounds_in_u8(400, 251) -> trap
+//= rounds_in_u8(254, 250) -> trap
+pub fn rounds_in_u8(len: usize, p: u8) f32 { let xs: Vec[f32] = vec_filled(1.0, len); let mut s: f32 = 0.0; for k in 0..6 { s += xs[(p + k) as usize]; } ret s; }
+//= too_large_for_i8(200) -> trap
+//= too_large_for_i8(100) -> trap
+pub fn too_large_for_i8(len: usize) f32 { let xs: Vec[f32] = vec_filled(1.0, len); let mut s: f32 = 0.0; for k in 0..50 { let small: i8 = k; s += xs[(3 * k) as usize]; } ret s; }
+//= blends([1, 2, 3, 4, 5, 6, 7, 8], [1, 0], [10, 100]) -> 3460
+//= blends([1, 2, 3, 4, 5, 6, 7, 8], [1, 2], [10, 100]) -> trap
+pub fn blends(mats: []f32, bones: []u32, weights: []f32) f32 {
+  let mut m: Vec[f32] = vec_filled(0.0, 4);
+  for j in 0..2 { let b: usize = 4 * (bones[j] as usize); let w: f32 = weights[j]; for k in 0..4 { m[k] += w * mats[b + k]; } }
+  let mut s: f32 = 0.0;
+  for k in 0..4 { s = s * 2.0 + m[k]; }
+  ret s;
+}
+//= lanes_in_rounds([1, 2, 3, 4, 5, 6, 7, 8], 0) -> 36
+//= lanes_in_rounds([1, 2, 3, 4, 5, 6, 7, 8], 1) -> trap
+pub fn lanes_in_rounds(xs: []f32, p: usize) f32 { let mut s: f32 = 0.0; for k in 0..2 { s += F32x4::load(xs, p + 4 * k).hsum(); } ret s; }

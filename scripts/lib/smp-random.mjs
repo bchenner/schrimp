@@ -407,9 +407,19 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     sc.push(p);
     const at = (k) => (k ? bin('+', v(p), num(ty, k)) : v(p));
     const inner = sc.slice();
-    const one = () => {
+    // `for k in 0..3 { .. xs[p + k] .. }`, mostly with nothing else in it.
+    const rounds = () => {
+      const k = { name: fresh('k'), ty, kind: 'loop', loose: true };
+      const [lo, hi] = [R.int(2), R.range(1, far + 1)];
+      const known = inner.length;
+      const body = [one(R.chance(0.7) ? v(k) : bin('*', num(ty, 2), v(k)))];
+      inner.length = known;
+      if (R.chance(0.3)) body.push(...stmt([...inner, k], 0, loops + 1));
+      return { k: 'for', v: k.name, ty, lo: num(ty, lo), hi: num(ty, hi), incl: false, body };
+    };
+    const one = (k) => {
       const sums = vars(inner, (x) => x.kind === 'mut' && x.ty === a.ty);
-      const i = at(R.range(0, far));
+      const i = k ? bin('+', v(p), k) : at(R.range(0, far));
       if (a.kind !== 'slice' && R.chance(0.5)) return { k: 'put', arr: a.name, i, op: accOp(a.ty), e: expr(inner, a.ty, 1) };
       const e = { k: 'idx', arr: a.name, i, ty: a.ty };
       if (sums.length) return { k: 'set', name: R.pick(sums).name, op: isInt(a.ty) ? '^=' : '+=', e };
@@ -419,7 +429,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     };
     const body = [];
     for (let n = R.range(2, 4); n > 0; n--) {
-      const s = one();
+      const s = R.chance(0.3) ? rounds() : one();
       body.push(s.k !== 'let' && R.chance(0.2) ? { k: 'if', c: cond(sc, 1), t: [s], e: null } : s);
       if (R.chance(0.3)) body.push(...stmt(inner, Math.min(depth, 1), loops));
     }

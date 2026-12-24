@@ -1524,7 +1524,7 @@ impl RustGen {
         let fixed = |e: &Expr| matches!(self.ty(e), Ty::Array(..));
         let tests = self.hoist_input(&head, blk, false, false, |inp| nears.plan(k, inp, &self.harmless, &fixed));
         for mut t in tests {
-            let at = if matches!(t.at.kind, ExprKind::Int(_)) { format!("{}usize", self.expr_str(&t.at)) } else { self.expr_str(&t.at) };
+            let at = t.at.as_ref().map_or_else(|| format!("{}usize", t.from), |at| self.expr_str(at));
             self.line(&format!("__smp_must_near({}, {}, {}.len());", at, t.more, t.slice));
             t.fits.retain(|sp| self.fits_proved.insert(*sp));
             self.hoisted.extend(t.spans.iter().cloned());
@@ -3380,13 +3380,16 @@ mod tests {
     /// The test comes before the first access, and only if the farthest one is sure to follow unseen.
     #[test]
     fn neighbours_have_one_test() {
-        let cases: [(&str, &[&str], usize); 6] = [
+        let cases: [(&str, &[&str], usize); 9] = [
             ("let a = xs[p]; ret a + xs[p + 1] + xs[p + 2];", &["(p, 2, xs.len())"], 3),
             ("let mut s = xs[p + 2]; if s > 9.0 { s += xs[p + 1]; } ret s + xs[p];", &["(__smp_add(p, 2), 0, xs.len())"], 3),
             ("let mut s = xs[p] + xs[p + 1]; if s > 9.0 { s += xs[p + 2]; } ret s;", &["(p, 1, xs.len())"], 2),
             ("let a = xs[p]; println(\"now\"); ret a + xs[p + 1];", &[], 0),
             ("let a = xs[p]; if a > 9.0 { ret a; } ret a + xs[p + 1];", &[], 0),
             ("let mut q = p; let a = xs[q] + xs[q + 1]; q += 1; ret a + xs[q] + xs[q + 1];", &["(q, 1, xs.len())", "(q, 1, xs.len())"], 4),
+            ("let mut s: f32 = 0.0; for k in 0..4 { s += xs[p + k]; } ret s;", &["(__smp_add(p, 0), 3, xs.len())"], 1),
+            ("let mut s: f32 = 0.0; for k in 1..=4 { let q = 2 * k; s += xs[q + 1]; } ret s;", &["(3usize, 6, xs.len())"], 1),
+            ("let mut s: f32 = 0.0; for k in 0..4 { if s > 9.0 { break; } s += xs[p]; } ret s;", &[], 1),
         ];
         for (body, tests, unchecked) in cases {
             let code = release_code(&format!("pub fn f(xs: []f32, p: usize) f32 {{ {body} }}"));
