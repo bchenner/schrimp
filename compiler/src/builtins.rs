@@ -44,6 +44,7 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn some[T](v: T) T?", "fn some() void?",
         "fn ok[T, E](v: T) T!E", "fn ok[E]() void!E",
         "fn err[T, E](e: E) T!E", "fn err[T]() T!void",
+        // Of a slice: a `Vec`. See `call` in typeck.rs.
         "fn copy[T](x: T) T",
         "fn consume[T](x: T)",
         "fn vec_new[T]() Vec[T]",
@@ -59,7 +60,10 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn min_i64(a: i64, b: i64) i64", "fn max_i64(a: i64, b: i64) i64",
         "fn clamp_i64(x: i64, lo: i64, hi: i64) i64",
         "fn min_u32(a: u32, b: u32) u32", "fn max_u32(a: u32, b: u32) u32",
-        "fn shr_u32(x: u32, k: u32) u32", "fn shl_u32(x: u32, k: u32) u32",
+        "fn shl_u32(x: u32, k: u32) u32", "fn shr_u32(x: u32, k: u32) u32",
+        "fn shl_i32(x: i32, k: u32) i32", "fn shr_i32(x: i32, k: u32) i32",
+        "fn shl_u64(x: u64, k: u32) u64", "fn shr_u64(x: u64, k: u32) u64",
+        "fn shl_i64(x: i64, k: u32) i64", "fn shr_i64(x: i64, k: u32) i64",
     ]),
     group("Float", &[
         "fn min_f32(a: f32, b: f32) f32", "fn max_f32(a: f32, b: f32) f32",
@@ -131,7 +135,7 @@ pub const FUNCTIONS: &[FnGroup] = &[
         place: Place::Comptime,
         rows: &[
             "fn comptime_assert(cond: Any)", "fn comptime_assert(cond: Any, msg: Any)",
-            "fn size_of(t: Any) usize", "fn sizeof(t: Any) usize", "fn align_of(t: Any) usize", "fn alignof(t: Any) usize",
+            "fn size_of(t: Any) Any", "fn sizeof(t: Any) Any", "fn align_of(t: Any) Any", "fn alignof(t: Any) Any",
         ],
     },
 ];
@@ -186,12 +190,43 @@ pub const TYPES: &[&str] = &[
     "struct DevBuf { id: usize, len: usize }",
     "struct GpuGraphNode { kernel: str, inputs: Vec[usize], output: usize, count: usize }",
     "struct GpuGraphBuilder {}", "struct GpuGraph {}",
-    "struct F16 {}", "struct Bf16 {}", "struct F8E4 {}", "struct F8E5 {}", "struct F32x4 {}", "struct U8x16 {}",
+    "struct F16 {}", "struct Bf16 {}", "struct F8E4 {}", "struct F8E5 {}",
+    "struct F32x4 {}", "struct F64x2 {}", "struct I32x4 {}", "struct U32x4 {}", "struct I16x8 {}", "struct U8x16 {}",
+    "struct M32x4 {}", "struct M64x2 {}", "struct M16x8 {}", "struct M8x16 {}",
 ];
 
 /// Second spelling of a runtime type.
 pub const TYPE_ALIASES: &[(&str, &str)] = &[
-    ("f16", "F16"), ("bf16", "Bf16"), ("f8e4", "F8E4"), ("f8e5", "F8E5"), ("f32x4", "F32x4"), ("u8x16", "U8x16"),
+    ("f16", "F16"), ("bf16", "Bf16"), ("f8e4", "F8E4"), ("f8e5", "F8E5"),
+    ("f32x4", "F32x4"), ("f64x2", "F64x2"), ("i32x4", "I32x4"), ("u32x4", "U32x4"), ("i16x8", "I16x8"), ("u8x16", "U8x16"),
+    ("m32x4", "M32x4"), ("m64x2", "M64x2"), ("m16x8", "M16x8"), ("m8x16", "M8x16"),
+];
+
+pub struct VectorType {
+    pub name: &'static str,
+    /// Type of one lane: `T` in the rows of its groups.
+    pub lane: &'static str,
+    /// What a comparison gives: `M` in the rows.
+    pub mask: &'static str,
+    /// Entries of `METHODS` it has besides the one with its own name.
+    pub groups: &'static [&'static str],
+}
+
+const fn vector(name: &'static str, lane: &'static str, mask: &'static str, groups: &'static [&'static str]) -> VectorType {
+    VectorType { name, lane, mask, groups }
+}
+
+pub const VECTORS: &[VectorType] = &[
+    vector("F32x4", "f32", "M32x4", &["vector", "lanes4", "float vector"]),
+    vector("F64x2", "f64", "M64x2", &["vector", "lanes2", "float vector"]),
+    vector("I32x4", "i32", "M32x4", &["vector", "lanes4", "int32 vector", "bits"]),
+    vector("U32x4", "u32", "M32x4", &["vector", "lanes4", "int32 vector", "bits"]),
+    vector("I16x8", "i16", "M16x8", &["vector", "lanes8", "bits"]),
+    vector("U8x16", "u8", "M8x16", &["vector", "lanes16", "bits"]),
+    vector("M32x4", "bool", "M32x4", &["mask", "bits"]),
+    vector("M64x2", "bool", "M64x2", &["mask", "bits"]),
+    vector("M16x8", "bool", "M16x8", &["mask", "bits"]),
+    vector("M8x16", "bool", "M8x16", &["mask", "bits"]),
 ];
 
 /// Names that are types for rustc or in the docs, but that the type checker knows nothing about.
@@ -202,10 +237,15 @@ pub const OPAQUE_TYPES: &[&str] = &[
 
 /// Binary operators of runtime types, both sides and the result of the same type. Types that are not
 /// listed here are not checked.
-pub const OPERATORS: &[(&str, &str)] = &[("Vec2", "+-*"), ("Vec3", "+-*"), ("Vec4", "+-*"), ("Vec2u", ""), ("Vec3u", "")];
+pub const OPERATORS: &[(&str, &str)] = &[
+    ("Vec2", "+-*"), ("Vec3", "+-*"), ("Vec4", "+-*"), ("Vec2u", ""), ("Vec3u", ""),
+    ("F32x4", ""), ("F64x2", ""), ("I32x4", ""), ("U32x4", ""), ("I16x8", ""), ("U8x16", ""),
+    ("M32x4", ""), ("M64x2", ""), ("M16x8", ""), ("M8x16", ""),
+];
 
 pub struct Methods {
-    /// Receiver: a type, or one of the classes `int`, `signed`, `unsigned`, `float`.
+    /// Receiver: a type, one of the classes `int`, `signed`, `unsigned`, `float`, or one of the
+    /// `groups` in `VECTORS`.
     pub on: &'static str,
     pub rows: &'static [&'static str],
     /// Functions called on the type itself: `F16::from_f32(x)`, and `String::new()` for `str`.
@@ -451,10 +491,11 @@ max min or or_else partial_cmp transpose unwrap_err_unchecked unwrap_or_else unw
     },
     on("StridedView1[T]", &[
         "fn at(i: usize) T", "fn slice(s: Any, e: Any, step: isize, inclusive: bool) Self", "fn is_c_contiguous() bool",
-        "fn to_vec() Vec[T]",
+        "fn to_vec() Vec[T]", "fn to_owned() Vec[T]",
     ]),
     on("StridedView2[T]", &[
         "fn at(r: usize, c: usize) T", "fn row(r: usize) StridedView1[T]", "fn is_c_contiguous() bool", "fn to_vec() Vec[T]",
+        "fn to_owned() Vec[T]",
         "fn slice_2d(rs: Any, re: Any, rstep: isize, rinc: bool, cs: Any, ce: Any, cstep: isize, cinc: bool) Self",
     ]),
     on("ViewMut[T]", &[
@@ -526,23 +567,99 @@ max min or or_else partial_cmp transpose unwrap_err_unchecked unwrap_or_else unw
         also: "",
     },
     Methods {
+        on: "vector[T, M]",
+        rows: &[
+            "fn store(xs: []T, at: usize)", "fn lane(i: usize) T", "fn with_lane(i: usize, x: T) Self",
+            "fn add(o: Self) Self", "fn sub(o: Self) Self", "fn min(o: Self) Self", "fn max(o: Self) Self",
+            "fn hmin() T", "fn hmax() T",
+            "fn eq(o: Self) M", "fn ne(o: Self) M", "fn lt(o: Self) M", "fn le(o: Self) M", "fn gt(o: Self) M", "fn ge(o: Self) M",
+        ],
+        statics: &["fn splat(x: T) Self", "fn load(xs: []T, at: usize) Self"],
+        also: "",
+    },
+    Methods {
+        on: "lanes2[T, M]",
+        rows: &[
+            "fn swizzle(a: usize, b: usize) Self",
+            "fn shuffle(w: Self, a: usize, b: usize) Self",
+        ],
+        statics: &["fn new(a: T, b: T) Self"],
+        also: "",
+    },
+    Methods {
+        on: "lanes4[T, M]",
+        rows: &[
+            "fn swizzle(a: usize, b: usize, c: usize, d: usize) Self",
+            "fn shuffle(w: Self, a: usize, b: usize, c: usize, d: usize) Self",
+        ],
+        statics: &["fn new(a: T, b: T, c: T, d: T) Self"],
+        also: "",
+    },
+    Methods {
+        on: "lanes8[T, M]",
+        rows: &[
+            "fn swizzle(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) Self",
+            "fn shuffle(w: Self, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) Self",
+        ],
+        statics: &["fn new(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) Self"],
+        also: "",
+    },
+    Methods {
+        on: "lanes16[T, M]",
+        rows: &[
+            "fn swizzle(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize, a10: usize, a11: usize, a12: usize, a13: usize, a14: usize, a15: usize) Self",
+            "fn shuffle(w: Self, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize, a10: usize, a11: usize, a12: usize, a13: usize, a14: usize, a15: usize) Self",
+        ],
+        statics: &["fn new(a0: T, a1: T, a2: T, a3: T, a4: T, a5: T, a6: T, a7: T, a8: T, a9: T, a10: T, a11: T, a12: T, a13: T, a14: T, a15: T) Self"],
+        also: "",
+    },
+    on("float vector[T, M]", &[
+        "fn mul(o: Self) Self", "fn div(o: Self) Self", "fn neg() Self", "fn abs() Self", "fn sqrt() Self",
+        "fn floor() Self", "fn ceil() Self", "fn trunc() Self", "fn round_even() Self", "fn clamp(lo: Self, hi: Self) Self",
+        "fn hsum() T",
+    ]),
+    on("int32 vector[T, M]", &["fn mul(o: Self) Self", "fn shl(k: u32) Self", "fn shr(k: u32) Self", "fn hsum() T"]),
+    on("bits", &["fn and(o: Self) Self", "fn or(o: Self) Self", "fn xor(o: Self) Self", "fn not() Self"]),
+    Methods {
+        on: "mask",
+        rows: &[
+            "fn select[V](a: V, b: V) V", "fn any() bool", "fn all() bool", "fn bitmask() u32", "fn lane(i: usize) bool",
+        ],
+        statics: &["fn splat(b: bool) Self"],
+        also: "",
+    },
+    Methods {
         on: "F32x4",
         rows: &[
-            "fn store(s: []f32, off: usize)", "fn add(o: Self) Self", "fn sub(o: Self) Self", "fn mul(o: Self) Self",
-            "fn fma(b: Self, c: Self) Self", "fn hsum() f32",
+            "fn fma(b: Self, c: Self) Self", "fn to_i32() I32x4", "fn to_bits() U32x4", "fn widen_lo() F64x2", "fn widen_hi() F64x2",
         ],
-        statics: &[
-            "fn splat(v: f32) F32x4", "fn new(a: f32, b: f32, c: f32, d: f32) F32x4", "fn load(s: []f32, off: usize) F32x4",
+        statics: &["fn from_bits(b: U32x4) Self", "fn narrow(lo: F64x2, hi: F64x2) Self"],
+        also: "",
+    },
+    on("I32x4", &["fn neg() Self", "fn abs() Self", "fn to_f32() F32x4", "fn to_u32() U32x4"]),
+    Methods {
+        on: "U32x4",
+        rows: &["fn rotate_left(k: u32) Self", "fn to_i32() I32x4", "fn to_bytes() U8x16"],
+        statics: &["fn from_bytes(b: U8x16) Self"],
+        also: "",
+    },
+    Methods {
+        on: "I16x8",
+        rows: &[
+            "fn mul(o: Self) Self", "fn neg() Self", "fn abs() Self", "fn sat_add(o: Self) Self", "fn sat_sub(o: Self) Self",
+            "fn shl(k: u32) Self", "fn shr(k: u32) Self", "fn ushr(k: u32) Self", "fn dot(o: Self) I32x4",
+            "fn widen_lo() I32x4", "fn widen_hi() I32x4", "fn hsum() i32",
         ],
+        statics: &["fn narrow(lo: I32x4, hi: I32x4) Self"],
         also: "",
     },
     Methods {
         on: "U8x16",
         rows: &[
-            "fn store(s: []u8, off: usize)", "fn sat_add(o: Self) Self", "fn sat_sub(o: Self) Self", "fn avg(o: Self) Self",
-            "fn lane(i: usize) u8",
+            "fn sat_add(o: Self) Self", "fn sat_sub(o: Self) Self", "fn avg(o: Self) Self",
+            "fn widen_lo() I16x8", "fn widen_hi() I16x8", "fn hsum() u32",
         ],
-        statics: &["fn splat(v: u8) U8x16", "fn load(s: []u8, off: usize) U8x16"],
+        statics: &["fn narrow(lo: I16x8, hi: I16x8) Self"],
         also: "",
     },
 ];

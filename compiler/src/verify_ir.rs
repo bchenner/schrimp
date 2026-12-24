@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
+use crate::ast_walk::{Visit, place_root, walk_block, walk_expr};
 use crate::sha256::sha256_hex;
 use crate::span::Span;
 use crate::verify_arith::ExactInt;
@@ -142,6 +143,24 @@ impl FnVerificationReport {
             .iter()
             .filter(|o| matches!(o.kind, ObligationKind::DivZero | ObligationKind::Overflow))
             .all(|o| matches!(o.status, SmtStatus::Proved { .. }))
+    }
+
+    /// Spans of `+ - *` and unary `-` shown not to overflow, and whether that used a `req` clause.
+    /// A span counts only if every overflow obligation on it was proved.
+    pub fn proved_arith_spans(&self) -> (HashSet<(usize, usize)>, bool) {
+        let mut proved = HashSet::new();
+        let mut open = HashSet::new();
+        let mut used_req = false;
+        for o in self.obligations.iter().filter(|o| o.kind == ObligationKind::Overflow) {
+            let key = (o.span.start, o.span.end);
+            if !matches!(o.status, SmtStatus::Proved { .. }) {
+                open.insert(key);
+            } else if o.label.starts_with("arith_") || o.label.starts_with("assign_") || o.label == "neg_overflow" {
+                proved.insert(key);
+                used_req |= o.relied_on_req;
+            }
+        }
+        (proved.difference(&open).copied().collect(), used_req)
     }
 
     pub fn total_proved(&self) -> bool {
@@ -473,6 +492,9 @@ impl SsaEnv {
     }
 }
 
+/// The values and the lengths that the parameters of a callee stand for.
+type Binding<'t> = (&'t HashMap<String, Term>, &'t HashMap<String, Term>);
+
 #[derive(Clone)]
 struct LoopFrame {
     invariants: Vec<Contract>,
@@ -516,6 +538,163 @@ impl<'a> VcGen<'a> {
             env.src_widths.insert(base.to_string(), w);
         }
         name
+    }
+
+    /// A new variable for a value the solver has no term for. Nothing is known about it but the range of
+    /// its type.
+    fn opaque(&mut self, width: Option<IntWidth>, env: &mut SsaEnv) -> Term {
+        let name = format!("opaque_{}", self.next_ob);
+        self.next_ob += 1;
+        if let Some(w) = width {
+            env.var_widths.insert(name.clone(), w);
+        }
+        Term::Var(name)
+    }
+
+    /// `x << k`, `x >> k`, `shl_T(x, k)` and `shr_T(x, k)`: the amount must be below the width (`OVF001`),
+    /// else the program traps. `literal` is the amount if it is written as a number.
+    #[allow(clippy::too_many_arguments)]
+    fn verify_shift(
+        &mut self,
+        right: bool,
+        w: Option<IntWidth>,
+        limit: u32,
+        x: Option<Term>,
+        k: Option<Term>,
+        literal: Option<i128>,
+        span: Span,
+        env: &mut SsaEnv,
+        in_ghost: bool,
+    ) -> Term {
+        if !in_ghost && self.wants_arith {
+            let sh = k.clone().unwrap_or_else(|| self.opaque(None, env));
+            let hint = match w {
+                Some(_) => format!("shift amount must satisfy `0 <= k < {}`", limit),
+                None => format!("shift amount must satisfy `0 <= k < {}`: give the shifted value a type, as in `(1 as u32) << k`", limit),
+            };
+            self.check_and_record(
+                env,
+                ObligationKind::Overflow,
+                format!("{}_shift_width", if right { "shr" } else { "shl" }),
+                span,
+                self.span_snippet(span),
+                Formula::and_all(vec![Formula::Ge(sh.clone(), Term::int(0)), Formula::Lt(sh, Term::int(i64::from(limit)))]),
+                hint,
+                None,
+            );
+        }
+        let value = match (x, k, literal) {
+            (Some(x), _, Some(k)) if right && (0..i128::from(limit)).contains(&k) => return Term::ShrConst(Box::new(x), k as u32),
+            // Another width drops other bits, so it is another function.
+            (Some(x), Some(k), _) => {
+                w.map(|w| Term::App(format!("fn_{}_{:?}", if right { "shr" } else { "shl" }, w).to_lowercase(), vec![x, k]))
+            }
+            _ => None,
+        };
+        // The solver has no range for the other shifts, so the result gets the one of its type.
+        let r = self.opaque(w, env);
+        if let Some(v) = value {
+            env.assumptions.push(NamedAssumption { label: format!("shift_{}", self.next_ob), formula: Formula::Eq(r.clone(), v) });
+        }
+        r
+    }
+
+    /// The term that stands for a value bound to a parameter or field of type `ty`. Every bound name needs
+    /// one: a contract would otherwise read the caller's own variable of the same name.
+    fn bound_term(&mut self, ty: &TypeExpr, value: &Expr, term: Option<Term>, env: &mut SsaEnv) -> Term {
+        if !is_bool_type(ty) {
+            return term.unwrap_or_else(|| self.opaque(type_to_width(ty), env));
+        }
+        let var = self.opaque(None, env);
+        if let (Term::Var(name), Some(f)) = (&var, self.lower_formula_pure(value, env, false, None, None)) {
+            let b = Formula::BoolVar(name.clone());
+            env.assumptions.push(NamedAssumption {
+                label: format!("bind_{}", name),
+                formula: Formula::or_all(vec![
+                    Formula::and_all(vec![b.clone(), f.clone()]),
+                    Formula::and_all(vec![Formula::not(b), Formula::not(f)]),
+                ]),
+            });
+        }
+        var
+    }
+
+    /// A new length variable for the slice or `Vec` called `name`.
+    fn fresh_len(&mut self, name: &str, env: &mut SsaEnv) -> String {
+        let mut lv = format!("{}_len", name);
+        if env.var_widths.contains_key(&lv) {
+            lv = format!("{}_len_{}", name, self.next_ob);
+            self.next_ob += 1;
+        }
+        env.slice_len_var.insert(name.to_string(), lv.clone());
+        env.var_widths.insert(lv.clone(), IntWidth::Usize);
+        lv
+    }
+
+    /// Everything that running a piece of code may change, with the fields of a struct as names of their own.
+    fn writes(&self, env: &SsaEnv, walk: impl FnOnce(&mut Writes<'_>)) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut w = Writes { idx: self.idx, env, vars: BTreeSet::new(), resized: BTreeSet::new() };
+        walk(&mut w);
+        for v in w.vars.clone() {
+            w.vars.extend(self.field_vars(&v, env));
+        }
+        w.resized.retain(|v| env.slice_len_var.contains_key(v));
+        (w.vars, w.resized)
+    }
+
+    fn field_vars(&self, name: &str, env: &SsaEnv) -> Vec<String> {
+        let decl = env.src_struct_types.get(name).and_then(|s| self.idx.structs.get(s));
+        decl.map_or(Vec::new(), |d| d.fields.iter().map(|f| format!("{}_{}", name, f.name)).collect())
+    }
+
+    /// Forgets the values of `vars` and the lengths of `resized`.
+    fn havoc(&mut self, (vars, resized): &(BTreeSet<String>, BTreeSet<String>), env: &mut SsaEnv) {
+        for v in vars {
+            let w = env.src_widths.get(v).copied();
+            let _ = self.fresh_ssa(v, w, env);
+        }
+        for v in resized {
+            let _ = self.fresh_len(v, env);
+        }
+    }
+
+    /// After an `if`: a length that a branch changed becomes a new variable, equal to the one of the branch
+    /// that ran.
+    fn merge_lens(&mut self, resized: &BTreeSet<String>, t: &SsaEnv, e: &SsaEnv, env: &mut SsaEnv, then_conj: &mut Vec<Formula>, else_conj: &mut Vec<Formula>) {
+        for v in resized {
+            let new = Term::Var(self.fresh_len(v, env));
+            for (from, conj) in [(t, &mut *then_conj), (e, &mut *else_conj)] {
+                if let Some(old) = from.slice_len_var.get(v) {
+                    conj.push(Formula::Eq(new.clone(), Term::Var(old.clone())));
+                }
+            }
+        }
+    }
+
+    /// The value of an integer method, given the terms of its operands. What the solver cannot express is
+    /// a new variable, so nothing is assumed about it beyond its range.
+    fn int_method(&mut self, method: &str, recv: Option<Term>, arg: Option<Term>, w: Option<IntWidth>, env: &mut SsaEnv) -> Option<Term> {
+        if matches!(method, "count_ones" | "leading_zeros" | "trailing_zeros") {
+            let n = self.opaque(Some(IntWidth::U32), env);
+            env.assumptions.push(NamedAssumption {
+                label: format!("bit_count_{}", self.next_ob),
+                formula: Formula::Le(n.clone(), Term::int(64)),
+            });
+            return Some(n);
+        }
+        if method == "saturating_sub" && w.is_some_and(IntWidth::is_unsigned) {
+            if let (Some(a), Some(b)) = (recv, arg) {
+                return Some(Term::Ite(
+                    Box::new(Formula::Ge(a.clone(), b.clone())),
+                    Box::new(Term::sub(a, b)),
+                    Box::new(Term::int(0)),
+                ));
+            }
+        }
+        if method == "to_bits" || keeps_int_type(method) {
+            return Some(self.opaque(w, env));
+        }
+        None
     }
 
     fn line_col(&self, byte_pos: usize) -> (usize, usize) {
@@ -727,6 +906,7 @@ impl<'a> VcGen<'a> {
                 }
             }
             ExprKind::Cast(_, ty) => type_to_width(ty),
+            ExprKind::Binary(op, l, _) if op.is_shift() => self.infer_width(l, env),
             ExprKind::Binary(op, l, r) => {
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd) {
                     self.infer_width(l, env).or_else(|| self.infer_width(r, env))
@@ -737,14 +917,17 @@ impl<'a> VcGen<'a> {
             ExprKind::Unary(UnOp::Neg, x) => self.infer_width(x, env),
             ExprKind::Call { callee, .. } => {
                 if let ExprKind::Ident(n) = &callee.kind {
-                    if n == "shr_u32" || n == "shl_u32" || n == "min_u32" || n == "max_u32" {
+                    if let Some(cf) = self.idx.fns.get(n) {
+                        return type_to_width(&cf.sig.ret);
+                    }
+                    if shift_builtin(n).is_some() {
+                        return IntWidth::from_type_name(&n[4..]);
+                    }
+                    if n == "min_u32" || n == "max_u32" {
                         return Some(IntWidth::U32);
                     }
                     if n == "min_i64" || n == "max_i64" || n == "clamp_i64" {
                         return Some(IntWidth::I64);
-                    }
-                    if let Some(cf) = self.idx.fns.get(n) {
-                        return type_to_width(&cf.sig.ret);
                     }
                 }
                 None
@@ -756,9 +939,19 @@ impl<'a> VcGen<'a> {
                     None
                 }
             }
-            ExprKind::MethodCall { method, .. } if method == "len" => Some(IntWidth::Usize),
+            ExprKind::MethodCall { receiver, method, .. } => match method.as_str() {
+                "len" => Some(IntWidth::Usize),
+                "count_ones" | "leading_zeros" | "trailing_zeros" => Some(IntWidth::U32),
+                m if keeps_int_type(m) => self.infer_width(receiver, env),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// Width and direction of a built-in shift, unless the program has a function of that name.
+    fn shift_builtin(&self, name: &str) -> Option<(u32, bool)> {
+        shift_builtin(name).filter(|_| !self.idx.fns.contains_key(name))
     }
 
     fn is_float_expr(&self, expr: &Expr, env: &SsaEnv) -> bool {
@@ -909,6 +1102,13 @@ impl<'a> VcGen<'a> {
                 let lt = self.lower_term_pure(l, env, use_entry, subst, len_subst)?;
                 let rt = self.lower_term_pure(r, env, use_entry, subst, len_subst)?;
                 match op {
+                    BinOp::Shr => match r.kind {
+                        ExprKind::Int(k @ 0..=7) => Some(Term::ShrConst(Box::new(lt), k as u32)),
+                        ExprKind::Int(k) if self.infer_width(l, env).is_some_and(|w| (0..i128::from(w.shift_limit())).contains(&k)) => {
+                            Some(Term::ShrConst(Box::new(lt), k as u32))
+                        }
+                        _ => None,
+                    },
                     BinOp::Add => Some(Term::add(lt, rt)),
                     BinOp::Sub => Some(Term::sub(lt, rt)),
                     BinOp::Mul => Some(Term::mul(lt, rt)),
@@ -928,10 +1128,10 @@ impl<'a> VcGen<'a> {
                     if n == "old" && args.len() == 1 {
                         return self.lower_term_pure(&args[0].expr, env, true, subst, len_subst);
                     }
-                    if n == "shr_u32" && args.len() == 2 {
+                    if let (Some((bits, true)), 2) = (self.shift_builtin(n), args.len()) {
                         let a = self.lower_term_pure(&args[0].expr, env, use_entry, subst, len_subst)?;
                         if let ExprKind::Int(k) = args[1].expr.kind {
-                            if (0..32).contains(&k) {
+                            if (0..i128::from(bits)).contains(&k) {
                                 return Some(Term::ShrConst(Box::new(a), k as u32));
                             }
                         }
@@ -994,6 +1194,9 @@ impl<'a> VcGen<'a> {
             ExprKind::Bool(true) => Some(Formula::True),
             ExprKind::Bool(false) => Some(Formula::False),
             ExprKind::Ident(name) => {
+                if let Some(Term::Var(v)) = subst.and_then(|s| s.get(name)) {
+                    return Some(Formula::BoolVar(v.clone()));
+                }
                 let ssa = if use_entry {
                     env.entry_var.get(name).or_else(|| env.cur_var.get(name))
                 } else {
@@ -1194,6 +1397,16 @@ impl<'a> VcGen<'a> {
             ExprKind::Binary(op, l, r) => {
                 let lt = self.verify_expr(l, env, in_ghost);
                 let rt = self.verify_expr(r, env, in_ghost);
+                if op.is_shift() {
+                    let w = self.infer_width(l, env);
+                    let k = match r.kind {
+                        ExprKind::Int(k) => Some(k),
+                        _ => None,
+                    };
+                    // Any integer type has 8 bits.
+                    let limit = w.map_or(8, IntWidth::shift_limit);
+                    return Some(self.verify_shift(*op == BinOp::Shr, w, limit, lt, rt, k, expr.span, env, in_ghost));
+                }
                 // IEEE-754 float arithmetic never traps on `/` by 0 or integer overflow!
                 if self.is_float_expr(l, env) || self.is_float_expr(r, env) {
                     return None;
@@ -1338,8 +1551,13 @@ impl<'a> VcGen<'a> {
             }
             ExprKind::StructLit { name, fields, .. } => {
                 let mut field_terms: HashMap<String, Term> = HashMap::new();
+                let decl = self.idx.structs.get(name).copied();
                 for (fname, fexpr) in fields {
-                    if let Some(ft) = self.verify_expr(fexpr, env, in_ghost) {
+                    let mut ft = self.verify_expr(fexpr, env, in_ghost);
+                    if let Some(fld) = decl.and_then(|d| d.fields.iter().find(|f| f.name == *fname)) {
+                        ft = Some(self.bound_term(&fld.ty, fexpr, ft, env));
+                    }
+                    if let Some(ft) = ft {
                         field_terms.insert(fname.clone(), ft);
                     }
                 }
@@ -1401,34 +1619,23 @@ impl<'a> VcGen<'a> {
                     arg_terms.push(self.verify_expr(&a.expr, env, in_ghost));
                 }
 
+                if !callee_name.as_ref().is_some_and(|n| self.idx.fns.contains_key(n)) {
+                    let w = self.writes(env, |w| w.args(None, args));
+                    self.havoc(&w, env);
+                }
+
                 let Some(cname) = callee_name else {
                     return None;
                 };
 
-                // 3. Built-in shift width safety (`OVF001`) for `shr_u32` / `shl_u32`
-                if !in_ghost && self.wants_arith && (cname == "shr_u32" || cname == "shl_u32") && args.len() == 2 {
-                    if let Some(sh) = &arg_terms[1] {
-                        let goal = Formula::and_all(vec![
-                            Formula::Ge(sh.clone(), Term::int(0)),
-                            Formula::Lt(sh.clone(), Term::int(32)),
-                        ]);
-                        self.check_and_record(
-                            env,
-                            ObligationKind::Overflow,
-                            format!("{}_shift_width", cname),
-                            expr.span,
-                            self.span_snippet(expr.span),
-                            goal,
-                            "shift amount must satisfy `0 <= k < 32`".to_string(),
-                            None,
-                        );
-                    }
-                    if let (Some(a), ExprKind::Int(k)) = (arg_terms[0].clone(), &args[1].expr.kind) {
-                        if cname == "shr_u32" && (0..32).contains(k) {
-                            return Some(Term::ShrConst(Box::new(a), *k as u32));
-                        }
-                    }
-                    return self.lower_term_pure(expr, env, false, None, None);
+                // 3. Built-in shifts: the amount must be below the width (`OVF001`), else the call traps
+                if let (Some((bits, right)), 2) = (self.shift_builtin(&cname), args.len()) {
+                    let k = match args[1].expr.kind {
+                        ExprKind::Int(k) => Some(k),
+                        _ => None,
+                    };
+                    let w = IntWidth::from_type_name(&cname[4..]);
+                    return Some(self.verify_shift(right, w, bits, arg_terms[0].clone(), arg_terms[1].clone(), k, expr.span, env, in_ghost));
                 }
 
                 // 4. Totality ban on panicking primitives inside `@total` / `@lemma`
@@ -1460,16 +1667,23 @@ impl<'a> VcGen<'a> {
                     let mut len_subst: HashMap<String, Term> = HashMap::new();
                     let mut pre_mut_subst: HashMap<String, Term> = HashMap::new();
                     for (p, (a, at)) in callee_fn.sig.params.iter().zip(args.iter().zip(arg_terms.iter())) {
-                        if let Some(t) = at {
-                            subst.insert(p.name.clone(), t.clone());
-                            pre_mut_subst.insert(p.name.clone(), t.clone());
+                        let t = self.bound_term(&p.ty, &a.expr, at.clone(), env);
+                        subst.insert(p.name.clone(), t);
+                        let arg_ident = match &a.expr.kind {
+                            ExprKind::Ident(n) => Some(n),
+                            _ => None,
+                        };
+                        if slice_inner_type(&p.ty).is_some() {
+                            let len = match arg_ident.and_then(|n| env.slice_len_var.get(n)) {
+                                Some(lv) => Term::Var(lv.clone()),
+                                None => self.opaque(Some(IntWidth::Usize), env),
+                            };
+                            len_subst.insert(p.name.clone(), len);
                         }
-                        if let ExprKind::Ident(arg_ident) = &a.expr.kind {
-                            if let Some(lv) = env.slice_len_var.get(arg_ident) {
-                                len_subst.insert(p.name.clone(), Term::Var(lv.clone()));
-                            }
-                        }
+                        self.bind_fields(&p.ty, &p.name, arg_ident, &mut subst, env);
                     }
+                    pre_mut_subst.extend(subst.iter().map(|(k, t)| (k.clone(), t.clone())));
+                    let pre_len_subst = len_subst.clone();
 
                     // 5a. Prove every callee `req` precondition (`REQ001`)!
                     let mut all_reqs_ok = true;
@@ -1549,21 +1763,27 @@ impl<'a> VcGen<'a> {
                     }
 
                     // 5c. Havoc ONLY `mut`/`out` arguments (MVS `noalias` — zero frame clauses needed!)
+                    let written = self.writes(env, |w| w.args(Some(cname.as_str()), args));
+                    self.havoc(&written, env);
                     for (p, a) in callee_fn.sig.params.iter().zip(args.iter()) {
                         if matches!(p.mode, ParamMode::Mut | ParamMode::Out) {
-                            if let ExprKind::Ident(arg_name) = &a.expr.kind {
-                                let w = env.src_widths.get(arg_name).copied();
-                                let post_ssa = self.fresh_ssa(arg_name, w, env);
-                                subst.insert(p.name.clone(), Term::Var(post_ssa));
-                                // Free MVS slice-length framing: `mut xs: []T` cannot resize!
-                                if matches!(p.ty, TypeExpr::Slice(_)) {
-                                    // `env.slice_len_var` stays identical (len preserved automatically!)
-                                } else if matches!(&p.ty, TypeExpr::Named(n, _) if n == "Vec") {
-                                    let new_lv = format!("{}_len_{}", arg_name, self.next_ob);
-                                    env.slice_len_var.insert(arg_name.clone(), new_lv.clone());
-                                    env.var_widths.insert(new_lv.clone(), IntWidth::Usize);
-                                    len_subst.insert(p.name.clone(), Term::Var(new_lv));
-                                }
+                            let arg_ident = match &a.expr.kind {
+                                ExprKind::Ident(n) => Some(n),
+                                _ => None,
+                            };
+                            let post = match arg_ident.and_then(|n| env.cur_var.get(n)) {
+                                Some(ssa) if !is_bool_type(&p.ty) => Term::Var(ssa.clone()),
+                                _ => self.opaque(type_to_width(&p.ty), env),
+                            };
+                            subst.insert(p.name.clone(), post);
+                            self.bind_fields(&p.ty, &p.name, arg_ident, &mut subst, env);
+                            // Free MVS slice-length framing: `mut xs: []T` cannot resize!
+                            if slice_inner_type(&p.ty).is_some() && !matches!(p.ty, TypeExpr::Slice(_)) {
+                                let len = match arg_ident.and_then(|n| env.slice_len_var.get(n)) {
+                                    Some(lv) => Term::Var(lv.clone()),
+                                    None => self.opaque(Some(IntWidth::Usize), env),
+                                };
+                                len_subst.insert(p.name.clone(), len);
                             }
                         }
                     }
@@ -1602,9 +1822,8 @@ impl<'a> VcGen<'a> {
                             if let Some(ens_f) = self.lower_formula_with_old(
                                 &c.expr,
                                 env,
-                                &subst,
-                                &pre_mut_subst,
-                                &len_subst,
+                                (&subst, &len_subst),
+                                (&pre_mut_subst, &pre_len_subst),
                             ) {
                                 let lbl = c.label.clone().unwrap_or_else(|| format!("callee_{}_ens_{}", cname, ei));
                                 env.assumptions.push(NamedAssumption {
@@ -1658,14 +1877,33 @@ impl<'a> VcGen<'a> {
                 self.lower_term_pure(expr, env, false, None, None)
             }
             ExprKind::MethodCall { receiver, method, args } => {
-                let _ = self.verify_expr(receiver, env, in_ghost);
+                let recv_t = self.verify_expr(receiver, env, in_ghost);
+                let mut arg_t = None;
                 for a in args {
-                    let _ = self.verify_expr(&a.expr, env, in_ghost);
+                    arg_t = self.verify_expr(&a.expr, env, in_ghost);
                 }
                 if method == "len" && args.is_empty() {
                     return self.lower_term_pure(expr, env, false, None, None);
                 }
-                None
+                let old_len = place_root(receiver).and_then(|r| env.slice_len_var.get(r).cloned());
+                let written = self.writes(env, |w| w.method(receiver, method, args));
+                self.havoc(&written, env);
+                if let (ExprKind::Ident(v), Some(old)) = (&receiver.kind, old_len) {
+                    let old = Term::Var(old);
+                    let new = match method.as_str() {
+                        "push" => Some(Term::add(old, Term::int(1))),
+                        "clear" => Some(Term::int(0)),
+                        _ => None,
+                    };
+                    if let (Some(n), Some(lv)) = (new, env.slice_len_var.get(v)) {
+                        env.assumptions.push(NamedAssumption {
+                            label: format!("{}_{}", method, lv),
+                            formula: Formula::Eq(Term::Var(lv.clone()), n),
+                        });
+                    }
+                }
+                let w = self.infer_width(expr, env);
+                self.int_method(method, recv_t, arg_t, w, env)
             }
             ExprKind::IfExpr { cond, then_blk, else_blk } => {
                 let _ = self.verify_expr(cond, env, in_ghost);
@@ -1687,6 +1925,14 @@ impl<'a> VcGen<'a> {
                     });
                 }
                 let e_val = self.verify_block_tail(else_blk, &mut e_env, in_ghost);
+                let written = self.writes(env, |w| {
+                    walk_block(w, then_blk);
+                    walk_block(w, else_blk);
+                });
+                self.havoc(&written, env);
+                for (k, w) in t_env.var_widths.iter().chain(&e_env.var_widths) {
+                    env.var_widths.entry(k.clone()).or_insert(*w);
+                }
 
                 if let (Some(cf), Some(tv), Some(ev)) = (cond_f, t_val, e_val) {
                     Some(Term::Ite(Box::new(cf), Box::new(tv), Box::new(ev)))
@@ -1701,36 +1947,51 @@ impl<'a> VcGen<'a> {
                 }
                 None
             }
-            _ => None,
+            // Not modelled, but what it writes is no longer known.
+            _ => {
+                let written = self.writes(env, |w| walk_expr(w, expr));
+                self.havoc(&written, env);
+                None
+            }
         }
     }
 
-    /// Lowers a callee `ens` clause where `old(x)` maps to `pre_subst` and `x`/`result` map to `post_subst`.
+    /// Binds the fields of a struct parameter `p` to those of the argument, or to unknown values.
+    fn bind_fields(&mut self, ty: &TypeExpr, p: &str, arg: Option<&String>, subst: &mut HashMap<String, Term>, env: &mut SsaEnv) {
+        let TypeExpr::Named(sname, _) = ty else { return };
+        let Some(decl) = self.idx.structs.get(sname).copied() else { return };
+        for f in &decl.fields {
+            let known = arg.and_then(|a| env.cur_var.get(&format!("{}_{}", a, f.name))).cloned();
+            let t = known.map_or_else(|| self.opaque(type_to_width(&f.ty), env), Term::Var);
+            subst.insert(format!("{}_{}", p, f.name), t);
+        }
+    }
+
+    /// Lowers a callee `ens` clause where `old(x)` reads `pre` and `x`/`result` read `post`.
     fn lower_formula_with_old(
         &self,
         expr: &Expr,
         env: &SsaEnv,
-        post_subst: &HashMap<String, Term>,
-        pre_subst: &HashMap<String, Term>,
-        len_subst: &HashMap<String, Term>,
+        post: Binding<'_>,
+        pre: Binding<'_>,
     ) -> Option<Formula> {
         match &expr.kind {
             ExprKind::Bool(true) => Some(Formula::True),
             ExprKind::Bool(false) => Some(Formula::False),
             ExprKind::Unary(UnOp::Not, x) => {
-                Some(Formula::not(self.lower_formula_with_old(x, env, post_subst, pre_subst, len_subst)?))
+                Some(Formula::not(self.lower_formula_with_old(x, env, post, pre)?))
             }
             ExprKind::Binary(BinOp::And, l, r) => Some(Formula::and_all(vec![
-                self.lower_formula_with_old(l, env, post_subst, pre_subst, len_subst)?,
-                self.lower_formula_with_old(r, env, post_subst, pre_subst, len_subst)?,
+                self.lower_formula_with_old(l, env, post, pre)?,
+                self.lower_formula_with_old(r, env, post, pre)?,
             ])),
             ExprKind::Binary(BinOp::Or, l, r) => Some(Formula::or_all(vec![
-                self.lower_formula_with_old(l, env, post_subst, pre_subst, len_subst)?,
-                self.lower_formula_with_old(r, env, post_subst, pre_subst, len_subst)?,
+                self.lower_formula_with_old(l, env, post, pre)?,
+                self.lower_formula_with_old(r, env, post, pre)?,
             ])),
             ExprKind::Binary(op, l, r) => {
-                let lt = self.lower_term_with_old(l, env, post_subst, pre_subst, len_subst)?;
-                let rt = self.lower_term_with_old(r, env, post_subst, pre_subst, len_subst)?;
+                let lt = self.lower_term_with_old(l, env, post, pre)?;
+                let rt = self.lower_term_with_old(r, env, post, pre)?;
                 match op {
                     BinOp::Eq => Some(Formula::Eq(lt, rt)),
                     BinOp::Ne => Some(Formula::Ne(lt, rt)),
@@ -1741,7 +2002,7 @@ impl<'a> VcGen<'a> {
                     _ => None,
                 }
             }
-            _ => self.lower_formula_pure(expr, env, false, Some(post_subst), Some(len_subst)),
+            _ => self.lower_formula_pure(expr, env, false, Some(post.0), Some(post.1)),
         }
     }
 
@@ -1749,21 +2010,20 @@ impl<'a> VcGen<'a> {
         &self,
         expr: &Expr,
         env: &SsaEnv,
-        post_subst: &HashMap<String, Term>,
-        pre_subst: &HashMap<String, Term>,
-        len_subst: &HashMap<String, Term>,
+        post: Binding<'_>,
+        pre: Binding<'_>,
     ) -> Option<Term> {
         if let ExprKind::Call { callee, args } = &expr.kind {
             if let ExprKind::Ident(n) = &callee.kind {
                 if n == "old" && args.len() == 1 {
-                    return self.lower_term_pure(&args[0].expr, env, false, Some(pre_subst), Some(len_subst));
+                    return self.lower_term_pure(&args[0].expr, env, false, Some(pre.0), Some(pre.1));
                 }
             }
         }
         match &expr.kind {
             ExprKind::Binary(op, l, r) => {
-                let lt = self.lower_term_with_old(l, env, post_subst, pre_subst, len_subst)?;
-                let rt = self.lower_term_with_old(r, env, post_subst, pre_subst, len_subst)?;
+                let lt = self.lower_term_with_old(l, env, post, pre)?;
+                let rt = self.lower_term_with_old(r, env, post, pre)?;
                 match op {
                     BinOp::Add => Some(Term::add(lt, rt)),
                     BinOp::Sub => Some(Term::sub(lt, rt)),
@@ -1774,9 +2034,9 @@ impl<'a> VcGen<'a> {
                 }
             }
             ExprKind::Unary(UnOp::Neg, x) => {
-                Some(Term::Neg(Box::new(self.lower_term_with_old(x, env, post_subst, pre_subst, len_subst)?)))
+                Some(Term::Neg(Box::new(self.lower_term_with_old(x, env, post, pre)?)))
             }
-            _ => self.lower_term_pure(expr, env, false, Some(post_subst), Some(len_subst)),
+            _ => self.lower_term_pure(expr, env, false, Some(post.0), Some(post.1)),
         }
     }
 
@@ -1831,6 +2091,15 @@ impl<'a> VcGen<'a> {
                         None
                     };
                     let w = ty.as_ref().and_then(type_to_width).or_else(|| self.infer_width(value, env));
+                    let is_float_let = self.is_float_expr(value, env);
+                    // A new binding has nothing in common with an earlier one of the same name.
+                    env.src_widths.remove(name);
+                    env.src_struct_types.remove(name);
+                    env.slice_len_var.remove(name);
+                    env.slice_elem_widths.remove(name);
+                    for set in [&mut env.float_vars, &mut env.float_slices, &mut env.bool_vars] {
+                        set.remove(name);
+                    }
                     let ssa_name = self.fresh_ssa(name, w, env);
                     if is_bool_let {
                         env.bool_vars.insert(name.clone());
@@ -1854,7 +2123,7 @@ impl<'a> VcGen<'a> {
                             formula: Formula::Eq(Term::Var(ssa_name.clone()), t),
                         });
                     }
-                    if self.is_float_expr(value, env) {
+                    if is_float_let {
                         env.float_vars.insert(name.clone());
                     }
                     // Track slice / Arr lengths for local array literals or typed locals
@@ -1863,9 +2132,7 @@ impl<'a> VcGen<'a> {
                             env.float_vars.insert(name.clone());
                         }
                         if matches!(t, TypeExpr::Slice(_)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec" || n == "Arr") {
-                            let lv = format!("{}_len", name);
-                            env.slice_len_var.insert(name.clone(), lv.clone());
-                            env.var_widths.insert(lv.clone(), IntWidth::Usize);
+                            let lv = self.fresh_len(name, env);
                             if let Some(inner_ty) = slice_inner_type(t) {
                                 if let Some(ew) = type_to_width(inner_ty) {
                                     env.slice_elem_widths.insert(name.clone(), ew);
@@ -1893,9 +2160,7 @@ impl<'a> VcGen<'a> {
                         }
                     }
                     if let ExprKind::ArrayLit(elems) = &value.kind {
-                        let lv = format!("{}_len", name);
-                        env.slice_len_var.insert(name.clone(), lv.clone());
-                        env.var_widths.insert(lv.clone(), IntWidth::Usize);
+                        let lv = self.fresh_len(name, env);
                         env.assumptions.push(NamedAssumption {
                             label: format!("arrlit_len_{}", name),
                             formula: Formula::Eq(Term::Var(lv), Term::int(elems.len() as i64)),
@@ -1925,33 +2190,85 @@ impl<'a> VcGen<'a> {
                     }
                 }
                 Stmt::Assign { target, op, value, span } => {
+                    // These are checked as `a = a op b`.
+                    let spelled_out = match op.bin() {
+                        Some(b) if !matches!(b, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) => Some(Expr {
+                            kind: ExprKind::Binary(b, Box::new(target.clone()), Box::new(value.clone())),
+                            span: *span,
+                        }),
+                        _ => None,
+                    };
+                    let (op, value) = match &spelled_out {
+                        Some(e) => (&AssignOp::Set, e),
+                        None => (op, value),
+                    };
                     let rhs_t = self.verify_expr(value, env, in_ghost);
                     // Verify target index bounds if target is `arr[i] = val`
                     if matches!(target.kind, ExprKind::Index(_, _)) {
-                        let _ = self.verify_expr(target, env, in_ghost);
+                        let old = self.verify_expr(target, env, in_ghost);
                         // McCarthy array store update (len preserved!)
-                        if let ExprKind::Index(base, idx_e) = &target.kind {
+                        if let ExprKind::Index(base, _) = &target.kind {
                             if let ExprKind::Ident(arr) = &base.kind {
-                                if let (Some(arr_t), Some(idx_t), Some(val_t)) = (
-                                    self.lower_term_pure(base, env, false, None, None),
-                                    self.lower_term_pure(idx_e, env, false, None, None),
-                                    rhs_t.clone(),
-                                ) {
-                                    let new_arr = self.fresh_ssa(arr, None, env);
+                                let new_arr = self.fresh_ssa(arr, None, env);
+                                // An index without a term may be any index: then nothing is known about the
+                                // new contents. The term comes from the one evaluation of the target above.
+                                if let Some(Term::App(_, mut place)) = old.clone() {
+                                    let val = match (op, old, rhs_t) {
+                                        (AssignOp::Set, _, Some(r)) => r,
+                                        (AssignOp::Add, Some(l), Some(r)) => Term::add(l, r),
+                                        (AssignOp::Sub, Some(l), Some(r)) => Term::sub(l, r),
+                                        (AssignOp::Mul, Some(l), Some(r)) => Term::mul(l, r),
+                                        _ => {
+                                            let ew = env.slice_elem_widths.get(arr).copied();
+                                            self.opaque(ew, env)
+                                        }
+                                    };
+                                    place.push(val);
                                     env.assumptions.push(NamedAssumption {
                                         label: format!("store_{}", new_arr),
-                                        formula: Formula::Eq(
-                                            Term::Var(new_arr),
-                                            Term::App("store".to_string(), vec![arr_t, idx_t, val_t]),
-                                        ),
+                                        formula: Formula::Eq(Term::Var(new_arr), Term::App("store".to_string(), place)),
                                     });
                                 }
+                            } else {
+                                let written = self.writes(env, |w| w.root(target));
+                                self.havoc(&written, env);
                             }
+                        }
+                        continue;
+                    }
+                    if let ExprKind::Field(base, field) = &target.kind {
+                        if let ExprKind::Ident(b) = &base.kind {
+                            let fk = format!("{}_{}", b, field);
+                            let w = env.src_widths.get(&fk).copied();
+                            let new_ssa = self.fresh_ssa(&fk, w, env);
+                            if let (AssignOp::Set, Some(r)) = (op, rhs_t) {
+                                env.assumptions.push(NamedAssumption {
+                                    label: format!("assign_{}", new_ssa),
+                                    formula: Formula::Eq(Term::Var(new_ssa), r),
+                                });
+                            }
+                        } else {
+                            let written = self.writes(env, |w| w.root(target));
+                            self.havoc(&written, env);
                         }
                         continue;
                     }
 
                     if let ExprKind::Ident(vname) = &target.kind {
+                        if env.slice_len_var.contains_key(vname) {
+                            let same = match &value.kind {
+                                ExprKind::Ident(n) => env.slice_len_var.get(n).cloned(),
+                                _ => None,
+                            };
+                            match same {
+                                Some(lv) => drop(env.slice_len_var.insert(vname.clone(), lv)),
+                                None => drop(self.fresh_len(vname, env)),
+                            }
+                        }
+                        for fv in self.field_vars(vname, env) {
+                            let w = env.src_widths.get(&fv).copied();
+                            let _ = self.fresh_ssa(&fv, w, env);
+                        }
                         if *op == AssignOp::Set && env.bool_vars.contains(vname) {
                             let rhs_f = self.lower_formula_pure(value, env, false, None, None);
                             let new_ssa = self.fresh_ssa(vname, None, env);
@@ -2054,8 +2371,10 @@ impl<'a> VcGen<'a> {
                             // Passive SSA merge (linear size, zero 2^k blowup!):
                             // For every variable mutated in either branch, introduce `v_merge`
                             // with `ite(cond, v_then, v_else)`!
-                            let mut mutated = collect_mutated_vars_block(then_blk);
-                            mutated.extend(collect_mutated_vars_block(eb));
+                            let written = self.writes(env, |w| {
+                                walk_block(w, then_blk);
+                                walk_block(w, eb);
+                            });
                             // Propagate any SSA versions/widths needed by then/else
                             for (k, w) in &then_env.var_widths { env.var_widths.entry(k.clone()).or_insert(*w); }
                             for (k, w) in &else_env.var_widths { env.var_widths.entry(k.clone()).or_insert(*w); }
@@ -2076,7 +2395,8 @@ impl<'a> VcGen<'a> {
                                         else_conj.push(a.formula.clone());
                                     }
                                 }
-                                for mv in mutated {
+                                self.merge_lens(&written.1, &then_env, &else_env, env, &mut then_conj, &mut else_conj);
+                                for mv in written.0 {
                                     let tv = then_env.cur_var.get(&mv).cloned();
                                     let ev = else_env.cur_var.get(&mv).cloned();
                                     if tv != ev {
@@ -2108,10 +2428,7 @@ impl<'a> VcGen<'a> {
                                     ]),
                                 });
                             } else {
-                                for mv in mutated {
-                                    let w = env.src_widths.get(&mv).copied();
-                                    let _ = self.fresh_ssa(&mv, w, env);
-                                }
+                                self.havoc(&written, env);
                             }
                         }
                     } else {
@@ -2126,7 +2443,7 @@ impl<'a> VcGen<'a> {
                                 });
                             }
                         } else {
-                            let mutated = collect_mutated_vars_block(then_blk);
+                            let written = self.writes(env, |w| walk_block(w, then_blk));
                             for (k, w) in &then_env.var_widths { env.var_widths.entry(k.clone()).or_insert(*w); }
                             let base_len = env.assumptions.len();
                             if let Some(cf) = &cond_f {
@@ -2137,8 +2454,10 @@ impl<'a> VcGen<'a> {
                                     }
                                 }
                                 let mut else_conj: Vec<Formula> = vec![Formula::not(cf.clone())];
-                                let mut any_changed = then_conj.len() > 1;
-                                for mv in mutated {
+                                let mut any_changed = then_conj.len() > 1 || !written.1.is_empty();
+                                let before = env.clone();
+                                self.merge_lens(&written.1, &then_env, &before, env, &mut then_conj, &mut else_conj);
+                                for mv in written.0 {
                                     let tv = then_env.cur_var.get(&mv).cloned();
                                     let ev = env.cur_var.get(&mv).cloned();
                                     if tv != ev {
@@ -2173,10 +2492,7 @@ impl<'a> VcGen<'a> {
                                     });
                                 }
                             } else {
-                                for mv in mutated {
-                                    let w = env.src_widths.get(&mv).copied();
-                                    let _ = self.fresh_ssa(&mv, w, env);
-                                }
+                                self.havoc(&written, env);
                             }
                         }
                     }
@@ -2211,12 +2527,12 @@ impl<'a> VcGen<'a> {
                     }
 
                     // 2. Loop Head: havoc ONLY syntactically mutated vars (re-assuming type widths!)
-                    let mutated = collect_mutated_vars_block(body);
+                    let written = self.writes(env, |w| {
+                        walk_expr(w, cond);
+                        walk_block(w, body);
+                    });
                     let mut head_env = env.clone();
-                    for mv in &mutated {
-                        let w = head_env.src_widths.get(mv).copied();
-                        let _ = self.fresh_ssa(mv, w, &mut head_env);
-                    }
+                    self.havoc(&written, &mut head_env);
                     // Assume all `inv` clauses at loop head!
                     for (ii, inv) in invariants.iter().enumerate() {
                         if let Some(inv_f) = self.lower_formula_pure(&inv.expr, &head_env, false, None, None) {
@@ -2283,10 +2599,7 @@ impl<'a> VcGen<'a> {
                         }
                     } else {
                         // Sound merge with `break`: keep `inv`, re-havoc mutated vars (dropping `!cond`)
-                        for mv in &mutated {
-                            let w = exit_env.src_widths.get(mv).copied();
-                            let _ = self.fresh_ssa(mv, w, &mut exit_env);
-                        }
+                        self.havoc(&written, &mut exit_env);
                         for (ii, inv) in invariants.iter().enumerate() {
                             if let Some(inv_f) = self.lower_formula_pure(&inv.expr, &exit_env, false, None, None) {
                                 exit_env.assumptions.push(NamedAssumption {
@@ -2329,12 +2642,9 @@ impl<'a> VcGen<'a> {
                     }
 
                     // 2. Havoc mutated vars + inject automatic free range bounds `start <= var < end` (or `<= end`)!
-                    let mutated = collect_mutated_vars_block(body);
+                    let written = self.writes(env, |w| walk_block(w, body));
                     let mut loop_env = env.clone();
-                    for mv in &mutated {
-                        let w = loop_env.src_widths.get(mv).copied();
-                        let _ = self.fresh_ssa(mv, w, &mut loop_env);
-                    }
+                    self.havoc(&written, &mut loop_env);
                     let i_ssa = self.fresh_ssa(var, Some(w_var), &mut loop_env);
                     if let Some(st) = &st_t {
                         loop_env.assumptions.push(NamedAssumption {
@@ -2381,10 +2691,7 @@ impl<'a> VcGen<'a> {
                     }
 
                     // Post-for exit: havoc mutated vars & keep `inv` at `end` (guarding `start <= end`)
-                    for mv in &mutated {
-                        let w = env.src_widths.get(mv).copied();
-                        let _ = self.fresh_ssa(mv, w, env);
-                    }
+                    self.havoc(&written, env);
                     if !invariants.is_empty() {
                         let i_end = self.fresh_ssa(var, Some(w_var), env);
                         if let (Some(st), Some(en)) = (st_t, en_t) {
@@ -2826,59 +3133,99 @@ fn block_has_while(blk: &Block) -> bool {
     false
 }
 
-fn collect_mutated_vars_block(blk: &Block) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for st in &blk.stmts {
-        match st {
-            Stmt::Assign { target, .. } => {
-                if let Some(root) = root_var(target) {
-                    out.insert(root);
+/// Integer methods whose result has the type of the receiver.
+fn keeps_int_type(method: &str) -> bool {
+    matches!(
+        method,
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub"
+            | "rotate_left" | "rotate_right" | "swap_bytes"
+    )
+}
+
+/// Collects what running a piece of code may change: `vars` by the name at the root of the place, and in
+/// `resized` those that may get another length. Code of unknown effect counts as changing.
+struct Writes<'a> {
+    idx: &'a ProgramIndex<'a>,
+    env: &'a SsaEnv,
+    vars: BTreeSet<String>,
+    resized: BTreeSet<String>,
+}
+
+impl Writes<'_> {
+    fn root(&mut self, place: &Expr) {
+        if let Some(r) = place_root(place) {
+            self.vars.insert(r.to_string());
+        }
+    }
+
+    /// `callee` is a function of the program: it takes an argument as `mut` even when the call leaves the
+    /// keyword out, and it cannot change the length of a slice.
+    fn args(&mut self, callee: Option<&str>, args: &[CallArg]) {
+        let params = callee.and_then(|c| self.idx.fns.get(c)).map_or(&[][..], |f| &f.sig.params);
+        for (i, a) in args.iter().enumerate() {
+            let param = params.get(i);
+            if [Some(a.mode), param.map(|p| p.mode)].iter().any(|m| matches!(m, Some(ParamMode::Mut | ParamMode::Out))) {
+                self.root(&a.expr);
+                if !param.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_))) {
+                    self.resized.extend(place_root(&a.expr).map(str::to_string));
                 }
             }
-            Stmt::If { then_blk, else_blk, .. } => {
-                out.extend(collect_mutated_vars_block(then_blk));
-                if let Some(eb) = else_blk {
-                    out.extend(collect_mutated_vars_block(eb));
-                }
+        }
+    }
+
+    fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg]) {
+        if method == "store" {
+            // `v.store(mut xs, i)`, the `mut` being optional. A slice keeps its length.
+            args.first().into_iter().for_each(|xs| self.root(&xs.expr));
+        } else {
+            self.args(None, args);
+        }
+        let reads = keeps_int_type(method)
+            || matches!(
+                method,
+                "len" | "is_empty" | "get" | "contains" | "first" | "last" | "iter" | "as_slice" | "clone" | "lane" | "store"
+                    | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits"
+            );
+        let (Some(root), false) = (place_root(receiver), reads) else { return };
+        // A number has no method that changes it.
+        let is_number = match &receiver.kind {
+            ExprKind::Ident(n) => self.env.src_widths.contains_key(n) || self.env.float_vars.contains(n),
+            ExprKind::Index(..) => self.env.slice_elem_widths.contains_key(root) || self.env.float_slices.contains(root),
+            _ => false,
+        };
+        if !is_number {
+            self.root(receiver);
+            if matches!(receiver.kind, ExprKind::Ident(_)) && !matches!(method, "sort" | "sort_f64" | "reverse" | "swap" | "fill") {
+                self.resized.insert(root.to_string());
             }
-            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => {
-                out.extend(collect_mutated_vars_block(body));
+        }
+    }
+}
+
+impl Visit for Writes<'_> {
+    fn stmt(&mut self, st: &Stmt) -> bool {
+        if let Stmt::Assign { target, .. } = st {
+            self.root(target);
+            if let ExprKind::Ident(n) = &target.kind {
+                self.resized.insert(n.clone());
             }
-            Stmt::Expr(e) | Stmt::Let { value: e, .. } => collect_mut_args_expr(e, &mut out),
+        }
+        true
+    }
+
+    fn expr(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Call { callee, args } => {
+                let name = match &callee.kind {
+                    ExprKind::Ident(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                self.args(name, args);
+            }
+            ExprKind::MethodCall { receiver, method, args } => self.method(receiver, method, args),
             _ => {}
         }
-    }
-    out
-}
-
-fn collect_mut_args_expr(e: &Expr, out: &mut BTreeSet<String>) {
-    match &e.kind {
-        ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
-            for a in args {
-                if matches!(a.mode, ParamMode::Mut | ParamMode::Out) {
-                    if let Some(r) = root_var(&a.expr) {
-                        out.insert(r);
-                    }
-                }
-                collect_mut_args_expr(&a.expr, out);
-            }
-        }
-        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
-            collect_mut_args_expr(l, out);
-            collect_mut_args_expr(r, out);
-        }
-        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Cast(x, _) => {
-            collect_mut_args_expr(x, out);
-        }
-        _ => {}
-    }
-}
-
-fn root_var(e: &Expr) -> Option<String> {
-    match &e.kind {
-        ExprKind::Ident(n) => Some(n.clone()),
-        ExprKind::Field(b, _) | ExprKind::Index(b, _) => root_var(b),
-        _ => None,
+        true
     }
 }
 

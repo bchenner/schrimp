@@ -1,0 +1,46 @@
+mod verify_bits;
+// What the verifier does know about shifts and the methods of integers.
+
+@verify(bounds, arith)
+//= bucket([1, 2, 3, 4], 4294967295) -> 4
+pub fn bucket(xs: []u32, h: u32) u32 req xs.len >= 4 { ret xs[shr_u32(h, 30) as usize]; }
+@verify(bounds, arith)
+//= bucket_64([1, 2, 3, 4], 9223372036854775808n) -> 3
+pub fn bucket_64(xs: []u32, h: u64) u32 req xs.len >= 4 { ret xs[shr_u64(h, 62) as usize]; }
+@verify(bounds, arith)
+//= previous([5, 6, 7], 0) -> 5
+//= previous([5, 6, 7], 3) -> 7
+pub fn previous(xs: []u32, i: usize) u32 req i <= xs.len && xs.len > 0 {
+  let at: usize = i.saturating_sub(1);
+  ret xs[at];
+}
+@verify(bounds, arith)
+//= hash_slot([7, 8, 9, 10, 11, 12, 13, 14], 3) -> 9
+pub fn hash_slot(xs: []u32, key: u32) u32 req xs.len >= 8 {
+  let h: u32 = key.wrapping_mul(2654435769).rotate_left(5);
+  ret xs[shr_u32(h, 29) as usize];
+}
+@verify(arith)
+//= lowest_bit(12) -> 4
+//= lowest_bit(0) -> 0
+pub fn lowest_bit(x: u32) u32 {
+  let k: u32 = x.trailing_zeros();
+  if k < 32 { ret shl_u32(1, k); }
+  ret 0;
+}
+@verify(bounds)
+//= pushes(3) -> 9
+pub fn pushes(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(7, n);
+  let at: usize = v.len;
+  v.push(9);
+  ret v[at];
+}
+@verify(bounds)
+fn put(mut xs: []u32, i: usize, x: u32) req i < xs.len { xs[i] = x; }
+@verify(bounds)
+//= lengths_stay([1, 2, 3], 2) -> 2
+pub fn lengths_stay(mut xs: []u32, i: usize) u32 req i < xs.len {
+  for k in 0..xs.len { put(mut xs, k, k as u32); }
+  ret xs[i];
+}

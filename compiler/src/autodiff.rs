@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::span::Diagnostic;
+use crate::span::{Diagnostic, Span};
 
 /// Emits WGSL Dual structs and forward (`d_<fn>`) + reverse (`grad_<fn>`) differentiated functions
 /// for all `@diff`-annotated functions. Modeled on Khronos Slang (`Slang.D`) source-to-source AD.
@@ -93,7 +93,7 @@ pub fn emit_rust_autodiff(prog: &Program) -> String {
     out
 }
 
-/// Validates `@diff` functions and emits `AD001`–`AD004` diagnostics.
+/// Validates `@diff` functions and emits `AD001`–`AD005` diagnostics.
 pub fn check_autodiff(prog: &Program, diags: &mut Vec<Diagnostic>) {
     for item in &prog.items {
         if let Item::Fn(f) = item {
@@ -128,7 +128,7 @@ fn check_diff_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
                     "use bounded `for i in 0..N` loops with constant trip counts inside `@diff`",
                 ));
             }
-            Stmt::ForRange { start, end, body, span, .. } => {
+            Stmt::ForRange { start, end, inclusive, body, span, .. } => {
                 if !matches!(start.kind, ExprKind::Int(_)) || !matches!(end.kind, ExprKind::Int(_)) {
                     diags.push(Diagnostic::error(
                         "AD002",
@@ -136,26 +136,57 @@ fn check_diff_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
                         *span,
                         "use constant bounds e.g. `for i in 0..4` for static reverse-AD tape sizing",
                     ));
+                } else if let (ExprKind::Int(s), ExprKind::Int(e)) = (&start.kind, &end.kind) {
+                    if e - s + i128::from(*inclusive) > MAX_DIFF_LOOP {
+                        diags.push(Diagnostic::error(
+                            "AD002",
+                            format!("a loop inside `@diff` function `{}` runs more than {} times", fn_name, MAX_DIFF_LOOP),
+                            *span,
+                            "`grad_<fn>` writes out every iteration; use a shorter loop",
+                        ));
+                    }
                 }
                 check_diff_block(body, fn_name, diags);
             }
-            Stmt::If { cond, then_blk, else_blk, .. } => {
-                check_diff_expr(cond, fn_name, diags);
-                check_diff_block(then_blk, fn_name, diags);
-                if let Some(eb) = else_blk {
-                    check_diff_block(eb, fn_name, diags);
+            Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Ret { value: None, .. } => {}
+            Stmt::Let { value, .. } => check_diff_expr(value, fn_name, diags),
+            Stmt::Assign { target, op, value, span } => {
+                if !matches!(op.bin(), None | Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)) {
+                    not_differentiable(*span, &format!("`{}`", op.as_str()), fn_name, diags);
                 }
-            }
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                if !matches!(target.kind, ExprKind::Ident(_)) {
+                    not_differentiable(target.span, "an assignment to a field or an element", fn_name, diags);
+                }
                 check_diff_expr(value, fn_name, diags);
             }
             Stmt::Ret { value: Some(v), .. } => check_diff_expr(v, fn_name, diags),
-            _ => {}
+            Stmt::If { span, .. } => not_differentiable(*span, "`if`", fn_name, diags),
+            Stmt::Break(span) | Stmt::Cont(span) => not_differentiable(*span, "a jump out of a loop", fn_name, diags),
+            Stmt::Expr(e) => not_differentiable(e.span, "a statement without a result", fn_name, diags),
         }
     }
     if let Some(t) = &blk.tail {
         check_diff_expr(t, fn_name, diags);
     }
+}
+
+/// `grad_<fn>` writes out every iteration of a loop, up to this many.
+const MAX_DIFF_LOOP: i128 = 64;
+
+/// The functions with a derivative, and their number of arguments.
+const DIFF_CALLS: &[(&str, usize)] = &[
+    ("sin_f32", 1), ("cos_f32", 1), ("exp_f32", 1), ("log_f32", 1), ("sqrt_f32", 1), ("pow_f32", 2), ("clamp_f32", 3), ("mix_f32", 3),
+];
+
+/// Without this error the derivative would silently count the expression as the constant 0.
+fn not_differentiable(span: Span, what: &str, fn_name: &str, diags: &mut Vec<Diagnostic>) {
+    let calls: Vec<&str> = DIFF_CALLS.iter().map(|(n, _)| *n).collect();
+    diags.push(Diagnostic::error(
+        "AD005",
+        format!("{} has no derivative inside `@diff` function `{}`", what, fn_name),
+        span,
+        format!("use + - * / on `f32`, constant `for` loops and {}", calls.join(", ")),
+    ));
 }
 
 fn check_diff_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>) {
@@ -169,7 +200,11 @@ fn check_diff_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>) {
                         expr.span,
                         "replace with smooth approximation or exclude with `@no_diff`",
                     ));
+                } else if !DIFF_CALLS.contains(&(name.as_str(), args.len())) {
+                    not_differentiable(expr.span, &format!("this call of `{}`", name), fn_name, diags);
                 }
+            } else {
+                not_differentiable(expr.span, "this call", fn_name, diags);
             }
             for a in args {
                 check_diff_expr(&a.expr, fn_name, diags);
@@ -187,12 +222,18 @@ fn check_diff_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>) {
             check_diff_expr(l, fn_name, diags);
             check_diff_expr(r, fn_name, diags);
         }
-        ExprKind::Binary(_, l, r) => {
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, l, r) => {
             check_diff_expr(l, fn_name, diags);
             check_diff_expr(r, fn_name, diags);
         }
-        ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_diff_expr(inner, fn_name, diags),
-        _ => {}
+        ExprKind::Unary(UnOp::Neg, inner) => check_diff_expr(inner, fn_name, diags),
+        ExprKind::Float(_) | ExprKind::Int(_) | ExprKind::Ident(_) => {}
+        ExprKind::Binary(op, ..) => not_differentiable(expr.span, &format!("`{}`", op.as_str()), fn_name, diags),
+        ExprKind::Cast(..) => not_differentiable(expr.span, "a cast", fn_name, diags),
+        ExprKind::MethodCall { method, .. } => {
+            not_differentiable(expr.span, &format!("the method `{}`", method), fn_name, diags);
+        }
+        _ => not_differentiable(expr.span, "this expression", fn_name, diags),
     }
 }
 
@@ -275,6 +316,7 @@ fn emit_fwd_block(out: &mut String, blk: &Block, indent: usize, diff_vars: &mut 
                         AssignOp::Sub => format!("dual_sub({}, {})", lhs, rhs),
                         AssignOp::Mul => format!("dual_mul({}, {})", lhs, rhs),
                         AssignOp::Div => format!("dual_div({}, {})", lhs, rhs),
+                        _ => unreachable!("AD005 stops a build with `{}` in a `@diff` function", op.as_str()),
                     };
                     out.push_str(&format!("{}{} = {};\n", pad, lhs, expr));
                 }
@@ -448,6 +490,7 @@ impl AnfBuilder {
                             AssignOp::Sub => self.push_op(AnfOp::Sub(prev, rhs)),
                             AssignOp::Mul => self.push_op(AnfOp::Mul(prev, rhs)),
                             AssignOp::Div => self.push_op(AnfOp::Div(prev, rhs)),
+                            _ => unreachable!("AD005 stops a build with `{}` in a `@diff` function", op.as_str()),
                         };
                         self.var_map.insert(lhs.clone(), next);
                     }

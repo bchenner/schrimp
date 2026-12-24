@@ -1,0 +1,488 @@
+mod bits;
+// Shifts, rotates, bit counts, wrapping and saturating arithmetic, and the bits of a float.
+// The values of this file were computed with JavaScript BigInt.
+
+// --- shifts: an amount of the width or more traps in debug and in --release ---
+//= shl_u32_by(2147483649, 0) -> 2147483649
+//= shl_u32_by(2147483649, 1) -> 2
+//= shl_u32_by(2147483649, 31) -> 2147483648
+//= shl_u32_by(1, 0) -> 1
+//= shl_u32_by(1, 1) -> 2
+//= shl_u32_by(1, 31) -> 2147483648
+//= shl_u32_by(1, 32) -> trap
+//= shl_u32_by(1, 33) -> trap
+//= shl_u32_by(1, 4294967295) -> trap
+pub fn shl_u32_by(x: u32, k: u32) u32 { ret shl_u32(x, k); }
+//= shr_u32_by(2147483649, 0) -> 2147483649
+//= shr_u32_by(2147483649, 1) -> 1073741824
+//= shr_u32_by(2147483649, 31) -> 1
+//= shr_u32_by(1, 0) -> 1
+//= shr_u32_by(1, 1) -> 0
+//= shr_u32_by(1, 31) -> 0
+//= shr_u32_by(1, 32) -> trap
+//= shr_u32_by(1, 33) -> trap
+//= shr_u32_by(1, 4294967295) -> trap
+pub fn shr_u32_by(x: u32, k: u32) u32 { ret shr_u32(x, k); }
+//= shl_i32_by(-2147483647, 0) -> -2147483647
+//= shl_i32_by(-2147483647, 1) -> 2
+//= shl_i32_by(-2147483647, 31) -> -2147483648
+//= shl_i32_by(5, 0) -> 5
+//= shl_i32_by(5, 1) -> 10
+//= shl_i32_by(5, 31) -> -2147483648
+//= shl_i32_by(1, 32) -> trap
+//= shl_i32_by(1, 33) -> trap
+//= shl_i32_by(1, 4294967295) -> trap
+pub fn shl_i32_by(x: i32, k: u32) i32 { ret shl_i32(x, k); }
+//= shr_i32_by(-2147483647, 0) -> -2147483647
+//= shr_i32_by(-2147483647, 1) -> -1073741824
+//= shr_i32_by(-2147483647, 31) -> -1
+//= shr_i32_by(5, 0) -> 5
+//= shr_i32_by(5, 1) -> 2
+//= shr_i32_by(5, 31) -> 0
+//= shr_i32_by(1, 32) -> trap
+//= shr_i32_by(1, 33) -> trap
+//= shr_i32_by(1, 4294967295) -> trap
+pub fn shr_i32_by(x: i32, k: u32) i32 { ret shr_i32(x, k); }
+//= shl_u64_by(9223372036854775809n, 0) -> 9223372036854775809n
+//= shl_u64_by(9223372036854775809n, 1) -> 2n
+//= shl_u64_by(9223372036854775809n, 63) -> 9223372036854775808n
+//= shl_u64_by(1n, 0) -> 1n
+//= shl_u64_by(1n, 1) -> 2n
+//= shl_u64_by(1n, 63) -> 9223372036854775808n
+//= shl_u64_by(1n, 64) -> trap
+//= shl_u64_by(1n, 65) -> trap
+//= shl_u64_by(1n, 4294967295) -> trap
+pub fn shl_u64_by(x: u64, k: u32) u64 { ret shl_u64(x, k); }
+//= shr_u64_by(9223372036854775809n, 0) -> 9223372036854775809n
+//= shr_u64_by(9223372036854775809n, 1) -> 4611686018427387904n
+//= shr_u64_by(9223372036854775809n, 63) -> 1n
+//= shr_u64_by(1n, 0) -> 1n
+//= shr_u64_by(1n, 1) -> 0n
+//= shr_u64_by(1n, 63) -> 0n
+//= shr_u64_by(1n, 64) -> trap
+//= shr_u64_by(1n, 65) -> trap
+//= shr_u64_by(1n, 4294967295) -> trap
+pub fn shr_u64_by(x: u64, k: u32) u64 { ret shr_u64(x, k); }
+//= shl_i64_by(-9223372036854775807n, 0) -> -9223372036854775807n
+//= shl_i64_by(-9223372036854775807n, 1) -> 2n
+//= shl_i64_by(-9223372036854775807n, 63) -> -9223372036854775808n
+//= shl_i64_by(5n, 0) -> 5n
+//= shl_i64_by(5n, 1) -> 10n
+//= shl_i64_by(5n, 63) -> -9223372036854775808n
+//= shl_i64_by(1n, 64) -> trap
+//= shl_i64_by(1n, 65) -> trap
+//= shl_i64_by(1n, 4294967295) -> trap
+pub fn shl_i64_by(x: i64, k: u32) i64 { ret shl_i64(x, k); }
+//= shr_i64_by(-9223372036854775807n, 0) -> -9223372036854775807n
+//= shr_i64_by(-9223372036854775807n, 1) -> -4611686018427387904n
+//= shr_i64_by(-9223372036854775807n, 63) -> -1n
+//= shr_i64_by(5n, 0) -> 5n
+//= shr_i64_by(5n, 1) -> 2n
+//= shr_i64_by(5n, 63) -> 0n
+//= shr_i64_by(1n, 64) -> trap
+//= shr_i64_by(1n, 65) -> trap
+//= shr_i64_by(1n, 4294967295) -> trap
+pub fn shr_i64_by(x: i64, k: u32) i64 { ret shr_i64(x, k); }
+
+//= const_amounts(3735928559) -> 3954875566
+pub fn const_amounts(x: u32) u32 { ret shr_u32(x, 8).wrapping_add(shl_u32(x, 4)); }
+//= const_amount_too_big(1) -> trap
+pub fn const_amount_too_big(x: u32) u32 { ret shl_u32(x, 32); }
+//= shifts_in_loop([1, 2, 3], 4) -> 0; xs=[16, 32, 48]
+//= shifts_in_loop([1, 2, 3], 32) -> trap; xs=[1, 2, 3]
+pub fn shifts_in_loop(mut xs: []u32, k: u32) u32 { for i in 0..xs.len { xs[i] = shl_u32(xs[i], k); } ret 0; }
+
+// --- shifts at compile time ---
+const FOLDED: u64 = shl_u64(1, 63);
+const FOLDED_NEG: i32 = shr_i32(0 - 8, 1);
+const FOLDED_TOP: i32 = shl_i32(3, 31);
+//= folded() -> 9223372036854775808n
+pub fn folded() u64 { ret FOLDED; }
+//= folded_neg() -> -4
+pub fn folded_neg() i32 { ret FOLDED_NEG; }
+//= folded_top() -> -2147483648
+pub fn folded_top() i32 { ret FOLDED_TOP; }
+//= folded_mask() -> 65280
+pub fn folded_mask() u32 { ret comptime { shl_u32(shr_u32(65535, 8), 8) }; }
+
+// --- rotates (the amount counts modulo the width), counts, byte swap ---
+//= rotl_u32(2147483649, 0) -> 2147483649
+//= rotr_u32(2147483649, 0) -> 2147483649
+//= rotl_u32(2147483649, 1) -> 3
+//= rotr_u32(2147483649, 1) -> 3221225472
+//= rotl_u32(2147483649, 31) -> 3221225472
+//= rotr_u32(2147483649, 31) -> 3
+//= rotl_u32(2147483649, 32) -> 2147483649
+//= rotr_u32(2147483649, 32) -> 2147483649
+//= rotl_u32(2147483649, 36) -> 24
+//= rotr_u32(2147483649, 36) -> 402653184
+pub fn rotl_u32(x: u32, k: u32) u32 { ret x.rotate_left(k); }
+pub fn rotr_u32(x: u32, k: u32) u32 { ret x.rotate_right(k); }
+//= counts_u32(0) -> 323200
+//= counts_u32(1) -> 310001
+//= counts_u32(15728640) -> 82004
+//= counts_u32(4294967295) -> 32
+//= counts_u32(2147483647) -> 10031
+pub fn counts_u32(x: u32) u32 { ret x.leading_zeros() * 10000 + x.trailing_zeros() * 100 + x.count_ones(); }
+//= swap_u32(2309737967) -> 4023233417
+pub fn swap_u32(x: u32) u32 { ret x.swap_bytes(); }
+//= rotl_u64(9223372036854775809n, 0) -> 9223372036854775809n
+//= rotr_u64(9223372036854775809n, 0) -> 9223372036854775809n
+//= rotl_u64(9223372036854775809n, 1) -> 3n
+//= rotr_u64(9223372036854775809n, 1) -> 13835058055282163712n
+//= rotl_u64(9223372036854775809n, 63) -> 13835058055282163712n
+//= rotr_u64(9223372036854775809n, 63) -> 3n
+//= rotl_u64(9223372036854775809n, 64) -> 9223372036854775809n
+//= rotr_u64(9223372036854775809n, 64) -> 9223372036854775809n
+//= rotl_u64(9223372036854775809n, 68) -> 24n
+//= rotr_u64(9223372036854775809n, 68) -> 1729382256910270464n
+pub fn rotl_u64(x: u64, k: u32) u64 { ret x.rotate_left(k); }
+pub fn rotr_u64(x: u64, k: u32) u64 { ret x.rotate_right(k); }
+//= counts_u64(0n) -> 646400
+//= counts_u64(1n) -> 630001
+//= counts_u64(15728640n) -> 402004
+//= counts_u64(18446744073709551615n) -> 64
+//= counts_u64(9223372036854775807n) -> 10063
+pub fn counts_u64(x: u64) u32 { ret x.leading_zeros() * 10000 + x.trailing_zeros() * 100 + x.count_ones(); }
+//= swap_u64(81985529216486895n) -> 17279655951921914625n
+pub fn swap_u64(x: u64) u64 { ret x.swap_bytes(); }
+
+// --- wrapping and saturating arithmetic on every integer type ---
+//= wrapping_add_u8(255, 1) -> 0
+//= wrapping_add_u8(0, 255) -> 255
+//= wrapping_add_u8(0, 1) -> 1
+//= wrapping_add_u8(255, 255) -> 254
+//= wrapping_add_u8(85, 2) -> 87
+pub fn wrapping_add_u8(a: u8, b: u8) u8 { ret a.wrapping_add(b); }
+//= wrapping_sub_u8(255, 1) -> 254
+//= wrapping_sub_u8(0, 255) -> 1
+//= wrapping_sub_u8(0, 1) -> 255
+//= wrapping_sub_u8(255, 255) -> 0
+//= wrapping_sub_u8(85, 2) -> 83
+pub fn wrapping_sub_u8(a: u8, b: u8) u8 { ret a.wrapping_sub(b); }
+//= wrapping_mul_u8(255, 1) -> 255
+//= wrapping_mul_u8(0, 255) -> 0
+//= wrapping_mul_u8(0, 1) -> 0
+//= wrapping_mul_u8(255, 255) -> 1
+//= wrapping_mul_u8(85, 2) -> 170
+pub fn wrapping_mul_u8(a: u8, b: u8) u8 { ret a.wrapping_mul(b); }
+//= saturating_add_u8(255, 1) -> 255
+//= saturating_add_u8(0, 255) -> 255
+//= saturating_add_u8(0, 1) -> 1
+//= saturating_add_u8(255, 255) -> 255
+//= saturating_add_u8(85, 2) -> 87
+pub fn saturating_add_u8(a: u8, b: u8) u8 { ret a.saturating_add(b); }
+//= saturating_sub_u8(255, 1) -> 254
+//= saturating_sub_u8(0, 255) -> 0
+//= saturating_sub_u8(0, 1) -> 0
+//= saturating_sub_u8(255, 255) -> 0
+//= saturating_sub_u8(85, 2) -> 83
+pub fn saturating_sub_u8(a: u8, b: u8) u8 { ret a.saturating_sub(b); }
+//= wrapping_neg_u8(0) -> 0
+//= wrapping_neg_u8(1) -> 255
+//= wrapping_neg_u8(0) -> 0
+//= wrapping_neg_u8(255) -> 1
+pub fn wrapping_neg_u8(a: u8) u8 { ret a.wrapping_neg(); }
+//= wrapping_add_u16(65535, 1) -> 0
+//= wrapping_add_u16(0, 65535) -> 65535
+//= wrapping_add_u16(0, 1) -> 1
+//= wrapping_add_u16(65535, 65535) -> 65534
+//= wrapping_add_u16(21845, 2) -> 21847
+pub fn wrapping_add_u16(a: u16, b: u16) u16 { ret a.wrapping_add(b); }
+//= wrapping_sub_u16(65535, 1) -> 65534
+//= wrapping_sub_u16(0, 65535) -> 1
+//= wrapping_sub_u16(0, 1) -> 65535
+//= wrapping_sub_u16(65535, 65535) -> 0
+//= wrapping_sub_u16(21845, 2) -> 21843
+pub fn wrapping_sub_u16(a: u16, b: u16) u16 { ret a.wrapping_sub(b); }
+//= wrapping_mul_u16(65535, 1) -> 65535
+//= wrapping_mul_u16(0, 65535) -> 0
+//= wrapping_mul_u16(0, 1) -> 0
+//= wrapping_mul_u16(65535, 65535) -> 1
+//= wrapping_mul_u16(21845, 2) -> 43690
+pub fn wrapping_mul_u16(a: u16, b: u16) u16 { ret a.wrapping_mul(b); }
+//= saturating_add_u16(65535, 1) -> 65535
+//= saturating_add_u16(0, 65535) -> 65535
+//= saturating_add_u16(0, 1) -> 1
+//= saturating_add_u16(65535, 65535) -> 65535
+//= saturating_add_u16(21845, 2) -> 21847
+pub fn saturating_add_u16(a: u16, b: u16) u16 { ret a.saturating_add(b); }
+//= saturating_sub_u16(65535, 1) -> 65534
+//= saturating_sub_u16(0, 65535) -> 0
+//= saturating_sub_u16(0, 1) -> 0
+//= saturating_sub_u16(65535, 65535) -> 0
+//= saturating_sub_u16(21845, 2) -> 21843
+pub fn saturating_sub_u16(a: u16, b: u16) u16 { ret a.saturating_sub(b); }
+//= wrapping_neg_u16(0) -> 0
+//= wrapping_neg_u16(1) -> 65535
+//= wrapping_neg_u16(0) -> 0
+//= wrapping_neg_u16(65535) -> 1
+pub fn wrapping_neg_u16(a: u16) u16 { ret a.wrapping_neg(); }
+//= wrapping_add_u32(4294967295, 1) -> 0
+//= wrapping_add_u32(0, 4294967295) -> 4294967295
+//= wrapping_add_u32(0, 1) -> 1
+//= wrapping_add_u32(4294967295, 4294967295) -> 4294967294
+//= wrapping_add_u32(1431655765, 2) -> 1431655767
+pub fn wrapping_add_u32(a: u32, b: u32) u32 { ret a.wrapping_add(b); }
+//= wrapping_sub_u32(4294967295, 1) -> 4294967294
+//= wrapping_sub_u32(0, 4294967295) -> 1
+//= wrapping_sub_u32(0, 1) -> 4294967295
+//= wrapping_sub_u32(4294967295, 4294967295) -> 0
+//= wrapping_sub_u32(1431655765, 2) -> 1431655763
+pub fn wrapping_sub_u32(a: u32, b: u32) u32 { ret a.wrapping_sub(b); }
+//= wrapping_mul_u32(4294967295, 1) -> 4294967295
+//= wrapping_mul_u32(0, 4294967295) -> 0
+//= wrapping_mul_u32(0, 1) -> 0
+//= wrapping_mul_u32(4294967295, 4294967295) -> 1
+//= wrapping_mul_u32(1431655765, 2) -> 2863311530
+pub fn wrapping_mul_u32(a: u32, b: u32) u32 { ret a.wrapping_mul(b); }
+//= saturating_add_u32(4294967295, 1) -> 4294967295
+//= saturating_add_u32(0, 4294967295) -> 4294967295
+//= saturating_add_u32(0, 1) -> 1
+//= saturating_add_u32(4294967295, 4294967295) -> 4294967295
+//= saturating_add_u32(1431655765, 2) -> 1431655767
+pub fn saturating_add_u32(a: u32, b: u32) u32 { ret a.saturating_add(b); }
+//= saturating_sub_u32(4294967295, 1) -> 4294967294
+//= saturating_sub_u32(0, 4294967295) -> 0
+//= saturating_sub_u32(0, 1) -> 0
+//= saturating_sub_u32(4294967295, 4294967295) -> 0
+//= saturating_sub_u32(1431655765, 2) -> 1431655763
+pub fn saturating_sub_u32(a: u32, b: u32) u32 { ret a.saturating_sub(b); }
+//= wrapping_neg_u32(0) -> 0
+//= wrapping_neg_u32(1) -> 4294967295
+//= wrapping_neg_u32(0) -> 0
+//= wrapping_neg_u32(4294967295) -> 1
+pub fn wrapping_neg_u32(a: u32) u32 { ret a.wrapping_neg(); }
+//= wrapping_add_u64(18446744073709551615n, 1n) -> 0n
+//= wrapping_add_u64(0n, 18446744073709551615n) -> 18446744073709551615n
+//= wrapping_add_u64(0n, 1n) -> 1n
+//= wrapping_add_u64(18446744073709551615n, 18446744073709551615n) -> 18446744073709551614n
+//= wrapping_add_u64(6148914691236517205n, 2n) -> 6148914691236517207n
+pub fn wrapping_add_u64(a: u64, b: u64) u64 { ret a.wrapping_add(b); }
+//= wrapping_sub_u64(18446744073709551615n, 1n) -> 18446744073709551614n
+//= wrapping_sub_u64(0n, 18446744073709551615n) -> 1n
+//= wrapping_sub_u64(0n, 1n) -> 18446744073709551615n
+//= wrapping_sub_u64(18446744073709551615n, 18446744073709551615n) -> 0n
+//= wrapping_sub_u64(6148914691236517205n, 2n) -> 6148914691236517203n
+pub fn wrapping_sub_u64(a: u64, b: u64) u64 { ret a.wrapping_sub(b); }
+//= wrapping_mul_u64(18446744073709551615n, 1n) -> 18446744073709551615n
+//= wrapping_mul_u64(0n, 18446744073709551615n) -> 0n
+//= wrapping_mul_u64(0n, 1n) -> 0n
+//= wrapping_mul_u64(18446744073709551615n, 18446744073709551615n) -> 1n
+//= wrapping_mul_u64(6148914691236517205n, 2n) -> 12297829382473034410n
+pub fn wrapping_mul_u64(a: u64, b: u64) u64 { ret a.wrapping_mul(b); }
+//= saturating_add_u64(18446744073709551615n, 1n) -> 18446744073709551615n
+//= saturating_add_u64(0n, 18446744073709551615n) -> 18446744073709551615n
+//= saturating_add_u64(0n, 1n) -> 1n
+//= saturating_add_u64(18446744073709551615n, 18446744073709551615n) -> 18446744073709551615n
+//= saturating_add_u64(6148914691236517205n, 2n) -> 6148914691236517207n
+pub fn saturating_add_u64(a: u64, b: u64) u64 { ret a.saturating_add(b); }
+//= saturating_sub_u64(18446744073709551615n, 1n) -> 18446744073709551614n
+//= saturating_sub_u64(0n, 18446744073709551615n) -> 0n
+//= saturating_sub_u64(0n, 1n) -> 0n
+//= saturating_sub_u64(18446744073709551615n, 18446744073709551615n) -> 0n
+//= saturating_sub_u64(6148914691236517205n, 2n) -> 6148914691236517203n
+pub fn saturating_sub_u64(a: u64, b: u64) u64 { ret a.saturating_sub(b); }
+//= wrapping_neg_u64(0n) -> 0n
+//= wrapping_neg_u64(1n) -> 18446744073709551615n
+//= wrapping_neg_u64(0n) -> 0n
+//= wrapping_neg_u64(18446744073709551615n) -> 1n
+pub fn wrapping_neg_u64(a: u64) u64 { ret a.wrapping_neg(); }
+//= wrapping_add_i8(127, 1) -> -128
+//= wrapping_add_i8(-128, 127) -> -1
+//= wrapping_add_i8(-128, 1) -> -127
+//= wrapping_add_i8(127, 127) -> -2
+//= wrapping_add_i8(42, 2) -> 44
+pub fn wrapping_add_i8(a: i8, b: i8) i8 { ret a.wrapping_add(b); }
+//= wrapping_sub_i8(127, 1) -> 126
+//= wrapping_sub_i8(-128, 127) -> 1
+//= wrapping_sub_i8(-128, 1) -> 127
+//= wrapping_sub_i8(127, 127) -> 0
+//= wrapping_sub_i8(42, 2) -> 40
+pub fn wrapping_sub_i8(a: i8, b: i8) i8 { ret a.wrapping_sub(b); }
+//= wrapping_mul_i8(127, 1) -> 127
+//= wrapping_mul_i8(-128, 127) -> -128
+//= wrapping_mul_i8(-128, 1) -> -128
+//= wrapping_mul_i8(127, 127) -> 1
+//= wrapping_mul_i8(42, 2) -> 84
+pub fn wrapping_mul_i8(a: i8, b: i8) i8 { ret a.wrapping_mul(b); }
+//= saturating_add_i8(127, 1) -> 127
+//= saturating_add_i8(-128, 127) -> -1
+//= saturating_add_i8(-128, 1) -> -127
+//= saturating_add_i8(127, 127) -> 127
+//= saturating_add_i8(42, 2) -> 44
+pub fn saturating_add_i8(a: i8, b: i8) i8 { ret a.saturating_add(b); }
+//= saturating_sub_i8(127, 1) -> 126
+//= saturating_sub_i8(-128, 127) -> -128
+//= saturating_sub_i8(-128, 1) -> -128
+//= saturating_sub_i8(127, 127) -> 0
+//= saturating_sub_i8(42, 2) -> 40
+pub fn saturating_sub_i8(a: i8, b: i8) i8 { ret a.saturating_sub(b); }
+//= wrapping_neg_i8(0) -> 0
+//= wrapping_neg_i8(1) -> -1
+//= wrapping_neg_i8(-128) -> -128
+//= wrapping_neg_i8(127) -> -127
+pub fn wrapping_neg_i8(a: i8) i8 { ret a.wrapping_neg(); }
+//= wrapping_add_i16(32767, 1) -> -32768
+//= wrapping_add_i16(-32768, 32767) -> -1
+//= wrapping_add_i16(-32768, 1) -> -32767
+//= wrapping_add_i16(32767, 32767) -> -2
+//= wrapping_add_i16(10922, 2) -> 10924
+pub fn wrapping_add_i16(a: i16, b: i16) i16 { ret a.wrapping_add(b); }
+//= wrapping_sub_i16(32767, 1) -> 32766
+//= wrapping_sub_i16(-32768, 32767) -> 1
+//= wrapping_sub_i16(-32768, 1) -> 32767
+//= wrapping_sub_i16(32767, 32767) -> 0
+//= wrapping_sub_i16(10922, 2) -> 10920
+pub fn wrapping_sub_i16(a: i16, b: i16) i16 { ret a.wrapping_sub(b); }
+//= wrapping_mul_i16(32767, 1) -> 32767
+//= wrapping_mul_i16(-32768, 32767) -> -32768
+//= wrapping_mul_i16(-32768, 1) -> -32768
+//= wrapping_mul_i16(32767, 32767) -> 1
+//= wrapping_mul_i16(10922, 2) -> 21844
+pub fn wrapping_mul_i16(a: i16, b: i16) i16 { ret a.wrapping_mul(b); }
+//= saturating_add_i16(32767, 1) -> 32767
+//= saturating_add_i16(-32768, 32767) -> -1
+//= saturating_add_i16(-32768, 1) -> -32767
+//= saturating_add_i16(32767, 32767) -> 32767
+//= saturating_add_i16(10922, 2) -> 10924
+pub fn saturating_add_i16(a: i16, b: i16) i16 { ret a.saturating_add(b); }
+//= saturating_sub_i16(32767, 1) -> 32766
+//= saturating_sub_i16(-32768, 32767) -> -32768
+//= saturating_sub_i16(-32768, 1) -> -32768
+//= saturating_sub_i16(32767, 32767) -> 0
+//= saturating_sub_i16(10922, 2) -> 10920
+pub fn saturating_sub_i16(a: i16, b: i16) i16 { ret a.saturating_sub(b); }
+//= wrapping_neg_i16(0) -> 0
+//= wrapping_neg_i16(1) -> -1
+//= wrapping_neg_i16(-32768) -> -32768
+//= wrapping_neg_i16(32767) -> -32767
+pub fn wrapping_neg_i16(a: i16) i16 { ret a.wrapping_neg(); }
+//= wrapping_add_i32(2147483647, 1) -> -2147483648
+//= wrapping_add_i32(-2147483648, 2147483647) -> -1
+//= wrapping_add_i32(-2147483648, 1) -> -2147483647
+//= wrapping_add_i32(2147483647, 2147483647) -> -2
+//= wrapping_add_i32(715827882, 2) -> 715827884
+pub fn wrapping_add_i32(a: i32, b: i32) i32 { ret a.wrapping_add(b); }
+//= wrapping_sub_i32(2147483647, 1) -> 2147483646
+//= wrapping_sub_i32(-2147483648, 2147483647) -> 1
+//= wrapping_sub_i32(-2147483648, 1) -> 2147483647
+//= wrapping_sub_i32(2147483647, 2147483647) -> 0
+//= wrapping_sub_i32(715827882, 2) -> 715827880
+pub fn wrapping_sub_i32(a: i32, b: i32) i32 { ret a.wrapping_sub(b); }
+//= wrapping_mul_i32(2147483647, 1) -> 2147483647
+//= wrapping_mul_i32(-2147483648, 2147483647) -> -2147483648
+//= wrapping_mul_i32(-2147483648, 1) -> -2147483648
+//= wrapping_mul_i32(2147483647, 2147483647) -> 1
+//= wrapping_mul_i32(715827882, 2) -> 1431655764
+pub fn wrapping_mul_i32(a: i32, b: i32) i32 { ret a.wrapping_mul(b); }
+//= saturating_add_i32(2147483647, 1) -> 2147483647
+//= saturating_add_i32(-2147483648, 2147483647) -> -1
+//= saturating_add_i32(-2147483648, 1) -> -2147483647
+//= saturating_add_i32(2147483647, 2147483647) -> 2147483647
+//= saturating_add_i32(715827882, 2) -> 715827884
+pub fn saturating_add_i32(a: i32, b: i32) i32 { ret a.saturating_add(b); }
+//= saturating_sub_i32(2147483647, 1) -> 2147483646
+//= saturating_sub_i32(-2147483648, 2147483647) -> -2147483648
+//= saturating_sub_i32(-2147483648, 1) -> -2147483648
+//= saturating_sub_i32(2147483647, 2147483647) -> 0
+//= saturating_sub_i32(715827882, 2) -> 715827880
+pub fn saturating_sub_i32(a: i32, b: i32) i32 { ret a.saturating_sub(b); }
+//= wrapping_neg_i32(0) -> 0
+//= wrapping_neg_i32(1) -> -1
+//= wrapping_neg_i32(-2147483648) -> -2147483648
+//= wrapping_neg_i32(2147483647) -> -2147483647
+pub fn wrapping_neg_i32(a: i32) i32 { ret a.wrapping_neg(); }
+//= wrapping_add_i64(9223372036854775807n, 1n) -> -9223372036854775808n
+//= wrapping_add_i64(-9223372036854775808n, 9223372036854775807n) -> -1n
+//= wrapping_add_i64(-9223372036854775808n, 1n) -> -9223372036854775807n
+//= wrapping_add_i64(9223372036854775807n, 9223372036854775807n) -> -2n
+//= wrapping_add_i64(3074457345618258602n, 2n) -> 3074457345618258604n
+pub fn wrapping_add_i64(a: i64, b: i64) i64 { ret a.wrapping_add(b); }
+//= wrapping_sub_i64(9223372036854775807n, 1n) -> 9223372036854775806n
+//= wrapping_sub_i64(-9223372036854775808n, 9223372036854775807n) -> 1n
+//= wrapping_sub_i64(-9223372036854775808n, 1n) -> 9223372036854775807n
+//= wrapping_sub_i64(9223372036854775807n, 9223372036854775807n) -> 0n
+//= wrapping_sub_i64(3074457345618258602n, 2n) -> 3074457345618258600n
+pub fn wrapping_sub_i64(a: i64, b: i64) i64 { ret a.wrapping_sub(b); }
+//= wrapping_mul_i64(9223372036854775807n, 1n) -> 9223372036854775807n
+//= wrapping_mul_i64(-9223372036854775808n, 9223372036854775807n) -> -9223372036854775808n
+//= wrapping_mul_i64(-9223372036854775808n, 1n) -> -9223372036854775808n
+//= wrapping_mul_i64(9223372036854775807n, 9223372036854775807n) -> 1n
+//= wrapping_mul_i64(3074457345618258602n, 2n) -> 6148914691236517204n
+pub fn wrapping_mul_i64(a: i64, b: i64) i64 { ret a.wrapping_mul(b); }
+//= saturating_add_i64(9223372036854775807n, 1n) -> 9223372036854775807n
+//= saturating_add_i64(-9223372036854775808n, 9223372036854775807n) -> -1n
+//= saturating_add_i64(-9223372036854775808n, 1n) -> -9223372036854775807n
+//= saturating_add_i64(9223372036854775807n, 9223372036854775807n) -> 9223372036854775807n
+//= saturating_add_i64(3074457345618258602n, 2n) -> 3074457345618258604n
+pub fn saturating_add_i64(a: i64, b: i64) i64 { ret a.saturating_add(b); }
+//= saturating_sub_i64(9223372036854775807n, 1n) -> 9223372036854775806n
+//= saturating_sub_i64(-9223372036854775808n, 9223372036854775807n) -> -9223372036854775808n
+//= saturating_sub_i64(-9223372036854775808n, 1n) -> -9223372036854775808n
+//= saturating_sub_i64(9223372036854775807n, 9223372036854775807n) -> 0n
+//= saturating_sub_i64(3074457345618258602n, 2n) -> 3074457345618258600n
+pub fn saturating_sub_i64(a: i64, b: i64) i64 { ret a.saturating_sub(b); }
+//= wrapping_neg_i64(0n) -> 0n
+//= wrapping_neg_i64(1n) -> -1n
+//= wrapping_neg_i64(-9223372036854775808n) -> -9223372036854775808n
+//= wrapping_neg_i64(9223372036854775807n) -> -9223372036854775807n
+pub fn wrapping_neg_i64(a: i64) i64 { ret a.wrapping_neg(); }
+//= wrapping_usize(4) -> 4
+//= wrapping_usize(0) -> 0
+pub fn wrapping_usize(a: usize) usize { ret a.wrapping_sub(5).wrapping_add(5).wrapping_mul(1); }
+//= saturating_usize(4) -> 0
+//= saturating_usize(7) -> 2
+pub fn saturating_usize(a: usize) usize { ret a.saturating_sub(5); }
+//= wrapping_isize(0) -> 0
+pub fn wrapping_isize(a: isize) isize { ret a.wrapping_neg().saturating_add(0).saturating_sub(0); }
+
+// --- the bits of a float ---
+//= f32_bits(1) -> 1065353216
+//= f32_from(1065353216) -> 1
+//= f32_bits(-0) -> 2147483648
+//= f32_from(2147483648) -> -0
+//= f32_bits(1e-45) -> 1
+//= f32_from(1) -> 1.401298464324817e-45
+//= f32_bits(3.4028234663852886e+38) -> 2139095039
+//= f32_from(2139095039) -> 3.4028234663852886e+38
+//= f32_bits(Infinity) -> 2139095040
+//= f32_from(2139095040) -> Infinity
+//= f32_bits(-Infinity) -> 4286578688
+//= f32_from(4286578688) -> -Infinity
+//= f32_from(2143289345) -> NaN
+pub fn f32_bits(x: f32) u32 { ret x.to_bits(); }
+pub fn f32_from(b: u32) f32 { ret f32::from_bits(b); }
+//= f64_bits(1) -> 4607182418800017408n
+//= f64_from(4607182418800017408n) -> 1
+//= f64_bits(-0) -> 9223372036854775808n
+//= f64_from(9223372036854775808n) -> -0
+//= f64_bits(5e-324) -> 1n
+//= f64_from(1n) -> 5e-324
+//= f64_bits(1.7976931348623157e+308) -> 9218868437227405311n
+//= f64_from(9218868437227405311n) -> 1.7976931348623157e+308
+//= f64_bits(Infinity) -> 9218868437227405312n
+//= f64_from(9218868437227405312n) -> Infinity
+//= f64_bits(-Infinity) -> 18442240474082181120n
+//= f64_from(18442240474082181120n) -> -Infinity
+//= f64_from(9221120237041090561n) -> NaN
+pub fn f64_bits(x: f64) u64 { ret x.to_bits(); }
+pub fn f64_from(b: u64) f64 { ret f64::from_bits(b); }
+
+// --- what they are for ---
+//= fnv1a([107,101,114,110,101,108,115]) -> 13873045885702911697n
+pub fn fnv1a(data: []u8) u64 {
+  let mut h: u64 = 14695981039346656037;
+  for i in 0..data.len { h = (h ^ (data[i] as u64)).wrapping_mul(1099511628211); }
+  ret h;
+}
+//= avalanche(1) -> 1617762472
+//= avalanche(4294967295) -> 24378147
+pub fn avalanche(seed: u32) u32 {
+  let mut h: u32 = seed;
+  h = (h ^ shr_u32(h, 15)).wrapping_mul(2246822519);
+  h = (h ^ shr_u32(h, 13)).wrapping_mul(3266489917);
+  ret h ^ shr_u32(h, 16);
+}
+//= sha_sigma0(1779033703) -> 3458249854
+pub fn sha_sigma0(a: u32) u32 { ret a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22); }

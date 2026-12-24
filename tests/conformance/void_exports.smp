@@ -1,0 +1,14 @@
+// A `pub fn` without a result is exported like any other.
+mod void_exports;
+
+pub fn fill(mut xs: []f32, v: f32) { for i in 0..xs.len { xs[i] = v; } }
+//= fill([1, 2, 3], 7) -> void; xs=[7, 7, 7]
+//= fill([], 7) -> void
+pub fn swap(mut xs: []i32, i: usize, j: usize) { let t: i32 = xs[i]; xs[i] = xs[j]; xs[j] = t; }
+//= swap([1, 2, 3], 0, 2) -> void; xs=[3, 2, 1]
+//= swap([1, 2, 3], 0, 3) -> trap; xs=[1, 2, 3]
+pub fn nothing() { }
+//= nothing() -> void
+pub fn early(mut xs: []u8, n: usize) { if n == 0 { ret; } xs[n - 1] = 1; }
+//= early([9, 9], 0) -> void; xs=[9, 9]
+//= early([9, 9], 2) -> void; xs=[9, 1]

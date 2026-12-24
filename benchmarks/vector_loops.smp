@@ -1,0 +1,24 @@
+mod vector_loops;
+// Loops over slices, four numbers at a time, for scripts/bench-loops.mjs: what `load` and `store` cost in a loop.
+pub fn gain(xs: []f32, mut out: []f32, n: usize, k: f32) {
+  let f = F32x4::splat(k);
+  for b in 0..(n / 4) { F32x4::load(xs, 4 * b).mul(f).store(mut out, 4 * b); }
+}
+pub fn mix(xs: []f32, ys: []f32, mut out: []f32, n: usize, k: f32) {
+  let f = F32x4::splat(k); let g = F32x4::splat(1.0 - k);
+  for b in 0..(n / 4) { F32x4::load(xs, 4 * b).mul(f).add(F32x4::load(ys, 4 * b).mul(g)).store(mut out, 4 * b); }
+}
+pub fn rows(xs: []f32, mut out: []f32, w: usize, h: usize) {
+  for y in 1..(h - 1) {
+    for b in 0..(w / 4) {
+      let i: usize = y * w + 4 * b;
+      let up = F32x4::load(xs, (y - 1) * w + 4 * b); let at = F32x4::load(xs, i); let down = F32x4::load(xs, (y + 1) * w + 4 * b);
+      up.add(at).add(down).store(mut out, i);
+    }
+  }
+}
+pub fn total(xs: []f32, n: usize) f32 {
+  let mut s = F32x4::splat(0.0);
+  for b in 0..(n / 4) { s = s.add(F32x4::load(xs, 4 * b)); }
+  ret s.hsum();
+}

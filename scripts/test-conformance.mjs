@@ -1,5 +1,7 @@
 // Language conformance tests: every `//= call(args) -> expected` line in tests/conformance/*.smp
-// must hold in debug AND in --release, with the same slice contents afterwards.
+// must hold in debug, in --release and as a --target=rust-module inside another crate, with the
+// same slice contents afterwards. Contents after a trap are checked in debug only: an optimized
+// build may miss writes that came before it.
 //
 //   //= sum([1, 2, 3]) -> 6          returns 6
 //   //= get([1, 2, 3], 9) -> trap    traps in both modes
@@ -11,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { WasmModule, buildWasm, normalize, parseExports, runSmp, sameValue, show, showOutcome } from './lib/smp-wasm.mjs';
+import { WasmModule, buildWasm, buildWasmModuleHost, normalize, parseExports, runSmp, sameValue, show, showOutcome } from './lib/smp-wasm.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DIR = path.join(ROOT, 'tests/conformance');
@@ -44,9 +46,9 @@ for (const file of fs.readdirSync(DIR).filter((f) => f.endsWith('.smp') && f.inc
   const sigs = parseExports(src);
   const calls = [...src.matchAll(/^\/\/=\s*(\w+)\((.*)\)\s*->\s*([^;\n]+)(?:;\s*(.*))?$/gm)];
   if (!calls.length) { failures.push(`${file}: no //= lines`); continue; }
-  for (const release of [false, true]) {
-    const mode = release ? 'release' : 'debug';
-    const b = buildWasm(full, path.join(tmp, mode), release);
+  for (const mode of ['debug', 'release', 'module']) {
+    const dir = path.join(tmp, mode);
+    const b = mode === 'module' ? buildWasmModuleHost(full, dir) : buildWasm(full, dir, mode === 'release');
     if (!b.ok) { failures.push(`${file} [${mode}]: build failed\n${b.log}`); continue; }
     const mod = new WasmModule(b.wasm, sigs);
     for (const [line, name, args, want, after] of calls) {
@@ -57,7 +59,7 @@ for (const file of fs.readdirSync(DIR).filter((f) => f.endsWith('.smp') && f.inc
       let ok = w === 'trap' ? !!got.trap
         : !got.trap && (w === 'void' ? ret === 'void' : sameValue(got.ret, normalize(evalArgs(w)[0], ret)));
       for (const s of got.slices) if (!s.guard) ok = false;
-      if (after) {
+      if (after && (mode === 'debug' || !got.trap)) {
         for (const m of after.matchAll(/(\w+)=(\[[^\]]*\])/g)) {
           const s = got.slices.find((x) => x.name === m[1]);
           const ty = sigs.get(name).params.find((p) => p.name === m[1])?.ty;

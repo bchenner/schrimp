@@ -98,6 +98,8 @@ pub struct TypeInfo {
     /// Per function (or `test <name>`): byte range of an expression to its type. Spans of imported
     /// functions are offsets in their own file, so they only mean something together with the name.
     pub types: HashMap<String, HashMap<(usize, usize), Ty>>,
+    /// The functions, tests and constants with a report in `diags`, by the same names.
+    pub with_errors: HashSet<String>,
 }
 
 impl TypeInfo {
@@ -147,7 +149,7 @@ impl Row {
 }
 
 struct MethodGroup {
-    /// `T`, `K`, `V`, `E` in the order of the receiver's type arguments.
+    /// `T`, `K`, `V`, `E`, `M` in the order of the receiver's type arguments.
     params: Vec<&'static str>,
     rows: Vec<Row>,
     statics: Vec<Row>,
@@ -243,7 +245,7 @@ struct Names {
     /// Imported names without a definition here, and everything if `open`.
     outside: HashSet<String>,
     open: bool,
-    /// The names of `builtins.rs`: `Self`, `T`, `K`, `V` and `E` are the receiver and its type arguments.
+    /// The names of `builtins.rs`: `Self` is the receiver, `T`, `K`, `V`, `E` and `M` are its type arguments.
     table: bool,
 }
 
@@ -255,7 +257,7 @@ fn lower_sig(sig: &FnSig, names: &Names) -> Sig {
     let mut tps = tp_names(&sig.type_params);
     let n = tps.len();
     if names.table {
-        tps.extend(["Self", "T", "K", "V", "E"].map(String::from));
+        tps.extend(["Self", "T", "K", "V", "E", "M"].map(String::from));
     }
     let params = sig.params.iter().map(|p| (p.name.clone(), lower(&p.ty, &tps, names))).collect();
     let ret = lower(&sig.ret, &tps, names);
@@ -455,7 +457,7 @@ impl World {
     }
 }
 
-/// Checks a program whose imports are merged in and whose `comptime` code is evaluated.
+/// Checks a program whose imports are merged in.
 pub fn check_types(prog: &Program) -> TypeInfo {
     let world = World::new(prog);
     let mut info = TypeInfo::default();
@@ -463,7 +465,11 @@ pub fn check_types(prog: &Program) -> TypeInfo {
         let mut c = Checker::new(&world);
         let owner = c.item(item);
         if let Some(name) = owner {
-            info.types.insert(name, c.finish());
+            let types = c.finish();
+            if !c.diags.is_empty() {
+                info.with_errors.insert(name.clone());
+            }
+            info.types.insert(name, types);
         }
         c.diags.sort_by_key(|d| d.span.start);
         if i >= prog.imported {
@@ -570,6 +576,8 @@ struct Checker<'w> {
     lits: Vec<Lit>,
     /// `-x` where the type of `x` was not known yet.
     negated: Vec<(Span, Ty)>,
+    /// `x << 3`: the place and value of the amount, and the type of `x`.
+    shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
     /// `None` where `ret` leaves a closure.
     ret: Option<Ty>,
@@ -604,6 +612,7 @@ impl<'w> Checker<'w> {
             spans: Vec::new(),
             lits: Vec::new(),
             negated: Vec::new(),
+            shifts: Vec::new(),
             tps: Vec::new(),
             ret: None,
             gpu: false,
@@ -696,6 +705,15 @@ impl<'w> Checker<'w> {
         for lit in std::mem::take(&mut self.lits) {
             self.literal_fits(&lit);
         }
+        for (span, k, ty) in std::mem::take(&mut self.shifts) {
+            if let Ty::Int(n) = self.shallow(&ty) {
+                let bits = int_type_range(n).map_or(0, |(lo, hi)| (hi - lo).count_ones());
+                if !(0..i128::from(bits)).contains(&k) {
+                    let msg = format!("shift amount {} is not below the width of `{}`", k, n);
+                    self.report(LITERAL_RANGE, msg, span, format!("`{}` has {} bits: write 0 to {}", n, bits, bits - 1));
+                }
+            }
+        }
         let spans = std::mem::take(&mut self.spans);
         spans.into_iter().map(|(s, t)| ((s.start, s.end), self.deep(&t))).collect()
     }
@@ -706,7 +724,7 @@ impl<'w> Checker<'w> {
         }
         match (&lit.value, self.shallow(&lit.ty)) {
             (LitValue::Int(v), Ty::Int(n)) => {
-                let (lo, hi) = int_type_range(&TypeExpr::Named(n.to_string(), vec![])).expect("INTS have a range");
+                let (lo, hi) = int_type_range(n).expect("INTS have a range");
                 if *v < lo || *v > hi {
                     let msg = format!("literal `{}` does not fit in `{}`", v, n);
                     self.report(LITERAL_RANGE, msg, lit.span, format!("`{}` holds {} to {}", n, lo, hi));
@@ -1205,15 +1223,16 @@ impl<'w> Checker<'w> {
                     return;
                 }
                 let v = self.infer(value);
-                let bin = match op {
-                    AssignOp::Add => BinOp::Add,
-                    AssignOp::Sub => BinOp::Sub,
-                    AssignOp::Mul => BinOp::Mul,
-                    _ => BinOp::Div,
+                let (sides, sign) = (((target, &t), (value, &v)), op.as_str());
+                let bin = op.bin().expect("`=` is handled above");
+                let fine = match bin {
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => self.bits(sign, sides.0, sides.1, *span).is_some(),
+                    BinOp::Shl | BinOp::Shr => self.shift(sign, sides.0, sides.1, *span).is_some(),
+                    _ => self.arithmetic(bin, sign, sides.0, sides.1, *span).is_some(),
                 };
                 // `a += b` exists for numbers and `str` only.
                 let no_assign = matches!(self.seen(&t), Ty::Named(..)) && !self.gpu;
-                if self.arithmetic(bin, op.as_str(), (target, &t), (value, &v), *span).is_some() && no_assign {
+                if fine && no_assign {
                     let t = self.deep(&t);
                     self.report(BAD_OPERAND, format!("cannot use `{}` on `{}`", op.as_str(), t), *span, "write `a = a + b`");
                 }
@@ -1287,6 +1306,7 @@ impl<'w> Checker<'w> {
             ExprKind::Block(b) => self.block(b, Some((want, site))),
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, Some((want, site))),
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, Some((want, site))),
+            ExprKind::Comptime(b) => self.comptime(b, want, site),
             _ => {
                 let t = self.infer(e);
                 if !self.fits(want, &t) {
@@ -1347,10 +1367,9 @@ impl<'w> Checker<'w> {
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, None),
             ExprKind::Block(b) => self.block(b, None),
             ExprKind::Supervise { body, on_err } => self.supervise(body, on_err.as_ref()),
-            // Left over because its evaluation failed, or not evaluated yet.
             ExprKind::Comptime(b) => {
-                self.proof_block(b);
-                Ty::Unknown
+                let t = self.fresh(Kind::Any);
+                self.comptime(b, &t, Site::Branch)
             }
             ExprKind::Closure { params, body } => {
                 self.scopes.push(params.iter().map(|p| (p.clone(), Ty::Unknown)).collect());
@@ -1389,6 +1408,15 @@ impl<'w> Checker<'w> {
         self.ret = ret;
         self.diverged = diverged;
         r
+    }
+
+    /// Not evaluated yet. `ret` gives the value of the block.
+    fn comptime(&mut self, b: &Block, want: &Ty, site: Site) -> Ty {
+        self.in_closure(|c| {
+            c.ret = Some(want.clone());
+            c.block(b, Some((want, site)));
+        });
+        want.clone()
     }
 
     fn supervise(&mut self, body: &Block, on_err: Option<&Block>) -> Ty {
@@ -1603,7 +1631,10 @@ impl<'w> Checker<'w> {
                 self.compare(op, (l, &a), (r, &b), span);
                 Ty::Bool
             }
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => self.bits(op, (l, &a), (r, &b), span),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                self.bits(op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown)
+            }
+            BinOp::Shl | BinOp::Shr => self.shift(op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
             _ => self.arithmetic(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
         }
     }
@@ -1613,8 +1644,14 @@ impl<'w> Checker<'w> {
         let int_literal = |e: &Expr| matches!(e.kind, ExprKind::Int(_));
         let is_float = |t: &Ty| matches!(t, Ty::Float(_) | Ty::AnyFloat);
         let label = match (l.0, r.0) {
+            _ if sign.starts_with("<<") || sign.starts_with(">>") => {
+                "a shift works on an integer, by an integer; the bits of a float are `x.to_bits()`".to_string()
+            }
             (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b)) => "write the number with a decimal point: `2.0`".to_string(),
             _ if is_number(&a) && is_number(&b) => "convert one side with `as`: numbers are never converted silently".to_string(),
+            _ if [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
+                "a SIMD vector has methods instead of operators: `a.add(b)`, `a.lt(b)`".to_string()
+            }
             _ if matches!(b, Ty::Float(_) | Ty::AnyFloat) && matches!(&a, Ty::Named(n, _) if n.starts_with("Vec")) => {
                 "use `scale_v2`, `scale_v3` or `scale_v4` to multiply a vector by a number".to_string()
             }
@@ -1656,18 +1693,45 @@ impl<'w> Checker<'w> {
         None
     }
 
-    fn bits(&mut self, op: BinOp, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Ty {
+    /// `x << k`: the amount can have another integer type than `x`. `None` after a report.
+    fn shift(&mut self, sign: &str, x: (&Expr, &Ty), k: (&Expr, &Ty), span: Span) -> Option<Ty> {
+        let (a, b) = (self.seen(x.1), self.seen(k.1));
+        let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::AnyInt);
+        let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_)) || (self.gpu && !is_plain(t));
+        if !(int(&a) || open(&a)) || !(int(&b) || open(&b)) {
+            self.bad_operands(sign, x, k, span);
+            return None;
+        }
+        let amount = match &k.0.kind {
+            ExprKind::Int(v) => Some(*v),
+            ExprKind::Unary(UnOp::Neg, v) => match v.kind {
+                ExprKind::Int(v) => Some(-v),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(k_value) = amount {
+            self.shifts.push((k.0.span, k_value, x.1.clone()));
+        }
+        Some(if int(&a) { x.1.clone() } else { Ty::Unknown })
+    }
+
+    /// `& | ^`. `None` after a report.
+    fn bits(&mut self, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Option<Ty> {
         let (a, b) = (self.seen(l.1), self.seen(r.1));
         let no_bits = |c: &Self, t: &Ty| {
-            matches!(t, Ty::Float(_) | Ty::AnyFloat) || (is_plain(t) && *t != Ty::Bool) || c.is_user_type(t)
+            matches!(t, Ty::Float(_) | Ty::AnyFloat)
+                || (is_plain(t) && *t != Ty::Bool)
+                || c.is_user_type(t)
+                || (!c.gpu && matches!(t, Ty::Named(n, _) if builtins::OPERATORS.iter().any(|(o, _)| o == n)))
         };
         let known = |t: &Ty| *t == Ty::Bool || is_number(t);
         let ok = !no_bits(self, &a) && !no_bits(self, &b) && (!known(&a) || !known(&b) || self.unify(l.1, r.1));
         if !ok {
-            self.bad_operands(op.as_str(), l, r, span);
-            return Ty::Unknown;
+            self.bad_operands(sign, l, r, span);
+            return None;
         }
-        if known(&a) && known(&b) { l.1.clone() } else { Ty::Unknown }
+        Some(if known(&a) && known(&b) { l.1.clone() } else { Ty::Unknown })
     }
 
     fn compare(&mut self, op: BinOp, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) {
@@ -1720,6 +1784,7 @@ impl<'w> Checker<'w> {
                 (_, Ty::Bool) => "compare it instead: `x != 0`",
                 (Ty::Bool, Ty::Float(_)) => "cast to an integer first",
                 (_, Ty::Str) => "use `.to_string()`",
+                (_, Ty::Named(n, _)) if simd_type(n).is_some() => "use `splat(x)`, as in `F32x4::splat(x)`",
                 (_, Ty::Named(n, _)) if builtins::TYPE_ALIASES.iter().any(|(_, t)| t == n) => "use `F16::from_f32(x)` and its like",
                 _ => "`as` works between numbers only",
             };
@@ -1751,6 +1816,14 @@ impl<'w> Checker<'w> {
         let w = self.w;
         if let Some(sig) = w.fns.get(name) {
             return self.apply(name, sig, &[], args, span);
+        }
+        if let ("copy", [a]) = (name, args) {
+            let t = self.infer(&a.expr);
+            return match self.seen(&t) {
+                Ty::Slice(x) => Ty::Vec(x),
+                Ty::Named(n, a) if n.starts_with("StridedView") => Ty::Vec(Box::new(a[0].clone())),
+                _ => t,
+            };
         }
         let ix = index();
         if let Some((place, rows)) = ix.functions.get(name) {
@@ -1901,12 +1974,29 @@ impl<'w> Checker<'w> {
             if let Some(me) = fresh_args {
                 let mut map = vec![("Self", me.clone())];
                 let mut rows = Vec::new();
-                for (g, args) in self.groups(&me) {
-                    map.extend(g.params.iter().copied().zip(args));
+                let groups = self.groups(&me);
+                for (g, args) in &groups {
+                    map.extend(g.params.iter().copied().zip(args.iter().cloned()));
                     rows.extend(g.statics.iter().filter(|r| r.name() == last));
                 }
                 if !rows.is_empty() {
                     return self.apply_rows(&segs.join("::"), &rows, &map, args, span);
+                }
+                // All functions of a runtime type are in the table, and `F16::to_f32(x)` calls a method.
+                let from_traits = matches!(last.as_str(), "from" | "try_from" | "default" | "from_iter");
+                if matches!(me, Ty::Named(..)) && !groups.is_empty() && !from_traits {
+                    if let Lookup::Missing(_) = self.find_method(&me, &groups, last) {
+                        self.infer_args(args);
+                        let others: Vec<&str> = groups.iter().flat_map(|(g, _)| g.statics.iter().map(|r| r.name())).collect();
+                        let hint = match others.is_empty() {
+                            true => format!("`{}` has no functions of its own", name),
+                            false => format!("`{}` has {}", name, others.join(", ")),
+                        };
+                        let at = Span::new(path_span.end.saturating_sub(last.len()), path_span.end);
+                        let what = format!("function `{}::{{}}`", name);
+                        self.undefined(UNDEFINED_FUNCTION, &what, last, span, Some(at), others.into_iter(), Some(hint));
+                        return Ty::Unknown;
+                    }
                 }
             }
         }
@@ -1946,7 +2036,13 @@ impl<'w> Checker<'w> {
             Ty::Named(n, a) => match self.w.structs.get(n) {
                 Some(s) if s.rest.is_some() => vec![Some((&ix.open_record, vec![]))],
                 Some(_) => vec![],
-                None => vec![get(n, a.clone())],
+                None => match builtins::VECTORS.iter().find(|v| v.name == n) {
+                    Some(v) => {
+                        let args = vector_args(v);
+                        v.groups.iter().map(|g| get(g, args.clone())).chain([get(n, vec![])]).collect()
+                    }
+                    None => vec![get(n, a.clone())],
+                },
             },
             _ => vec![],
         };
@@ -1954,9 +2050,6 @@ impl<'w> Checker<'w> {
     }
 
     fn find_method(&self, t: &Ty, groups: &[(&'static MethodGroup, Vec<Ty>)], name: &str) -> Lookup<'static> {
-        if builtins::ON_EVERY_TYPE.split(' ').any(|m| m == name) && name != "clone" {
-            return Lookup::NameOnly;
-        }
         // `len(x)` takes any number of rows, but only of the first type that has the name.
         for (g, _) in groups {
             let rows: Vec<&Row> = g.rows.iter().filter(|r| r.name() == name).collect();
@@ -1967,7 +2060,7 @@ impl<'w> Checker<'w> {
                 return Lookup::NameOnly;
             }
         }
-        if name == "clone" {
+        if builtins::ON_EVERY_TYPE.split(' ').any(|m| m == name) {
             return Lookup::NameOnly;
         }
         let own_type = self.is_user_type(t);
@@ -2084,6 +2177,7 @@ impl<'w> Checker<'w> {
         self.index_value(idx, "usize");
         match self.seen(&t) {
             Ty::Vec(t) | Ty::Slice(t) => *t,
+            Ty::Named(n, mut args) if n == "StridedView1" && args.len() == 1 => args.remove(0),
             t if is_number(&t) || is_plain(&t) || self.is_user_type(&t) => {
                 let msg = format!("cannot index into `{}`", self.deep(&t));
                 self.report(BAD_OPERAND, msg, span, "only a slice or a `Vec` has elements");
@@ -2124,6 +2218,8 @@ impl<'w> Checker<'w> {
         let seen = self.seen(&t);
         let view = |n: &str, t: &Ty| Ty::Named(n.to_string(), vec![t.clone()]);
         match (&seen, args) {
+            // Without a step it is a slice itself: codegen writes `__smp_part`.
+            (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { step: None, .. }]) => Ty::Slice(t.clone()),
             (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { .. }]) => view("StridedView1", t),
             (Ty::Named(n, _), [SliceArg::Range { .. }]) if n == "StridedView1" => seen,
             (Ty::Named(n, a), [r, c]) if n == "StridedView2" => match (r, c) {
@@ -2192,6 +2288,11 @@ impl<'w> Checker<'w> {
         }
         Ty::Named(name.to_string(), args)
     }
+}
+
+/// `T` and `M` of a SIMD type: its lane type and its mask type.
+fn vector_args(v: &builtins::VectorType) -> Vec<Ty> {
+    [v.lane, v.mask].iter().map(|n| lower(&TypeExpr::Named(n.to_string(), vec![]), &[], &Names::default())).collect()
 }
 
 fn slice_arg_exprs(args: &[SliceArg]) -> impl Iterator<Item = &Expr> {
@@ -2291,6 +2392,7 @@ mod tests {
     fn everything_in_the_prelude_has_a_row() {
         let ix = index();
         let fn_name = |l: &str| {
+            let l = l.trim_start_matches("#[cold] ").trim_start_matches("#[inline(always)] ").trim_start_matches("#[inline(never)] ");
             let l = l.trim_start_matches("pub ").trim_start_matches("const ").strip_prefix("fn ")?;
             Some(l[..l.find(['(', '<'])?].to_string())
         };
@@ -2320,7 +2422,22 @@ mod tests {
                 of = None;
             }
         }
-        assert!(found > 200, "the prelude is written in another way now: {} found", found);
+        // The vector types are written by macros, so only the names can be compared.
+        let of_vectors: HashSet<&str> = builtins::VECTORS
+            .iter()
+            .flat_map(|v| v.groups.iter().copied().chain([v.name]))
+            .filter_map(|g| ix.methods.get(g))
+            .flat_map(|g| g.rows.iter().chain(&g.statics).map(|r| r.name()))
+            .collect();
+        let simd = CORE_RUNTIME_PRELUDE.split("@smp-simd-").nth(1).expect("the part with the vectors");
+        for l in simd.split("pub fn ").skip(1) {
+            found += 1;
+            let n = &l[..l.find(['(', '<']).expect("a parameter list")];
+            if !of_vectors.contains(n) {
+                missing.push(format!("(vector).{}", n));
+            }
+        }
+        assert!(found > 300, "the prelude is written in another way now: {} found", found);
         assert!(missing.is_empty(), "add rows to builtins.rs for {:?}", missing);
     }
 
@@ -2355,8 +2472,25 @@ pub fn h7(xs: Vec[i64]) Vec[i64] { ret copy(xs); }
 pub fn h8(mut xs: Vec[f64]) { xs.sort_f64(); }
 pub fn h9(move ys: Vec[i64]) i64 { let mut xs = ys; let mut v: ViewMut[i64] = view_mut(xs); v.set(0, 5); ret v.get(0); }
 pub fn h11(a: []f32, b: []f32, mut c: []f32) { tile_mma(a, b, c, 1); }
-pub fn h12(v: F32x4, mut c: []f32) { v.store(c, 0); }
-pub fn h13(v: U8x16, mut c: []u8) { v.store(c, 0); }
+pub fn h12(v: F32x4, mut c: []f32) { v.store(c, 0); let w: F32x4 = v.swizzle(3, 2, 1, 0); let x: F32x4 = v.shuffle(w, 0, 4, 1, 5); }
+pub fn h13(v: U8x16, mut c: []u8) {
+    v.store(c, 0);
+    let w: U8x16 = v.swizzle(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    let x: U8x16 = v.shuffle(w, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+}
+pub fn h25(v: F64x2, mut c: []f64) { v.store(c, 0); let w: F64x2 = v.swizzle(1, 0); let x: F64x2 = v.shuffle(w, 0, 3); }
+pub fn h26(v: I16x8, mut c: []i16) {
+    v.store(c, 0);
+    let w: I16x8 = v.swizzle(7, 6, 5, 4, 3, 2, 1, 0);
+    let x: I16x8 = v.shuffle(w, 0, 8, 1, 9, 2, 10, 3, 11);
+}
+pub fn h27(m: M32x4, n: M64x2, a: F32x4, b: U32x4, c: F64x2) f32 {
+    let x: U32x4 = m.select(b, U32x4::splat(0)); let y: F64x2 = n.select(c, c);
+    ret m.select(a, a.neg()).hsum() + (x.hsum() as f32) + (y.hsum() as f32);
+}
+pub fn h28(xs: []i64, v: StridedView2[i64]) i64 { let a: Vec[i64] = copy(xs); let b: Vec[i64] = copy(xs[::2]); let c: Vec[i64] = copy(v); ret a[0] + b[0] + c[0]; }
+fn total(xs: []i64) i64 { ret xs[0]; }
+pub fn h29(xs: Vec[i64]) i64 { let part = xs[1..3]; ret total(part) + total(xs[..2]); }
 pub fn h14(m: DetMap[str, i64], k: str) i64? { ret m.get_ref(k).copied(); }
 pub fn h15(mut s: str, t: str) bool { s.push_str(t); ret s.contains(t.as_str()) && s.starts_with(t.as_str()) && s.ends_with(t.as_str()); }
 pub fn h16() str { ret String::from("x"); }
@@ -2388,7 +2522,8 @@ pub fn h25(move c: Cell, move d: Cell) i64 {
         "inspect", "cpu_scope", "cpu_parallel_for", "cpu_parallel_chunks_mut", "SmpCpuScope.spawn", "SmpScopeHandle.join",
         "gpu_graph", "GpuGraphBuilder.up", "GpuGraphBuilder.alloc", "GpuGraphBuilder.dispatch_1d", "GpuGraphBuilder.down",
         "GpuGraph.node_count", "GpuGraph.to_dag_json", "GpuGraph.join", "Io.spawn", "Io.join", "copy", "[].sort_f64", "view_mut",
-        "tile_mma", "F32x4.store", "U8x16.store", "DetMap.get_ref", "str.push_str", "str.contains", "str.starts_with",
+        "tile_mma", "vector.store", "mask.select", "lanes2.swizzle", "lanes4.swizzle", "lanes8.swizzle", "lanes16.swizzle",
+        "lanes2.shuffle", "lanes4.shuffle", "lanes8.shuffle", "lanes16.shuffle", "DetMap.get_ref", "str.push_str", "str.contains", "str.starts_with",
         "str.ends_with", "str::from", "[].first", "[].last", "[].get", "str.trim", "str.as_str", "[].contains",
         "StridedView1.slice", "StridedView2.slice_2d", "Option.expect", "Result.expect",
     ];
@@ -2454,10 +2589,19 @@ pub fn h25(move c: Cell, move d: Cell) i64 {
                 "[]" => vec![Ty::Slice(Box::new(Ty::Int("i64")))],
                 "Option" => vec![Ty::Option(Box::new(Ty::Int("i64")))],
                 "Result" => vec![Ty::Result(Box::new(Ty::Int("i64")), Box::new(Ty::Str))],
+                class if builtins::VECTORS.iter().any(|v| v.groups.contains(&class)) => builtins::VECTORS
+                    .iter()
+                    .filter(|v| v.groups.contains(&class))
+                    .map(|v| Ty::Named(v.name.to_string(), vec![]))
+                    .collect(),
                 _ => vec![subst(&Ty::Named(on.to_string(), g.params.iter().map(|p| Ty::Param(p.to_string())).collect()), &args)],
             };
             for me in receivers {
-                let map: Vec<(&str, Ty)> = args.iter().cloned().chain([("Self", me.clone())]).collect();
+                let mut map: Vec<(&str, Ty)> = args.iter().cloned().chain([("Self", me.clone())]).collect();
+                if let Some(v) = builtins::VECTORS.iter().find(|v| matches!(&me, Ty::Named(n, _) if n == v.name)) {
+                    map.retain(|(n, _)| *n != "T");
+                    map.extend(["T", "M"].into_iter().zip(vector_args(v)));
+                }
                 let type_name = match &me {
                     Ty::Str => "String".to_string(),
                     Ty::Vec(_) => "Vec".to_string(),

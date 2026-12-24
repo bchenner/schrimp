@@ -139,6 +139,37 @@ pub struct VariantDecl {
     pub span: Span,
 }
 
+/// The 128-bit vector types and their masks. A type may also be written in lower case (`f32x4`).
+pub const SIMD_TYPES: [&str; 10] = ["F32x4", "F64x2", "I32x4", "U32x4", "I16x8", "U8x16", "M32x4", "M64x2", "M16x8", "M8x16"];
+
+pub fn simd_type(name: &str) -> Option<&'static str> {
+    SIMD_TYPES.into_iter().find(|t| *t == name || t.to_ascii_lowercase() == name)
+}
+
+/// The lane numbers of `v.swizzle(..)` and `v.shuffle(w, ..)`: they become constants of the generated
+/// code. `shuffle` with fewer than two lanes is a method of another type.
+pub fn simd_lanes<'a>(method: &str, args: &'a [CallArg]) -> Option<&'a [CallArg]> {
+    match method {
+        "swizzle" => Some(args),
+        "shuffle" if args.len() >= 3 => Some(&args[1..]),
+        _ => None,
+    }
+}
+
+/// `shl_u32`, `shr_i64`, ...: the width in bits, and whether it shifts right. The amount is a `u32`
+/// and must be below the width: the call traps otherwise, in every build.
+pub fn shift_builtin(name: &str) -> Option<(u32, bool)> {
+    let (right, ty) = match name.strip_prefix("shr_") {
+        Some(ty) => (true, ty),
+        None => (false, name.strip_prefix("shl_")?),
+    };
+    match ty {
+        "u32" | "i32" => Some((32, right)),
+        "u64" | "i64" => Some((64, right)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamMode {
     Read,
@@ -329,9 +360,32 @@ pub enum AssignOp {
     Sub,
     Mul,
     Div,
+    Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl AssignOp {
+    /// The operator in `a op= b`; `None` for `=`.
+    pub fn bin(self) -> Option<BinOp> {
+        Some(match self {
+            AssignOp::Set => return None,
+            AssignOp::Add => BinOp::Add,
+            AssignOp::Sub => BinOp::Sub,
+            AssignOp::Mul => BinOp::Mul,
+            AssignOp::Div => BinOp::Div,
+            AssignOp::Mod => BinOp::Mod,
+            AssignOp::BitAnd => BinOp::BitAnd,
+            AssignOp::BitOr => BinOp::BitOr,
+            AssignOp::BitXor => BinOp::BitXor,
+            AssignOp::Shl => BinOp::Shl,
+            AssignOp::Shr => BinOp::Shr,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             AssignOp::Set => "=",
@@ -339,6 +393,12 @@ impl AssignOp {
             AssignOp::Sub => "-=",
             AssignOp::Mul => "*=",
             AssignOp::Div => "/=",
+            AssignOp::Mod => "%=",
+            AssignOp::BitAnd => "&=",
+            AssignOp::BitOr => "|=",
+            AssignOp::BitXor => "^=",
+            AssignOp::Shl => "<<=",
+            AssignOp::Shr => ">>=",
         }
     }
 }
@@ -361,9 +421,15 @@ pub enum BinOp {
     BitAnd,
     BitOr,
     BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
+    pub fn is_shift(self) -> bool {
+        matches!(self, BinOp::Shl | BinOp::Shr)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             BinOp::Add => "+",
@@ -382,6 +448,8 @@ impl BinOp {
             BinOp::BitAnd => "&",
             BinOp::BitOr => "|",
             BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         }
     }
 }

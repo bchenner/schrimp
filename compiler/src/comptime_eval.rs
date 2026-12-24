@@ -1,8 +1,16 @@
+//! Runs `comptime` code and works out the values of constants, before anything else looks at the program.
+//!
+//! The rule is that code gives the same value here as at run time: the type checker says which number type
+//! every expression has, an integer result that does not fit it is an error, and `f32` rounds like `f32`.
+//! Functions whose result differs between platforms (`sin`, `pow`, ..) are not available for that reason.
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
+use crate::ast_walk::{Visit, walk_block};
 use crate::check::type_size_align_by_name;
 use crate::span::{Diagnostic, Span};
+use crate::typeck::{Ty, TypeInfo, check_types};
 
 const DEFAULT_FUEL: u64 = 100_000;
 const MAX_FUEL_CEILING: u64 = 10_000_000;
@@ -13,6 +21,7 @@ const MAX_ALLOC_BYTES: usize = 16 * 1024 * 1024;
 pub enum ComptimeVal {
     /// Always between `i64::MIN` and `u64::MAX`; see `EvalCtx::int`.
     Int(i128),
+    /// A value of type `f32` is one that `f32` can hold.
     Float(f64),
     Bool(bool),
     Str(String),
@@ -22,6 +31,26 @@ pub enum ComptimeVal {
         fields: BTreeMap<String, ComptimeVal>,
     },
     Void,
+}
+
+/// Infinity and NaN have no literal: they become `f32::INFINITY` where the type is known, else `1.0 / 0.0`.
+fn float_expr(v: f64, span: Span, ty: Option<&Ty>) -> ExprKind {
+    if v.is_finite() {
+        // The shortest number that reads back as the same `f32`.
+        let short = |v: f64| (v as f32).to_string().parse().unwrap_or(v);
+        return ExprKind::Float(if ty == Some(&Ty::Float("f32")) { short(v) } else { v });
+    }
+    match ty {
+        Some(Ty::Float(n)) => {
+            let name = if v.is_nan() { "NAN" } else if v > 0.0 { "INFINITY" } else { "NEG_INFINITY" };
+            ExprKind::Path(vec![n.to_string(), name.to_string()])
+        }
+        _ => {
+            let num = |x: f64| Box::new(Expr { kind: ExprKind::Float(x), span });
+            let over = if v.is_nan() { 0.0 } else { v.signum() };
+            ExprKind::Binary(BinOp::Div, num(over), num(0.0))
+        }
+    }
 }
 
 impl ComptimeVal {
@@ -36,41 +65,54 @@ impl ComptimeVal {
         }
     }
 
-    fn to_expr(&self, span: Span) -> Expr {
+    /// The value as source code. `ty` is the type the checker found for it.
+    fn to_expr(&self, span: Span, ty: Option<&Ty>) -> Expr {
         let kind = match self {
             ComptimeVal::Int(n) => ExprKind::Int(*n),
-            ComptimeVal::Float(f) => {
-                let canon = if f.is_nan() {
-                    f64::from_bits(0x7ff8_0000_0000_0000)
-                } else {
-                    *f
-                };
-                ExprKind::Float(canon)
-            }
+            ComptimeVal::Float(f) => float_expr(*f, span, ty),
             ComptimeVal::Bool(b) => ExprKind::Bool(*b),
             ComptimeVal::Str(s) => ExprKind::Str(s.clone()),
             ComptimeVal::Array(elems) => {
-                ExprKind::ArrayLit(elems.iter().map(|e| e.to_expr(span)).collect())
+                let elem = match ty {
+                    Some(Ty::Slice(t) | Ty::Vec(t)) => Some(t.as_ref()),
+                    _ => None,
+                };
+                ExprKind::ArrayLit(elems.iter().map(|e| e.to_expr(span, elem)).collect())
             }
             ComptimeVal::Struct { name, fields } => ExprKind::StructLit {
                 name: name.clone(),
                 fields: fields
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.to_expr(span)))
+                    .map(|(k, v)| (k.clone(), v.to_expr(span, None)))
                     .collect(),
                 rest: None,
             },
-            ComptimeVal::Void => ExprKind::Int(0),
+            ComptimeVal::Void => ExprKind::Block(Block { stmts: Vec::new(), tail: None, span }),
         };
         Expr { kind, span }
+    }
+
+    /// `to_expr` for the middle of a function, where nothing else may say that the number is a `u8`.
+    fn to_typed_expr(&self, span: Span, ty: Option<&Ty>) -> Expr {
+        let mut e = self.to_expr(span, ty);
+        let (number, ty) = match (&mut e.kind, ty) {
+            (ExprKind::ArrayLit(es), Some(Ty::Vec(t))) if !es.is_empty() => (&mut es[0], t.as_ref()),
+            (_, Some(t)) => (&mut e, t),
+            _ => return e,
+        };
+        if let Ty::Int(n) | Ty::Float(n) = ty {
+            let bare = Expr { kind: ExprKind::Bool(false), span };
+            let was = std::mem::replace(number, bare);
+            number.kind = ExprKind::Cast(Box::new(was), TypeExpr::Named(n.to_string(), Vec::new()));
+        }
+        e
     }
 }
 
 /// The values an integer type can hold. `usize` counts as 64-bit here: comptime does not know the
 /// target, and a value too large for a 32-bit one is rejected when that target is built.
-pub fn int_type_range(ty: &TypeExpr) -> Option<(i128, i128)> {
-    let TypeExpr::Named(n, _) = ty else { return None };
-    let (bits, signed) = match n.as_str() {
+pub fn int_type_range(name: &str) -> Option<(i128, i128)> {
+    let (bits, signed) = match name {
         "u8" => (8, false),
         "u16" => (16, false),
         "u32" => (32, false),
@@ -84,85 +126,203 @@ pub fn int_type_range(ty: &TypeExpr) -> Option<(i128, i128)> {
     Some(if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) })
 }
 
+fn range_of(ty: Option<&Ty>) -> Option<(i128, i128)> {
+    if let Some(Ty::Int(n)) = ty { int_type_range(n) } else { None }
+}
+
+/// `v` as a value of the type: only an `f32` has fewer of them than there are here.
+fn rounded(v: ComptimeVal, ty: Option<&Ty>) -> ComptimeVal {
+    match (v, ty) {
+        (ComptimeVal::Float(f), Some(Ty::Float("f32"))) => ComptimeVal::Float(f64::from(f as f32)),
+        (v, _) => v,
+    }
+}
+
+/// `u8::MAX`, `f32::EPSILON`, ..
+fn number_constant(segs: &[String]) -> Option<ComptimeVal> {
+    let [ty, name] = segs else { return None };
+    if let Some((lo, hi)) = int_type_range(ty) {
+        // The limits of `usize` depend on the target.
+        return match name.as_str() {
+            _ if ty.ends_with("size") => None,
+            "MIN" => Some(ComptimeVal::Int(lo)),
+            "MAX" => Some(ComptimeVal::Int(hi)),
+            _ => None,
+        };
+    }
+    let (f32s, f64s) = match name.as_str() {
+        "MIN" => (f32::MIN, f64::MIN),
+        "MAX" => (f32::MAX, f64::MAX),
+        "MIN_POSITIVE" => (f32::MIN_POSITIVE, f64::MIN_POSITIVE),
+        "EPSILON" => (f32::EPSILON, f64::EPSILON),
+        "INFINITY" => (f32::INFINITY, f64::INFINITY),
+        "NEG_INFINITY" => (f32::NEG_INFINITY, f64::NEG_INFINITY),
+        "NAN" => (f32::NAN, f64::NAN),
+        _ => return None,
+    };
+    match ty.as_str() {
+        "f32" => Some(ComptimeVal::Float(f64::from(f32s))),
+        "f64" => Some(ComptimeVal::Float(f64s)),
+        _ => None,
+    }
+}
+
+/// The functions and methods on numbers that every platform computes in the same way, by the name of the
+/// method. A single operation on `f32`s can be done in `f64` and rounded once more without a difference.
+fn number_function(name: &str, args: &[ComptimeVal]) -> Option<ComptimeVal> {
+    use ComptimeVal::{Float, Int};
+    Some(match (name, args) {
+        ("min", [Int(a), Int(b)]) => Int(*a.min(b)),
+        ("max", [Int(a), Int(b)]) => Int(*a.max(b)),
+        ("clamp", [Int(x), Int(lo), Int(hi)]) if lo <= hi => Int(*x.clamp(lo, hi)),
+        ("abs", [Float(x)]) => Float(x.abs()),
+        ("floor", [Float(x)]) => Float(x.floor()),
+        ("ceil", [Float(x)]) => Float(x.ceil()),
+        ("round", [Float(x)]) => Float(x.round()),
+        ("trunc", [Float(x)]) => Float(x.trunc()),
+        ("sqrt", [Float(x)]) => Float(x.sqrt()),
+        _ => return None,
+    })
+}
+
+/// The runtime functions of `number_function`: `sqrt_f32(x)`.
+fn number_builtin(name: &str, args: &[ComptimeVal]) -> Option<ComptimeVal> {
+    use ComptimeVal::{Float, Int};
+    let (op, ty) = name.rsplit_once('_')?;
+    if !matches!(ty, "i64" | "u32" | "f32" | "f64") {
+        return None;
+    }
+    // As the runtime has them: a NaN is never smaller or larger.
+    Some(match (op, args) {
+        ("min", [Float(a), Float(b)]) => Float(if a < b { *a } else { *b }),
+        ("max", [Float(a), Float(b)]) => Float(if a > b { *a } else { *b }),
+        ("clamp", [Float(x), Float(lo), Float(hi)]) => Float(if x < lo { *lo } else if x > hi { *hi } else { *x }),
+        ("clamp", [Int(x), Int(lo), Int(hi)]) => Int(if x < lo { *lo } else if x > hi { *hi } else { *x }),
+        ("fract", [Float(x)]) => Float(x - x.floor()),
+        _ => number_function(op, args)?,
+    })
+}
+
+/// How a block ends.
 enum Flow {
-    None,
+    Next,
     Return(ComptimeVal),
     Break,
     Continue,
 }
 
+type Env = HashMap<String, ComptimeVal>;
+
+/// One step from a value to a part of it: `.x` or `[3]`.
+enum Step {
+    Field(String),
+    At(i128),
+}
+
 struct EvalCtx<'a> {
-    comptime_fns: HashMap<String, &'a FnDecl>,
-    consts: HashMap<String, ComptimeVal>,
-    evaluating_consts: HashSet<String>,
+    comptime_fns: HashMap<&'a str, &'a FnDecl>,
+    decls: HashMap<&'a str, &'a ConstDecl>,
+    /// The functions of the program that `comptime` code cannot call.
+    runtime_fns: HashSet<&'a str>,
+    /// The constants looked at so far.
+    consts: HashMap<&'a str, ComptimeVal>,
+    /// The ones with an error, which is reported.
+    failed: HashSet<&'a str>,
+    /// The ones whose value only rustc can tell, such as `f32::from_bits(1)`.
+    only_rustc: HashSet<&'a str>,
+    /// The ones whose value needs the one looked at now.
+    evaluating: HashSet<&'a str>,
+    types: &'a TypeInfo,
+    /// The function or constant the current code stands in, as `types` calls it.
+    owner: &'a str,
+    /// What the type parameters of the current function stand for.
+    bound: Vec<(String, Ty)>,
     fuel: u64,
+    fuel_limit: u64,
     call_depth: u32,
     alloc_bytes: usize,
     diags: &'a mut Vec<Diagnostic>,
+    /// A function with a type error is needed, so there is no value, and the error is reported there.
+    gave_up: bool,
+    /// `ret`, `break` or `cont` inside a value (`let x = if c { ret 1; } else { 2 };`): the value is
+    /// given up, and the block around it goes on with this.
+    leaving: Option<Flow>,
+}
+
+struct HasComptime(bool);
+
+impl Visit for HasComptime {
+    fn expr(&mut self, e: &Expr) -> bool {
+        self.0 |= matches!(e.kind, ExprKind::Comptime(_));
+        !self.0
+    }
+}
+
+fn runs_comptime(prog: &Program) -> bool {
+    let mut has = HasComptime(false);
+    for item in &prog.items {
+        match item {
+            Item::Const(_) => return true,
+            Item::Fn(f) => walk_block(&mut has, &f.body),
+            Item::Test(t) => walk_block(&mut has, &t.body),
+            _ => {}
+        }
+    }
+    has.0
 }
 
 /// Pure, sandboxed, fuel-bounded compile-time evaluator (zero I/O, zero OS handles).
 /// Folds every `comptime { ... }` block and evaluable `const` into typed AST literals
 /// so both Rust and WGSL backends consume compile-time constants and lookup tables directly.
+/// Code with a type error stays as it is, for the type checker to report.
 pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
-    let fns_snapshot: Vec<FnDecl> = prog
-        .items
-        .iter()
-        .filter_map(|it| {
-            if let Item::Fn(f) = it {
-                if f.sig.is_comptime {
-                    Some(f.clone())
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        })
-        .collect();
-    let mut comptime_fns: HashMap<String, &FnDecl> = HashMap::new();
-    for f in &fns_snapshot {
-        comptime_fns.insert(f.sig.name.clone(), f);
+    if !runs_comptime(prog) {
+        return;
     }
-
+    let source = prog.clone();
+    let types = check_types(&source);
+    let owners: Vec<String> = source.items.iter().map(owner_name).collect();
     let mut ctx = EvalCtx {
-        comptime_fns,
+        comptime_fns: HashMap::new(),
+        decls: HashMap::new(),
+        runtime_fns: HashSet::new(),
         consts: HashMap::new(),
-        evaluating_consts: HashSet::new(),
+        failed: HashSet::new(),
+        only_rustc: HashSet::new(),
+        evaluating: HashSet::new(),
+        types: &types,
+        owner: "",
+        bound: Vec::new(),
         fuel: DEFAULT_FUEL,
+        fuel_limit: DEFAULT_FUEL,
         call_depth: 0,
         alloc_bytes: 0,
         diags,
+        gave_up: false,
+        leaving: None,
     };
-
-    // 1. Evaluate `const` declarations in order (folding `comptime { ... }` inside them)
-    for item in &mut prog.items {
-        if let Item::Const(c) = item {
-            ctx.fuel = DEFAULT_FUEL;
-            ctx.alloc_bytes = 0;
-            ctx.evaluating_consts.insert(c.name.clone());
-            let mut env = HashMap::new();
-            let val_opt = match &c.value.kind {
-                ExprKind::Comptime(blk) => ctx.eval_block_value(blk, &mut env),
-                _ => {
-                    if expr_has_comptime(&c.value) || is_pure_const_expr(&c.value, &ctx.comptime_fns) {
-                        ctx.eval_expr(&c.value, &mut env)
-                    } else {
-                        None
-                    }
-                }
-            };
-            ctx.evaluating_consts.remove(&c.name);
-            if let Some(val) = val_opt.and_then(|v| ctx.fit(v, &c.ty, c.value.span)) {
-                c.value = val.to_expr(c.value.span);
-                ctx.consts.insert(c.name.clone(), val);
-            }
+    for item in &source.items {
+        match item {
+            Item::Fn(f) if f.sig.is_comptime => drop(ctx.comptime_fns.insert(&f.sig.name, f)),
+            Item::Fn(f) => drop(ctx.runtime_fns.insert(&f.sig.name)),
+            Item::Const(c) => drop(ctx.decls.insert(&c.name, c)),
+            _ => {}
         }
     }
 
-    // 2. Fold every `comptime { ... }` expression inside functions and tests
-    for item in &mut prog.items {
+    for (item, owner) in prog.items.iter_mut().zip(&owners) {
+        if types.with_errors.contains(owner) {
+            continue;
+        }
+        ctx.owner = owner;
         match item {
+            Item::Const(c) => {
+                ctx.look_up(&c.name);
+                if let Some(v) = ctx.consts.get(c.name.as_str()) {
+                    let ty = types.type_at(owner, c.value.span);
+                    c.value = v.to_expr(c.value.span, ty);
+                }
+            }
             Item::Fn(f) => {
                 let fuel_override = extract_fuel_attr(&f.sig.attrs);
                 fold_block(&mut f.body, &mut ctx, fuel_override);
@@ -187,46 +347,6 @@ fn extract_fuel_attr(attrs: &[Attr]) -> u64 {
         }
     }
     DEFAULT_FUEL
-}
-
-fn expr_has_comptime(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Comptime(_) => true,
-        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
-            expr_has_comptime(l) || expr_has_comptime(r)
-        }
-        ExprKind::Unary(_, e) | ExprKind::Cast(e, _) | ExprKind::Field(e, _) | ExprKind::Try(e) => {
-            expr_has_comptime(e)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_has_comptime(callee) || args.iter().any(|a| expr_has_comptime(&a.expr))
-        }
-        ExprKind::ArrayLit(es) => es.iter().any(expr_has_comptime),
-        _ => false,
-    }
-}
-
-fn is_pure_const_expr(expr: &Expr, comptime_fns: &HashMap<String, &FnDecl>) -> bool {
-    match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
-        ExprKind::Unary(_, e) | ExprKind::Cast(e, _) => is_pure_const_expr(e, comptime_fns),
-        ExprKind::Binary(_, l, r) => {
-            is_pure_const_expr(l, comptime_fns) && is_pure_const_expr(r, comptime_fns)
-        }
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(name) = &callee.kind {
-                (comptime_fns.contains_key(name)
-                    || matches!(
-                        name.as_str(),
-                        "size_of" | "align_of" | "comptime_assert" | "min_i64" | "max_i64" | "shr_u32" | "shl_u32"
-                    ))
-                    && args.iter().all(|a| is_pure_const_expr(&a.expr, comptime_fns))
-            } else {
-                false
-            }
-        }
-        _ => false,
-    }
 }
 
 fn fold_block(blk: &mut Block, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
@@ -270,14 +390,9 @@ fn fold_block(blk: &mut Block, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
 }
 
 fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
-    if let ExprKind::Comptime(blk) = &expr.kind {
-        let blk_clone = blk.clone();
-        ctx.fuel = fuel_budget;
-        ctx.call_depth = 0;
-        ctx.alloc_bytes = 0;
-        let mut env = HashMap::new();
-        if let Some(val) = ctx.eval_block_value(&blk_clone, &mut env) {
-            *expr = val.to_expr(expr.span);
+    if matches!(expr.kind, ExprKind::Comptime(_)) {
+        if let Some(val) = ctx.value_of(expr, fuel_budget) {
+            *expr = val.to_typed_expr(expr.span, ctx.types.type_at(ctx.owner, expr.span));
         }
         return;
     }
@@ -361,570 +476,730 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
     }
 }
 
+/// The type checker stores the types of a function, test or constant under this name.
+fn owner_name(item: &Item) -> String {
+    match item {
+        Item::Fn(f) => f.sig.name.clone(),
+        Item::Const(c) => c.name.clone(),
+        Item::Test(t) => format!("test {}", t.name),
+        _ => String::new(),
+    }
+}
+
 impl<'a> EvalCtx<'a> {
-    fn tick(&mut self, span: Span) -> bool {
-        if self.fuel == 0 {
-            self.diags.push(Diagnostic::error(
-                "CMP002",
-                "compile-time evaluation exceeded step fuel budget (possible infinite loop)",
-                span,
-                "bound the loop or annotate with `@comptime_fuel(N)` (max 10_000_000)",
-            ));
-            return false;
-        }
-        self.fuel -= 1;
-        true
+    /// The type the checker found for an expression. `None` if it does not know it either.
+    fn ty(&self, e: &Expr) -> Option<Ty> {
+        let t = self.types.type_at(self.owner, e.span)?;
+        Some(self.resolved(t))
     }
 
-    /// An integer result, or an overflow error when neither `i64` nor `u64` can hold it.
-    fn int(&mut self, v: i128, op: &str, span: Span) -> Option<ComptimeVal> {
-        if (i128::from(i64::MIN)..=i128::from(u64::MAX)).contains(&v) {
-            return Some(ComptimeVal::Int(v));
+    fn resolved(&self, t: &Ty) -> Ty {
+        match t {
+            Ty::Param(n) => self.bound.iter().find(|(p, _)| p == n).map_or(Ty::Unknown, |(_, t)| t.clone()),
+            Ty::Vec(t) => Ty::Vec(Box::new(self.resolved(t))),
+            Ty::Slice(t) => Ty::Slice(Box::new(self.resolved(t))),
+            _ => t.clone(),
         }
-        self.diags.push(Diagnostic::error(
-            "CMP005",
-            format!("integer overflow in comptime `{}`", op),
-            span,
-            "overflow",
-        ));
+    }
+
+    /// Runs a whole piece of compile-time code. Without a value there is always a report.
+    fn value_of(&mut self, e: &Expr, fuel: u64) -> Option<ComptimeVal> {
+        self.fuel = fuel;
+        self.fuel_limit = fuel;
+        self.call_depth = 0;
+        self.alloc_bytes = 0;
+        self.gave_up = false;
+        self.leaving = None;
+        let before = self.diags.len();
+        let v = self.eval_expr(e, &mut Env::new());
+        if v.is_none() && self.diags.len() == before && !self.gave_up {
+            return self.cannot("this code", e.span);
+        }
+        v
+    }
+
+    /// Works out the value of a constant for `consts`, at its first use.
+    fn look_up(&mut self, name: &str) {
+        let Some(c) = self.decls.get(name).copied() else { return };
+        let done = self.consts.contains_key(name) || self.only_rustc.contains(name) || self.failed.contains(name);
+        if done || self.types.with_errors.contains(name) || !self.evaluating.insert(&c.name) {
+            return;
+        }
+        let outer = (self.owner, self.fuel, self.fuel_limit, self.call_depth, self.alloc_bytes, self.gave_up);
+        self.owner = &c.name;
+        let bound = std::mem::take(&mut self.bound);
+        if self.has_value(&c.value) {
+            match self.value_of(&c.value, DEFAULT_FUEL) {
+                Some(v) => drop(self.consts.insert(&c.name, v)),
+                None => drop(self.failed.insert(&c.name)),
+            }
+        } else {
+            self.only_rustc.insert(&c.name);
+        }
+        self.bound = bound;
+        (self.owner, self.fuel, self.fuel_limit, self.call_depth, self.alloc_bytes, self.gave_up) = outer;
+        self.evaluating.remove(name);
+    }
+
+    /// False for what only rustc can work out, such as `f32::from_bits(1)`.
+    fn has_value(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Comptime(_) => true,
+            ExprKind::Ident(n) => {
+                self.look_up(n);
+                n != "None" && !self.only_rustc.contains(n.as_str())
+            }
+            ExprKind::Path(segs) => number_constant(segs).is_some(),
+            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => self.has_value(x),
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => self.has_value(l) && self.has_value(r),
+            ExprKind::ArrayLit(es) => es.iter().all(|x| self.has_value(x)),
+            ExprKind::StructLit { fields, rest, .. } => rest.is_none() && fields.iter().all(|(_, x)| self.has_value(x)),
+            ExprKind::Call { callee, args } => {
+                matches!(&callee.kind, ExprKind::Ident(n) if !matches!(n.as_str(), "Some" | "Ok" | "Err" | "some" | "ok" | "err"))
+                    && args.iter().all(|a| self.has_value(&a.expr))
+            }
+            ExprKind::IfExpr { .. } | ExprKind::Block(_) => true,
+            _ => false,
+        }
+    }
+
+    fn fail<T>(&mut self, code: &str, msg: String, span: Span, label: &str) -> Option<T> {
+        self.diags.push(Diagnostic::error(code, msg, span, label));
         None
     }
 
-    /// Checks a value against a declared integer type, so comptime traps where run time would.
-    fn fit(&mut self, v: ComptimeVal, ty: &TypeExpr, span: Span) -> Option<ComptimeVal> {
-        if let (ComptimeVal::Int(n), Some((lo, hi))) = (&v, int_type_range(ty)) {
-            if *n < lo || *n > hi {
-                self.diags.push(Diagnostic::error(
-                    "CMP005",
-                    format!("comptime value {} does not fit in `{}`", n, ty.format()),
-                    span,
-                    "overflow",
-                ));
-                return None;
+    fn cannot<T>(&mut self, what: &str, span: Span) -> Option<T> {
+        let label = "comptime code works with numbers, bools, strings, arrays and structs of them";
+        self.fail("CMP001", format!("{} cannot run at compile time", what), span, label)
+    }
+
+    fn tick(&mut self, span: Span) -> Option<()> {
+        if self.fuel == 0 {
+            return self.fail(
+                "CMP002",
+                "compile-time evaluation exceeded step fuel budget (possible infinite loop)".to_string(),
+                span,
+                "bound the loop or annotate with `@comptime_fuel(N)` (max 10_000_000)",
+            );
+        }
+        self.fuel -= 1;
+        Some(())
+    }
+
+    /// An integer result, or an overflow error when its type cannot hold it. Without a known type that
+    /// is what neither `i64` nor `u64` can hold.
+    fn int(&mut self, v: Option<i128>, op: &str, ty: Option<&Ty>, span: Span) -> Option<ComptimeVal> {
+        let (lo, hi) = range_of(ty).unwrap_or((i64::MIN.into(), u64::MAX.into()));
+        match v {
+            Some(v) if (lo..=hi).contains(&v) => Some(ComptimeVal::Int(v)),
+            _ => {
+                let of = ty.filter(|t| matches!(t, Ty::Int(_))).map_or(String::new(), |t| format!(" of `{}`", t));
+                self.fail("CMP005", format!("integer overflow in comptime `{}`{}", op, of), span, "the same code traps at run time")
             }
+        }
+    }
+
+    fn charge_alloc(&mut self, bytes: usize, span: Span) -> Option<()> {
+        self.alloc_bytes = self.alloc_bytes.saturating_add(bytes);
+        if self.alloc_bytes > MAX_ALLOC_BYTES {
+            return self.fail(
+                "CMP003",
+                format!("compile-time evaluation exceeded 16 MiB memory cap ({} bytes)", self.alloc_bytes),
+                span,
+                "reduce compile-time array/string allocation size",
+            );
+        }
+        Some(())
+    }
+
+    /// The value of a function body or a `comptime` block: `ret` gives it as well.
+    fn eval_body(&mut self, blk: &Block, env: &mut Env) -> Option<ComptimeVal> {
+        match self.eval_block(blk, env)? {
+            (_, Flow::Return(v)) | (v, _) => Some(v),
+        }
+    }
+
+    /// A block inside an expression.
+    fn eval_inner_block(&mut self, blk: &Block, env: &mut Env) -> Option<ComptimeVal> {
+        match self.eval_block(blk, env)? {
+            (val, Flow::Next) => Some(val),
+            (_, flow) => {
+                self.leaving = Some(flow);
+                None
+            }
+        }
+    }
+
+    fn eval_block(&mut self, blk: &Block, env: &mut Env) -> Option<(ComptimeVal, Flow)> {
+        let mut hidden = Vec::new();
+        let res = self.eval_stmts(blk, env, &mut hidden);
+        // The names of the block end here, and the ones they hid come back, however the block was left.
+        for (name, before) in hidden.into_iter().rev() {
+            set_or_remove(env, name, before);
+        }
+        res.or_else(|| self.leaving.take().map(|flow| (ComptimeVal::Void, flow)))
+    }
+
+    /// `hidden` gets what the names declared here stood for until now.
+    fn eval_stmts(
+        &mut self,
+        blk: &Block,
+        env: &mut Env,
+        hidden: &mut Vec<(String, Option<ComptimeVal>)>,
+    ) -> Option<(ComptimeVal, Flow)> {
+        for (i, st) in blk.stmts.iter().enumerate() {
+            self.tick(blk.span)?;
+            let flow = match st {
+                Stmt::GhostBlock { .. } | Stmt::Let { is_ghost: true, .. } => Flow::Next,
+                Stmt::Let { name, value, .. } => {
+                    let v = self.eval_expr(value, env)?;
+                    hidden.push((name.clone(), env.insert(name.clone(), v)));
+                    Flow::Next
+                }
+                Stmt::Assign { target, op, value, span } => {
+                    self.assign(target, *op, value, *span, env)?;
+                    Flow::Next
+                }
+                // At the end of a block an `if` is its value, as in Rust.
+                Stmt::If { cond, then_blk, else_blk: Some(e), .. } if blk.tail.is_none() && i + 1 == blk.stmts.len() => {
+                    let yes = self.eval_bool(cond, env)?;
+                    return self.eval_block(if yes { then_blk } else { e }, env);
+                }
+                Stmt::If { cond, then_blk, else_blk, .. } => {
+                    let yes = self.eval_bool(cond, env)?;
+                    match if yes { Some(then_blk) } else { else_blk.as_ref() } {
+                        Some(b) => self.eval_block(b, env)?.1,
+                        None => Flow::Next,
+                    }
+                }
+                Stmt::While { cond, body, span, .. } => {
+                    let mut end = Flow::Next;
+                    while matches!(end, Flow::Next | Flow::Continue) && self.eval_bool(cond, env)? {
+                        self.tick(*span)?;
+                        end = self.eval_block(body, env)?.1;
+                    }
+                    if matches!(end, Flow::Return(_)) { end } else { Flow::Next }
+                }
+                Stmt::ForRange { var, start, end, inclusive, body, span, .. } => {
+                    let (ComptimeVal::Int(from), ComptimeVal::Int(to)) = (self.eval_expr(start, env)?, self.eval_expr(end, env)?) else {
+                        return self.cannot("this loop", *span);
+                    };
+                    let before = env.remove(var);
+                    let left = self.eval_for(var, from..to + i128::from(*inclusive), body, *span, env);
+                    set_or_remove(env, var.clone(), before);
+                    left?
+                }
+                Stmt::Ret { value: Some(v), .. } => Flow::Return(self.eval_expr(v, env)?),
+                Stmt::Ret { value: None, .. } => Flow::Return(ComptimeVal::Void),
+                Stmt::Break(_) => Flow::Break,
+                Stmt::Cont(_) => Flow::Continue,
+                Stmt::Expr(e) => {
+                    self.eval_expr(e, env)?;
+                    Flow::Next
+                }
+            };
+            if !matches!(flow, Flow::Next) {
+                return Some((ComptimeVal::Void, flow));
+            }
+        }
+        let val = match &blk.tail {
+            Some(tail) => self.eval_expr(tail, env)?,
+            None => ComptimeVal::Void,
+        };
+        Some((val, Flow::Next))
+    }
+
+    /// The steps of a `for`: `Flow::Return` if the body left the function.
+    fn eval_for(&mut self, var: &str, range: std::ops::Range<i128>, body: &Block, span: Span, env: &mut Env) -> Option<Flow> {
+        for i in range {
+            self.tick(span)?;
+            env.insert(var.to_string(), ComptimeVal::Int(i));
+            match self.eval_block(body, env)?.1 {
+                Flow::Next | Flow::Continue => {}
+                Flow::Break => break,
+                ret => return Some(ret),
+            }
+        }
+        Some(Flow::Next)
+    }
+
+    /// The local variable an expression is a part of, and the way there from the variable.
+    fn place(&mut self, e: &Expr, env: &mut Env) -> Option<(String, Vec<Step>)> {
+        match &e.kind {
+            ExprKind::Ident(n) if env.contains_key(n) => Some((n.clone(), Vec::new())),
+            ExprKind::Field(base, f) => {
+                let (n, mut steps) = self.place(base, env)?;
+                steps.push(Step::Field(f.clone()));
+                Some((n, steps))
+            }
+            ExprKind::Index(base, i) => {
+                let (n, mut steps) = self.place(base, env)?;
+                let ComptimeVal::Int(i) = self.eval_expr(i, env)? else { return self.cannot("this index", e.span) };
+                steps.push(Step::At(i));
+                Some((n, steps))
+            }
+            _ => self.cannot("a change to something that is not a local variable", e.span),
+        }
+    }
+
+    /// The value at the end of the steps, to change it.
+    fn reach<'v>(&mut self, mut v: &'v mut ComptimeVal, steps: &[Step], span: Span) -> Option<&'v mut ComptimeVal> {
+        for step in steps {
+            v = match (step, v) {
+                (Step::Field(f), ComptimeVal::Struct { fields, .. }) => match fields.get_mut(f) {
+                    Some(v) => v,
+                    None => return self.cannot("this change", span),
+                },
+                (Step::At(i), ComptimeVal::Array(vs)) => {
+                    let len = vs.len();
+                    match usize::try_from(*i).ok().and_then(|i| vs.get_mut(i)) {
+                        Some(v) => v,
+                        None => return self.out_of_bounds(*i, len, span),
+                    }
+                }
+                _ => return self.cannot("this change", span),
+            };
         }
         Some(v)
     }
 
-    fn charge_alloc(&mut self, bytes: usize, span: Span) -> bool {
-        self.alloc_bytes = self.alloc_bytes.saturating_add(bytes);
-        if self.alloc_bytes > MAX_ALLOC_BYTES {
-            self.diags.push(Diagnostic::error(
-                "CMP003",
-                format!(
-                    "compile-time evaluation exceeded 16 MiB memory cap ({} bytes)",
-                    self.alloc_bytes
-                ),
-                span,
-                "reduce compile-time array/string allocation size",
-            ));
-            return false;
-        }
-        true
+    fn out_of_bounds<T>(&mut self, i: i128, len: usize, span: Span) -> Option<T> {
+        self.fail("CMP005", format!("comptime array index {} out of bounds (len {})", i, len), span, "index out of bounds")
     }
 
-    fn eval_block_value(
-        &mut self,
-        blk: &Block,
-        env: &mut HashMap<String, ComptimeVal>,
-    ) -> Option<ComptimeVal> {
-        match self.eval_block(blk, env)? {
-            (_val, Flow::Return(rv)) => Some(rv),
-            (val, _) => Some(val),
-        }
-    }
-
-    fn eval_block(
-        &mut self,
-        blk: &Block,
-        env: &mut HashMap<String, ComptimeVal>,
-    ) -> Option<(ComptimeVal, Flow)> {
-        let mut locals = Vec::new();
-        for st in &blk.stmts {
-            if !self.tick(blk.span) {
-                return None;
-            }
-            match st {
-                Stmt::GhostBlock { .. } => {}
-                Stmt::Let { name, ty, value, .. } => {
-                    let v = self.eval_expr(value, env)?;
-                    let v = match ty {
-                        Some(t) => self.fit(v, t, value.span)?,
-                        None => v,
-                    };
-                    env.insert(name.clone(), v);
-                    locals.push(name.clone());
-                }
-                Stmt::Assign {
-                    target,
-                    op,
-                    value,
-                    span,
-                } => {
-                    let rhs = self.eval_expr(value, env)?;
-                    if let ExprKind::Ident(n) = &target.kind {
-                        let cur = env.get(n).cloned().unwrap_or(ComptimeVal::Int(0));
-                        let updated = match op {
-                            AssignOp::Set => rhs,
-                            AssignOp::Add => self.eval_binop(BinOp::Add, cur, rhs, *span)?,
-                            AssignOp::Sub => self.eval_binop(BinOp::Sub, cur, rhs, *span)?,
-                            AssignOp::Mul => self.eval_binop(BinOp::Mul, cur, rhs, *span)?,
-                            AssignOp::Div => self.eval_binop(BinOp::Div, cur, rhs, *span)?,
-                        };
-                        env.insert(n.clone(), updated);
-                    } else if let ExprKind::Index(base, idx) = &target.kind {
-                        if let ExprKind::Ident(n) = &base.kind {
-                            let iv = match self.eval_expr(idx, env)? {
-                                ComptimeVal::Int(k) if k >= 0 => k as usize,
-                                _ => {
-                                    self.diags.push(Diagnostic::error(
-                                        "CMP005",
-                                        "negative or non-integer index in comptime assignment",
-                                        *span,
-                                        "index must be >= 0",
-                                    ));
-                                    return None;
-                                }
-                            };
-                            if let Some(ComptimeVal::Array(arr)) = env.get_mut(n) {
-                                if iv >= arr.len() {
-                                    self.diags.push(Diagnostic::error(
-                                        "CMP005",
-                                        format!("comptime array index {} out of bounds (len {})", iv, arr.len()),
-                                        *span,
-                                        "index out of bounds",
-                                    ));
-                                    return None;
-                                }
-                                arr[iv] = rhs;
-                            }
-                        }
-                    }
-                }
-                Stmt::If {
-                    cond,
-                    then_blk,
-                    else_blk,
-                    ..
-                } => {
-                    let cv = matches!(self.eval_expr(cond, env)?, ComptimeVal::Bool(true));
-                    if cv {
-                        let (_, flow) = self.eval_block(then_blk, env)?;
-                        if !matches!(flow, Flow::None) {
-                            return Some((ComptimeVal::Void, flow));
-                        }
-                    } else if let Some(eb) = else_blk {
-                        let (_, flow) = self.eval_block(eb, env)?;
-                        if !matches!(flow, Flow::None) {
-                            return Some((ComptimeVal::Void, flow));
-                        }
-                    }
-                }
-                Stmt::While { cond, body, span, .. } => {
-                    while matches!(self.eval_expr(cond, env)?, ComptimeVal::Bool(true)) {
-                        if !self.tick(*span) {
-                            return None;
-                        }
-                        let (_, flow) = self.eval_block(body, env)?;
-                        match flow {
-                            Flow::None | Flow::Continue => {}
-                            Flow::Break => break,
-                            Flow::Return(rv) => return Some((ComptimeVal::Void, Flow::Return(rv))),
-                        }
-                    }
-                }
-                Stmt::ForRange {
-                    var,
-                    start,
-                    end,
-                    inclusive,
-                    body,
-                    span,
-                    ..
-                } => {
-                    let s = match self.eval_expr(start, env)? {
-                        ComptimeVal::Int(n) => n,
-                        _ => return None,
-                    };
-                    let e = match self.eval_expr(end, env)? {
-                        ComptimeVal::Int(n) => n,
-                        _ => return None,
-                    };
-                    let mut i = s;
-                    while if *inclusive { i <= e } else { i < e } {
-                        if !self.tick(*span) {
-                            return None;
-                        }
-                        env.insert(var.clone(), ComptimeVal::Int(i));
-                        let (_, flow) = self.eval_block(body, env)?;
-                        match flow {
-                            Flow::None | Flow::Continue => {}
-                            Flow::Break => break,
-                            Flow::Return(rv) => return Some((ComptimeVal::Void, Flow::Return(rv))),
-                        }
-                        i = i.saturating_add(1);
-                    }
-                    env.remove(var);
-                }
-                Stmt::Ret { value, .. } => {
-                    let rv = if let Some(v) = value {
-                        self.eval_expr(v, env)?
-                    } else {
-                        ComptimeVal::Void
-                    };
-                    return Some((ComptimeVal::Void, Flow::Return(rv)));
-                }
-                Stmt::Break(_) => return Some((ComptimeVal::Void, Flow::Break)),
-                Stmt::Cont(_) => return Some((ComptimeVal::Void, Flow::Continue)),
-                Stmt::Expr(e) => {
-                    self.eval_expr(e, env)?;
-                }
-            }
-        }
-        let val = if let Some(tail) = &blk.tail {
-            self.eval_expr(tail, env)?
-        } else {
-            ComptimeVal::Void
+    fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span, env: &mut Env) -> Option<()> {
+        let rhs = self.eval_expr(value, env)?;
+        let (name, steps) = self.place(target, env)?;
+        let ty = self.ty(target);
+        let place = self.reach(env.get_mut(&name)?, &steps, span)?;
+        *place = match op.bin() {
+            None => rhs,
+            Some(op) => self.eval_binop(op, place.clone(), rhs, ty.as_ref(), span)?,
         };
-        for l in locals {
-            env.remove(&l);
-        }
-        Some((val, Flow::None))
+        Some(())
     }
 
-    fn eval_expr(
-        &mut self,
-        expr: &Expr,
-        env: &mut HashMap<String, ComptimeVal>,
-    ) -> Option<ComptimeVal> {
-        if !self.tick(expr.span) {
-            return None;
+    fn eval_bool(&mut self, e: &Expr, env: &mut Env) -> Option<bool> {
+        match self.eval_expr(e, env)? {
+            ComptimeVal::Bool(b) => Some(b),
+            _ => self.cannot("this condition", e.span),
         }
+    }
+
+    fn eval_args(&mut self, args: &[CallArg], env: &mut Env) -> Option<Vec<ComptimeVal>> {
+        args.iter().map(|a| self.eval_expr(&a.expr, env)).collect()
+    }
+
+    /// The array a name stands for, so that one element can be read without a copy of all.
+    fn array<'v>(&'v mut self, e: &Expr, env: &'v Env) -> Option<&'v Vec<ComptimeVal>> {
+        let ExprKind::Ident(n) = &e.kind else { return None };
+        if !env.contains_key(n) {
+            self.look_up(n);
+        }
+        match env.get(n).or(self.consts.get(n.as_str())) {
+            Some(ComptimeVal::Array(vs)) => Some(vs),
+            _ => None,
+        }
+    }
+
+    fn eval_expr(&mut self, expr: &Expr, env: &mut Env) -> Option<ComptimeVal> {
+        self.tick(expr.span)?;
         match &expr.kind {
             ExprKind::Int(n) => Some(ComptimeVal::Int(*n)),
-            ExprKind::Float(f) => Some(ComptimeVal::Float(*f)),
+            ExprKind::Float(f) => Some(match self.ty(expr) {
+                // From the decimal digits, as rustc does it.
+                Some(Ty::Float("f32")) => ComptimeVal::Float(f.to_string().parse::<f32>().map_or(*f, f64::from)),
+                _ => ComptimeVal::Float(*f),
+            }),
             ExprKind::Bool(b) => Some(ComptimeVal::Bool(*b)),
             ExprKind::Str(s) => {
-                if !self.charge_alloc(s.len() + 24, expr.span) {
-                    return None;
-                }
+                self.charge_alloc(s.len() + 24, expr.span)?;
                 Some(ComptimeVal::Str(s.clone()))
             }
-            ExprKind::Ident(n) => {
-                if let Some(v) = env.get(n) {
-                    Some(v.clone())
-                } else if let Some(v) = self.consts.get(n) {
-                    Some(v.clone())
-                } else if self.evaluating_consts.contains(n) {
-                    self.diags.push(Diagnostic::error(
-                        "CMP003",
-                        format!("cyclic compile-time constant reference `{}`", n),
-                        expr.span,
-                        "break the constant cycle",
-                    ));
-                    None
-                } else {
-                    self.diags.push(Diagnostic::error(
-                        "CMP001",
-                        format!("unknown or runtime-only identifier `{}` inside comptime", n),
-                        expr.span,
-                        "only comptime constants and pure locals are allowed in comptime",
-                    ));
-                    None
-                }
-            }
+            ExprKind::Path(segs) => match number_constant(segs) {
+                Some(v) => Some(v),
+                None => self.cannot(&format!("`{}`", segs.join("::")), expr.span),
+            },
+            ExprKind::Ident(n) => self.eval_name(n, expr.span, env),
             ExprKind::Unary(op, inner) => {
                 let v = self.eval_expr(inner, env)?;
+                let ty = self.ty(expr);
                 match (op, v) {
-                    (UnOp::Neg, ComptimeVal::Int(n)) => self.int(-n, "-", expr.span),
+                    (UnOp::Neg, ComptimeVal::Int(n)) => self.int(n.checked_neg(), "-", ty.as_ref(), expr.span),
                     (UnOp::Neg, ComptimeVal::Float(f)) => Some(ComptimeVal::Float(-f)),
                     (UnOp::Not, ComptimeVal::Bool(b)) => Some(ComptimeVal::Bool(!b)),
-                    _ => None,
+                    // `!x` of an unsigned number counts down from the largest one.
+                    (UnOp::Not, ComptimeVal::Int(n)) => Some(ComptimeVal::Int(match range_of(ty.as_ref()) {
+                        Some((0, hi)) => hi - n,
+                        _ => !n,
+                    })),
+                    _ => self.cannot("this operator", expr.span),
                 }
             }
             ExprKind::Binary(op, l, r) => {
                 let lv = self.eval_expr(l, env)?;
+                // The right side of `&&` and `||` may not run, and may be an error if it does.
+                match (op, &lv) {
+                    (BinOp::And, ComptimeVal::Bool(false)) => return Some(ComptimeVal::Bool(false)),
+                    (BinOp::Or, ComptimeVal::Bool(true)) => return Some(ComptimeVal::Bool(true)),
+                    _ => {}
+                }
                 let rv = self.eval_expr(r, env)?;
-                self.eval_binop(*op, lv, rv, expr.span)
+                let ty = self.ty(l);
+                self.eval_binop(*op, lv, rv, ty.as_ref(), expr.span)
             }
-            ExprKind::Cast(inner, ty) => {
+            ExprKind::Cast(inner, _) => {
                 let v = self.eval_expr(inner, env)?;
-                match (v, ty) {
-                    (ComptimeVal::Int(n), TypeExpr::Named(t, _)) if t == "f32" || t == "f64" => {
-                        Some(ComptimeVal::Float(n as f64))
-                    }
+                let ty = self.ty(expr);
+                match (v, ty.as_ref()) {
+                    (ComptimeVal::Int(n), Some(Ty::Float("f32"))) => Some(ComptimeVal::Float(f64::from(n as f32))),
+                    (ComptimeVal::Int(n), Some(Ty::Float(_))) => Some(ComptimeVal::Float(n as f64)),
                     // `as` has the run-time meaning: integers wrap, floats truncate and saturate.
-                    (ComptimeVal::Int(n), ty) => match int_type_range(ty) {
-                        Some((lo, hi)) => Some(ComptimeVal::Int((n - lo).rem_euclid(hi - lo + 1) + lo)),
-                        None => Some(ComptimeVal::Int(n)),
-                    },
-                    (ComptimeVal::Float(f), TypeExpr::Named(t, _)) if t == "f32" => {
-                        Some(ComptimeVal::Float(f64::from(f as f32)))
+                    (ComptimeVal::Int(n), Some(Ty::Int(_))) => wrapped(n, ty.as_ref()),
+                    (ComptimeVal::Float(f), Some(Ty::Int(t))) => {
+                        let (lo, hi) = int_type_range(t)?;
+                        Some(ComptimeVal::Int((f as i128).clamp(lo, hi)))
                     }
-                    (ComptimeVal::Float(f), ty) => match int_type_range(ty) {
-                        Some((lo, hi)) => Some(ComptimeVal::Int((f as i128).clamp(lo, hi))),
-                        None => Some(ComptimeVal::Float(f)),
-                    },
-                    (other, _) => Some(other),
+                    (v @ ComptimeVal::Float(_), Some(Ty::Float(_))) => Some(rounded(v, ty.as_ref())),
+                    (ComptimeVal::Bool(b), Some(Ty::Int(_))) => Some(ComptimeVal::Int(b.into())),
+                    (v @ ComptimeVal::Bool(_), Some(Ty::Bool)) => Some(v),
+                    _ => self.cannot("this conversion", expr.span),
                 }
             }
             ExprKind::ArrayLit(elems) => {
                 let mut out = Vec::with_capacity(elems.len());
                 for e in elems {
                     let v = self.eval_expr(e, env)?;
-                    if !self.charge_alloc(v.byte_cost(), expr.span) {
-                        return None;
-                    }
+                    self.charge_alloc(v.byte_cost(), expr.span)?;
                     out.push(v);
                 }
                 Some(ComptimeVal::Array(out))
             }
-            ExprKind::StructLit { name, fields, .. } => {
+            ExprKind::StructLit { name, fields, rest: None } => {
                 let mut map = BTreeMap::new();
                 for (k, fe) in fields {
                     let v = self.eval_expr(fe, env)?;
                     map.insert(k.clone(), v);
                 }
-                Some(ComptimeVal::Struct {
-                    name: name.clone(),
-                    fields: map,
-                })
+                Some(ComptimeVal::Struct { name: name.clone(), fields: map })
             }
             ExprKind::Index(base, idx) => {
-                let bv = self.eval_expr(base, env)?;
-                let iv = self.eval_expr(idx, env)?;
-                if let (ComptimeVal::Array(arr), ComptimeVal::Int(i)) = (bv, iv) {
-                    if i < 0 || (i as usize) >= arr.len() {
-                        self.diags.push(Diagnostic::error(
-                            "CMP005",
-                            format!("comptime array index {} out of bounds (len {})", i, arr.len()),
-                            expr.span,
-                            "index out of bounds",
-                        ));
-                        return None;
-                    }
-                    Some(arr[i as usize].clone())
-                } else {
-                    None
-                }
+                let ComptimeVal::Int(i) = self.eval_expr(idx, env)? else { return self.cannot("this index", expr.span) };
+                let at = usize::try_from(i).unwrap_or(usize::MAX);
+                let (len, v) = match self.array(base, env) {
+                    Some(vs) => (vs.len(), vs.get(at).cloned()),
+                    None => match self.eval_expr(base, env)? {
+                        ComptimeVal::Array(vs) => (vs.len(), vs.get(at).cloned()),
+                        _ => return self.cannot("this index", expr.span),
+                    },
+                };
+                v.or_else(|| self.out_of_bounds(i, len, expr.span))
             }
             ExprKind::Field(base, field) => {
-                let bv = self.eval_expr(base, env)?;
-                match bv {
-                    ComptimeVal::Array(arr) if field == "len" => Some(ComptimeVal::Int(arr.len() as i128)),
+                if field == "len" {
+                    if let Some(vs) = self.array(base, env) {
+                        return Some(ComptimeVal::Int(vs.len() as i128));
+                    }
+                }
+                match self.eval_expr(base, env)? {
+                    ComptimeVal::Array(vs) if field == "len" => Some(ComptimeVal::Int(vs.len() as i128)),
                     ComptimeVal::Str(s) if field == "len" => Some(ComptimeVal::Int(s.len() as i128)),
-                    ComptimeVal::Struct { fields, .. } => fields.get(field).cloned(),
-                    _ => None,
+                    ComptimeVal::Struct { mut fields, .. } if fields.contains_key(field) => fields.remove(field),
+                    _ => self.cannot(&format!("`.{}`", field), expr.span),
                 }
             }
-            ExprKind::IfExpr {
-                cond,
-                then_blk,
-                else_blk,
-            } => {
-                let cv = matches!(self.eval_expr(cond, env)?, ComptimeVal::Bool(true));
-                if cv {
-                    self.eval_block_value(then_blk, env)
-                } else {
-                    self.eval_block_value(else_blk, env)
-                }
+            ExprKind::IfExpr { cond, then_blk, else_blk } => {
+                let yes = self.eval_bool(cond, env)?;
+                self.eval_inner_block(if yes { then_blk } else { else_blk }, env)
             }
-            ExprKind::Comptime(blk) | ExprKind::Block(blk) => self.eval_block_value(blk, env),
+            ExprKind::Match { scrutinee, arms } => {
+                let on = self.eval_expr(scrutinee, env)?;
+                for a in arms {
+                    let hit = match (&a.pattern, &on) {
+                        (Pattern::Wildcard, _) => true,
+                        (Pattern::Int(n), ComptimeVal::Int(v)) => n == v,
+                        (Pattern::Bool(b), ComptimeVal::Bool(v)) => b == v,
+                        (Pattern::Str(s), ComptimeVal::Str(v)) => s == v,
+                        (Pattern::Ident(n), _) if self.decls.contains_key(n.as_str()) => self.eval_name(n, a.span, env)? == on,
+                        (Pattern::Ident(n), _) if n != "None" => {
+                            let before = env.insert(n.clone(), on);
+                            let v = self.eval_expr(&a.body, env);
+                            set_or_remove(env, n.clone(), before);
+                            return v;
+                        }
+                        _ => return self.cannot("this pattern", a.span),
+                    };
+                    if hit {
+                        return self.eval_expr(&a.body, env);
+                    }
+                }
+                self.cannot("a `match` without an arm for the value", expr.span)
+            }
+            ExprKind::Block(blk) => self.eval_inner_block(blk, env),
+            ExprKind::Comptime(blk) => self.eval_body(blk, env),
             ExprKind::Call { callee, args } => {
-                let ExprKind::Ident(fn_name) = &callee.kind else {
-                    self.diags.push(Diagnostic::error(
-                        "CMP001",
-                        "indirect call is forbidden inside pure comptime",
-                        expr.span,
-                        "only pure `comptime fn` calls are allowed",
-                    ));
-                    return None;
+                let ExprKind::Ident(name) = &callee.kind else {
+                    let msg = "indirect call is forbidden inside pure comptime".to_string();
+                    return self.fail("CMP001", msg, expr.span, "only pure `comptime fn` calls are allowed");
                 };
-                let mut eval_args = Vec::with_capacity(args.len());
-                for a in args {
-                    eval_args.push(self.eval_expr(&a.expr, env)?);
+                let vals = self.eval_args(args, env)?;
+                match self.comptime_fns.get(name.as_str()).copied() {
+                    Some(f) => self.call(f, args, vals, expr.span),
+                    None => self.call_builtin(name, vals, expr),
                 }
-                match fn_name.as_str() {
-                    "comptime_assert" | "assert" => {
-                        let ok = matches!(eval_args.first(), Some(ComptimeVal::Bool(true)));
-                        if !ok {
-                            let msg = match eval_args.get(1) {
-                                Some(ComptimeVal::Str(s)) => s.clone(),
-                                _ => "comptime_assert condition evaluated to false".to_string(),
-                            };
-                            self.diags.push(Diagnostic::error(
-                                "CMP004",
-                                format!("compile-time assertion failed: {}", msg),
-                                expr.span,
-                                "assertion evaluated false at compile time",
-                            ));
-                            return None;
-                        }
-                        return Some(ComptimeVal::Void);
-                    }
-                    "size_of" | "sizeof" => {
-                        if let Some(ComptimeVal::Str(ty_name)) = eval_args.first() {
-                            let (sz, _) = type_size_align_by_name(ty_name);
-                            return Some(ComptimeVal::Int(sz as i128));
-                        }
-                        return Some(ComptimeVal::Int(8));
-                    }
-                    "align_of" | "alignof" => {
-                        if let Some(ComptimeVal::Str(ty_name)) = eval_args.first() {
-                            let (_, al) = type_size_align_by_name(ty_name);
-                            return Some(ComptimeVal::Int(al as i128));
-                        }
-                        return Some(ComptimeVal::Int(8));
-                    }
-                    "shr_u32" => {
-                        if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
-                            (eval_args.first(), eval_args.get(1))
-                        {
-                            // Run time takes the shift amount modulo 32.
-                            let k = (*b & 31) as u32;
-                            return Some(ComptimeVal::Int(i128::from((*a as u32) >> k)));
-                        }
-                        return None;
-                    }
-                    "shl_u32" => {
-                        if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
-                            (eval_args.first(), eval_args.get(1))
-                        {
-                            // Run time takes the shift amount modulo 32.
-                            let k = (*b & 31) as u32;
-                            return Some(ComptimeVal::Int(i128::from((*a as u32) << k)));
-                        }
-                        return None;
-                    }
-                    "min_i64" => {
-                        if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
-                            (eval_args.first(), eval_args.get(1))
-                        {
-                            return Some(ComptimeVal::Int((*a).min(*b)));
-                        }
-                        return None;
-                    }
-                    "max_i64" => {
-                        if let (Some(ComptimeVal::Int(a)), Some(ComptimeVal::Int(b))) =
-                            (eval_args.first(), eval_args.get(1))
-                        {
-                            return Some(ComptimeVal::Int((*a).max(*b)));
-                        }
-                        return None;
-                    }
-                    _ => {}
-                }
-                let Some(fdecl) = self.comptime_fns.get(fn_name).copied() else {
-                    self.diags.push(Diagnostic::error(
-                        "CMP001",
-                        format!("cannot call non-comptime function `{}` inside comptime", fn_name),
-                        expr.span,
-                        "mark the callee `comptime fn` to allow pure compile-time execution",
-                    ));
-                    return None;
-                };
-                if self.call_depth >= MAX_CALL_DEPTH {
-                    self.diags.push(Diagnostic::error(
-                        "CMP003",
-                        format!("comptime recursion depth exceeded {} in `{}`", MAX_CALL_DEPTH, fn_name),
-                        expr.span,
-                        "reduce compile-time recursion depth",
-                    ));
-                    return None;
-                }
-                self.call_depth += 1;
-                let mut fn_env = HashMap::new();
-                for (p, v) in fdecl.sig.params.iter().zip(eval_args.into_iter()) {
-                    let v = self.fit(v, &p.ty, expr.span)?;
-                    fn_env.insert(p.name.clone(), v);
-                }
-                let res = self.eval_block_value(&fdecl.body, &mut fn_env);
-                self.call_depth -= 1;
-                self.fit(res?, &fdecl.sig.ret, expr.span)
             }
-            _ => {
-                self.diags.push(Diagnostic::error(
-                    "CMP001",
-                    "impure or unsupported runtime expression inside pure comptime",
-                    expr.span,
-                    "comptime blocks must be pure deterministic computations",
-                ));
+            ExprKind::MethodCall { receiver, method, args } => {
+                let vals = self.eval_args(args, env)?;
+                self.call_method(receiver, method, vals, expr, env)
+            }
+            _ => self.fail(
+                "CMP001",
+                "impure or unsupported runtime expression inside pure comptime".to_string(),
+                expr.span,
+                "comptime blocks must be pure deterministic computations",
+            ),
+        }
+    }
+
+    fn eval_name(&mut self, n: &str, span: Span, env: &Env) -> Option<ComptimeVal> {
+        if let Some(v) = env.get(n) {
+            return Some(v.clone());
+        }
+        if self.evaluating.contains(n) {
+            let msg = format!("cyclic compile-time constant reference `{}`", n);
+            return self.fail("CMP003", msg, span, "break the constant cycle");
+        }
+        self.look_up(n);
+        match self.consts.get(n) {
+            Some(v) => Some(v.clone()),
+            None if self.only_rustc.contains(n) => self.cannot(&format!("the value of constant `{}`", n), span),
+            // The error in the constant is reported where it is declared.
+            None if self.decls.contains_key(n) => {
+                self.gave_up = true;
                 None
+            }
+            None => {
+                let msg = format!("unknown or runtime-only identifier `{}` inside comptime", n);
+                self.fail("CMP001", msg, span, "only comptime constants and pure locals are allowed in comptime")
             }
         }
     }
 
-    fn eval_binop(
-        &mut self,
-        op: BinOp,
-        l: ComptimeVal,
-        r: ComptimeVal,
-        span: Span,
-    ) -> Option<ComptimeVal> {
-        match (l, r) {
-            (ComptimeVal::Int(a), ComptimeVal::Int(b)) => match op {
-                BinOp::Add => self.int(a.checked_add(b).unwrap_or(i128::MAX), "+", span),
-                BinOp::Sub => self.int(a.checked_sub(b).unwrap_or(i128::MAX), "-", span),
-                BinOp::Mul => self.int(a.checked_mul(b).unwrap_or(i128::MAX), "*", span),
-                BinOp::Div => {
-                    if b == 0 {
-                        self.diags.push(Diagnostic::error("CMP005", "division by zero in comptime", span, "div by zero"));
-                        None
-                    } else {
-                        self.int(a / b, "/", span)
+    fn call(&mut self, f: &'a FnDecl, args: &[CallArg], vals: Vec<ComptimeVal>, span: Span) -> Option<ComptimeVal> {
+        if self.types.with_errors.contains(&f.sig.name) {
+            self.gave_up = true;
+            return None;
+        }
+        if self.call_depth >= MAX_CALL_DEPTH {
+            let msg = format!("comptime recursion depth exceeded {} in `{}`", MAX_CALL_DEPTH, f.sig.name);
+            return self.fail("CMP003", msg, span, "reduce compile-time recursion depth");
+        }
+        // The attribute of a function counts wherever it is called, once for all calls together.
+        let fuel = extract_fuel_attr(&f.sig.attrs);
+        self.fuel += fuel.saturating_sub(self.fuel_limit);
+        self.fuel_limit = self.fuel_limit.max(fuel);
+        let mut env = Env::new();
+        let mut bound = Vec::new();
+        for ((p, a), v) in f.sig.params.iter().zip(args).zip(vals) {
+            if matches!(p.mode, ParamMode::Mut | ParamMode::Out) {
+                return self.cannot(&format!("a call that changes its argument `{}`", p.name), span);
+            }
+            if let Some(t) = self.ty(&a.expr) {
+                bind_params(&p.ty, &t, &f.sig.type_params, &mut bound);
+            }
+            env.insert(p.name.clone(), v);
+        }
+        self.call_depth += 1;
+        let owner = std::mem::replace(&mut self.owner, &f.sig.name);
+        let outer = std::mem::replace(&mut self.bound, bound);
+        let v = self.eval_body(&f.body, &mut env);
+        self.owner = owner;
+        self.bound = outer;
+        self.call_depth -= 1;
+        v
+    }
+
+    fn call_builtin(&mut self, name: &str, mut vals: Vec<ComptimeVal>, e: &Expr) -> Option<ComptimeVal> {
+        use ComptimeVal::{Array, Bool, Int, Str, Void};
+        // A function of the program may have the name of a builtin.
+        let own = self.runtime_fns.contains(name);
+        match (name, vals.as_slice()) {
+            _ if own => {}
+            ("comptime_assert" | "assert", [Bool(true), ..]) => return Some(Void),
+            ("comptime_assert" | "assert", [_, msg @ ..]) => {
+                let msg = match msg {
+                    [Str(s), ..] => s.as_str(),
+                    _ => "comptime_assert condition evaluated to false",
+                };
+                let msg = format!("compile-time assertion failed: {}", msg);
+                return self.fail("CMP004", msg, e.span, "assertion evaluated false at compile time");
+            }
+            ("size_of" | "sizeof" | "align_of" | "alignof", [Str(ty)]) => {
+                let (size, align) = type_size_align_by_name(ty);
+                // Everything it does not know has 8 bytes there.
+                if (size, align) == (8, 8) && !matches!(ty.as_str(), "u64" | "i64" | "f64" | "Vec2") {
+                    return self.cannot(&format!("`{}(\"{}\")`", name, ty), e.span);
+                }
+                return Some(Int(if name.starts_with("size") { size } else { align } as i128));
+            }
+            ("vec_new" | "vec_with_cap", _) => return Some(Array(Vec::new())),
+            ("vec_filled", [_, Int(n)]) => {
+                let n = usize::try_from(*n).unwrap_or(usize::MAX);
+                self.charge_alloc(vals[0].byte_cost().saturating_mul(n), e.span)?;
+                return Some(Array(vec![vals.swap_remove(0); n]));
+            }
+            (_, [Int(x), Int(k)]) if shift_builtin(name).is_some() => {
+                let (_, right) = shift_builtin(name)?;
+                let ty = self.ty(e);
+                return self.shift(right, *x, *k, ty.as_ref(), name, e.span);
+            }
+            _ => {
+                if let Some(v) = number_builtin(name, &vals) {
+                    return Some(rounded(v, self.ty(e).as_ref()));
+                }
+            }
+        }
+        let msg = format!("cannot call non-comptime function `{}` inside comptime", name);
+        self.fail("CMP001", msg, e.span, "mark the callee `comptime fn` to allow pure compile-time execution")
+    }
+
+    fn call_method(&mut self, receiver: &Expr, method: &str, mut vals: Vec<ComptimeVal>, e: &Expr, env: &mut Env) -> Option<ComptimeVal> {
+        use ComptimeVal::{Array, Bool, Float, Int, Void};
+        let what = format!("`.{}(..)`", method);
+        if matches!(method, "push" | "clear" | "swap") {
+            self.charge_alloc(vals.iter().map(|v| v.byte_cost()).sum(), e.span)?;
+            let (name, steps) = self.place(receiver, env)?;
+            let Array(vs) = self.reach(env.get_mut(&name)?, &steps, e.span)? else { return self.cannot(&what, e.span) };
+            match (method, vals.as_slice()) {
+                ("push", [_]) => vs.push(vals.swap_remove(0)),
+                ("clear", []) => vs.clear(),
+                ("swap", [Int(a), Int(b)]) => {
+                    let len = vs.len();
+                    match [a, b].map(|i| usize::try_from(*i).ok().filter(|i| *i < len)) {
+                        [Some(a), Some(b)] => vs.swap(a, b),
+                        [None, _] => return self.out_of_bounds(*a, len, e.span),
+                        [_, None] => return self.out_of_bounds(*b, len, e.span),
                     }
                 }
-                BinOp::Mod => {
-                    if b == 0 {
-                        self.diags.push(Diagnostic::error("CMP005", "modulo by zero in comptime", span, "mod by zero"));
-                        None
-                    } else {
-                        Some(ComptimeVal::Int(a % b))
-                    }
-                }
-                BinOp::BitAnd => Some(ComptimeVal::Int(a & b)),
-                BinOp::BitOr => Some(ComptimeVal::Int(a | b)),
-                BinOp::BitXor => Some(ComptimeVal::Int(a ^ b)),
-                BinOp::Eq => Some(ComptimeVal::Bool(a == b)),
-                BinOp::Ne => Some(ComptimeVal::Bool(a != b)),
-                BinOp::Lt => Some(ComptimeVal::Bool(a < b)),
-                BinOp::Le => Some(ComptimeVal::Bool(a <= b)),
-                BinOp::Gt => Some(ComptimeVal::Bool(a > b)),
-                BinOp::Ge => Some(ComptimeVal::Bool(a >= b)),
-                _ => None,
-            },
-            (ComptimeVal::Float(a), ComptimeVal::Float(b)) => match op {
-                BinOp::Add => Some(ComptimeVal::Float(a + b)),
-                BinOp::Sub => Some(ComptimeVal::Float(a - b)),
-                BinOp::Mul => Some(ComptimeVal::Float(a * b)),
-                BinOp::Div => Some(ComptimeVal::Float(a / b)),
-                BinOp::Eq => Some(ComptimeVal::Bool(a == b)),
-                BinOp::Ne => Some(ComptimeVal::Bool(a != b)),
-                BinOp::Lt => Some(ComptimeVal::Bool(a < b)),
-                BinOp::Le => Some(ComptimeVal::Bool(a <= b)),
-                BinOp::Gt => Some(ComptimeVal::Bool(a > b)),
-                BinOp::Ge => Some(ComptimeVal::Bool(a >= b)),
-                _ => None,
-            },
-            (ComptimeVal::Bool(a), ComptimeVal::Bool(b)) => match op {
-                BinOp::And => Some(ComptimeVal::Bool(a && b)),
-                BinOp::Or => Some(ComptimeVal::Bool(a || b)),
-                BinOp::Eq => Some(ComptimeVal::Bool(a == b)),
-                BinOp::Ne => Some(ComptimeVal::Bool(a != b)),
-                _ => None,
-            },
-            (ComptimeVal::Str(a), ComptimeVal::Str(b)) => match op {
-                BinOp::Add => {
-                    if !self.charge_alloc(a.len() + b.len() + 24, span) {
-                        return None;
-                    }
-                    Some(ComptimeVal::Str(format!("{}{}", a, b)))
-                }
-                BinOp::Eq => Some(ComptimeVal::Bool(a == b)),
-                BinOp::Ne => Some(ComptimeVal::Bool(a != b)),
-                _ => None,
-            },
-            _ => None,
+                _ => return self.cannot(&what, e.span),
+            }
+            return Some(Void);
+        }
+        vals.insert(0, self.eval_expr(receiver, env)?);
+        let ty = self.ty(receiver);
+        let v = match (method, vals.as_slice()) {
+            ("len", [Array(vs)]) => Some(Int(vs.len() as i128)),
+            ("is_empty", [Array(vs)]) => Some(Bool(vs.is_empty())),
+            ("clone", [v]) => Some(v.clone()),
+            ("wrapping_add", [Int(a), Int(b)]) => wrapped(a + b, ty.as_ref()),
+            ("wrapping_sub", [Int(a), Int(b)]) => wrapped(a - b, ty.as_ref()),
+            // The product of two `u64`s may not fit `i128`, its lowest bits do.
+            ("wrapping_mul", [Int(a), Int(b)]) => wrapped(a.wrapping_mul(*b), ty.as_ref()),
+            ("abs", [Int(a)]) => return self.int(Some(a.abs()), "abs", ty.as_ref(), e.span),
+            ("min", [Float(a), Float(b)]) => Some(Float(a.min(*b))),
+            ("max", [Float(a), Float(b)]) => Some(Float(a.max(*b))),
+            ("clamp", [Float(x), Float(lo), Float(hi)]) if lo <= hi => Some(Float(x.clamp(*lo, *hi))),
+            _ => number_function(method, &vals).map(|v| rounded(v, ty.as_ref())),
+        };
+        v.or_else(|| self.cannot(&what, e.span))
+    }
+
+    /// `x << k` and `x >> k`. Without a known type `x` is exact, and must fit where it is stored.
+    fn shift(&mut self, right: bool, x: i128, k: i128, ty: Option<&Ty>, name: &str, span: Span) -> Option<ComptimeVal> {
+        let limits = range_of(ty);
+        let bits = limits.map_or(64, |(lo, hi)| i128::from((hi - lo).count_ones()));
+        if !(0..bits).contains(&k) {
+            let msg = format!("shift amount {} is not in 0..{} in comptime `{}`", k, bits, name);
+            return self.fail("CMP005", msg, span, "the same shift traps at run time");
+        }
+        match limits {
+            _ if right => Some(ComptimeVal::Int(x >> k)),
+            Some(_) => wrapped(x << k, ty),
+            None => self.int(Some(x << k), name, None, span),
         }
     }
+
+    /// `ty` is the type of the left side.
+    fn eval_binop(&mut self, op: BinOp, l: ComptimeVal, r: ComptimeVal, ty: Option<&Ty>, span: Span) -> Option<ComptimeVal> {
+        use ComptimeVal::{Bool, Float, Int, Str};
+        let v = match (l, r) {
+            (Int(x), Int(k)) if op.is_shift() => return self.shift(op == BinOp::Shr, x, k, ty, op.as_str(), span),
+            (Int(a), Int(b)) => match op {
+                BinOp::Add => return self.int(a.checked_add(b), "+", ty, span),
+                BinOp::Sub => return self.int(a.checked_sub(b), "-", ty, span),
+                BinOp::Mul => return self.int(a.checked_mul(b), "*", ty, span),
+                BinOp::Div | BinOp::Mod if b == 0 => {
+                    let what = if op == BinOp::Div { "division" } else { "modulo" };
+                    return self.fail("CMP005", format!("{} by zero in comptime", what), span, "the same code traps at run time");
+                }
+                BinOp::Div => return self.int(Some(a / b), "/", ty, span),
+                // The remainder of the smallest number by -1 traps, because the division does.
+                BinOp::Mod => {
+                    self.int(Some(a / b), "%", ty, span)?;
+                    Int(a % b)
+                }
+                BinOp::BitAnd => Int(a & b),
+                BinOp::BitOr => Int(a | b),
+                BinOp::BitXor => Int(a ^ b),
+                _ => Bool(compared(op, a.partial_cmp(&b))?),
+            },
+            (Float(a), Float(b)) => match op {
+                BinOp::Add => Float(a + b),
+                BinOp::Sub => Float(a - b),
+                BinOp::Mul => Float(a * b),
+                BinOp::Div => Float(a / b),
+                BinOp::Mod => Float(a % b),
+                _ => Bool(compared(op, a.partial_cmp(&b))?),
+            },
+            (Bool(a), Bool(b)) => match op {
+                BinOp::And | BinOp::BitAnd => Bool(a & b),
+                BinOp::Or | BinOp::BitOr => Bool(a | b),
+                BinOp::BitXor => Bool(a ^ b),
+                _ => Bool(compared(op, a.partial_cmp(&b))?),
+            },
+            (Str(a), Str(b)) if op == BinOp::Add => {
+                self.charge_alloc(a.len() + b.len() + 24, span)?;
+                Str(format!("{}{}", a, b))
+            }
+            (Str(a), Str(b)) => Bool(compared(op, a.partial_cmp(&b))?),
+            _ => return self.cannot(&format!("`{}` on these values", op.as_str()), span),
+        };
+        Some(rounded(v, ty))
+    }
+}
+
+fn set_or_remove(env: &mut Env, name: String, v: Option<ComptimeVal>) {
+    match v {
+        Some(v) => env.insert(name, v),
+        None => env.remove(&name),
+    };
+}
+
+/// The result of a comparison. A NaN compares to nothing: it is only unequal.
+fn compared(op: BinOp, o: Option<std::cmp::Ordering>) -> Option<bool> {
+    Some(match op {
+        BinOp::Eq => o.is_some_and(|o| o.is_eq()),
+        BinOp::Ne => !o.is_some_and(|o| o.is_eq()),
+        BinOp::Lt => o.is_some_and(|o| o.is_lt()),
+        BinOp::Le => o.is_some_and(|o| o.is_le()),
+        BinOp::Gt => o.is_some_and(|o| o.is_gt()),
+        BinOp::Ge => o.is_some_and(|o| o.is_ge()),
+        _ => return None,
+    })
+}
+
+/// What `T` stands for when an argument of type `got` is passed for a parameter of type `[]T`.
+fn bind_params(want: &TypeExpr, got: &Ty, tps: &[TypeParam], out: &mut Vec<(String, Ty)>) {
+    match (want, got) {
+        (TypeExpr::Named(n, _), _) if tps.iter().any(|t| t.name == *n) => out.push((n.clone(), got.clone())),
+        (TypeExpr::Slice(t), Ty::Slice(g) | Ty::Vec(g)) => bind_params(t, g, tps, out),
+        (TypeExpr::Named(n, args), Ty::Vec(g)) if n == "Vec" && args.len() == 1 => bind_params(&args[0], g, tps, out),
+        _ => {}
+    }
+}
+
+/// The value modulo the range of its type, as `as` and the `wrapping_` methods have it.
+fn wrapped(v: i128, ty: Option<&Ty>) -> Option<ComptimeVal> {
+    let (lo, hi) = range_of(ty)?;
+    Some(ComptimeVal::Int((v - lo).rem_euclid(hi - lo + 1) + lo))
 }

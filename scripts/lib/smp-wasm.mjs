@@ -3,6 +3,7 @@
 // Used by scripts/test-conformance.mjs and scripts/fuzz-release-diff.mjs.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -87,8 +88,9 @@ export class WasmModule {
 
   has(name) { return typeof this.e[name] === 'function'; }
 
-  // Returns { trap, ret, slices } where `slices` holds the contents of every slice after the call,
-  // including after a trap: --release must not differ from debug there either.
+  // Returns { trap, ret, slices } where `slices` holds the contents of every slice after the call.
+  // After a trap an optimized build may miss writes that debug made: nothing in wasm can see them,
+  // so LLVM may drop them.
   call(name, args) {
     const sig = this.sigs.get(name);
     if (!sig) throw new Error(`no signature for ${name}`);
@@ -111,7 +113,7 @@ export class WasmModule {
       const off = pad + ((16 - (base % 16)) % 16) % 16;
       new Uint8Array(e.memory.buffer, base, bytes).fill(0xa5);
       const ptr = base + off;
-      new T(e.memory.buffer, ptr, n).set(is64(p.ty) ? args[i].map(BigInt) : args[i]);
+      new T(e.memory.buffer, ptr, n).set(args[i].map(is64(p.ty) ? BigInt : Number));
       views.push({ p, T, ptr, n, base, bytes });
       raw.push(ptr, n);
     }
@@ -149,16 +151,50 @@ export function sameValue(a, b) {
   return Object.is(a, b);
 }
 
-export function sameOutcome(a, b) {
+// `optimized` says that one of the two comes from an optimized build.
+export function sameOutcome(a, b, optimized) {
   if (!!a.trap !== !!b.trap) return false;
   if (!a.trap && !sameValue(a.ret, b.ret)) return false;
-  return a.slices.every((s, i) => sameValue(s.data, b.slices[i].data) && s.guard && b.slices[i].guard);
+  const data = !(a.trap && optimized);
+  return a.slices.every((s, i) => (!data || sameValue(s.data, b.slices[i].data)) && s.guard && b.slices[i].guard);
 }
 
 export function showOutcome(o) {
   const s = o.slices.filter((x) => x.mode !== 'read' || !x.guard)
     .map((x) => `${x.name}=${show(x.data)}${x.guard ? '' : ' GUARD OVERWRITTEN'}`).join(' ');
   return `${o.trap ? `trap(${o.trap})` : show(o.ret)}${s ? ` ${s}` : ''}`;
+}
+
+// `node` finds rustc through PATH; a rustup install that is not on PATH is found as well.
+export function runRustc(args) {
+  const exe = process.platform === 'win32' ? '.exe' : '';
+  const home = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
+  const local = path.join(home, 'bin', `rustc${exe}`);
+  // Without the MSVC linker the GNU toolchain is the one that links on Windows.
+  const gnu = path.join(process.env.RUSTUP_HOME || path.join(os.homedir(), '.rustup'), 'toolchains/stable-x86_64-pc-windows-gnu/bin/rustc.exe');
+  const rustc = process.env.RUSTC || (process.platform === 'win32' && fs.existsSync(gnu) ? gnu : fs.existsSync(local) ? local : 'rustc');
+  const r = spawnSync(rustc, args, { encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.error) throw r.error;
+  return { ok: r.status === 0, log: `${r.stdout}\n${r.stderr}` };
+}
+
+const HOST_ALLOC = `
+#[no_mangle] pub extern "C" fn schrimp_alloc(n: usize) -> *mut u8 { let mut v = Vec::<u8>::with_capacity(n); let p = v.as_mut_ptr(); core::mem::forget(v); p }
+#[no_mangle] pub unsafe extern "C" fn schrimp_free(p: *mut u8, n: usize) { drop(Vec::from_raw_parts(p, 0, n)); }
+`;
+
+// The same program as a module inside another crate: edition 2021, warnings are errors, and the
+// crate is built without overflow checks, as a host's release profile is.
+export function buildWasmModuleHost(smpFile, outDir) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const r = runSmp(['build', smpFile, '--target=rust-module', '--extern-c', '-o', outDir]);
+  const stem = path.basename(smpFile, '.smp');
+  if (r.status !== 0) return { ok: false, log: `${r.stdout}\n${r.stderr}` };
+  const host = path.join(outDir, `${stem}_host.rs`);
+  fs.writeFileSync(host, `#![deny(warnings)]\ninclude!("${stem}.rs");\n${HOST_ALLOC}`);
+  const wasm = path.join(outDir, `${stem}.wasm`);
+  const c = runRustc(['--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-Copt-level=3', '-Ctarget-feature=+simd128', '-Coverflow-checks=off', host, '-o', wasm]);
+  return { ok: c.ok, wasm, stem, log: c.log };
 }
 
 export function buildWasm(smpFile, outDir, release) {

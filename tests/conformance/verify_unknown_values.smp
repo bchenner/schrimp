@@ -1,0 +1,102 @@
+//! reject REQ001 x5
+//! reject BND001 x9
+//! reject OVF001 x2
+mod verify_unknown_values;
+// Everything here indexes out of range for some input. A proof removes the check from --release, so a
+// value the solver has no term for must count as unknown, not as the value it had before.
+
+@verify(bounds)
+fn get(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+@verify(bounds)
+fn get_if(xs: []u32, ok: bool, i: usize) u32 req ok && i < xs.len { ret xs[i]; }
+@verify(bounds)
+fn next(mut st: []u32) u32 { if st.len > 0 { st[0] = 1000; } ret 1; }
+@verify(bounds)
+fn grow(mut v: Vec[u32]) ens v.len == old(v.len) + 1 { v.push(1); }
+
+// The caller's `i` is in range, the argument called `i` is not.
+@verify(bounds)
+pub fn argument(xs: []u32, i: usize) u32 req i < xs.len { ret get(xs, i.wrapping_add(1000)); }
+@verify(bounds)
+pub fn argument_shift(xs: []u32, i: u32) u32 req (i as usize) < xs.len { ret get(xs, shl_u32(i, 9) as usize); }
+@verify(bounds)
+pub fn argument_part(xs: []u32, i: usize) u32 req i < xs.len {
+  let part: Vec[u32] = vec_filled(1, 1);
+  ret get(part, i);
+}
+@verify(bounds)
+pub fn argument_bool(xs: []u32, ok: bool, i: usize) u32 req ok && i < xs.len { ret get_if(xs, !ok, i); }
+@verify(bounds)
+pub fn after_grow(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(7, n);
+  grow(mut v);
+  ret get(v, n + 5);
+}
+
+// An element is overwritten, by an unknown value, at an unknown place, by a compound assignment, by a
+// vector or by a callee.
+@verify(bounds)
+pub fn element(xs: []u32, mut idx: []u32, y: u32) u32 {
+  if idx.len > 0 && (idx[0] as usize) < xs.len { idx[0] = y.wrapping_add(1000); ret xs[idx[0] as usize]; }
+  ret 0;
+}
+@verify(bounds)
+pub fn element_place(xs: []u32, mut idx: []u32, y: usize) u32 {
+  if idx.len > 1 && (idx[0] as usize) < xs.len {
+    let p: usize = y.wrapping_mul(2);
+    if p < idx.len { idx[p] = 1000; }
+    ret xs[idx[0] as usize];
+  }
+  ret 0;
+}
+@verify(bounds)
+pub fn element_plus(xs: []u32, mut idx: []u32) u32 {
+  if idx.len > 0 && xs.len > 5 { idx[0] = 1000; idx[0] += 5; ret xs[idx[0] as usize]; }
+  ret 0;
+}
+@verify(bounds)
+pub fn element_vector(xs: []u32, mut idx: []u8) u32 {
+  if idx.len > 0 && (idx[0] as usize) < xs.len { U8x16::splat(255).store(idx, 0); ret xs[idx[0] as usize]; }
+  ret 0;
+}
+@verify(bounds)
+pub fn element_callee(xs: []u32, mut idx: []u32, n: usize) u32 {
+  let mut acc: u32 = 0;
+  if idx.len > 0 && (idx[0] as usize) < xs.len {
+    for i in 0..n { let t: u32 = xs[idx[0] as usize]; acc = acc + next(mut idx); }
+  }
+  ret acc;
+}
+
+// The `Vec` gets shorter; a field changes; a branch of an expression changes a variable.
+@verify(bounds)
+pub fn cleared(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(7, n);
+  if v.len > 0 { v.clear(); ret v[0]; }
+  ret 0;
+}
+struct At { i: usize }
+@verify(bounds)
+pub fn field(xs: []u32, i: usize) u32 {
+  let mut at = At { i: i };
+  if at.i < xs.len { at.i = 1000; ret xs[at.i]; }
+  ret 0;
+}
+@verify(bounds)
+pub fn branch(xs: []u32, start: usize) u32 {
+  let mut i: usize = start;
+  if i < xs.len { let k: u32 = if xs[i] > 3 { i += 1000; 1 } else { 2 }; ret xs[i] + k; }
+  ret 0;
+}
+@verify(bounds)
+pub fn in_match(xs: []u32, start: usize, k: u32) u32 {
+  let mut i: usize = start;
+  if i < xs.len { let r: u32 = match k { 0 => 1, _ => { i += 1000; 2 } }; ret xs[i] + r; }
+  ret 0;
+}
+
+// A shift traps when the amount is too large, whether or not the solver has a term for the amount.
+@verify(arith)
+pub fn amount(a: u32, b: u32) u32 { ret shr_u32(a, b.count_ones()); }
+@verify(arith)
+pub fn amount_64(a: u64, k: u32) u64 req k < 65 { ret shl_u64(a, k); }

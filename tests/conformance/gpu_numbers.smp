@@ -1,0 +1,10 @@
+//! reject GPU012 x7
+mod gpu_numbers;
+// Shader code has 32-bit numbers only. These used to become 32-bit ones without a word.
+gpu fn wide(xs: []f64, mut out: []f32) { out[tid] = xs[tid] as f32; }
+gpu fn bytes(xs: []u8, mut out: []u32) { out[tid] = xs[tid] as u32; }
+gpu fn local(xs: []u32, mut out: []u32) { let x: u64 = xs[tid] as u64; out[tid] = (x >> 1) as u32; }
+gpu fn truncated(xs: []u32, mut out: []u32) { out[tid] = (xs[tid] as u8) as u32; }
+@gpu_helper fn half(x: f64) f64 { ret x * 0.5; }
+gpu fn fine(xs: []f32, n: u32, k: usize, mut out: []f32) { let i: i32 = n as i32; out[tid] = xs[k] + (i as f32); }
+fn on_the_cpu(xs: []f64) f64 { ret xs[0]; }

@@ -15,7 +15,7 @@ pub fn emit_llvm_ir(module: &MidModule, source_file: &str) -> String {
     out.push_str("target triple = \"x86_64-unknown-linux-gnu\"\n\n");
 
     for mf in &module.funcs {
-        if mf.is_gpu {
+        if mf.is_gpu || !mf.unsupported.is_empty() {
             continue; // GPU kernels go to WGSL/PTX/AMDGPU/MSL/MLIR
         }
         emit_llvm_func(&mut out, mf);

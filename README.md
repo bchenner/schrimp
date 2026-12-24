@@ -29,7 +29,7 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 ## Live Site & Docs
 
 - **Website & Docs:** [https://schrimp.pages.dev](https://schrimp.pages.dev)
-- **AI Agent Endpoints:** [`/spec.md`](https://schrimp.pages.dev/spec.md) (`~6k` tokens) · [`/agents.md`](https://schrimp.pages.dev/agents.md) · [`/skill.md`](https://schrimp.pages.dev/skill.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
+- **AI Agent Endpoints:** [`/spec.md`](https://schrimp.pages.dev/spec.md) (`~7.5k` tokens) · [`/agents.md`](https://schrimp.pages.dev/agents.md) · [`/skill.md`](https://schrimp.pages.dev/skill.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
 
 ## Repository Contents
 
@@ -77,13 +77,30 @@ irm https://raw.githubusercontent.com/bchenner/schrimp/main/scripts/install.ps1 
 ```
 
 What works right now in [`compiler/`](compiler/) (pure zero-dependency Rust, 0 warnings, tested across **macOS Apple Silicon, Windows, and Linux + independent Lean 4 kernel CI** in GitHub Actions):
-- **Embedded `QF_UFLIA`+Interval+McCormick SMT Engine, MVS Passive SSA VCGen & Proof-Carrying Bundles (v0.7.0):** Pure-Rust zero-dependency Dutertre–de Moura sparse Simplex (`ExactInt` `i128`+`BigInt` promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + optional `--solver=builtin|z3|both`; verifies modular `req`/`ens` (`REQ001`, `ENS001`, `old(x)`, `result`), arithmetic overflow/div (`OVF001`, `DIV001`), inductive `while`/`for`/`struct` `inv` (`INV001–002`), well-founded `decreases` for loops & recursive `@total` (`DEC001–002`), vacuous-`req` rejection (`VAC001`), zero-cost `ghost`/`proof_assert`/`@lemma` (`GHO001`, `PAS001`, `LEM001`), and `smp query goals`; parallel declaration checking + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`); Alive2-style Mid-IR Translation Validation (`--tv`, `TV001`); sealed `SiteWitness` & zero-bypass post-emission `TCB001` audit across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` + verified internal fast-path calls; cryptographic `.smp.cert.json` Proof-Carrying Bundles audited independently by zero-Schrimp `scripts/verify-cert.py` (real Z3 `unsat` + anti-tautology + `TCB001`) and stock zero-Mathlib Lean 4 (`lean <file>.lean`), plus Native-vs-Wasm32 differential equivalence oracle (`185/185` vectors + hostile-`req` trap equivalence).
+- **Embedded `QF_UFLIA`+Interval+McCormick SMT Engine, MVS Passive SSA VCGen & Proof-Carrying Bundles (v0.7.0):** Pure-Rust zero-dependency Dutertre–de Moura sparse Simplex (`ExactInt` `i128`+`BigInt` promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + optional `--solver=builtin|z3|both`; verifies modular `req`/`ens` (`REQ001`, `ENS001`, `old(x)`, `result`), arithmetic overflow/div (`OVF001`, `DIV001`), inductive `while`/`for`/`struct` `inv` (`INV001–002`), well-founded `decreases` for loops & recursive `@total` (`DEC001–002`), vacuous-`req` rejection (`VAC001`), zero-cost `ghost`/`proof_assert`/`@lemma` (`GHO001`, `PAS001`, `LEM001`), and `smp query goals`; parallel declaration checking + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`); Translation Validation of the Mid-IR optimizer for the functions Mid-IR can express (`--tv`, `TV001`; it does not cover the generated Rust); sealed `SiteWitness` & zero-bypass post-emission `TCB001` audit across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` + verified internal fast-path calls; cryptographic `.smp.cert.json` Proof-Carrying Bundles audited independently by zero-Schrimp `scripts/verify-cert.py` (real Z3 `unsat` + anti-tautology + `TCB001`) and stock zero-Mathlib Lean 4 (`lean <file>.lean`), plus Native-vs-Wasm32 differential equivalence oracle (`185/185` vectors + hostile-`req` trap equivalence).
 - **Incremental Salsa DB + `<10 ms` Register VM Hot-Reload:** `db.rs` verified on a 110,200-LOC 200-module DAG (`3.14 ms` p50 warm body edit with 199/199 downstream modules early-cut-off); `smp dev --hot` hot-reloads live edits in `1.05 ms` preserving `@state`; cryptographic `Schrimp.lock` (`LOCK001–004`) + `.schrimp-cache/v1/` CAS build cache (`1078 ms` cold → `9 ms` warm hit, **120× speedup**).
 - **Compact AI-Native Frontend & Constrained Decoding:** `declare` outlines (`--outline`), inline `inspect` snapshots + `smp test --update`, pure fuel-bounded `comptime`, open records `..rest`, zero-copy multidimensional `StridedView` (`a[0..3:2, 1..4:2]`, `[::-1]`), and `smp query grammar --ebnf --tag-dispatch --cursor=N` XGrammar 2 / `llguidance` token pruning.
 - **Zero-Lifetime Safety, `DenseArena`, `@linear` & Full DST:** Mutable Value Semantics (`OWN001–004`), `@linear` handles (`LIN001–004`), `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` concurrency.
-- **Complete 3-Tier GPU Stack + Static Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at`, `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler`, `@soa` + vector swizzling, `@diff` forward/reverse shader AD, Tier-2 `plane_*` subgroups (compiled live on Vulkan), Tier-3 `unsafe gpu` + direct `--target=ptx|amdgpu|msl|msl4|llvm|mlir`, batched `gpu_graph` DAGs, and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export + 194-case adversarial fuzzer).
+- **Complete 3-Tier GPU Stack + Static Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at`, `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler`, `@soa` + vector swizzling, `@diff` forward/reverse shader AD, Tier-2 `plane_*` subgroups (compiled live on Vulkan), Tier-3 `unsafe gpu` + direct `--target=ptx|amdgpu|msl|msl4`, batched `gpu_graph` DAGs, and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export + 194-case adversarial fuzzer).
 - **Polyglot Interop & Zero-Copy ML/Audio:** pure-Rust C99/C11 header importer (`smp import-c`, zero `libclang`), zero-copy DLPack v0.8/v1.0 + PEP 427 `cp39-abi3` PyTorch/NumPy wheels (`--target=wheel`, verified live 0-copy `data_ptr()` equality on NumPy 2.5 + PyTorch 2.14!), bit-exact `f16`/`bf16`/`f8e4`/`f8e5`, portable `f32x4`/`u8x16` SIMD + `cpu_parallel_for`, WebAssembly `+simd128`, and WIT plugins.
 - **EVLA 60-Task Arena & Real Studio Proving Ground:** `60/60` tasks PASS + `180/180` (100%) adversarial reward-hack mutants caught across sealed specs (`schrimp.pages.dev/docs/evla/`); real video studio proving ground hits **22.69× faster Wasm sidechain ducking (0 diff)**, **125.6× faster graph diff**, **75.9× faster EDL remap**, and **429.7 FPS (1080p) / 128.1 FPS (4K120!)** in-process hardware-decoded Stage 2 native GPU viewport (`4.88–5.09 MB` binary vs `356.9 MB` Electron)!
+
+## Build from source
+
+You need a current stable Rust with the wasm target: `rustup target add wasm32-unknown-unknown`.
+
+```bash
+cargo build --release --manifest-path compiler/Cargo.toml   # compiler/target/release/smp
+```
+
+On Windows without the Visual Studio linker (`link.exe`), use the GNU toolchain. `smp` finds it by itself when it calls `rustc`:
+
+```bash
+rustup toolchain install stable-x86_64-pc-windows-gnu --target wasm32-unknown-unknown
+cargo +stable-x86_64-pc-windows-gnu build --release --manifest-path compiler/Cargo.toml
+```
+
+Tests: `cargo test --manifest-path compiler/Cargo.toml`, `node scripts/test-conformance.mjs`, `node scripts/test-targets.mjs`. The scripts use the compiler named by the variable `SMP`, or the one that was built.
 
 ## License
 

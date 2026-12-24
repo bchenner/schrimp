@@ -35,12 +35,28 @@ jobs:
       - name: Install Z3 verifier dependencies (z3-solver)
         run: python -m pip install --upgrade pip && python -m pip install -r scripts/requirements-verify.txt
 
-      - name: Run compiler unit tests & build schrimp (release)
-        run: |
-          cargo test --manifest-path compiler/Cargo.toml
-          cargo build --release --manifest-path compiler/Cargo.toml
+      - name: Run compiler unit tests
+        run: cargo test --manifest-path compiler/Cargo.toml
+
+      # The steps after this one run whatever the others found, so one push shows every failure.
+      - name: Build schrimp (release)
+        id: build
+        if: ${{ !cancelled() }}
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      # The compiler of this commit, for people who cannot build it themselves.
+      - name: Keep the compiler
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: schrimp-${{ matrix.os }}
+          path: |
+            compiler/target/release/schrimp
+            compiler/target/release/schrimp.exe
+          retention-days: 14
 
       - name: Check valid .smp + reject all 7 safety violations
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
@@ -64,6 +80,7 @@ jobs:
           "$SCHRIMP" query graph examples/v02_features.smp
 
       - name: Run native Schrimp tests & verify v0.2-v0.4 auto-fix + DST + NV12 WGSL + WIT + CAP003
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
@@ -89,7 +106,24 @@ jobs:
           "$SCHRIMP" fix out/ci/fix_ci.smp --apply-safe --json
           "$SCHRIMP" check out/ci/fix_ci.smp --json
 
+      - name: Conformance in debug, --release and as a Rust module
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-conformance.mjs
+
+      - name: Every library target used by its host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-targets.mjs
+
+      - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-simd.mjs
+
+      - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/fuzz-release-diff.mjs --seed=1 --programs=40 --seconds=240
+
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
@@ -110,6 +144,7 @@ jobs:
           python3 -c "import sys, ctypes; sys.path.insert(0, 'out/ci'); import hello_mvs; arr = (ctypes.c_double * 4)(1.0, 2.0, 3.0, 4.0); res = hello_mvs.sum_scaled(arr, 4, 2.5); print('PY native sum_scaled =', res); assert abs(res - 25.0) < 1e-9"
 
       - name: Verify Schrimp v0.5 Wave 1-4 (DST swarm, GPU backends, Proof-Gate, LLVM/MLIR, C FFI, DLPack Wheel, CAS)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
@@ -148,8 +183,8 @@ jobs:
           "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp
           "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp --dst --seed=7
           "$SCHRIMP" import-c examples/sample_codec.h --json
-          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=llvm -o out/ci_v05
-          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=mlir -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=llvm --experimental -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=mlir --experimental -o out/ci_v05
           "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=wheel -o out/ci_v05
           test -s out/ci_v05/v07_wave4_interop_simd_fp.ll
           test -s out/ci_v05/v07_wave4_interop_simd_fp.mlir
@@ -158,6 +193,7 @@ jobs:
           "$SCHRIMP" cache status
 
       - name: Verify Schrimp v0.6 Post-Rattle Upgrades (@verify(bounds), @total, opaque proof cache, smp init --agent)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
@@ -187,6 +223,7 @@ jobs:
           rm -rf out/ci_v06 out/ci_agent
 
       - name: Verify Schrimp v0.7 Formal Engine, Real Z3 PCC Bundles, Stdlib, Oracle & EVLA-Verify
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           SCHRIMP="./compiler/target/release/schrimp"
@@ -227,10 +264,45 @@ jobs:
           node benchmarks/evla/run-evla-verify.mjs
 
       - name: Run 60-Task EVLA Benchmark & 180-Mutant Anti-Reward-Hacking Audit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node benchmarks/evla/run-evla.mjs
 
       - name: Build & verify static docs site
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/build-site.mjs
+
+  speed:
+    name: Speed of loops against the base branch (ubuntu-latest)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Build this compiler, the one of the base branch and the one of main
+        run: |
+          build() { cargo build --release --manifest-path "$1/compiler/Cargo.toml" --target-dir "$RUNNER_TEMP/$2"; }
+          build . new
+          for ref in main "$GITHUB_BASE_REF"; do
+            dir="$RUNNER_TEMP/src-$(basename "$ref")"
+            [ -d "$dir" ] && continue
+            git worktree add --detach "$dir" "origin/$ref"
+            build "$dir" "$(basename "$ref")"
+          done
+
+      - name: Same loops, interleaved, best of 60
+        shell: bash
+        run: |
+          smp() { echo "$1=$RUNNER_TEMP/$1/release/schrimp"; }
+          base=$(basename "$GITHUB_BASE_REF")
+          if [ "$base" = main ]; then base=; else base=$(smp "$base"); fi
+          node scripts/bench-loops.mjs --runs=60 "$(smp main)" $base "$(smp new)" | tee speed.txt
+          { echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   verify-lean4:
     name: Independent Zero-Mathlib Lean 4 Kernel Audit (ubuntu-latest)

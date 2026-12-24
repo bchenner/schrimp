@@ -1,0 +1,56 @@
+mod comptime_flow;
+// Compile-time code has the same scopes, jumps and assignments as the code of a function.
+
+comptime fn table() []u32 { let mut t = [1, 2, 3]; t[1] += 5; t[2] *= t[1]; t[0] -= 1; ret t; }
+const T: []u32 = table();
+//= table_entry(0) -> 0
+//= table_entry(1) -> 7
+//= table_entry(2) -> 21
+pub fn table_entry(i: usize) u32 { let t = comptime { table() }; ret t[i]; }
+
+// A name declared in a block ends with it, however the block is left.
+comptime fn scopes() i64 {
+  let x = 1;
+  let mut n = 0;
+  for i in 0..3 { let x = 10; if i == 2 { cont; } n += x; }
+  if n > 0 { let x = 5; n += x; }
+  let i = 100;
+  for i in 0..2 { n += i; }
+  ret n * 1000 + x * 100 + i;
+}
+const SCOPES: i64 = scopes();
+//= scope_result() -> 26200
+pub fn scope_result() i64 { ret SCOPES; }
+
+// `ret` inside a value leaves the function.
+comptime fn early(k: i64) i64 { let x = if k > 2 { ret 7; } else { k }; ret x + 1; }
+comptime fn both(k: i64) i64 { if k == 0 || 10 / k > 4 { 1 } else { 2 } }
+const EARLY: i64 = early(5) * 1000 + early(1) * 100 + both(0) * 10 + both(5);
+//= early_result() -> 7212
+pub fn early_result() i64 { ret EARLY; }
+
+// A place inside a value: elements of elements, and fields.
+struct Pair { x: i64, at: Vec[i64] }
+comptime fn places() i64 {
+  let mut rows = [[1, 2], [3, 4]];
+  rows[1][0] = 7;
+  rows[0][1] *= rows[1][0];
+  let mut p = Pair { x: 2, at: rows[0] };
+  p.x += 3;
+  ret p.x * 1000 + rows[0][1] * 10 + p.at[0];
+}
+const PLACES: i64 = places();
+//= places_result() -> 5141
+pub fn places_result() i64 { ret PLACES; }
+
+comptime fn named(k: i64) i64 { ret match k { 0 => 10, 1 => 20, other => other * 100 }; }
+const NAMED: i64 = named(0) + named(1) + named(3);
+//= named_result() -> 330
+pub fn named_result() i64 { ret NAMED; }
+
+// Constants may use each other in any order.
+const LAST: i64 = FIRST + 1;
+const FIRST: i64 = comptime { MIDDLE * 2 };
+const MIDDLE: i64 = 20;
+//= any_order() -> 41
+pub fn any_order() i64 { ret LAST; }

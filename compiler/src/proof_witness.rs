@@ -91,8 +91,9 @@ impl SiteWitness {
             .map(|v| format!("(declare-const {v} Int)(assert (>= {v} 0))"))
             .collect();
         let vc_text = format!(
-            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_i) (<= smp_i smp_last)))(assert (< {last} smp_len))(assert (not (and (<= 0 {at}) (< {at} smp_len))))(check-sat)",
+            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_i) (<= smp_i smp_last)))(assert (< {last} smp_len))(assert (not (and (<= 0 {first}) (< {at} smp_len))))(check-sat)",
             last = check.index.smt(loop_var, "smp_last"),
+            first = check.index.minus(check.lanes - 1).smt(loop_var, "smp_i"),
             at = check.index.smt(loop_var, "smp_i"),
         );
         Self {
@@ -370,7 +371,7 @@ pub fn write_cert_bundle(
     }
 
     let mut tv_entries = Vec::new();
-    for tv in tv_reports {
+    for tv in tv_reports.iter().filter(|t| t.covered()) {
         let tv_rel = format!("proofs/tv/{}__opt_tv.smt2", tv.fn_name);
         fs::write(dir.join(&tv_rel), &tv.smt2).map_err(|e| e.to_string())?;
         let tv_sha = sha256_hex(tv.smt2.as_bytes());

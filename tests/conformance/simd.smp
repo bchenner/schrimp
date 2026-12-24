@@ -1,0 +1,256 @@
+mod simd;
+// 128-bit vectors. A debug wasm build runs the scalar bodies, --release the SIMD128 instructions,
+// so every line here also says that both give the same bits.
+
+// --- load and store check the whole range first, and a trap leaves the slice as it was ---
+//= load_at([1, 2, 3, 4, 5], 1) -> 14
+//= load_at([1, 2, 3, 4, 5], 2) -> trap
+//= load_at([1, 2, 3], 0) -> trap
+//= load_at([], 0) -> trap
+//= load_at([1, 2, 3, 4], 4294967295) -> trap
+//= load_at([1, 2, 3, 4], 4294967292) -> trap
+pub fn load_at(xs: []f32, i: usize) f32 { ret F32x4::load(xs, i).hsum(); }
+//= store_at([0, 0, 0, 0, 0], 1) -> 0; xs=[0, 1, 2, 3, 4]
+//= store_at([9, 9, 9, 9, 9], 2) -> trap; xs=[9, 9, 9, 9, 9]
+//= store_at([9, 9, 9], 0) -> trap; xs=[9, 9, 9]
+//= store_at([9, 9, 9, 9], 4294967293) -> trap; xs=[9, 9, 9, 9]
+pub fn store_at(mut xs: []i32, i: usize) u32 { I32x4::new(1, 2, 3, 4).store(mut xs, i); ret 0; }
+//= bytes_at([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], 1) -> 152
+//= bytes_at([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], 2) -> trap
+pub fn bytes_at(xs: []u8, i: usize) u32 { ret U8x16::load(xs, i).hsum(); }
+//= f64_at([1, 2, 4], 1) -> 6
+//= f64_at([1, 2, 4], 2) -> trap
+pub fn f64_at(xs: []f64, i: usize) f64 { ret F64x2::load(xs, i).hsum(); }
+//= i16_at([1, 2, 3, 4, 5, 6, 7, -8], 0) -> 20
+//= i16_at([1, 2, 3, 4, 5, 6, 7, -8], 1) -> trap
+pub fn i16_at(xs: []i16, i: usize) i32 { ret I16x8::load(xs, i).hsum(); }
+//= u32_at([4294967295, 1, 2, 3], 0) -> 5
+//= u32_at([4294967295, 1, 2, 3], 1) -> trap
+pub fn u32_at(xs: []u32, i: usize) u32 { ret U32x4::load(xs, i).hsum(); }
+//= copy_loop([1, 2, 3, 4, 5, 6, 7, 8, 9], [0, 0, 0, 0, 0, 0, 0, 0, 0]) -> 0; out=[1, 2, 3, 4, 5, 6, 7, 8, 0]
+//= copy_loop([1, 2, 3, 4, 5, 6, 7, 8, 9], [0, 0, 0, 0, 0, 0]) -> trap; out=[1, 2, 3, 4, 0, 0]
+pub fn copy_loop(xs: []f32, mut out: []f32) u32 {
+  let mut i: usize = 0;
+  while i + 4 <= xs.len { F32x4::load(xs, i).store(mut out, i); i += 4; }
+  ret 0;
+}
+
+// --- lanes ---
+//= lane_of(0) -> 10
+//= lane_of(3) -> 40
+//= lane_of(4) -> trap
+pub fn lane_of(i: usize) f32 { ret F32x4::new(10.0, 20.0, 30.0, 40.0).lane(i); }
+//= with_lane([0, 0, 0, 0], 2) -> 0; out=[1, 2, 7, 4]
+//= with_lane([0, 0, 0, 0], 4) -> trap
+pub fn with_lane(mut out: []i32, i: usize) u32 { I32x4::new(1, 2, 3, 4).with_lane(i, 7).store(mut out, 0); ret 0; }
+//= swizzles([1, 2, 3, 4], [5, 6, 7, 8], [0, 0, 0, 0, 0, 0, 0, 0]) -> 0; out=[4, 3, 2, 2, 1, 5, 4, 8]
+pub fn swizzles(a: []f32, b: []f32, mut out: []f32) u32 {
+  let x = F32x4::load(a, 0);
+  x.swizzle(3, 2, 1, 1).store(mut out, 0);
+  x.shuffle(F32x4::load(b, 0), 0, 4, 3, 7).store(mut out, 4);
+  ret 0;
+}
+//= swizzles_f64([1, 2], [5, 6], [0, 0, 0, 0]) -> 0; out=[2, 1, 6, 1]
+pub fn swizzles_f64(a: []f64, b: []f64, mut out: []f64) u32 {
+  let x = F64x2::load(a, 0);
+  x.swizzle(1, 0).store(mut out, 0);
+  x.shuffle(F64x2::load(b, 0), 3, 0).store(mut out, 2);
+  ret 0;
+}
+//= swizzle_i16([0, 1, 2, 3, 4, 5, 6, 7]) -> 0; xs=[7, 6, 5, 4, 3, 2, 1, 0]
+pub fn swizzle_i16(mut xs: []i16) u32 { I16x8::load(xs, 0).swizzle(7, 6, 5, 4, 3, 2, 1, 0).store(mut xs, 0); ret 0; }
+
+// --- compare, mask, select. Lane 0 is bit 0 of `bitmask`; every comparison with NaN but `ne` is false ---
+//= compare_f32([1, 5, NaN, -0], [2, 5, NaN, 0]) -> 5901217
+pub fn compare_f32(a: []f32, b: []f32) u32 {
+  let x = F32x4::load(a, 0);
+  let y = F32x4::load(b, 0);
+  let low = x.lt(y).bitmask() + x.eq(y).bitmask() * 16 + x.le(y).bitmask() * 256;
+  ret low + x.gt(y).bitmask() * 4096 + x.ge(y).bitmask() * 65536 + x.ne(y).bitmask() * 1048576;
+}
+//= compare_u32([1, 4294967295, 7, 0], [2, 1, 7, 0]) -> 11969
+//= compare_u32([0, 0, 0, 0], [4294967295, 2147483648, 1, 0]) -> 2183
+pub fn compare_u32(a: []u32, b: []u32) u32 {
+  let x = U32x4::load(a, 0);
+  let y = U32x4::load(b, 0);
+  ret x.lt(y).bitmask() + x.eq(y).bitmask() * 16 + x.ge(y).bitmask() * 256 + x.gt(y).bitmask() * 4096;
+}
+//= any_all([1, 1, 1, 1], 1) -> 3
+//= any_all([1, 0, 1, 1], 1) -> 1
+//= any_all([0, 0, 0, 0], 1) -> 0
+pub fn any_all(xs: []i32, x: i32) u32 {
+  let m = I32x4::load(xs, 0).eq(I32x4::splat(x));
+  let some: u32 = if m.any() { 1 } else { 0 };
+  let every: u32 = if m.all() { 2 } else { 0 };
+  ret some + every;
+}
+//= mask_logic(true, false) -> 6
+//= mask_logic(true, true) -> 3
+//= mask_logic(false, false) -> 8
+pub fn mask_logic(a: bool, b: bool) u32 {
+  let x = M32x4::splat(a);
+  let y = M32x4::splat(b);
+  let mut r: u32 = 0;
+  if x.and(y).all() { r += 1; }
+  if x.or(y).lane(3) { r += 2; }
+  if x.xor(y).any() { r += 4; }
+  if x.or(y).not().all() { r += 8; }
+  ret r;
+}
+//= pick_larger([1, 9, NaN, 4], [3, 2, 5, -8]) -> 0; a=[3, 9, 5, 4]
+pub fn pick_larger(mut a: []f32, b: []f32) u32 {
+  let x = F32x4::load(a, 0);
+  let y = F32x4::load(b, 0);
+  x.gt(y).select(x, y).store(mut a, 0);
+  ret 0;
+}
+
+// --- min, max and clamp are lane by lane min_f32, max_f32 and clamp_f32: a NaN gives the second operand ---
+//= min_max([1, NaN, 2, -0], [2, 2, NaN, 0], [0, 0, 0, 0], [0, 0, 0, 0]) -> true; lo=[1, 2, NaN, 0]; hi=[2, 2, NaN, 0]
+//= min_max([Infinity, 0, -1, 5], [2, -0, -1, 1e-45], [0, 0, 0, 0], [0, 0, 0, 0]) -> true; lo=[2, -0, -1, 1.401298464324817e-45]; hi=[Infinity, -0, -1, 5]
+pub fn min_max(a: []f32, b: []f32, mut lo: []f32, mut hi: []f32) bool {
+  let x = F32x4::load(a, 0);
+  let y = F32x4::load(b, 0);
+  x.min(y).store(mut lo, 0);
+  x.max(y).store(mut hi, 0);
+  let mut same = true;
+  for i in 0..4 {
+    same = same && lo[i].to_bits() == F32x4::splat(min_f32(a[i], b[i])).lane(0).to_bits();
+    same = same && hi[i].to_bits() == F32x4::splat(max_f32(a[i], b[i])).lane(0).to_bits();
+  }
+  ret same;
+}
+//= clamp_unit([-3, 0.25, 7, NaN]) -> 0; xs=[-1, 0.25, 1, NaN]
+pub fn clamp_unit(mut xs: []f32) u32 { F32x4::load(xs, 0).clamp(F32x4::splat(-1.0), F32x4::splat(1.0)).store(mut xs, 0); ret 0; }
+
+// --- NaN: every NaN that leaves a vector has all bits set, whatever made it ---
+//= nan_bits([NaN, Infinity, 0, -1], [1, Infinity, 0, 1]) -> 4294967295
+pub fn nan_bits(a: []f32, b: []f32) u32 {
+  let x = F32x4::load(a, 0);
+  let y = F32x4::load(b, 0);
+  let sum = x.add(y).lane(0).to_bits();
+  let diff = x.sub(y).lane(1).to_bits();
+  let quot = x.div(y).to_bits().lane(2);
+  let root = x.sqrt().lane(3).to_bits();
+  ret sum & diff & quot & root;
+}
+//= nan_f64(NaN) -> 18446744073709551615n
+//= nan_f64(1) -> 4607182418800017408n
+pub fn nan_f64(x: f64) u64 { ret F64x2::splat(x).lane(1).to_bits(); }
+
+// --- rounding keeps the sign of zero and leaves large values alone ---
+//= rounding([-0.5, 2.5, 8388609, -1.5], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]) -> 0; f=[-1, 2, 8388609, -2]; c=[-0, 3, 8388609, -1]; t=[-0, 2, 8388609, -1]; n=[-0, 2, 8388609, -2]
+//= rounding([NaN, Infinity, -0, 0.49999997], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]) -> 0; f=[NaN, Infinity, -0, 0]; c=[NaN, Infinity, -0, 1]; t=[NaN, Infinity, -0, 0]; n=[NaN, Infinity, -0, 0]
+pub fn rounding(xs: []f32, mut f: []f32, mut c: []f32, mut t: []f32, mut n: []f32) u32 {
+  let x = F32x4::load(xs, 0);
+  x.floor().store(mut f, 0);
+  x.ceil().store(mut c, 0);
+  x.trunc().store(mut t, 0);
+  x.round_even().store(mut n, 0);
+  ret 0;
+}
+//= rounding_f64([-0.5, 4503599627370497], [0, 0, 0, 0]) -> 0; out=[-1, 4503599627370497, -0, 4503599627370497]
+pub fn rounding_f64(xs: []f64, mut out: []f64) u32 {
+  F64x2::load(xs, 0).floor().store(mut out, 0);
+  F64x2::load(xs, 0).round_even().store(mut out, 2);
+  ret 0;
+}
+
+// --- fma rounds once, everywhere: x*x - 1 with x = 1 + 2^-12 would lose its last bit otherwise ---
+//= fma_once(1.000244140625, 1.000244140625, -1) -> 0.00048834085464477539
+//= mul_then_add(1.000244140625, 1.000244140625, -1) -> 0.00048828125
+//= fma_once(Infinity, 0, 1) -> NaN
+//= fma_once(3.4028234663852886e38, 2, -3.4028234663852886e38) -> 3.4028234663852886e38
+//= fma_once(-0, 1, -0) -> -0
+pub fn fma_once(a: f32, b: f32, c: f32) f32 { ret F32x4::splat(a).fma(F32x4::splat(b), F32x4::splat(c)).lane(3); }
+pub fn mul_then_add(a: f32, b: f32, c: f32) f32 { ret F32x4::splat(a).mul(F32x4::splat(b)).add(F32x4::splat(c)).lane(3); }
+
+// --- integer lanes wrap; the names with `sat_` stop at the end of the range ---
+//= int_wraps([2147483647, -2147483648, 65536, -7], [1, -1, 65536, 3]) -> 0; a=[-2147483648, 2147483647, 131072, -4]; b=[2147483647, -2147483648, 0, -21]
+pub fn int_wraps(mut a: []i32, mut b: []i32) u32 {
+  let x = I32x4::load(a, 0);
+  let y = I32x4::load(b, 0);
+  x.add(y).store(mut a, 0);
+  x.mul(y).store(mut b, 0);
+  ret 0;
+}
+//= neg_abs([-2147483648, 5, -5, 0], [0, 0, 0, 0]) -> 0; xs=[-2147483648, -5, 5, 0]; out=[-2147483648, 5, 5, 0]
+pub fn neg_abs(mut xs: []i32, mut out: []i32) u32 {
+  let x = I32x4::load(xs, 0);
+  x.neg().store(mut xs, 0);
+  x.abs().store(mut out, 0);
+  ret 0;
+}
+//= saturate_i16([32767, -32768, 100, -100, 0, 1, 2, 3], [1, -1, 5, 5, 0, 0, 0, 0]) -> 0; a=[32767, -32768, 105, -95, 0, 1, 2, 3]; b=[32766, -32767, 95, -105, 0, 1, 2, 3]
+pub fn saturate_i16(mut a: []i16, mut b: []i16) u32 {
+  let x = I16x8::load(a, 0);
+  let y = I16x8::load(b, 0);
+  x.sat_add(y).store(mut a, 0);
+  x.sat_sub(y).store(mut b, 0);
+  ret 0;
+}
+//= bytes_ops([250, 5, 0, 255, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [10, 10, 1, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) -> 1272
+pub fn bytes_ops(a: []u8, b: []u8) u32 {
+  let x = U8x16::load(a, 0);
+  let y = U8x16::load(b, 0);
+  let add = x.sat_add(y).lane(0) as u32;
+  let sub = x.sat_sub(y).lane(1) as u32;
+  let avg = x.avg(y).lane(3) as u32;
+  ret add + sub + avg + (x.avg(y).lane(2) as u32) + (x.sub(y).lane(2) as u32) + (x.sub(y).lane(1) as u32) + (x.hmax() as u32) - (x.hmin() as u32);
+}
+//= shift_lanes([-8, 1, 2, 3], 1) -> 0; xs=[-4, 0, 1, 1]
+//= shift_lanes([-8, 1, 2, 3], 31) -> 0; xs=[-1, 0, 0, 0]
+//= shift_lanes([-8, 1, 2, 3], 32) -> trap; xs=[-8, 1, 2, 3]
+pub fn shift_lanes(mut xs: []i32, k: u32) u32 { I32x4::load(xs, 0).shr(k).store(mut xs, 0); ret 0; }
+//= shift_lanes_i16([-32768, 1, 2, 3, 4, 5, 6, 7], 15) -> 0; xs=[1, 0, 0, 0, 0, 0, 0, 0]
+//= shift_lanes_i16([-32768, 1, 2, 3, 4, 5, 6, 7], 16) -> trap
+pub fn shift_lanes_i16(mut xs: []i16, k: u32) u32 { I16x8::load(xs, 0).ushr(k).store(mut xs, 0); ret 0; }
+//= rotate_lanes([2147483649, 1, 0, 4294967295], 1) -> 0; xs=[3, 2, 0, 4294967295]
+//= rotate_lanes([2147483649, 1, 0, 4294967295], 32) -> 0; xs=[2147483649, 1, 0, 4294967295]
+pub fn rotate_lanes(mut xs: []u32, k: u32) u32 { U32x4::load(xs, 0).rotate_left(k).store(mut xs, 0); ret 0; }
+
+// --- conversions stop at the ends of the smaller type, and NaN becomes 0, as `as` does ---
+//= to_i32([NaN, 3000000000, -3000000000, -1.9], [0, 0, 0, 0]) -> 0; out=[0, 2147483647, -2147483648, -1]
+//= to_i32([2147483520, -2147483648, 0.99, -0], [0, 0, 0, 0]) -> 0; out=[2147483520, -2147483648, 0, 0]
+pub fn to_i32(xs: []f32, mut out: []i32) u32 { F32x4::load(xs, 0).to_i32().store(mut out, 0); ret 0; }
+//= to_f32([2147483647, -2147483648, 16777217, 0], [0, 0, 0, 0]) -> 0; out=[2147483648, -2147483648, 16777216, 0]
+pub fn to_f32(xs: []i32, mut out: []f32) u32 { I32x4::load(xs, 0).to_f32().store(mut out, 0); ret 0; }
+//= narrow_all([-1, 0, 255, 256, 40000, -40000, 7, 128], [0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) -> 0; h=[-1, 0, 255, 256, 32767, -32768, 7, 128]; b=[0, 0, 255, 255, 255, 0, 7, 128, 0, 0, 255, 255, 255, 0, 7, 128]
+pub fn narrow_all(xs: []i32, mut h: []i16, mut b: []u8) u32 {
+  let half = I16x8::narrow(I32x4::load(xs, 0), I32x4::load(xs, 4));
+  half.store(mut h, 0);
+  U8x16::narrow(half, half).store(mut b, 0);
+  ret 0;
+}
+//= widen_bytes([0, 128, 255, 3, 4, 5, 6, 7, 250, 9, 10, 11, 12, 13, 14, 15], [0, 0, 0, 0, 0, 0, 0, 0]) -> 0; out=[0, 128, 255, 3, 250, 9, 10, 11]
+pub fn widen_bytes(xs: []u8, mut out: []f32) u32 {
+  let x = U8x16::load(xs, 0);
+  x.widen_lo().widen_lo().to_f32().store(mut out, 0);
+  x.widen_hi().widen_lo().to_f32().store(mut out, 4);
+  ret 0;
+}
+//= f32_f64([1.5, -0, 16777217, 3], [0, 0, 0, 0]) -> 0; out=[3, -0, 33554432, 6]
+pub fn f32_f64(xs: []f32, mut out: []f32) u32 {
+  let x = F32x4::load(xs, 0);
+  let two = F64x2::splat(2.0);
+  F32x4::narrow(x.widen_lo().mul(two), x.widen_hi().mul(two)).store(mut out, 0);
+  ret 0;
+}
+//= round_trip_bits([1, 2, 3, 4294967295]) -> 0; xs=[1, 2, 3, 4294967295]
+pub fn round_trip_bits(mut xs: []u32) u32 { F32x4::from_bits(U32x4::load(xs, 0)).to_bits().store(mut xs, 0); ret 0; }
+//= bytes_of([67305985, 0, 0, 4278190080]) -> 274
+pub fn bytes_of(xs: []u32) u32 {
+  let b = U32x4::load(xs, 0).to_bytes();
+  ret (b.lane(3) as u32) + (b.lane(15) as u32) + U32x4::from_bytes(b).eq(U32x4::load(xs, 0)).bitmask();
+}
+
+// --- one number out of a vector ---
+//= reduce([3, -7, 5, 1]) -> 0; xs=[2, -7, 5, 24]
+pub fn reduce(mut xs: []f32) u32 {
+  let x = F32x4::load(xs, 0);
+  F32x4::new(x.hsum(), x.hmin(), x.hmax(), x.add(F32x4::splat(4.0)).hsum() + 6.0).store(mut xs, 0);
+  ret 0;
+}
+//= dot_i16([1, 2, 3, 4, 5, 6, 7, 8], [1, 1, 2, 2, 3, 3, 4, 4], [0, 0, 0, 0]) -> 0; out=[3, 14, 33, 60]
+//= dot_i16([-32768, -32768, 32767, 32767, 0, 0, 0, 0], [-32768, -32768, 32767, 32767, 0, 0, 0, 0], [0, 0, 0, 0]) -> 0; out=[-2147483648, 2147352578, 0, 0]
+pub fn dot_i16(a: []i16, b: []i16, mut out: []i32) u32 { I16x8::load(a, 0).dot(I16x8::load(b, 0)).store(mut out, 0); ret 0; }

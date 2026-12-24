@@ -1,0 +1,27 @@
+//! reject OVF001 x4
+//! reject BND001 x3
+//! reject DIV001 x1
+mod verify_operators_rejected;
+// Each function traps, or reads out of range, for some input.
+
+@verify(arith)
+pub fn any_amount(x: u32, k: u32) u32 { ret x << k; }
+@verify(arith)
+pub fn one_too_far(x: u32, k: u32) u32 req k <= 32 { ret x >> k; }
+@verify(arith)
+pub fn width_of_the_left_side(x: u8, k: u32) u8 req k < 32 { let mut y: u8 = x; y <<= k; ret y; }
+@verify(arith)
+pub fn negative_amount(x: u32, k: i32) u32 req k < 32 { ret x << k; }
+@verify(arith)
+pub fn remainder(x: u32, y: u32) u32 { let mut z: u32 = x; z %= y; ret z; }
+
+// The value a compound assignment leaves is not the one from before it.
+@verify(bounds)
+pub fn after_shift(xs: []u32, i: u32) u32 req (i as usize) < xs.len { let mut at: u32 = i; at <<= 1; ret xs[at as usize]; }
+@verify(bounds)
+pub fn after_or(xs: []u32, i: u32) u32 req (i as usize) < xs.len { let mut at: u32 = i; at |= 8; ret xs[at as usize]; }
+@verify(bounds)
+pub fn after_xor(xs: []u32, mut at: []u32) u32 req at.len > 0 && xs.len > 4 {
+  if (at[0] as usize) < xs.len { at[0] ^= 5; ret xs[at[0] as usize]; }
+  ret 0;
+}

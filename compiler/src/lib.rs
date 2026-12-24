@@ -18,16 +18,20 @@ mod grammar;
 mod hoist;
 mod lexer;
 mod lockfile;
+mod loop_sums;
 mod manifest;
 mod mid_ir;
 mod mid_tv;
+mod num_ranges;
 mod parser;
+mod prelude_parts;
 mod proof_witness;
 mod resolver;
 mod runtime_prelude;
 mod sha256;
 mod span;
 mod typeck;
+mod typed;
 mod verify_arith;
 mod verify_bounds;
 mod verify_cert;
@@ -52,9 +56,10 @@ use crate::check::{
 };
 use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
 use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
+use crate::sha256::sha256_hex;
 use crate::codegen_rust::{
     EmitKind, emit_python_wrapper, emit_rust_with_file, emit_rust_with_source,
-    emit_wasm_js_wrapper,
+    emit_wasm_js_wrapper, fns_without_c_export,
 };
 use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
 use crate::codegen_wheel::emit_python_wheel_package;
@@ -131,7 +136,7 @@ fn print_help() {
          \x20 schrimp cache <status|clean>\n\
          \x20 schrimp bench --incremental [--loc=100000]\n\
          \x20 schrimp import-c <header.h> [--json]\n\
-         \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust> [-o <dir>] [--release] [--native-cpu] [--locked]\n\
+         \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c] [--locked]\n\
          \x20 schrimp run <file.smp> [--release]"
     );
 }
@@ -402,10 +407,7 @@ fn cmd_query(args: &[String]) {
         };
         let tag_dispatch = rest.iter().any(|a| a == "--tag-dispatch");
         let json_mode = rest.iter().any(|a| a == "--json");
-        let cursor = rest.iter().find_map(|a| {
-            a.strip_prefix("--cursor=")
-                .and_then(|v| v.parse::<usize>().ok())
-        });
+        let cursor: Option<usize> = number_option(args, "--cursor=");
         if let Some(f) = file {
             let src = read_source(f);
             let (tokens, _) = lex(&src);
@@ -591,6 +593,15 @@ fn parse_inspect_patch_line(line: &str) -> Option<(String, usize, usize, bool, S
     ))
 }
 
+/// The number after `--name=`. A value that is not a number is an error, not the default.
+fn number_option<T: std::str::FromStr>(args: &[String], name: &str) -> Option<T> {
+    let text = args.iter().find_map(|a| a.strip_prefix(name))?;
+    Some(text.parse().unwrap_or_else(|_| {
+        eprintln!("error: `{}{}` needs a whole number that is not negative", name, text);
+        exit(2);
+    }))
+}
+
 fn cmd_test(args: &[String]) {
     let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
         eprintln!("usage: schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--dst] [--seed=N] [--runs=K]");
@@ -599,15 +610,8 @@ fn cmd_test(args: &[String]) {
     let run_gpu = args.iter().any(|a| a == "--gpu");
     let run_dst = args.iter().any(|a| a == "--dst");
     let update_inspect = args.iter().any(|a| a == "--update" || a == "-u");
-    let dst_seed: u64 = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--seed=").and_then(|v| v.parse::<u64>().ok()))
-        .unwrap_or(42);
-    let dst_runs: u64 = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--runs=").and_then(|v| v.parse::<u64>().ok()))
-        .unwrap_or(1)
-        .max(1);
+    let dst_seed: u64 = number_option(args, "--seed=").unwrap_or(42);
+    let dst_runs: u64 = number_option(args, "--runs=").unwrap_or(1).max(1);
     let src = read_source(file);
     let orig_hash = fnv1a64(src.as_bytes());
     let manifest = load_nearest_manifest(file);
@@ -764,7 +768,11 @@ fn parse_solver_backend(args: &[String]) -> SolverBackend {
     match args.iter().find_map(|a| a.strip_prefix("--solver=")) {
         Some("z3") => SolverBackend::Z3,
         Some("both") => SolverBackend::Both,
-        _ => SolverBackend::Builtin,
+        Some("builtin") | None => SolverBackend::Builtin,
+        Some(other) => {
+            eprintln!("error: unknown solver `{}` (expected builtin, z3 or both)", other);
+            exit(2);
+        }
     }
 }
 
@@ -851,9 +859,10 @@ fn cmd_verify(args: &[String]) {
                 .iter()
                 .map(|t| {
                     format!(
-                        "{{\"fn\":{},\"ok\":{},\"pre_insts\":{},\"post_insts\":{},\"bounds_elided\":{},\"detail\":{}}}",
+                        "{{\"fn\":{},\"ok\":{},\"covered\":{},\"pre_insts\":{},\"post_insts\":{},\"bounds_elided\":{},\"detail\":{}}}",
                         json_str(&t.fn_name),
                         t.ok,
+                        t.covered(),
                         t.pre_insts,
                         t.post_insts,
                         t.bounds_elided,
@@ -861,7 +870,12 @@ fn cmd_verify(args: &[String]) {
                     )
                 })
                 .collect();
-            base_json.push_str(&format!(",\"mid_ir_tv\":{{\"ok\":{},\"functions\":[{}]}}", tv_all_ok, tvs.join(",")));
+            base_json.push_str(&format!(
+                ",\"mid_ir_tv\":{{\"ok\":{},\"covered\":{},\"functions\":[{}]}}",
+                tv_all_ok,
+                tv_reports.iter().filter(|t| t.covered()).count(),
+                tvs.join(",")
+            ));
         }
         if let Some((cpath, croot, tcb_ok, w_cnt)) = &bundle_info {
             base_json.push_str(&format!(
@@ -927,28 +941,58 @@ fn cmd_init(args: &[String]) {
     );
 }
 
+const BUILD_USAGE: &str = "usage: schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c] [--experimental]\n\
+  --target=rust-module  one Rust module to put into another crate (`mod` or `include!`)\n\
+  --extern-c            with rust-module: also export every `pub fn` under its own name for C and wasm hosts\n\
+  --experimental        needed by the unfinished targets `llvm` and `mlir`, whose output does not do what the program says";
+
+/// What is wrong with the output of an unfinished target.
+fn unfinished_target(target: &str) -> Option<&'static str> {
+    match target {
+        "llvm" => Some("every number is a 64-bit integer that wraps, floating point is rounded to integers, and indexes are not checked"),
+        "mlir" => Some("every `gpu fn` becomes the same element-wise copy or addition, whatever its body says, and other functions become empty"),
+        _ => None,
+    }
+}
+
 fn cmd_build(args: &[String]) {
-    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp build <file.smp> --target=<native|cdylib|wasm|py|wgsl|wit|rust> [-o <dir>] [--release] [--native-cpu]");
+    // An option the build does not know is an error: `--relase` must not quietly give a debug build.
+    fn usage(why: &str) -> ! {
+        eprintln!("error: {}\n{}", why, BUILD_USAGE);
         exit(2);
-    });
+    }
+    let mut file: Option<&String> = None;
     let mut target = "native".to_string();
     let mut out_dir = PathBuf::from("out");
-    let release = args.iter().any(|a| a == "--release");
-    let native_cpu = args.iter().any(|a| a == "--native-cpu");
-
-    let mut idx = 0;
-    while idx < args.len() {
-        if let Some(t) = args[idx].strip_prefix("--target=") {
-            target = t.to_string();
-        } else if args[idx] == "--target" && idx + 1 < args.len() {
-            target = args[idx + 1].clone();
-            idx += 1;
-        } else if args[idx] == "-o" && idx + 1 < args.len() {
-            out_dir = PathBuf::from(&args[idx + 1]);
-            idx += 1;
+    let (mut release, mut native_cpu, mut extern_c, mut experimental) = (false, false, false, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" => out_dir = PathBuf::from(it.next().unwrap_or_else(|| usage("`-o` needs a folder"))),
+            "--target" => target = it.next().unwrap_or_else(|| usage("`--target` needs a value")).clone(),
+            "--release" => release = true,
+            "--native-cpu" => native_cpu = true,
+            "--extern-c" => extern_c = true,
+            "--experimental" => experimental = true,
+            "--json" | "--locked" => {}
+            _ if a.starts_with("--target=") => target = a["--target=".len()..].to_string(),
+            _ if a.starts_with("--lockfile=") => {}
+            _ if a.starts_with('-') => usage(&format!("unknown option `{}`", a)),
+            _ if file.is_some() => usage(&format!("unexpected argument `{}`", a)),
+            _ => file = Some(a),
         }
-        idx += 1;
+    }
+    let Some(file) = file else { usage("no source file") };
+    if extern_c && target != "rust-module" {
+        usage("`--extern-c` belongs to `--target=rust-module`; the other library targets always export");
+    }
+    match unfinished_target(&target) {
+        Some(why) if !experimental => {
+            eprintln!("error: `--target={}` is unfinished: {}. Add `--experimental` to write it anyway.", target, why);
+            exit(1);
+        }
+        Some(why) => eprintln!("warning: do not use this output: {}", why),
+        None => {}
     }
 
     let t0 = Instant::now();
@@ -968,7 +1012,39 @@ fn cmd_build(args: &[String]) {
         .and_then(|s| s.to_str())
         .unwrap_or("out");
 
+    let exports_c = extern_c || matches!(target.as_str(), "wasm" | "cdylib" | "py" | "wheel");
+    let not_exported = if exports_c { fns_without_c_export(&prog) } else { Vec::new() };
+    for (name, why) in &not_exported {
+        eprintln!("warning: `pub fn {}` is not exported: {}", name, why);
+    }
+
     match target.as_str() {
+        "rust-module" => {
+            // Always the release form: it behaves like the debug form and is what a host crate ships.
+            let rs = emit_rust_with_source(&prog, EmitKind::Module { extern_c }, true, file, &src);
+            let audit = audit_emitted_rust(&rs);
+            if !audit.ok {
+                for (ln, msg) in &audit.untagged_violations {
+                    eprintln!("TCB001 at line {}: {}", ln, msg);
+                }
+                exit(1);
+            }
+            let p = out_dir.join(format!("{}.rs", stem));
+            let head = format!(
+                "// Do not edit: made from {}.smp (sha256 {}) by `smp build {}.smp --target=rust-module{}`.\n",
+                stem,
+                &sha256_hex(src.replace("\r\n", "\n").as_bytes())[..16],
+                stem,
+                if extern_c { " --extern-c" } else { "" }
+            );
+            fs::write(&p, head + &rs).expect("write rs");
+            println!(
+                "{{\"ok\":true,\"target\":\"rust-module\",\"out\":{},\"extern_c\":{},\"ms\":{}}}",
+                json_str(&p.display().to_string()),
+                extern_c,
+                t0.elapsed().as_millis()
+            );
+        }
         "rust" => {
             let rs = emit_rust_with_source(&prog, EmitKind::NativeExe, release, file, &src);
             let audit = audit_emitted_rust(&rs);
@@ -1032,17 +1108,20 @@ fn cmd_build(args: &[String]) {
         }
         "llvm" => {
             let mid = lower_program_to_midir(&prog);
+            for f in mid.funcs.iter().filter(|f| !f.unsupported.is_empty()) {
+                eprintln!("warning: `{}` is left out: it uses {}", f.name, f.unsupported.join(", "));
+            }
             let ll = emit_llvm_ir(&mid, file);
             let p = out_dir.join(format!("{}.ll", stem));
             fs::write(&p, ll).expect("write llvm ir");
-            println!("{{\"ok\":true,\"target\":\"llvm\",\"out\":{},\"funcs\":{},\"ms\":{}}}", json_str(&p.display().to_string()), mid.funcs.len(), t0.elapsed().as_millis());
+            println!("{{\"ok\":true,\"experimental\":true,\"target\":\"llvm\",\"out\":{},\"funcs\":{},\"ms\":{}}}", json_str(&p.display().to_string()), mid.funcs.len(), t0.elapsed().as_millis());
         }
         "mlir" => {
             let mid = lower_program_to_midir(&prog);
             let mlir = emit_mlir_gpu(&mid);
             let p = out_dir.join(format!("{}.mlir", stem));
             fs::write(&p, mlir).expect("write mlir");
-            println!("{{\"ok\":true,\"target\":\"mlir\",\"out\":{},\"funcs\":{},\"ms\":{}}}", json_str(&p.display().to_string()), mid.funcs.len(), t0.elapsed().as_millis());
+            println!("{{\"ok\":true,\"experimental\":true,\"target\":\"mlir\",\"out\":{},\"funcs\":{},\"ms\":{}}}", json_str(&p.display().to_string()), mid.funcs.len(), t0.elapsed().as_millis());
         }
         "native" => {
             let bin_name = format!("{}{}", stem, if cfg!(windows) { ".exe" } else { "" });
@@ -1196,7 +1275,7 @@ fn cmd_build(args: &[String]) {
             );
         }
         other => {
-            eprintln!("unknown target `{}`", other);
+            eprintln!("error: unknown target `{}`\n{}", other, BUILD_USAGE);
             exit(2);
         }
     }
@@ -1235,14 +1314,7 @@ fn cmd_dev(args: &[String]) {
         eprintln!("usage: schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]");
         exit(2);
     });
-    let max_ticks = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--ticks=").and_then(|v| v.parse::<usize>().ok()));
-    let interval_ms = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--interval-ms=").and_then(|v| v.parse::<u64>().ok()))
-        .unwrap_or(50);
-    run_dev_hot(file, max_ticks, interval_ms);
+    run_dev_hot(file, number_option(args, "--ticks="), number_option(args, "--interval-ms=").unwrap_or(50));
 }
 
 fn cmd_lock(args: &[String]) {
@@ -1291,10 +1363,7 @@ fn cmd_cache(args: &[String]) {
 }
 
 fn cmd_bench(args: &[String]) {
-    let loc: usize = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--loc=").and_then(|v| v.parse::<usize>().ok()))
-        .unwrap_or(100_000);
+    let loc: usize = number_option(args, "--loc=").unwrap_or(100_000);
     println!("{}", run_incremental_benchmark(loc));
 }
 
@@ -1310,6 +1379,9 @@ fn cmd_import_c(args: &[String]) {
                 println!("{}", format_c_header_json(&hdr));
             } else {
                 println!("{}", emit_schrimp_bindings_from_c(&hdr));
+                for d in &hdr.diagnostics {
+                    eprintln!("{}[{}]: {}", d.severity.as_str(), d.code, d.message);
+                }
             }
             if hdr.diagnostics.iter().any(|d| d.severity == Severity::Error) {
                 exit(1);

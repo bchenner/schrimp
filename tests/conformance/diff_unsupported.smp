@@ -1,0 +1,29 @@
+// `@diff` refuses what its derivatives would count as the constant 0.
+//! reject AD005 x8
+//! reject AD002 x1
+mod diff_unsupported;
+
+@diff
+fn branch(x: f32) f32 { let mut y: f32 = x; if x > 1.0 { y = x * x; } ret y; }
+@diff
+fn method(x: f32) f32 { ret x.sin(); }
+fn helper(x: f32) f32 { ret x * x; }
+@diff
+fn calls(x: f32) f32 { ret helper(x) + pow_f32(x); }
+@diff
+fn cast(x: f32, n: i32) f32 { ret x * (n as f32); }
+@diff
+fn value_if(x: f32) f32 { ret if x > 0.0 { x } else { 0.0 }; }
+@diff
+fn remainder(x: f32) f32 { ret x % 2.0; }
+@diff
+fn remainder_assign(x: f32) f32 { let mut y: f32 = x; y %= 2.0; ret y; }
+@diff
+fn long_loop(x: f32) f32 { let mut y: f32 = x; for i in 0..65 { y = y * x; } ret y; }
+
+@diff
+fn fine(x: f32, y: f32) f32 {
+  let mut s: f32 = 0.0;
+  for i in 0..64 { s += sin_f32(x) * y; }
+  ret -s / (1.0 + exp_f32(y));
+}

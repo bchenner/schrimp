@@ -1,0 +1,8 @@
+//! reject CMP005 x5
+mod bits_comptime;
+// A shift that would trap at run time is an error at compile time.
+const A: u32 = shl_u32(1, 32);
+const B: u64 = shr_u64(1, 64);
+const C: i32 = shr_i32(1, 0 - 1);
+const D: i64 = shl_i64(1, 4294967295);
+pub fn f() u32 { ret comptime { shr_u32(8, 33) }; }
