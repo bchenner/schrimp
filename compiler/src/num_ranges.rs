@@ -742,7 +742,11 @@ impl NumEnv {
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(n) if self.var(n).is_some() => None,
                 ExprKind::Ident(n) if self.sigs.fn_rets.contains_key(n) => self.sigs.fn_ranges.get(n).copied(),
-                _ => self.limited(self.int_limit_of(callee)?, args),
+                ExprKind::Ident(n) => match (shift_builtin(n), &args[..]) {
+                    (Some((_, right)), [x, k]) => shifted(right, self.range(&x.expr)?, self.range(&k.expr)?, IntTy::named(&n[4..])),
+                    _ => self.limited(self.int_limit_of(callee)?, args),
+                },
+                _ => None,
             },
             ExprKind::Binary(op, l, r) => {
                 let (a, b) = (self.range(l)?, self.range(r)?);
@@ -760,18 +764,9 @@ impl NumEnv {
                         let bits = 128 - a.hi.max(b.hi).leading_zeros();
                         (bits <= 64).then(|| Range { lo: 0, hi: (1i128 << bits) - 1 })
                     }
-                    // An amount outside the width traps, so there is no value then.
-                    BinOp::Shr => {
-                        let (few, many) = (b.lo.clamp(0, 127), b.hi.clamp(0, 127));
-                        let lo = if a.lo >= 0 { a.lo >> many } else { a.lo >> few };
-                        let hi = if a.hi >= 0 { a.hi >> few } else { a.hi >> many };
-                        Some(Range { lo, hi })
-                    }
-                    // A bit that is shifted out is dropped: nothing is known then.
-                    BinOp::Shl if a.lo >= 0 && b.lo >= 0 && b.hi < 64 && a.hi < 1i128 << 63 => {
+                    BinOp::Shr | BinOp::Shl => {
                         let Num::Int { ty, .. } = self.num(l) else { return None };
-                        let r = Range { lo: a.lo << b.lo, hi: a.hi << b.hi };
-                        r.within(limits(ty)).then_some(r)
+                        shifted(*op == BinOp::Shr, a, b, ty)
                     }
                     _ => None,
                 }
@@ -861,6 +856,22 @@ impl NumEnv {
             _ => false,
         }
     }
+}
+
+/// `a >> b` (`right`) or `a << b`. An amount outside the width traps, so there is no value then.
+fn shifted(right: bool, a: Range, b: Range, ty: Option<IntTy>) -> Option<Range> {
+    if right {
+        let (few, many) = (b.lo.clamp(0, 127), b.hi.clamp(0, 127));
+        let lo = if a.lo >= 0 { a.lo >> many } else { a.lo >> few };
+        let hi = if a.hi >= 0 { a.hi >> few } else { a.hi >> many };
+        return Some(Range { lo, hi });
+    }
+    // A bit that is shifted out is dropped: nothing is known then.
+    if a.lo < 0 || b.lo < 0 || b.hi >= 64 || a.hi >= 1i128 << 63 {
+        return None;
+    }
+    let r = Range { lo: a.lo << b.lo, hi: a.hi << b.hi };
+    r.within(limits(ty)).then_some(r)
 }
 
 /// Both are the same names, numbers, arithmetic and elements of lists, so they have the same value at one moment.
