@@ -2899,7 +2899,9 @@ impl RustGen {
         let mode = |i: usize| params.and_then(|ps| ps.get(i)).map_or(args[i].mode, |p| p.mode);
         let is_mut = |i: usize| matches!(mode(i), ParamMode::Mut | ParamMode::Out);
         let borrowed: Vec<&str> = (0..args.len()).filter(|&i| is_mut(i)).filter_map(|i| place_root(&args[i].expr)).collect();
-        let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&');
+        // A `mut` parameter that is read here is a borrow already. A `let` would take it away.
+        let is_lent = |i: usize| matches!(&args[i].expr.kind, ExprKind::Ident(n) if self.names.mut_params.contains(n) && rendered[i] == *n);
+        let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&') && !is_lent(i);
         let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().copied().chain(closure).any(|b| mentions(&args[i].expr, b)));
         if !clash {
             return String::new();
