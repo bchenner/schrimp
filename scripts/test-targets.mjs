@@ -257,6 +257,33 @@ pub fn total(n: usize) f32 { let v = weights(n); let mut s: f32 = 0.0; for b in 
     assert.deepEqual([uses('load_unchecked'), uses('store_unchecked')], [2, 1]);
   },
 
+  'hoist: a list in a struct is read without bounds tests, until the loop can change the list or the index'() {
+    const src = path.join(tmp, 'fields.smp');
+    fs.writeFileSync(src, `mod fields;
+struct Inner { xs: Vec[f32], w: usize }
+struct Grid { at: Vec[f32], out: Vec[f32], w: usize, h: usize, inner: Inner }
+pub fn dot(g: Grid) f32 { let mut s: f32 = 0.0; for i in 0..g.at.len { s += g.at[i] * g.inner.xs[i]; } ret s; }
+pub fn stencil(mut g: Grid) {
+  for y in 1..(g.h - 1) { for x in 1..(g.w - 1) {
+    let p: usize = y * g.w + x;
+    g.out[p] = g.at[p - 1] + g.at[p + 1] + g.at[p - g.w] + g.at[p + g.w];
+  } }
+}
+pub fn vectors(mut g: Grid, n: usize) { for b in 0..n { F32x4::load(g.at, 4 * b).store(mut g.out, 4 * b); } }
+pub fn beside(mut g: Grid, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { s += g.at[g.w + i]; g.h += 1; g.out.push(s); } ret s; }
+pub fn shorter(mut g: Grid) f32 { let mut s: f32 = 0.0; for i in 0..g.w { s += g.at[i]; g.at.pop(); } ret s; }
+pub fn moved(mut g: Grid, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { s += g.at[g.w + i]; g.w += 1; } ret s; }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'fields')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'fields/fields.rs'), 'utf8').split('mod smp_user')[1];
+    for (const [name, var_, accesses] of [['dot', 'i', 2], ['stencil', 'x', 5], ['vectors', 'b', 2], ['beside', 'i', 1], ['shorter', 'i', 0], ['moved', 'i', 0]]) {
+      const loop = text.split(`fn ${name}(`)[1].split(`for ${var_} in `)[1].split(/\} else \{|\n    \}/)[0];
+      assert.equal(loop.match(/_unchecked/g)?.length ?? 0, accesses, loop);
+      if (accesses > 1) assert.doesNotMatch(loop, /__smp_(add|sub|mul)/);
+    }
+  },
+
   'hoist: a pixel of three or four bytes, with the size known at run time only'() {
     const src = path.join(tmp, 'pixels.smp');
     fs.writeFileSync(src, `mod pixels;

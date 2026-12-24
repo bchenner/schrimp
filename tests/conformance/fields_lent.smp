@@ -1,0 +1,80 @@
+mod fields_lent;
+
+// Two fields of a struct are two places: one can be lent as `mut` while the other is read, lent or taken.
+
+struct Part { xs: Vec[u32], n: u32 }
+struct P { all: Vec[u32], one: Vec[u32], k: u32, part: Part, two: [Part; 2] }
+
+fn add(mut a: []u32, b: []u32, k: u32) { for i in 0..b.len { a[i] += b[i] * k; } }
+fn trade(mut a: []u32, mut b: []u32) { let x = a[0]; a[0] = b[0]; b[0] = x; }
+fn fill(out a: Vec[u32], b: []u32) { a = copy(b[1..]); }
+fn append(mut a: Vec[u32], move b: Vec[u32]) { for i in 0..b.len { a.push(b[i]); } }
+fn grow(mut p: Part, xs: []u32) { p.n += xs[0]; p.xs.push(p.n); }
+fn sum(xs: []u32) u32 { let mut s: u32 = 0; for i in 0..xs.len { s = s * 10 + xs[i]; } ret s; }
+fn made() P { ret P { all: [1, 2], one: [3, 4], k: 2, part: Part { xs: [5, 6], n: 1 }, two: [Part { xs: [7], n: 1 }, Part { xs: [8], n: 2 }] }; }
+
+//= read_beside() -> 80
+pub fn read_beside() u32 { let mut p = made(); add(mut p.all, p.one, p.k); ret sum(p.all); }
+//= both_mut() -> 3214
+pub fn both_mut() u32 { let mut p = made(); trade(mut p.all, mut p.one); ret sum(p.all) * 100 + sum(p.one); }
+//= deeper() -> 218262
+pub fn deeper() u32 { let mut p = made(); add(mut p.part.xs, p.all, p.part.n); grow(mut p.part, p.all); trade(mut p.part.xs, mut p.all); ret p.part.n * 100000 + sum(p.part.xs) * 100 + sum(p.all); }
+//= given_out() -> 4
+pub fn given_out() u32 { let mut p = made(); fill(out p.all, p.one); ret sum(p.all); }
+//= taken() -> 1234
+pub fn taken() u32 { let mut p = made(); append(mut p.all, move p.one); ret sum(p.all); }
+
+fn through(mut p: P) u32 {
+    add(mut p.all, p.one, p.k);
+    trade(mut p.one, mut p.part.xs);
+    p.all.push(p.one[0]);
+    p.all.extend_from_slice(p.part.xs);
+    p.all[p.k as usize] += p.one[1] + p.all[p.one.len - 2];
+    p.k += p.part.xs[0];
+    ret sum(p.all);
+}
+//= a_mut_parameter() -> 81636
+pub fn a_mut_parameter() u32 { let mut p = made(); ret through(mut p); }
+
+//= slices_of_fields() -> 1239
+pub fn slices_of_fields() u32 {
+    let mut p = made();
+    let part = p.one[0..];
+    p.all.push(part[0]);
+    p.k = part[1];
+    p.part = Part { xs: copy(part), n: part[0] };
+    ret sum(p.all) * 10 + part[0] * p.part.n;
+}
+
+//= closures() -> 125
+pub fn closures() u32 {
+    let mut p = made();
+    let mut keep = |x| { p.all.push(x); p.k };
+    let a = keep(p.one.len as u32 + 3);
+    p.one.push(a);
+    p.part.n = p.one[2];
+    let b = keep(p.part.n);
+    ret sum(p.all) / 10;
+}
+
+// The elements of a slice or an array have fields of their own. `ps[i]` and `ps[j]` may be the same element.
+fn elements(mut ps: []P, i: usize, j: usize) {
+    add(mut ps[i].all, ps[j].one, ps[i].k);
+    trade(mut ps[i].one, mut ps[j].part.xs);
+    ps[i].all.push(ps[j].one[0]);
+}
+//= in_a_slice(0, 1) -> 703
+//= in_a_slice(1, 1) -> 705
+pub fn in_a_slice(i: usize, j: usize) u32 { let mut ps: Vec[P] = [made(), made()]; elements(mut ps, i, j); ret ps[i].all[0] * 100 + ps[i].all[2]; }
+//= in_an_array() -> 78
+pub fn in_an_array() u32 { let mut p = made(); add(mut p.two[0].xs, p.one[0..1], p.two[0].n - 1); trade(mut p.two[1].xs, mut p.all); ret p.two[0].xs[0] * 10 + p.all[0]; }
+
+// A field with the name `len` is a number of its own, also in a struct inside a struct.
+struct Q { len: i32 }
+struct R { q: Q }
+//= a_field_named_len(-3) -> -3
+pub fn a_field_named_len(n: i32) i32 { let r = R { q: Q { len: n } }; ret r.q.len; }
+
+fn set(mut x: f32, mut y: f32) { x = 5.0; y += 1.0; }
+//= lanes() -> 53
+pub fn lanes() i32 { let mut v = vec3(1.0, 2.0, 3.0); set(mut v.r, mut v.g); ret (v.x * 10.0 + v.y) as i32; }
