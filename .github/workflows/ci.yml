@@ -124,11 +124,25 @@ jobs:
 
       - name: What smp check accepts, rustc must accept (random typed programs)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240 | tee out/ci/fuzz-check-rustc.txt
 
       - name: Programs with one mistake made on purpose must be rejected by smp check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/fuzz-check-rustc.mjs --wrong --seed=1 --programs=400 --seconds=60
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          node scripts/fuzz-check-rustc.mjs --wrong --seed=1 --programs=400 --seconds=60 | tee out/ci/fuzz-wrong.txt
+
+      - name: Keep what the random programs found
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.os }}
+          path: out/ci/fuzz-*.txt
+          retention-days: 14
 
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
