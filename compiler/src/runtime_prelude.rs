@@ -1908,7 +1908,7 @@ mod __smp_simd {
     // For each of the 16 masks: the bytes that end up in each place, 0x80 for none.
     const PACK_BYTES: [[u8; 16]; 16] = {
         let mut t = [[0x80; 16]; 16];
-        let mut k = 0;
+        let mut k: usize = 0;
         while k < 256 {
             let (m, lane, byte) = (k / 16, k / 4 % 4, k % 4);
             if m >> lane & 1 == 1 { t[m][4 * (m & ((1 << lane) - 1)).count_ones() as usize + byte] = (4 * lane + byte) as u8; }
@@ -1919,7 +1919,7 @@ mod __smp_simd {
     // SSE2 has no such instruction: there the lanes that move by one or three places move by one, then by two.
     const PACK_STEPS: [[[u32; 4]; 2]; 16] = {
         let mut t = [[[0; 4]; 2]; 16];
-        let mut k = 0;
+        let mut k: usize = 0;
         while k < 64 {
             let (m, lane) = (k / 4, k % 4);
             let by = lane - (m & ((1 << lane) - 1)).count_ones() as usize;
