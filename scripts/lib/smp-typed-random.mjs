@@ -200,8 +200,8 @@ class Fn {
     this.vars = [];
     this.loops = 0;
     this.closures = 0;
-    /// Variables that this call lends as `mut`.
-    this.lent = new Set();
+    /// Places that this call lends as `mut`.
+    this.lent = [];
     /// Every variable read since the last look, for the closures.
     this.read = new Set();
     this.changed = new Set();
@@ -249,11 +249,17 @@ class Fn {
   /// The variables that still borrow from `v`.
   borrowers(v) { return this.vars.filter((x) => !x.done && x.roots.has(v)); }
 
-  readable(v) { return !v.moved && !v.done && !this.lent.has(v) && !this.borrowers(v).some((x) => x.excl); }
+  /// `p`: the place in `v` that is meant, if it is not all of `v`. Another field than the lent one is free.
+  isLent(v, p) {
+    const inside = (a, b) => a === b || a.startsWith(`${b}.`) || a.startsWith(`${b}[`);
+    return this.lent.some((l) => l.root === v && (!p || inside(l.reach, p.reach) || inside(p.reach, l.reach)));
+  }
+
+  readable(v, p) { return !v.moved && !v.done && !this.isLent(v, p) && !this.borrowers(v).some((x) => x.excl); }
 
   /// Whether `v` may change now. Ends the slices of it that are not needed any more.
-  changeable(v) {
-    if (v.moved || v.done || this.lent.has(v)) return false;
+  changeable(v, p) {
+    if (v.moved || v.done || this.isLent(v, p)) return false;
     const by = this.borrowers(v);
     if (by.length && by.every((x) => x.loop === this.loops && x.closure === this.closures) && this.R.chance(0.5)) {
       by.forEach((x) => { x.done = true; });
@@ -266,16 +272,16 @@ class Fn {
 
   // --- places: a variable, or a way into one ---
 
-  /// `why`: 'read' or 'change'.
+  /// `why`: 'read' or 'change'. `reach` is the part that Rust borrows: all of a `Vec` for one of its elements.
   places(why, want) {
     const out = [];
-    const add = (root, text, t, path) => { if (want(t)) out.push({ root, text, t, path }); };
-    const into = (root, text, t, d, path) => {
-      add(root, text, t, path);
+    const add = (root, text, t, path, reach) => { if (want(t)) out.push({ root, text, t, path, reach: reach ?? text }); };
+    const into = (root, text, t, d, path, reach) => {
+      add(root, text, t, path, reach);
       if (d <= 0) return;
-      if (t.k === 'struct') for (const f of this.p.structs.get(t.s)) into(root, `${text}.${f.name}`, f.t, d - 1, `${path}.`);
-      if (t.k === 'vec' || t.k === 'slice') into(root, `${text}[]`, t.of, d - 1, `${path}[`);
-      if (t.k === 'vec3') add(root, `${text}.${this.R.pick(['x', 'y', 'z'])}`, F32, `${path}.`);
+      if (t.k === 'struct') for (const f of this.p.structs.get(t.s)) into(root, `${text}.${f.name}`, f.t, d - 1, `${path}.`, reach);
+      if (t.k === 'vec' || t.k === 'slice') into(root, `${text}[]`, t.of, d - 1, `${path}[`, reach ?? (t.k === 'vec' ? text : undefined));
+      if (t.k === 'vec3') add(root, `${text}.${this.R.pick(['x', 'y', 'z'])}`, F32, `${path}.`, reach);
     };
     for (const v of this.visible()) {
       if (v.t.k === 'fn') continue;
@@ -302,7 +308,7 @@ class Fn {
   }
 
   placeToRead(want) {
-    const all = this.places('read', want).filter((p) => this.may(this.readable(p.root)));
+    const all = this.places('read', want).filter((p) => this.may(this.readable(p.root, p)));
     if (!all.length) throw new Stuck();
     return this.R.pick(all);
   }
@@ -311,7 +317,7 @@ class Fn {
     const all = this.places('change', want);
     for (let i = 0; i < 4 && all.length; i++) {
       const p = this.R.pick(all);
-      if (this.may(this.changeable(p.root))) return p;
+      if (this.may(this.changeable(p.root, p))) return p;
     }
     throw new Stuck();
   }
@@ -628,7 +634,7 @@ class Fn {
   /// `f(..)`. The `mut` arguments come first here, because the others may not borrow from the same variables.
   call(f, d) {
     const outer = this.lent;
-    this.lent = new Set(outer);
+    this.lent = [...outer];
     this.calls.add(f.name);
     try {
       const args = [];
@@ -638,7 +644,7 @@ class Fn {
         let text = this.use(place, 'change');
         if (p.t.k === 'slice' && this.R.chance(0.3)) text += `[${this.index()}..]`;
         args[i] = `${p.mode} ${text}`;
-        this.lent.add(place.root);
+        this.lent.push(place);
       });
       f.params.forEach((p, i) => {
         if (p.mode === 'mut' || p.mode === 'out') return;
