@@ -65,7 +65,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). Only certain errors are reported: number types in a `gpu fn` and types in proof code are not checked here.
 
 ### Constants, Tables and `comptime`
 
@@ -118,6 +118,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 1. **Second-class borrows:** Borrowed views (`[]T`, `View[...]`, read/`mut` params) **cannot** be stored inside heap structs or returned past their lexical scope. Subscript projections (`a[i]`) mutably borrow in place.
 2. **Explicit deep copy:** Numbers, `Vec2..4` and SIMD vectors copy when used. A struct or enum does so if it is marked `@copy`, which needs every field to be such a value (`OWN005`). Everything else needs `copy(x)`, so agents never hide accidental O(N) clones; `copy` of a slice or of `xs[a..b]` gives a `Vec`.
 3. **Opt-in `@linear` resources:** Standard values drop deterministically at scope end (RAII). Types marked `@linear` (e.g., `Fence`, `GpuGraph`, `Scope`, `Cap`) **must** be explicitly consumed—forbidding silent leaks and unlocking sound non-`'static` stack-borrowing concurrency.
+4. **Moves and slices are checked in the `.smp` file:** a value that does not copy is gone once it went into another name, a struct, a list, a `move` parameter or a closure that is passed on (`OWN002`). It cannot be taken out of a parameter that only reads, or out of a `Vec` (`OWN007`): write `copy(x)`. Nothing may change what a slice was made from while the slice is still used (`OWN008`), and the slice cannot outlive it (`OWN009`). A closure borrows what it uses; one that is passed to `spawn` takes it.
 
 ---
 

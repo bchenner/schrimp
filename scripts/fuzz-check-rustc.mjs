@@ -205,8 +205,8 @@ function shrink(bad) {
 const log = [];
 /// What `smp check` reports: how often, and where first.
 const reports = new Map();
-function report(name, e) {
-  const kind = `${e.code} ${e.message}`.replace(/`[^`]*`/g, '`_`');
+function report(name, e, careful) {
+  const kind = `${careful ? 'in a careful function: ' : ''}${e.code} ${e.message}`.replace(/`[^`]*`/g, '`_`');
   const r = reports.get(kind) ?? { n: 0, at: [] };
   r.n++;
   if (r.at.length < 6) r.at.push(`${name}: ${e.message}\n        ${e.text}`);
@@ -268,7 +268,7 @@ if (opt.wrong) {
       const prog = genProgram(rng(seed), name, { fns: opt.fns, reckless: opt.reckless });
       const keep = accepted(prog, prog.fns, path.join(dir, `${name}.smp`), (e) => {
         stats.rejected[e.code] = (stats.rejected[e.code] ?? 0) + 1;
-        report(name, e);
+        report(name, e, prog.fns.find((f) => f.name === e.fn)?.careful);
       });
       stats.functions += prog.fns.length;
       stats.accepted += keep.length;

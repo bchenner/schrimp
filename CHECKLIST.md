@@ -25,7 +25,9 @@
 
 ## 2. Memory Safety, Ownership, Reactivity & Concurrency (Tracks 2, 8, 9)
 - [x] **Mutable Value Semantics (MVS) `noalias` checker (`OWN001`)** — zero `'a` lifetime calculus
-- [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`)
+- [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`) *(tests/conformance/moved_values.smp, not_mut.smp)*
+- [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
+- [x] **What `smp check` accepts, rustc accepts:** random typed programs in CI, and programs with one mistake made on purpose *(scripts/fuzz-check-rustc.mjs)*
 - [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T` inside structs
 - [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam), and `@copy` structs and enums that copy when used (`OWN005` if a field cannot) *(tests/conformance/copies.smp, copies_not_plain.smp)*
 - [x] **Built-in reactive `Signal[T]` primitive** (`.get()`, `.set()`, `.version()`) for borrow-free UI/graph state (Track 9)

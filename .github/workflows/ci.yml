@@ -36,7 +36,10 @@ jobs:
         run: python -m pip install --upgrade pip && python -m pip install -r scripts/requirements-verify.txt
 
       - name: Run compiler unit tests
-        run: cargo test --manifest-path compiler/Cargo.toml
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          cargo test --manifest-path compiler/Cargo.toml 2>&1 | tee out/ci/unit-tests.txt
 
       # The steps after this one run whatever the others found, so one push shows every failure.
       - name: Build schrimp (release)
@@ -108,7 +111,8 @@ jobs:
 
       - name: Conformance in debug, --release and as a Rust module
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/test-conformance.mjs
+        shell: bash
+        run: node scripts/test-conformance.mjs 2>&1 | tee out/ci/conformance.txt
 
       - name: Every library target used by its host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -141,12 +145,12 @@ jobs:
         shell: bash
         run: node scripts/fuzz-check-rustc.mjs --rejected --seed=1 --programs=120 --seconds=120 --show=4 | tee out/ci/fuzz-rejected.txt
 
-      - name: Keep what the random programs found
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - name: Keep the output of the tests
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-${{ matrix.os }}
-          path: out/ci/fuzz-*.txt
+          name: reports-${{ matrix.os }}
+          path: out/ci/*.txt
           retention-days: 14
 
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL

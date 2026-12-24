@@ -1938,7 +1938,8 @@ impl<'w> Checker<'w> {
             return Ty::Bool;
         }
         let (a, b) = (self.infer(l), self.infer(r));
-        if self.seen(&a) == Ty::Unknown || self.seen(&b) == Ty::Unknown {
+        // An operator does not tell Rust the type of a side that is open, except next to a type only Rust knows.
+        if self.shallow(&a) == Ty::Unknown || self.shallow(&b) == Ty::Unknown {
             self.loose(&a);
             self.loose(&b);
         }

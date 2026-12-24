@@ -28,9 +28,14 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
+| `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..` |
+| `TYP009` | Nothing tells the type: `let v = vec_new();` that nobody fills, `None` alone, a closure nobody calls | Write it: `let v: Vec[u32] = vec_new();` |
 | `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
-| `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut` |
+| `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
+| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`) | `copy(x)`, or declare the parameter `move x` |
+| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])` |
+| `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name | Return `Vec[T]`; give the value a name first |
 | `OWN004` | Borrowed slice stored in struct | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
 | `OWN006` | A returned slice that not exactly one parameter can own | Return `Vec[T]`; call a `comptime fn` that makes a table in a `const` or `comptime` block |
 | `CMP001` | Code that cannot run in the compiler (I/O, `sin`/`pow`/`exp`, a function that is not `comptime fn`) | Mark the callee `comptime fn`, or write the values out |

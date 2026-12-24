@@ -3,8 +3,9 @@
 // makes programs that also have to give the right result; it uses much less of the language.)
 //
 // The generator follows the ownership rules itself: it knows which variable moved, which one a slice
-// still needs, and which one is only borrowed. `reckless` is the chance to break such a rule at one
-// choice. What comes out then may be right or wrong: `smp check` and rustc have to agree on it.
+// still needs, and which one is only borrowed. In one function of four it breaks such a rule at some
+// choices: `reckless` is the chance. What comes out may be right or wrong: `smp check` and rustc have to
+// agree on it.
 
 const cache = new Map();
 const type = (s, k, rest = {}) => {
@@ -192,11 +193,12 @@ class Fn {
     this.changed = new Set();
     this.budget = 60;
     this.calls = new Set();
+    this.reckless = this.R.chance(0.25) ? prog.reckless : 0;
   }
 
   // --- names and rules ---
 
-  may(ok) { return ok || this.R.chance(this.p.reckless); }
+  may(ok) { return ok || (this.reckless > 0 && this.R.chance(this.reckless)); }
 
   copies(t) { return this.p.copies(t); }
 
@@ -425,7 +427,7 @@ class Fn {
         () => `(${this.value(R.pick(INTS))}).to_string()`,
         () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['to_uppercase', 'to_lowercase'])}()`,
       ];
-      case 'vec3': return [() => `(${e(t)} ${R.pick(['+', '-'])} ${e(t)})`, () => `scale_v3(${e(t)}, ${e(F32)})`, () => `(${e(t)} * ${e(F32)})`];
+      case 'vec3': return [() => `(${e(t)} ${R.pick(['+', '-'])} ${e(t)})`, () => `scale_v3(${e(t)}, ${e(F32)})`, () => `(${e(t)} * ${e(t)})`];
       case 'lanes': return [
         () => `${e(t)}.${R.pick(['add', 'mul', 'min'])}(${e(t)})`,
         () => `F32x4::load(${this.use(this.placeToRead((x) => (x.k === 'vec' || x.k === 'slice') && x.of === F32), 'read')}, ${this.small()})`,
@@ -569,7 +571,7 @@ class Fn {
     const bindTo = (of) => () => this.bind({ name, t: of, own: !place || this.copies(of), roots: new Set(place && !this.copies(of) ? [place.root] : []) });
     const all = (rows) => {
       if (rows.length > 1 && R.chance(0.2)) return [...rows.slice(0, 1 + R.int(rows.length - 1)), { pattern: '_' }];
-      return this.may(true) && !R.chance(this.p.reckless) ? rows : rows.slice(1);
+      return this.may(false) ? rows.slice(1) : rows;
     };
     const holds = (head, of) => (R.chance(0.85) ? { pattern: `${head}(${name})`, bind: bindTo(of) } : { pattern: `${head}(_)` });
     switch (t.k) {
@@ -697,7 +699,6 @@ class Fn {
     }
     const uses = new Set([...this.read, ...this.changed].filter((v) => this.vars.includes(v)));
     const excl = this.changed.size > 0;
-    if (!params.length) for (const v of uses) if (!this.copies(v.t)) v.moved = true;
     for (const v of this.read) read.add(v);
     for (const v of this.changed) changed.add(v);
     [this.read, this.changed] = [read, changed];
@@ -846,7 +847,7 @@ class Fn {
     }
     if (ret !== VOID) body.push(line(R.chance(0.15) ? last.slice(4, -1) : last));
     const list = params.map((x) => `${x.mode === 'read' ? '' : `${x.mode} `}${x.name}: ${x.t.s}`).join(', ');
-    return { name: this.name, head: `pub fn ${this.name}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, body, calls: this.calls };
+    return { name: this.name, head: `pub fn ${this.name}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, body, calls: this.calls, careful: this.reckless === 0 };
   }
 
   /// One statement that breaks one rule, whatever the rest of the function does.
