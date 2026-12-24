@@ -4,7 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # More random programs than a pull request gets: gh workflow run ci.yml --ref <branch> -f fuzz_programs=1000 -f fuzz_seed=5000
   workflow_dispatch:
+    inputs:
+      fuzz_programs: { description: Random programs, default: '40' }
+      fuzz_seed: { description: First seed, default: '1' }
 
 jobs:
   test-compiler:
@@ -120,7 +124,11 @@ jobs:
 
       - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/fuzz-release-diff.mjs --seed=1 --programs=40 --seconds=240
+        shell: bash
+        env:
+          PROGRAMS: ${{ inputs.fuzz_programs || '40' }}
+          SEED: ${{ inputs.fuzz_seed || '1' }}
+        run: node scripts/fuzz-release-diff.mjs "--seed=$SEED" "--programs=$PROGRAMS" "--seconds=$((PROGRAMS * 6))"
 
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
