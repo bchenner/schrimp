@@ -1489,9 +1489,10 @@ impl SmpInspect for F8E5 { fn smp_inspect(&self) -> String { format!("f8e5({})",
 
 // === @smp-simd-begin ===
 // 128-bit vectors: F32x4 F64x2 I32x4 U32x4 I16x8 U8x16 and the masks M32x4 M64x2 M16x8 M8x16.
-// Every operation has up to three bodies side by side, and one is picked at compile time:
+// Every operation has up to four bodies side by side, and one is picked at compile time:
 //   wasm   core::arch::wasm32, when `simd128` is on
 //   sse    core::arch::x86_64, SSE2; a body marked `sse41` replaces it when SSE4.1 is on
+//   neon   core::arch::aarch64; where an operation has none, the body `any` works on `arr` and `of`
 //   any    plain arrays, for every other target and for wasm without `simd128`
 // All bodies of one operation give the same bits. A NaN is the one thing the hardware does not agree
 // on, so every NaN that leaves a float vector (`lane`, `store`, `to_bits`, `hsum`, `hmin`, `hmax`) is
@@ -1509,26 +1510,34 @@ mod __smp_simd {
     use core::arch::wasm32::*;
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     use core::arch::x86_64::*;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
+    use core::arch::aarch64::*;
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     macro_rules! pick {
-        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, any: $a:expr) => { unsafe { $w } };
+        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, $(neon: $o:expr,)? any: $a:expr) => { unsafe { $w } };
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
+    macro_rules! pick {
+        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, neon: $o:expr, any: $a:expr) => { unsafe { $o } };
+        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, any: $a:expr) => { $a };
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", target_feature = "sse4.1"))]
     macro_rules! pick {
-        (wasm: $w:expr, sse41: $n:expr, sse: $s:expr, any: $a:expr) => { unsafe { $n } };
-        (wasm: $w:expr, sse: $s:expr, any: $a:expr) => { unsafe { $s } };
+        (wasm: $w:expr, sse41: $n:expr, sse: $s:expr, $(neon: $o:expr,)? any: $a:expr) => { unsafe { $n } };
+        (wasm: $w:expr, sse: $s:expr, $(neon: $o:expr,)? any: $a:expr) => { unsafe { $s } };
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(target_feature = "sse4.1")))]
     macro_rules! pick {
-        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, any: $a:expr) => { unsafe { $s } };
+        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, $(neon: $o:expr,)? any: $a:expr) => { unsafe { $s } };
     }
     #[cfg(not(any(
         all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "x86_64", target_feature = "sse2")
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
     )))]
     macro_rules! pick {
-        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, any: $a:expr) => { $a };
+        (wasm: $w:expr, $(sse41: $n:expr,)? sse: $s:expr, $(neon: $o:expr,)? any: $a:expr) => { $a };
     }
 
     // What each vector is made of.
@@ -1544,9 +1553,16 @@ mod __smp_simd {
         pub type F32x4 = __m128; pub type F64x2 = __m128d; pub type I32x4 = __m128i; pub type U32x4 = __m128i; pub type I16x8 = __m128i;
         pub type U8x16 = __m128i; pub type M32x4 = __m128i; pub type M64x2 = __m128i; pub type M16x8 = __m128i; pub type M8x16 = __m128i;
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
+    mod raw {
+        use core::arch::aarch64::{float32x4_t, float64x2_t, int16x8_t, int32x4_t, uint8x16_t, uint16x8_t, uint32x4_t, uint64x2_t};
+        pub type F32x4 = float32x4_t; pub type F64x2 = float64x2_t; pub type I32x4 = int32x4_t; pub type U32x4 = uint32x4_t; pub type I16x8 = int16x8_t;
+        pub type U8x16 = uint8x16_t; pub type M32x4 = uint32x4_t; pub type M64x2 = uint64x2_t; pub type M16x8 = uint16x8_t; pub type M8x16 = uint8x16_t;
+    }
     #[cfg(not(any(
         all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "x86_64", target_feature = "sse2")
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(target_arch = "aarch64", target_feature = "neon", target_endian = "little")
     )))]
     mod raw {
         pub type F32x4 = [f32; 4]; pub type F64x2 = [f64; 2]; pub type I32x4 = [i32; 4]; pub type U32x4 = [u32; 4]; pub type I16x8 = [i16; 8];
@@ -1616,7 +1632,7 @@ mod __smp_simd {
 
     // Masks: the result of a comparison. `bitmask` has lane 0 in bit 0.
     macro_rules! mask {
-        ($m:ident, $t:ident, $n:literal, $name:literal, $all_true:ident, $bits_wasm:ident, |$x:ident| $bits_sse:expr) => {
+        ($m:ident, $t:ident, $n:literal, $name:literal, $all_true:ident, $bits_wasm:ident, |$x:ident| $bits_sse:expr, $bits_neon:expr, $count_neon:expr) => {
             #[repr(C, align(16))] #[derive(Clone, Copy)] pub struct $m(raw::$m);
             impl $m {
                 #[inline(always)] fn arr(self) -> [$t; $n] { unsafe { core::mem::transmute(self.0) } }
@@ -1626,14 +1642,19 @@ mod __smp_simd {
                 #[inline(always)] pub fn lane(self, i: usize) -> bool { self.arr()[i] != 0 }
                 #[inline(always)] pub fn bitmask(self) -> u32 {
                     pick!(wasm: $bits_wasm(self.0) as u32, sse: { let $x = self.0; ($bits_sse) as u32 },
+                          neon: { let $x = self.0; ($bits_neon) as u32 },
                           any: self.arr().iter().enumerate().fold(0, |acc, (i, x)| acc | ((*x != 0) as u32) << i))
                 }
-                #[inline(always)] pub fn count(self) -> u32 { self.bitmask().count_ones() }
+                #[inline(always)] pub fn count(self) -> u32 {
+                    pick!(wasm: self.bitmask().count_ones(), sse: self.bitmask().count_ones(), neon: { let $x = self.0; ($count_neon) as u32 }, any: self.bitmask().count_ones())
+                }
                 #[inline(always)] pub fn any(self) -> bool {
-                    pick!(wasm: v128_any_true(self.0), sse: _mm_movemask_epi8(self.0) != 0, any: self.arr().iter().any(|x| *x != 0))
+                    pick!(wasm: v128_any_true(self.0), sse: _mm_movemask_epi8(self.0) != 0,
+                          neon: vmaxvq_u32(core::mem::transmute(self.0)) != 0, any: self.arr().iter().any(|x| *x != 0))
                 }
                 #[inline(always)] pub fn all(self) -> bool {
-                    pick!(wasm: $all_true(self.0), sse: _mm_movemask_epi8(self.0) == 0xffff, any: self.arr().iter().all(|x| *x != 0))
+                    pick!(wasm: $all_true(self.0), sse: _mm_movemask_epi8(self.0) == 0xffff,
+                          neon: vminvq_u32(core::mem::transmute(self.0)) == !0, any: self.arr().iter().all(|x| *x != 0))
                 }
                 #[inline(always)] pub fn select<V: SmpSelect<$m>>(self, a: V, b: V) -> V { V::__smp_select(self, a, b) }
             }
@@ -1650,32 +1671,45 @@ mod __smp_simd {
             }
         };
     }
-    mask!(M32x4, u32, 4, "m32x4", u32x4_all_true, u32x4_bitmask, |x| _mm_movemask_ps(_mm_castsi128_ps(x)));
-    mask!(M64x2, u64, 2, "m64x2", u64x2_all_true, u64x2_bitmask, |x| _mm_movemask_pd(_mm_castsi128_pd(x)));
-    mask!(M16x8, u16, 8, "m16x8", u16x8_all_true, u16x8_bitmask, |x| _mm_movemask_epi8(_mm_packs_epi16(x, _mm_setzero_si128())));
-    mask!(M8x16, u8, 16, "m8x16", u8x16_all_true, u8x16_bitmask, |x| _mm_movemask_epi8(x));
+    mask!(M32x4, u32, 4, "m32x4", u32x4_all_true, u32x4_bitmask, |x| _mm_movemask_ps(_mm_castsi128_ps(x)),
+        vaddvq_u32(vandq_u32(x, core::mem::transmute([1u32, 2, 4, 8]))), vaddvq_u32(vshrq_n_u32::<31>(x)));
+    mask!(M64x2, u64, 2, "m64x2", u64x2_all_true, u64x2_bitmask, |x| _mm_movemask_pd(_mm_castsi128_pd(x)),
+        vaddvq_u64(vandq_u64(x, core::mem::transmute([1u64, 2]))), vaddvq_u64(vshrq_n_u64::<63>(x)));
+    mask!(M16x8, u16, 8, "m16x8", u16x8_all_true, u16x8_bitmask, |x| _mm_movemask_epi8(_mm_packs_epi16(x, _mm_setzero_si128())),
+        vaddvq_u16(vandq_u16(x, core::mem::transmute([1u16, 2, 4, 8, 16, 32, 64, 128]))), vaddvq_u16(vshrq_n_u16::<15>(x)));
+    mask!(M8x16, u8, 16, "m8x16", u8x16_all_true, u8x16_bitmask, |x| _mm_movemask_epi8(x),
+        { let b = vandq_u8(x, core::mem::transmute([1u8, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]));
+          vaddv_u8(vget_low_u8(b)) as u32 | (vaddv_u8(vget_high_u8(b)) as u32) << 8 }, vaddvq_u8(vshrq_n_u8::<7>(x)));
 
-    macro_rules! bits { ($($v:ident)+) => { $(impl $v {
-        #[inline(always)] pub fn and(self, o: Self) -> Self { Self(pick!(wasm: v128_and(self.0, o.0), sse: _mm_and_si128(self.0, o.0), any: zip(self.0, o.0, |a, b| a & b))) }
-        #[inline(always)] pub fn or(self, o: Self) -> Self { Self(pick!(wasm: v128_or(self.0, o.0), sse: _mm_or_si128(self.0, o.0), any: zip(self.0, o.0, |a, b| a | b))) }
-        #[inline(always)] pub fn xor(self, o: Self) -> Self { Self(pick!(wasm: v128_xor(self.0, o.0), sse: _mm_xor_si128(self.0, o.0), any: zip(self.0, o.0, |a, b| a ^ b))) }
-        #[inline(always)] pub fn not(self) -> Self { Self(pick!(wasm: v128_not(self.0), sse: _mm_xor_si128(self.0, _mm_set1_epi32(-1)), any: map(self.0, |a| !a))) }
+    macro_rules! bits { ($($v:ident $nand:ident $nor:ident $nxor:ident $nset1:ident;)+) => { $(impl $v {
+        #[inline(always)] pub fn and(self, o: Self) -> Self { Self(pick!(wasm: v128_and(self.0, o.0), sse: _mm_and_si128(self.0, o.0), neon: $nand(self.0, o.0), any: zip(self.0, o.0, |a, b| a & b))) }
+        #[inline(always)] pub fn or(self, o: Self) -> Self { Self(pick!(wasm: v128_or(self.0, o.0), sse: _mm_or_si128(self.0, o.0), neon: $nor(self.0, o.0), any: zip(self.0, o.0, |a, b| a | b))) }
+        #[inline(always)] pub fn xor(self, o: Self) -> Self { Self(pick!(wasm: v128_xor(self.0, o.0), sse: _mm_xor_si128(self.0, o.0), neon: $nxor(self.0, o.0), any: zip(self.0, o.0, |a, b| a ^ b))) }
+        #[inline(always)] pub fn not(self) -> Self { Self(pick!(wasm: v128_not(self.0), sse: _mm_xor_si128(self.0, _mm_set1_epi32(-1)), neon: $nxor(self.0, $nset1(!0)), any: map(self.0, |a| !a))) }
     })+ } }
-    bits!(I32x4 U32x4 I16x8 U8x16 M32x4 M64x2 M16x8 M8x16);
+    bits!(I32x4 vandq_s32 vorrq_s32 veorq_s32 vdupq_n_s32;
+          U32x4 vandq_u32 vorrq_u32 veorq_u32 vdupq_n_u32;
+          I16x8 vandq_s16 vorrq_s16 veorq_s16 vdupq_n_s16;
+          U8x16 vandq_u8 vorrq_u8 veorq_u8 vdupq_n_u8;
+          M32x4 vandq_u32 vorrq_u32 veorq_u32 vdupq_n_u32;
+          M64x2 vandq_u64 vorrq_u64 veorq_u64 vdupq_n_u64;
+          M16x8 vandq_u16 vorrq_u16 veorq_u16 vdupq_n_u16;
+          M8x16 vandq_u8 vorrq_u8 veorq_u8 vdupq_n_u8;);
 
     // `mask.select(a, b)`: lanes of `a` where the mask is true, lanes of `b` where it is false.
     pub trait SmpSelect<M>: Sized { fn __smp_select(m: M, a: Self, b: Self) -> Self; }
-    macro_rules! select { ($($v:ident $m:ident $to:ident $from:ident;)+) => { $(impl SmpSelect<$m> for $v {
+    macro_rules! select { ($($v:ident $m:ident $to:ident $from:ident $nsel:ident;)+) => { $(impl SmpSelect<$m> for $v {
         #[inline(always)] fn __smp_select(m: $m, a: Self, b: Self) -> Self {
             Self(pick!(wasm: v128_bitselect(a.0, b.0, m.0),
                 sse41: $from(_mm_blendv_epi8($to(b.0), $to(a.0), m.0)),
                 sse: $from(_mm_or_si128(_mm_and_si128(m.0, $to(a.0)), _mm_andnot_si128(m.0, $to(b.0)))),
+                neon: $nsel(m.0, a.0, b.0),
                 any: core::array::from_fn(|i| if m.0[i] != 0 { a.0[i] } else { b.0[i] })))
         }
     })+ } }
     #[inline(always)] fn same<T>(x: T) -> T { x }
-    select!(F32x4 M32x4 _mm_castps_si128 _mm_castsi128_ps; F64x2 M64x2 _mm_castpd_si128 _mm_castsi128_pd;
-            I32x4 M32x4 same same; U32x4 M32x4 same same; I16x8 M16x8 same same; U8x16 M8x16 same same;);
+    select!(F32x4 M32x4 _mm_castps_si128 _mm_castsi128_ps vbslq_f32; F64x2 M64x2 _mm_castpd_si128 _mm_castsi128_pd vbslq_f64;
+            I32x4 M32x4 same same vbslq_s32; U32x4 M32x4 same same vbslq_u32; I16x8 M16x8 same same vbslq_s16; U8x16 M8x16 same same vbslq_u8;);
 
     // Lanes picked by constants. Code generation passes the literals of `v.swizzle(2, 1, 0, 3)` and
     // `v.shuffle(w, 0, 1, 4, 5)` as const parameters. Lanes of `w` count on from the lanes of `v`.
@@ -1704,31 +1738,33 @@ mod __smp_simd {
         $splat:ident $add:ident $sub:ident $mul:ident $div:ident $neg:ident $abs:ident $sqrt:ident $pmin:ident $pmax:ident
         $floor:ident $ceil:ident $trunc:ident $nearest:ident $eq:ident $ne:ident $lt:ident $le:ident,
         $xset1:ident $xadd:ident $xsub:ident $xmul:ident $xdiv:ident $xxor:ident $xandnot:ident $xsqrt:ident $xmin:ident $xmax:ident
-        $xfloor:ident $xceil:ident $xround:ident $xeq:ident $xne:ident $xlt:ident $xle:ident $xbitor:ident $xbitand:ident) => { impl $v {
+        $xfloor:ident $xceil:ident $xround:ident $xeq:ident $xne:ident $xlt:ident $xle:ident $xbitor:ident $xbitand:ident,
+        $nset1:ident $nadd:ident $nsub:ident $nmul:ident $ndiv:ident $nneg:ident $nabs:ident $nsqrt:ident
+        $nfloor:ident $nceil:ident $ntrunc:ident $nnearest:ident $neq:ident $nlt:ident $nle:ident $nsel:ident $nbits:ident $nfrom:ident $nornot:ident) => { impl $v {
         // Not `x.is_nan()`: LLVM takes `sqrt(x) is NaN ? this NaN : sqrt(x)` for `sqrt(x)` and keeps the NaN of the CPU.
         #[inline(always)] fn one_nan(x: $t) -> $t { if x.to_bits() & (!0 >> 1) > $t::INFINITY.to_bits() { $t::from_bits(!0) } else { x } }
-        #[inline(always)] fn out(self) -> Self { Self(pick!(wasm: v128_or(self.0, $ne(self.0, self.0)), sse: $xbitor(self.0, $xne(self.0, self.0)), any: map(self.0, Self::one_nan))) }
-        #[inline(always)] pub fn splat(x: $t) -> Self { Self(pick!(wasm: $splat(x), sse: $xset1(x), any: [x; { 16 / size_of::<$t>() }])) }
-        #[inline(always)] pub fn add(self, o: Self) -> Self { Self(pick!(wasm: $add(self.0, o.0), sse: $xadd(self.0, o.0), any: zip(self.0, o.0, |a, b| a + b))) }
-        #[inline(always)] pub fn sub(self, o: Self) -> Self { Self(pick!(wasm: $sub(self.0, o.0), sse: $xsub(self.0, o.0), any: zip(self.0, o.0, |a, b| a - b))) }
-        #[inline(always)] pub fn mul(self, o: Self) -> Self { Self(pick!(wasm: $mul(self.0, o.0), sse: $xmul(self.0, o.0), any: zip(self.0, o.0, |a, b| a * b))) }
-        #[inline(always)] pub fn div(self, o: Self) -> Self { Self(pick!(wasm: $div(self.0, o.0), sse: $xdiv(self.0, o.0), any: zip(self.0, o.0, |a, b| a / b))) }
-        #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: $neg(self.0), sse: $xxor(self.0, $xset1(-0.0)), any: map(self.0, |a| -a))) }
-        #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: $abs(self.0), sse: $xandnot($xset1(-0.0), self.0), any: map(self.0, |a| a.abs()))) }
-        #[inline(always)] pub fn sqrt(self) -> Self { Self(pick!(wasm: $sqrt(self.0), sse: $xsqrt(self.0), any: map(self.0, |a| a.sqrt()))) }
-        #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: $pmin(o.0, self.0), sse: $xmin(self.0, o.0), any: zip(self.0, o.0, |a, b| if a < b { a } else { b }))) }
-        #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: $pmax(o.0, self.0), sse: $xmax(self.0, o.0), any: zip(self.0, o.0, |a, b| if a > b { a } else { b }))) }
+        #[inline(always)] fn out(self) -> Self { Self(pick!(wasm: v128_or(self.0, $ne(self.0, self.0)), sse: $xbitor(self.0, $xne(self.0, self.0)), neon: $nfrom($nornot($nbits(self.0), $neq(self.0, self.0))), any: map(self.0, Self::one_nan))) }
+        #[inline(always)] pub fn splat(x: $t) -> Self { Self(pick!(wasm: $splat(x), sse: $xset1(x), neon: $nset1(x), any: [x; { 16 / size_of::<$t>() }])) }
+        #[inline(always)] pub fn add(self, o: Self) -> Self { Self(pick!(wasm: $add(self.0, o.0), sse: $xadd(self.0, o.0), neon: $nadd(self.0, o.0), any: zip(self.0, o.0, |a, b| a + b))) }
+        #[inline(always)] pub fn sub(self, o: Self) -> Self { Self(pick!(wasm: $sub(self.0, o.0), sse: $xsub(self.0, o.0), neon: $nsub(self.0, o.0), any: zip(self.0, o.0, |a, b| a - b))) }
+        #[inline(always)] pub fn mul(self, o: Self) -> Self { Self(pick!(wasm: $mul(self.0, o.0), sse: $xmul(self.0, o.0), neon: $nmul(self.0, o.0), any: zip(self.0, o.0, |a, b| a * b))) }
+        #[inline(always)] pub fn div(self, o: Self) -> Self { Self(pick!(wasm: $div(self.0, o.0), sse: $xdiv(self.0, o.0), neon: $ndiv(self.0, o.0), any: zip(self.0, o.0, |a, b| a / b))) }
+        #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: $neg(self.0), sse: $xxor(self.0, $xset1(-0.0)), neon: $nneg(self.0), any: map(self.0, |a| -a))) }
+        #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: $abs(self.0), sse: $xandnot($xset1(-0.0), self.0), neon: $nabs(self.0), any: map(self.0, |a| a.abs()))) }
+        #[inline(always)] pub fn sqrt(self) -> Self { Self(pick!(wasm: $sqrt(self.0), sse: $xsqrt(self.0), neon: $nsqrt(self.0), any: map(self.0, |a| a.sqrt()))) }
+        #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: $pmin(o.0, self.0), sse: $xmin(self.0, o.0), neon: $nsel($nlt(self.0, o.0), self.0, o.0), any: zip(self.0, o.0, |a, b| if a < b { a } else { b }))) }
+        #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: $pmax(o.0, self.0), sse: $xmax(self.0, o.0), neon: $nsel($nlt(o.0, self.0), self.0, o.0), any: zip(self.0, o.0, |a, b| if a > b { a } else { b }))) }
         #[inline(always)] pub fn clamp(self, lo: Self, hi: Self) -> Self { hi.min(lo.max(self)) }
-        #[inline(always)] pub fn eq(self, o: Self) -> $m { pick!(wasm: $m($eq(self.0, o.0)), sse: $m($cast($xeq(self.0, o.0))), any: $m::ones(zip(self.0, o.0, |a, b| a == b))) }
-        #[inline(always)] pub fn ne(self, o: Self) -> $m { pick!(wasm: $m($ne(self.0, o.0)), sse: $m($cast($xne(self.0, o.0))), any: $m::ones(zip(self.0, o.0, |a, b| a != b))) }
-        #[inline(always)] pub fn lt(self, o: Self) -> $m { pick!(wasm: $m($lt(self.0, o.0)), sse: $m($cast($xlt(self.0, o.0))), any: $m::ones(zip(self.0, o.0, |a, b| a < b))) }
-        #[inline(always)] pub fn le(self, o: Self) -> $m { pick!(wasm: $m($le(self.0, o.0)), sse: $m($cast($xle(self.0, o.0))), any: $m::ones(zip(self.0, o.0, |a, b| a <= b))) }
+        #[inline(always)] pub fn eq(self, o: Self) -> $m { pick!(wasm: $m($eq(self.0, o.0)), sse: $m($cast($xeq(self.0, o.0))), neon: $m($neq(self.0, o.0)), any: $m::ones(zip(self.0, o.0, |a, b| a == b))) }
+        #[inline(always)] pub fn ne(self, o: Self) -> $m { pick!(wasm: $m($ne(self.0, o.0)), sse: $m($cast($xne(self.0, o.0))), neon: self.eq(o).not(), any: $m::ones(zip(self.0, o.0, |a, b| a != b))) }
+        #[inline(always)] pub fn lt(self, o: Self) -> $m { pick!(wasm: $m($lt(self.0, o.0)), sse: $m($cast($xlt(self.0, o.0))), neon: $m($nlt(self.0, o.0)), any: $m::ones(zip(self.0, o.0, |a, b| a < b))) }
+        #[inline(always)] pub fn le(self, o: Self) -> $m { pick!(wasm: $m($le(self.0, o.0)), sse: $m($cast($xle(self.0, o.0))), neon: $m($nle(self.0, o.0)), any: $m::ones(zip(self.0, o.0, |a, b| a <= b))) }
         #[inline(always)] pub fn gt(self, o: Self) -> $m { o.lt(self) }
         #[inline(always)] pub fn ge(self, o: Self) -> $m { o.le(self) }
-        #[inline(always)] pub fn floor(self) -> Self { pick!(wasm: Self($floor(self.0)), sse41: Self($xfloor(self.0)), sse: { let t = self.nearest(); t.sub(t.gt(self).select(Self::splat(1.0), Self::splat(0.0))) }, any: Self(map(self.0, |a| a.floor()))) }
-        #[inline(always)] pub fn ceil(self) -> Self { pick!(wasm: Self($ceil(self.0)), sse41: Self($xceil(self.0)), sse: self.neg().floor().neg(), any: Self(map(self.0, |a| a.ceil()))) }
-        #[inline(always)] pub fn trunc(self) -> Self { pick!(wasm: Self($trunc(self.0)), sse41: Self($xround::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>(self.0)), sse: self.abs().floor().signed_as(self), any: Self(map(self.0, |a| a.trunc()))) }
-        #[inline(always)] pub fn round_even(self) -> Self { pick!(wasm: Self($nearest(self.0)), sse41: Self($xround::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(self.0)), sse: self.nearest(), any: self.nearest()) }
+        #[inline(always)] pub fn floor(self) -> Self { pick!(wasm: Self($floor(self.0)), sse41: Self($xfloor(self.0)), sse: { let t = self.nearest(); t.sub(t.gt(self).select(Self::splat(1.0), Self::splat(0.0))) }, neon: Self($nfloor(self.0)), any: Self(map(self.0, |a| a.floor()))) }
+        #[inline(always)] pub fn ceil(self) -> Self { pick!(wasm: Self($ceil(self.0)), sse41: Self($xceil(self.0)), sse: self.neg().floor().neg(), neon: Self($nceil(self.0)), any: Self(map(self.0, |a| a.ceil()))) }
+        #[inline(always)] pub fn trunc(self) -> Self { pick!(wasm: Self($trunc(self.0)), sse41: Self($xround::<{ _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC }>(self.0)), sse: self.abs().floor().signed_as(self), neon: Self($ntrunc(self.0)), any: Self(map(self.0, |a| a.trunc()))) }
+        #[inline(always)] pub fn round_even(self) -> Self { pick!(wasm: Self($nearest(self.0)), sse41: Self($xround::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(self.0)), sse: self.nearest(), neon: Self($nnearest(self.0)), any: self.nearest()) }
         // Adding 2^23 (f32) or 2^52 (f64) leaves no room for a fraction, so the sum is rounded to an
         // integer, ties to even. Larger values are integers already, and NaN fails the comparison.
         #[inline(always)] fn nearest(self) -> Self {
@@ -1737,19 +1773,23 @@ mod __smp_simd {
         }
         // For a vector without sign bits: takes the sign bits of `o`.
         #[inline(always)] fn signed_as(self, o: Self) -> Self {
-            pick!(wasm: Self(v128_or(self.0, v128_and(o.0, $splat(-0.0)))), sse: Self($xbitor(self.0, $xbitand(o.0, $xset1(-0.0)))), any: Self(zip(self.0, o.0, |a, b| a.copysign(b))))
+            pick!(wasm: Self(v128_or(self.0, v128_and(o.0, $splat(-0.0)))), sse: Self($xbitor(self.0, $xbitand(o.0, $xset1(-0.0)))), neon: Self($nsel($nbits($nset1(-0.0)), o.0, self.0)), any: Self(zip(self.0, o.0, |a, b| a.copysign(b))))
         }
     } } }
     float!(F32x4, f32, M32x4, 8388608.0, _mm_castps_si128,
         f32x4_splat f32x4_add f32x4_sub f32x4_mul f32x4_div f32x4_neg f32x4_abs f32x4_sqrt f32x4_pmin f32x4_pmax
         f32x4_floor f32x4_ceil f32x4_trunc f32x4_nearest f32x4_eq f32x4_ne f32x4_lt f32x4_le,
         _mm_set1_ps _mm_add_ps _mm_sub_ps _mm_mul_ps _mm_div_ps _mm_xor_ps _mm_andnot_ps _mm_sqrt_ps _mm_min_ps _mm_max_ps
-        _mm_floor_ps _mm_ceil_ps _mm_round_ps _mm_cmpeq_ps _mm_cmpneq_ps _mm_cmplt_ps _mm_cmple_ps _mm_or_ps _mm_and_ps);
+        _mm_floor_ps _mm_ceil_ps _mm_round_ps _mm_cmpeq_ps _mm_cmpneq_ps _mm_cmplt_ps _mm_cmple_ps _mm_or_ps _mm_and_ps,
+        vdupq_n_f32 vaddq_f32 vsubq_f32 vmulq_f32 vdivq_f32 vnegq_f32 vabsq_f32 vsqrtq_f32
+        vrndmq_f32 vrndpq_f32 vrndq_f32 vrndnq_f32 vceqq_f32 vcltq_f32 vcleq_f32 vbslq_f32 vreinterpretq_u32_f32 vreinterpretq_f32_u32 vornq_u32);
     float!(F64x2, f64, M64x2, 4503599627370496.0, _mm_castpd_si128,
         f64x2_splat f64x2_add f64x2_sub f64x2_mul f64x2_div f64x2_neg f64x2_abs f64x2_sqrt f64x2_pmin f64x2_pmax
         f64x2_floor f64x2_ceil f64x2_trunc f64x2_nearest f64x2_eq f64x2_ne f64x2_lt f64x2_le,
         _mm_set1_pd _mm_add_pd _mm_sub_pd _mm_mul_pd _mm_div_pd _mm_xor_pd _mm_andnot_pd _mm_sqrt_pd _mm_min_pd _mm_max_pd
-        _mm_floor_pd _mm_ceil_pd _mm_round_pd _mm_cmpeq_pd _mm_cmpneq_pd _mm_cmplt_pd _mm_cmple_pd _mm_or_pd _mm_and_pd);
+        _mm_floor_pd _mm_ceil_pd _mm_round_pd _mm_cmpeq_pd _mm_cmpneq_pd _mm_cmplt_pd _mm_cmple_pd _mm_or_pd _mm_and_pd,
+        vdupq_n_f64 vaddq_f64 vsubq_f64 vmulq_f64 vdivq_f64 vnegq_f64 vabsq_f64 vsqrtq_f64
+        vrndmq_f64 vrndpq_f64 vrndq_f64 vrndnq_f64 vceqq_f64 vcltq_f64 vcleq_f64 vbslq_f64 vreinterpretq_u64_f64 vreinterpretq_f64_u64 vornq_u64);
 
     // One rounding, computed the same way everywhere. The product of two f32 is exact in f64; the sum
     // is then rounded to odd, which makes the last rounding to f32 the only one that counts.
@@ -1766,10 +1806,13 @@ mod __smp_simd {
     }
     impl F32x4 {
         #[inline(always)] pub fn fma(self, b: Self, c: Self) -> Self {
-            let (a, b, c) = (self.arr(), b.arr(), c.arr());
-            Self::of(core::array::from_fn(|i| fused(a[i], b[i], c[i])))
+            let each = || { let (a, b, c) = (self.arr(), b.arr(), c.arr()); Self::of(core::array::from_fn(|i| fused(a[i], b[i], c[i]))) };
+            pick!(wasm: each(), sse: each(), neon: Self(vfmaq_f32(c.0, self.0, b.0)), any: each())
         }
-        #[inline(always)] pub fn hsum(self) -> f32 { let [a, b, c, d] = self.arr(); Self::one_nan((a + b) + (c + d)) }
+        #[inline(always)] pub fn hsum(self) -> f32 {
+            let sum = || { let [a, b, c, d] = self.arr(); (a + b) + (c + d) };
+            Self::one_nan(pick!(wasm: sum(), sse: sum(), neon: vaddvq_f32(self.0), any: sum()))
+        }
         #[inline(always)] pub fn hmin(self) -> f32 { let t = self.swizzle::<0, 2, 0, 2>().min(self.swizzle::<1, 3, 1, 3>()); t.min(t.swizzle::<1, 1, 1, 1>()).lane(0) }
         #[inline(always)] pub fn hmax(self) -> f32 { let t = self.swizzle::<0, 2, 0, 2>().max(self.swizzle::<1, 3, 1, 3>()); t.max(t.swizzle::<1, 1, 1, 1>()).lane(0) }
         // Toward zero. Too large or too small gives the nearest i32, NaN gives 0: the same as `x as i32`.
@@ -1778,16 +1821,18 @@ mod __smp_simd {
                 // cvttps2dq gives 0x80000000 for every lane it cannot convert; all ones flips that to i32::MAX.
                 sse: { let high = _mm_castps_si128(_mm_cmpge_ps(self.0, _mm_set1_ps(2147483648.0)));
                        _mm_and_si128(_mm_xor_si128(_mm_cvttps_epi32(self.0), high), self.eq(self).0) },
+                neon: vcvtq_s32_f32(self.0),
                 any: map(self.0, |a| a as i32)))
         }
-        #[inline(always)] pub fn to_bits(self) -> U32x4 { U32x4(pick!(wasm: self.out().0, sse: _mm_castps_si128(self.out().0), any: map(self.out().0, |a| a.to_bits()))) }
-        #[inline(always)] pub fn from_bits(b: U32x4) -> Self { Self(pick!(wasm: b.0, sse: _mm_castsi128_ps(b.0), any: map(b.0, f32::from_bits))) }
-        #[inline(always)] pub fn widen_lo(self) -> F64x2 { F64x2(pick!(wasm: f64x2_promote_low_f32x4(self.0), sse: _mm_cvtps_pd(self.0), any: [self.0[0] as f64, self.0[1] as f64])) }
+        #[inline(always)] pub fn to_bits(self) -> U32x4 { U32x4(pick!(wasm: self.out().0, sse: _mm_castps_si128(self.out().0), neon: vreinterpretq_u32_f32(self.out().0), any: map(self.out().0, |a| a.to_bits()))) }
+        #[inline(always)] pub fn from_bits(b: U32x4) -> Self { Self(pick!(wasm: b.0, sse: _mm_castsi128_ps(b.0), neon: vreinterpretq_f32_u32(b.0), any: map(b.0, f32::from_bits))) }
+        #[inline(always)] pub fn widen_lo(self) -> F64x2 { F64x2(pick!(wasm: f64x2_promote_low_f32x4(self.0), sse: _mm_cvtps_pd(self.0), neon: vcvt_f64_f32(vget_low_f32(self.0)), any: [self.0[0] as f64, self.0[1] as f64])) }
         #[inline(always)] pub fn widen_hi(self) -> F64x2 { self.swizzle::<2, 3, 2, 3>().widen_lo() }
         #[inline(always)] pub fn narrow(lo: F64x2, hi: F64x2) -> Self {
             // `|`, because LLVM turns a shuffle of the two halves into four conversions of one number.
             Self(pick!(wasm: { let h = f32x4_demote_f64x2_zero(hi.0); v128_or(f32x4_demote_f64x2_zero(lo.0), i64x2_shuffle::<1, 0>(h, h)) },
                 sse: _mm_movelh_ps(_mm_cvtpd_ps(lo.0), _mm_cvtpd_ps(hi.0)),
+                neon: vcvt_high_f32_f64(vcvt_f32_f64(lo.0), hi.0),
                 any: [lo.0[0] as f32, lo.0[1] as f32, hi.0[0] as f32, hi.0[1] as f32]))
         }
     }
@@ -1807,101 +1852,128 @@ mod __smp_simd {
         }
     }
     macro_rules! int { ($v:ident $t:ident $m:ident, $splat:ident $add:ident $sub:ident $eq:ident $lt:ident,
-        $xset1:ident $ux:ident $xadd:ident $xsub:ident $xeq:ident, |$a:ident, $b:ident| $xlt:expr) => { impl $v {
-        #[inline(always)] pub fn splat(x: $t) -> Self { Self(pick!(wasm: $splat(x), sse: $xset1(x as $ux), any: [x; { 16 / size_of::<$t>() }])) }
-        #[inline(always)] pub fn add(self, o: Self) -> Self { Self(pick!(wasm: $add(self.0, o.0), sse: $xadd(self.0, o.0), any: zip(self.0, o.0, $t::wrapping_add))) }
-        #[inline(always)] pub fn sub(self, o: Self) -> Self { Self(pick!(wasm: $sub(self.0, o.0), sse: $xsub(self.0, o.0), any: zip(self.0, o.0, $t::wrapping_sub))) }
-        #[inline(always)] pub fn eq(self, o: Self) -> $m { pick!(wasm: $m($eq(self.0, o.0)), sse: $m($xeq(self.0, o.0)), any: $m::ones(zip(self.0, o.0, |a, b| a == b))) }
+        $xset1:ident $ux:ident $xadd:ident $xsub:ident $xeq:ident, |$a:ident, $b:ident| $xlt:expr,
+        $nset1:ident $nadd:ident $nsub:ident $neq:ident $nlt:ident) => { impl $v {
+        #[inline(always)] pub fn splat(x: $t) -> Self { Self(pick!(wasm: $splat(x), sse: $xset1(x as $ux), neon: $nset1(x), any: [x; { 16 / size_of::<$t>() }])) }
+        #[inline(always)] pub fn add(self, o: Self) -> Self { Self(pick!(wasm: $add(self.0, o.0), sse: $xadd(self.0, o.0), neon: $nadd(self.0, o.0), any: zip(self.0, o.0, $t::wrapping_add))) }
+        #[inline(always)] pub fn sub(self, o: Self) -> Self { Self(pick!(wasm: $sub(self.0, o.0), sse: $xsub(self.0, o.0), neon: $nsub(self.0, o.0), any: zip(self.0, o.0, $t::wrapping_sub))) }
+        #[inline(always)] pub fn eq(self, o: Self) -> $m { pick!(wasm: $m($eq(self.0, o.0)), sse: $m($xeq(self.0, o.0)), neon: $m($neq(self.0, o.0)), any: $m::ones(zip(self.0, o.0, |a, b| a == b))) }
         #[inline(always)] pub fn ne(self, o: Self) -> $m { self.eq(o).not() }
-        #[inline(always)] pub fn lt(self, o: Self) -> $m { pick!(wasm: $m($lt(self.0, o.0)), sse: { let ($a, $b) = (self.0, o.0); $m($xlt) }, any: $m::ones(zip(self.0, o.0, |a, b| a < b))) }
+        #[inline(always)] pub fn lt(self, o: Self) -> $m { pick!(wasm: $m($lt(self.0, o.0)), sse: { let ($a, $b) = (self.0, o.0); $m($xlt) }, neon: $m($nlt(self.0, o.0)), any: $m::ones(zip(self.0, o.0, |a, b| a < b))) }
         #[inline(always)] pub fn gt(self, o: Self) -> $m { o.lt(self) }
         #[inline(always)] pub fn le(self, o: Self) -> $m { o.lt(self).not() }
         #[inline(always)] pub fn ge(self, o: Self) -> $m { self.lt(o).not() }
     } } }
-    int!(I32x4 i32 M32x4, i32x4_splat i32x4_add i32x4_sub i32x4_eq i32x4_lt, _mm_set1_epi32 i32 _mm_add_epi32 _mm_sub_epi32 _mm_cmpeq_epi32, |a, b| _mm_cmplt_epi32(a, b));
+    int!(I32x4 i32 M32x4, i32x4_splat i32x4_add i32x4_sub i32x4_eq i32x4_lt, _mm_set1_epi32 i32 _mm_add_epi32 _mm_sub_epi32 _mm_cmpeq_epi32, |a, b| _mm_cmplt_epi32(a, b),
+        vdupq_n_s32 vaddq_s32 vsubq_s32 vceqq_s32 vcltq_s32);
     int!(U32x4 u32 M32x4, u32x4_splat i32x4_add i32x4_sub i32x4_eq u32x4_lt, _mm_set1_epi32 i32 _mm_add_epi32 _mm_sub_epi32 _mm_cmpeq_epi32,
-        |a, b| { let flip = _mm_set1_epi32(i32::MIN); _mm_cmplt_epi32(_mm_xor_si128(a, flip), _mm_xor_si128(b, flip)) });
-    int!(I16x8 i16 M16x8, i16x8_splat i16x8_add i16x8_sub i16x8_eq i16x8_lt, _mm_set1_epi16 i16 _mm_add_epi16 _mm_sub_epi16 _mm_cmpeq_epi16, |a, b| _mm_cmplt_epi16(a, b));
+        |a, b| { let flip = _mm_set1_epi32(i32::MIN); _mm_cmplt_epi32(_mm_xor_si128(a, flip), _mm_xor_si128(b, flip)) },
+        vdupq_n_u32 vaddq_u32 vsubq_u32 vceqq_u32 vcltq_u32);
+    int!(I16x8 i16 M16x8, i16x8_splat i16x8_add i16x8_sub i16x8_eq i16x8_lt, _mm_set1_epi16 i16 _mm_add_epi16 _mm_sub_epi16 _mm_cmpeq_epi16, |a, b| _mm_cmplt_epi16(a, b),
+        vdupq_n_s16 vaddq_s16 vsubq_s16 vceqq_s16 vcltq_s16);
     int!(U8x16 u8 M8x16, u8x16_splat i8x16_add i8x16_sub i8x16_eq u8x16_lt, _mm_set1_epi8 i8 _mm_add_epi8 _mm_sub_epi8 _mm_cmpeq_epi8,
-        |a, b| _mm_xor_si128(_mm_cmpeq_epi8(_mm_min_epu8(b, a), b), _mm_set1_epi32(-1)));
+        |a, b| _mm_xor_si128(_mm_cmpeq_epi8(_mm_min_epu8(b, a), b), _mm_set1_epi32(-1)),
+        vdupq_n_u8 vaddq_u8 vsubq_u8 vceqq_u8 vcltq_u8);
 
-    macro_rules! int32 { ($($v:ident $t:ident, $min:ident $max:ident $shr:ident, $xmin:ident $xmax:ident $xshr:ident;)+) => { $(impl $v {
-        #[inline(always)] pub fn mul(self, o: Self) -> Self { Self(pick!(wasm: i32x4_mul(self.0, o.0), sse41: _mm_mullo_epi32(self.0, o.0), sse: mullo32(self.0, o.0), any: zip(self.0, o.0, $t::wrapping_mul))) }
-        #[inline(always)] pub fn min(self, o: Self) -> Self { pick!(wasm: Self($min(self.0, o.0)), sse41: Self($xmin(self.0, o.0)), sse: self.lt(o).select(self, o), any: Self(zip(self.0, o.0, $t::min))) }
-        #[inline(always)] pub fn max(self, o: Self) -> Self { pick!(wasm: Self($max(self.0, o.0)), sse41: Self($xmax(self.0, o.0)), sse: o.lt(self).select(self, o), any: Self(zip(self.0, o.0, $t::max))) }
-        #[inline(always)] pub fn shl(self, k: u32) -> Self { let k = shift(k, 32); Self(pick!(wasm: i32x4_shl(self.0, k), sse: _mm_sll_epi32(self.0, _mm_cvtsi32_si128(k as i32)), any: map(self.0, |a| a << k))) }
-        #[inline(always)] pub fn shr(self, k: u32) -> Self { let k = shift(k, 32); Self(pick!(wasm: $shr(self.0, k), sse: $xshr(self.0, _mm_cvtsi32_si128(k as i32)), any: map(self.0, |a| a >> k))) }
-        #[inline(always)] pub fn hsum(self) -> $t { let [a, b, c, d] = self.arr(); a.wrapping_add(b).wrapping_add(c.wrapping_add(d)) }
-        #[inline(always)] pub fn hmin(self) -> $t { let t = self.min(self.swizzle::<2, 3, 2, 3>()); t.min(t.swizzle::<1, 1, 1, 1>()).lane(0) }
-        #[inline(always)] pub fn hmax(self) -> $t { let t = self.max(self.swizzle::<2, 3, 2, 3>()); t.max(t.swizzle::<1, 1, 1, 1>()).lane(0) }
+    macro_rules! int32 { ($($v:ident $t:ident, $min:ident $max:ident $shr:ident, $xmin:ident $xmax:ident $xshr:ident,
+        $nmul:ident $nmin:ident $nmax:ident $nshift:ident $nsum:ident $nleast:ident $nmost:ident;)+) => { $(impl $v {
+        #[inline(always)] pub fn mul(self, o: Self) -> Self { Self(pick!(wasm: i32x4_mul(self.0, o.0), sse41: _mm_mullo_epi32(self.0, o.0), sse: mullo32(self.0, o.0), neon: $nmul(self.0, o.0), any: zip(self.0, o.0, $t::wrapping_mul))) }
+        #[inline(always)] pub fn min(self, o: Self) -> Self { pick!(wasm: Self($min(self.0, o.0)), sse41: Self($xmin(self.0, o.0)), sse: self.lt(o).select(self, o), neon: Self($nmin(self.0, o.0)), any: Self(zip(self.0, o.0, $t::min))) }
+        #[inline(always)] pub fn max(self, o: Self) -> Self { pick!(wasm: Self($max(self.0, o.0)), sse41: Self($xmax(self.0, o.0)), sse: o.lt(self).select(self, o), neon: Self($nmax(self.0, o.0)), any: Self(zip(self.0, o.0, $t::max))) }
+        #[inline(always)] pub fn shl(self, k: u32) -> Self { let k = shift(k, 32); Self(pick!(wasm: i32x4_shl(self.0, k), sse: _mm_sll_epi32(self.0, _mm_cvtsi32_si128(k as i32)), neon: $nshift(self.0, vdupq_n_s32(k as i32)), any: map(self.0, |a| a << k))) }
+        #[inline(always)] pub fn shr(self, k: u32) -> Self { let k = shift(k, 32); Self(pick!(wasm: $shr(self.0, k), sse: $xshr(self.0, _mm_cvtsi32_si128(k as i32)), neon: $nshift(self.0, vdupq_n_s32(-(k as i32))), any: map(self.0, |a| a >> k))) }
+        #[inline(always)] pub fn hsum(self) -> $t {
+            let sum = || { let [a, b, c, d] = self.arr(); a.wrapping_add(b).wrapping_add(c.wrapping_add(d)) };
+            pick!(wasm: sum(), sse: sum(), neon: $nsum(self.0), any: sum())
+        }
+        #[inline(always)] pub fn hmin(self) -> $t {
+            let min = || { let t = self.min(self.swizzle::<2, 3, 2, 3>()); t.min(t.swizzle::<1, 1, 1, 1>()).lane(0) };
+            pick!(wasm: min(), sse: min(), neon: $nleast(self.0), any: min())
+        }
+        #[inline(always)] pub fn hmax(self) -> $t {
+            let max = || { let t = self.max(self.swizzle::<2, 3, 2, 3>()); t.max(t.swizzle::<1, 1, 1, 1>()).lane(0) };
+            pick!(wasm: max(), sse: max(), neon: $nmost(self.0), any: max())
+        }
     })+ } }
-    int32!(I32x4 i32, i32x4_min i32x4_max i32x4_shr, _mm_min_epi32 _mm_max_epi32 _mm_sra_epi32;
-           U32x4 u32, u32x4_min u32x4_max u32x4_shr, _mm_min_epu32 _mm_max_epu32 _mm_srl_epi32;);
+    int32!(I32x4 i32, i32x4_min i32x4_max i32x4_shr, _mm_min_epi32 _mm_max_epi32 _mm_sra_epi32,
+           vmulq_s32 vminq_s32 vmaxq_s32 vshlq_s32 vaddvq_s32 vminvq_s32 vmaxvq_s32;
+           U32x4 u32, u32x4_min u32x4_max u32x4_shr, _mm_min_epu32 _mm_max_epu32 _mm_srl_epi32,
+           vmulq_u32 vminq_u32 vmaxq_u32 vshlq_u32 vaddvq_u32 vminvq_u32 vmaxvq_u32;);
     impl I32x4 {
-        #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: i32x4_neg(self.0), sse: _mm_sub_epi32(_mm_setzero_si128(), self.0), any: map(self.0, i32::wrapping_neg))) }
-        #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: i32x4_abs(self.0), sse: { let s = _mm_srai_epi32::<31>(self.0); _mm_sub_epi32(_mm_xor_si128(self.0, s), s) }, any: map(self.0, i32::wrapping_abs))) }
-        #[inline(always)] pub fn to_f32(self) -> F32x4 { F32x4(pick!(wasm: f32x4_convert_i32x4(self.0), sse: _mm_cvtepi32_ps(self.0), any: map(self.0, |a| a as f32))) }
-        #[inline(always)] pub fn to_u32(self) -> U32x4 { U32x4(pick!(wasm: self.0, sse: self.0, any: map(self.0, |a| a as u32))) }
+        #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: i32x4_neg(self.0), sse: _mm_sub_epi32(_mm_setzero_si128(), self.0), neon: vnegq_s32(self.0), any: map(self.0, i32::wrapping_neg))) }
+        #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: i32x4_abs(self.0), sse: { let s = _mm_srai_epi32::<31>(self.0); _mm_sub_epi32(_mm_xor_si128(self.0, s), s) }, neon: vabsq_s32(self.0), any: map(self.0, i32::wrapping_abs))) }
+        #[inline(always)] pub fn to_f32(self) -> F32x4 { F32x4(pick!(wasm: f32x4_convert_i32x4(self.0), sse: _mm_cvtepi32_ps(self.0), neon: vcvtq_f32_s32(self.0), any: map(self.0, |a| a as f32))) }
+        #[inline(always)] pub fn to_u32(self) -> U32x4 { U32x4(pick!(wasm: self.0, sse: self.0, neon: vreinterpretq_u32_s32(self.0), any: map(self.0, |a| a as u32))) }
     }
     impl U32x4 {
         #[inline(always)] pub fn rotate_left(self, k: u32) -> Self { let k = k % 32; if k == 0 { self } else { self.shl(k).or(self.shr(32 - k)) } }
-        #[inline(always)] pub fn to_i32(self) -> I32x4 { I32x4(pick!(wasm: self.0, sse: self.0, any: map(self.0, |a| a as i32))) }
+        #[inline(always)] pub fn to_i32(self) -> I32x4 { I32x4(pick!(wasm: self.0, sse: self.0, neon: vreinterpretq_s32_u32(self.0), any: map(self.0, |a| a as i32))) }
         // Little-endian on every target.
-        #[inline(always)] pub fn to_bytes(self) -> U8x16 { U8x16(pick!(wasm: self.0, sse: self.0, any: core::array::from_fn(|i| self.0[i / 4].to_le_bytes()[i % 4]))) }
-        #[inline(always)] pub fn from_bytes(b: U8x16) -> Self { Self(pick!(wasm: b.0, sse: b.0, any: core::array::from_fn(|i| u32::from_le_bytes([b.0[4 * i], b.0[4 * i + 1], b.0[4 * i + 2], b.0[4 * i + 3]])))) }
+        #[inline(always)] pub fn to_bytes(self) -> U8x16 { U8x16(pick!(wasm: self.0, sse: self.0, neon: vreinterpretq_u8_u32(self.0), any: core::array::from_fn(|i| self.0[i / 4].to_le_bytes()[i % 4]))) }
+        #[inline(always)] pub fn from_bytes(b: U8x16) -> Self { Self(pick!(wasm: b.0, sse: b.0, neon: vreinterpretq_u32_u8(b.0), any: core::array::from_fn(|i| u32::from_le_bytes([b.0[4 * i], b.0[4 * i + 1], b.0[4 * i + 2], b.0[4 * i + 3]])))) }
     }
 
     impl I16x8 {
-        #[inline(always)] pub fn mul(self, o: Self) -> Self { Self(pick!(wasm: i16x8_mul(self.0, o.0), sse: _mm_mullo_epi16(self.0, o.0), any: zip(self.0, o.0, i16::wrapping_mul))) }
-        #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: i16x8_neg(self.0), sse: _mm_sub_epi16(_mm_setzero_si128(), self.0), any: map(self.0, i16::wrapping_neg))) }
-        #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: i16x8_abs(self.0), sse: { let s = _mm_srai_epi16::<15>(self.0); _mm_sub_epi16(_mm_xor_si128(self.0, s), s) }, any: map(self.0, i16::wrapping_abs))) }
-        #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: i16x8_min(self.0, o.0), sse: _mm_min_epi16(self.0, o.0), any: zip(self.0, o.0, i16::min))) }
-        #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: i16x8_max(self.0, o.0), sse: _mm_max_epi16(self.0, o.0), any: zip(self.0, o.0, i16::max))) }
-        #[inline(always)] pub fn sat_add(self, o: Self) -> Self { Self(pick!(wasm: i16x8_add_sat(self.0, o.0), sse: _mm_adds_epi16(self.0, o.0), any: zip(self.0, o.0, i16::saturating_add))) }
-        #[inline(always)] pub fn sat_sub(self, o: Self) -> Self { Self(pick!(wasm: i16x8_sub_sat(self.0, o.0), sse: _mm_subs_epi16(self.0, o.0), any: zip(self.0, o.0, i16::saturating_sub))) }
-        #[inline(always)] pub fn shl(self, k: u32) -> Self { let k = shift(k, 16); Self(pick!(wasm: i16x8_shl(self.0, k), sse: _mm_sll_epi16(self.0, _mm_cvtsi32_si128(k as i32)), any: map(self.0, |a| a << k))) }
-        #[inline(always)] pub fn shr(self, k: u32) -> Self { let k = shift(k, 16); Self(pick!(wasm: i16x8_shr(self.0, k), sse: _mm_sra_epi16(self.0, _mm_cvtsi32_si128(k as i32)), any: map(self.0, |a| a >> k))) }
+        #[inline(always)] pub fn mul(self, o: Self) -> Self { Self(pick!(wasm: i16x8_mul(self.0, o.0), sse: _mm_mullo_epi16(self.0, o.0), neon: vmulq_s16(self.0, o.0), any: zip(self.0, o.0, i16::wrapping_mul))) }
+        #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: i16x8_neg(self.0), sse: _mm_sub_epi16(_mm_setzero_si128(), self.0), neon: vnegq_s16(self.0), any: map(self.0, i16::wrapping_neg))) }
+        #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: i16x8_abs(self.0), sse: { let s = _mm_srai_epi16::<15>(self.0); _mm_sub_epi16(_mm_xor_si128(self.0, s), s) }, neon: vabsq_s16(self.0), any: map(self.0, i16::wrapping_abs))) }
+        #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: i16x8_min(self.0, o.0), sse: _mm_min_epi16(self.0, o.0), neon: vminq_s16(self.0, o.0), any: zip(self.0, o.0, i16::min))) }
+        #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: i16x8_max(self.0, o.0), sse: _mm_max_epi16(self.0, o.0), neon: vmaxq_s16(self.0, o.0), any: zip(self.0, o.0, i16::max))) }
+        #[inline(always)] pub fn sat_add(self, o: Self) -> Self { Self(pick!(wasm: i16x8_add_sat(self.0, o.0), sse: _mm_adds_epi16(self.0, o.0), neon: vqaddq_s16(self.0, o.0), any: zip(self.0, o.0, i16::saturating_add))) }
+        #[inline(always)] pub fn sat_sub(self, o: Self) -> Self { Self(pick!(wasm: i16x8_sub_sat(self.0, o.0), sse: _mm_subs_epi16(self.0, o.0), neon: vqsubq_s16(self.0, o.0), any: zip(self.0, o.0, i16::saturating_sub))) }
+        #[inline(always)] pub fn shl(self, k: u32) -> Self { let k = shift(k, 16); Self(pick!(wasm: i16x8_shl(self.0, k), sse: _mm_sll_epi16(self.0, _mm_cvtsi32_si128(k as i32)), neon: vshlq_s16(self.0, vdupq_n_s16(k as i16)), any: map(self.0, |a| a << k))) }
+        #[inline(always)] pub fn shr(self, k: u32) -> Self { let k = shift(k, 16); Self(pick!(wasm: i16x8_shr(self.0, k), sse: _mm_sra_epi16(self.0, _mm_cvtsi32_si128(k as i32)), neon: vshlq_s16(self.0, vdupq_n_s16(-(k as i16))), any: map(self.0, |a| a >> k))) }
         // Shifts in zeros, for lanes that hold unsigned 16-bit values.
-        #[inline(always)] pub fn ushr(self, k: u32) -> Self { let k = shift(k, 16); Self(pick!(wasm: u16x8_shr(self.0, k), sse: _mm_srl_epi16(self.0, _mm_cvtsi32_si128(k as i32)), any: map(self.0, |a| ((a as u16) >> k) as i16))) }
+        #[inline(always)] pub fn ushr(self, k: u32) -> Self { let k = shift(k, 16); Self(pick!(wasm: u16x8_shr(self.0, k), sse: _mm_srl_epi16(self.0, _mm_cvtsi32_si128(k as i32)), neon: vreinterpretq_s16_u16(vshlq_u16(vreinterpretq_u16_s16(self.0), vdupq_n_s16(-(k as i16)))), any: map(self.0, |a| ((a as u16) >> k) as i16))) }
         // [a0*b0 + a1*b1, a2*b2 + a3*b3, ...], exact except that four times i16::MIN wraps.
         #[inline(always)] pub fn dot(self, o: Self) -> I32x4 {
             I32x4(pick!(wasm: i32x4_dot_i16x8(self.0, o.0), sse: _mm_madd_epi16(self.0, o.0),
+                neon: vpaddq_s32(vmull_s16(vget_low_s16(self.0), vget_low_s16(o.0)), vmull_high_s16(self.0, o.0)),
                 any: core::array::from_fn(|i| (self.0[2 * i] as i32 * o.0[2 * i] as i32).wrapping_add(self.0[2 * i + 1] as i32 * o.0[2 * i + 1] as i32))))
         }
-        #[inline(always)] pub fn widen_lo(self) -> I32x4 { I32x4(pick!(wasm: i32x4_extend_low_i16x8(self.0), sse: _mm_srai_epi32::<16>(_mm_unpacklo_epi16(self.0, self.0)), any: core::array::from_fn(|i| self.0[i] as i32))) }
-        #[inline(always)] pub fn widen_hi(self) -> I32x4 { I32x4(pick!(wasm: i32x4_extend_high_i16x8(self.0), sse: _mm_srai_epi32::<16>(_mm_unpackhi_epi16(self.0, self.0)), any: core::array::from_fn(|i| self.0[i + 4] as i32))) }
+        #[inline(always)] pub fn widen_lo(self) -> I32x4 { I32x4(pick!(wasm: i32x4_extend_low_i16x8(self.0), sse: _mm_srai_epi32::<16>(_mm_unpacklo_epi16(self.0, self.0)), neon: vmovl_s16(vget_low_s16(self.0)), any: core::array::from_fn(|i| self.0[i] as i32))) }
+        #[inline(always)] pub fn widen_hi(self) -> I32x4 { I32x4(pick!(wasm: i32x4_extend_high_i16x8(self.0), sse: _mm_srai_epi32::<16>(_mm_unpackhi_epi16(self.0, self.0)), neon: vmovl_high_s16(self.0), any: core::array::from_fn(|i| self.0[i + 4] as i32))) }
         #[inline(always)] pub fn narrow(lo: I32x4, hi: I32x4) -> Self {
             Self(pick!(wasm: i16x8_narrow_i32x4(lo.0, hi.0), sse: _mm_packs_epi32(lo.0, hi.0),
+                neon: vqmovn_high_s32(vqmovn_s32(lo.0), hi.0),
                 any: core::array::from_fn(|i| (if i < 4 { lo.0[i] } else { hi.0[i - 4] }).clamp(-32768, 32767) as i16)))
         }
-        #[inline(always)] pub fn hsum(self) -> i32 { self.dot(Self::splat(1)).hsum() }
-        #[inline(always)] pub fn hmin(self) -> i16 { let t = self.min(self.swizzle::<4, 5, 6, 7, 4, 5, 6, 7>()); let t = t.min(t.swizzle::<2, 3, 2, 3, 2, 3, 2, 3>()); t.min(t.swizzle::<1, 1, 1, 1, 1, 1, 1, 1>()).lane(0) }
+        #[inline(always)] pub fn hsum(self) -> i32 { pick!(wasm: self.dot(Self::splat(1)).hsum(), sse: self.dot(Self::splat(1)).hsum(), neon: vaddlvq_s16(self.0), any: self.dot(Self::splat(1)).hsum()) }
+        #[inline(always)] pub fn hmin(self) -> i16 {
+            let min = || { let t = self.min(self.swizzle::<4, 5, 6, 7, 4, 5, 6, 7>()); let t = t.min(t.swizzle::<2, 3, 2, 3, 2, 3, 2, 3>()); t.min(t.swizzle::<1, 1, 1, 1, 1, 1, 1, 1>()).lane(0) };
+            pick!(wasm: min(), sse: min(), neon: vminvq_s16(self.0), any: min())
+        }
         #[inline(always)] pub fn hmax(self) -> i16 { !self.not().hmin() }
     }
 
     impl U8x16 {
-        #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: u8x16_min(self.0, o.0), sse: _mm_min_epu8(self.0, o.0), any: zip(self.0, o.0, u8::min))) }
-        #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: u8x16_max(self.0, o.0), sse: _mm_max_epu8(self.0, o.0), any: zip(self.0, o.0, u8::max))) }
-        #[inline(always)] pub fn sat_add(self, o: Self) -> Self { Self(pick!(wasm: u8x16_add_sat(self.0, o.0), sse: _mm_adds_epu8(self.0, o.0), any: zip(self.0, o.0, u8::saturating_add))) }
-        #[inline(always)] pub fn sat_sub(self, o: Self) -> Self { Self(pick!(wasm: u8x16_sub_sat(self.0, o.0), sse: _mm_subs_epu8(self.0, o.0), any: zip(self.0, o.0, u8::saturating_sub))) }
+        #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: u8x16_min(self.0, o.0), sse: _mm_min_epu8(self.0, o.0), neon: vminq_u8(self.0, o.0), any: zip(self.0, o.0, u8::min))) }
+        #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: u8x16_max(self.0, o.0), sse: _mm_max_epu8(self.0, o.0), neon: vmaxq_u8(self.0, o.0), any: zip(self.0, o.0, u8::max))) }
+        #[inline(always)] pub fn sat_add(self, o: Self) -> Self { Self(pick!(wasm: u8x16_add_sat(self.0, o.0), sse: _mm_adds_epu8(self.0, o.0), neon: vqaddq_u8(self.0, o.0), any: zip(self.0, o.0, u8::saturating_add))) }
+        #[inline(always)] pub fn sat_sub(self, o: Self) -> Self { Self(pick!(wasm: u8x16_sub_sat(self.0, o.0), sse: _mm_subs_epu8(self.0, o.0), neon: vqsubq_u8(self.0, o.0), any: zip(self.0, o.0, u8::saturating_sub))) }
         // (a + b + 1) / 2, without overflow.
-        #[inline(always)] pub fn avg(self, o: Self) -> Self { Self(pick!(wasm: u8x16_avgr(self.0, o.0), sse: _mm_avg_epu8(self.0, o.0), any: zip(self.0, o.0, |a, b| ((a as u16 + b as u16 + 1) >> 1) as u8))) }
-        #[inline(always)] pub fn widen_lo(self) -> I16x8 { I16x8(pick!(wasm: i16x8_extend_low_u8x16(self.0), sse: _mm_unpacklo_epi8(self.0, _mm_setzero_si128()), any: core::array::from_fn(|i| self.0[i] as i16))) }
-        #[inline(always)] pub fn widen_hi(self) -> I16x8 { I16x8(pick!(wasm: i16x8_extend_high_u8x16(self.0), sse: _mm_unpackhi_epi8(self.0, _mm_setzero_si128()), any: core::array::from_fn(|i| self.0[i + 8] as i16))) }
+        #[inline(always)] pub fn avg(self, o: Self) -> Self { Self(pick!(wasm: u8x16_avgr(self.0, o.0), sse: _mm_avg_epu8(self.0, o.0), neon: vrhaddq_u8(self.0, o.0), any: zip(self.0, o.0, |a, b| ((a as u16 + b as u16 + 1) >> 1) as u8))) }
+        #[inline(always)] pub fn widen_lo(self) -> I16x8 { I16x8(pick!(wasm: i16x8_extend_low_u8x16(self.0), sse: _mm_unpacklo_epi8(self.0, _mm_setzero_si128()), neon: vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(self.0))), any: core::array::from_fn(|i| self.0[i] as i16))) }
+        #[inline(always)] pub fn widen_hi(self) -> I16x8 { I16x8(pick!(wasm: i16x8_extend_high_u8x16(self.0), sse: _mm_unpackhi_epi8(self.0, _mm_setzero_si128()), neon: vreinterpretq_s16_u16(vmovl_high_u8(self.0)), any: core::array::from_fn(|i| self.0[i + 8] as i16))) }
         #[inline(always)] pub fn narrow(lo: I16x8, hi: I16x8) -> Self {
             Self(pick!(wasm: u8x16_narrow_i16x8(lo.0, hi.0), sse: _mm_packus_epi16(lo.0, hi.0),
+                neon: vqmovun_high_s16(vqmovun_s16(lo.0), hi.0),
                 any: core::array::from_fn(|i| (if i < 8 { lo.0[i] } else { hi.0[i - 8] }).clamp(0, 255) as u8)))
         }
         #[inline(always)] pub fn hsum(self) -> u32 {
             pick!(wasm: { let t = U32x4(u32x4_extadd_pairwise_u16x8(u16x8_extadd_pairwise_u8x16(self.0))); t.hsum() },
                 sse: { let t = _mm_sad_epu8(self.0, _mm_setzero_si128()); (_mm_cvtsi128_si32(t) + _mm_extract_epi16::<4>(t)) as u32 },
+                neon: vaddlvq_u8(self.0) as u32,
                 any: self.0.iter().map(|x| *x as u32).sum())
         }
         #[inline(always)] pub fn hmin(self) -> u8 {
-            let t = self.min(self.swizzle::<8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15>());
-            let t = t.min(t.swizzle::<4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7>());
-            let t = t.min(t.swizzle::<2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3>());
-            t.min(t.swizzle::<1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1>()).lane(0)
+            let min = || {
+                let t = self.min(self.swizzle::<8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15>());
+                let t = t.min(t.swizzle::<4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7>());
+                let t = t.min(t.swizzle::<2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3>());
+                t.min(t.swizzle::<1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1>()).lane(0)
+            };
+            pick!(wasm: min(), sse: min(), neon: vminvq_u8(self.0), any: min())
         }
         #[inline(always)] pub fn hmax(self) -> u8 { !self.not().hmin() }
     }
@@ -1942,11 +2014,12 @@ mod __smp_simd {
             // cvttpd2dq gives i32::MIN for all it cannot convert, which is right for what is too small.
             I32x4(pick!(wasm: i32x4_trunc_sat_f64x2_zero(self.0),
                 sse: _mm_cvttpd_epi32(_mm_min_pd(_mm_and_pd(self.0, _mm_cmpeq_pd(self.0, self.0)), _mm_set1_pd(2147483647.0))),
+                neon: vcombine_s32(vqmovn_s64(vcvtq_s64_f64(self.0)), vdup_n_s32(0)),
                 any: [self.0[0] as i32, self.0[1] as i32, 0, 0]))
         }
     }
     impl I32x4 {
-        #[inline(always)] pub fn to_f64_lo(self) -> F64x2 { F64x2(pick!(wasm: f64x2_convert_low_i32x4(self.0), sse: _mm_cvtepi32_pd(self.0), any: [self.0[0] as f64, self.0[1] as f64])) }
+        #[inline(always)] pub fn to_f64_lo(self) -> F64x2 { F64x2(pick!(wasm: f64x2_convert_low_i32x4(self.0), sse: _mm_cvtepi32_pd(self.0), neon: vcvtq_f64_s64(vmovl_s32(vget_low_s32(self.0))), any: [self.0[0] as f64, self.0[1] as f64])) }
         #[inline(always)] pub fn to_f64_hi(self) -> F64x2 { self.swizzle::<2, 3, 2, 3>().to_f64_lo() }
     }
     impl U32x4 {
@@ -1954,6 +2027,7 @@ mod __smp_simd {
             // Both halves fit in an f32, so only the sum is rounded.
             pick!(wasm: F32x4(f32x4_convert_u32x4(self.0)),
                 sse: { let part = |x: U32x4| x.to_i32().to_f32(); part(self.shr(16)).mul(F32x4::splat(65536.0)).add(part(self.and(Self::splat(0xffff)))) },
+                neon: F32x4(vcvtq_f32_u32(self.0)),
                 any: F32x4(map(self.0, |a| a as f32)))
         }
     }
@@ -1966,6 +2040,7 @@ mod __smp_simd {
                     let (low, high) = (I32x4(_mm_cvttps_epi32(x.0)), I32x4(_mm_cvttps_epi32(x.sub(Self::splat(2147483648.0)).0)));
                     U32x4(_mm_or_si128(low.or(high.and(low.shr(31))).0, x.ge(Self::splat(4294967296.0)).0))
                 },
+                neon: U32x4(vcvtq_u32_f32(self.0)),
                 any: U32x4(map(self.0, |a| a as u32)))
         }
     }
@@ -2007,6 +2082,7 @@ mod __smp_simd {
                     let down = x.and(Self::of(two));
                     x.xor(down).or(Self(_mm_srli_si128::<8>(down.0)))
                 },
+                neon: Self(vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(self.0), core::mem::transmute(PACK_BYTES[m.bitmask() as usize & 15])))),
                 any: { let (mut a, mut n) = ([0; 4], 0); for i in 0..4 { if m.0[i] != 0 { a[n] = self.0[i]; n += 1; } } Self(a) })
         }
     }
@@ -2015,18 +2091,19 @@ mod __smp_simd {
 
     // The bits of the lanes as they are, for the functions after this module. CPUs do not agree on those of a NaN.
     impl F32x4 {
-        #[inline(always)] pub(super) fn raw(self) -> I32x4 { I32x4(pick!(wasm: self.0, sse: _mm_castps_si128(self.0), any: map(self.0, |a| a.to_bits() as i32))) }
+        #[inline(always)] pub(super) fn raw(self) -> I32x4 { I32x4(pick!(wasm: self.0, sse: _mm_castps_si128(self.0), neon: vreinterpretq_s32_f32(self.0), any: map(self.0, |a| a.to_bits() as i32))) }
     }
     impl F64x2 {
-        #[inline(always)] pub(super) fn bit_add(self, c: u64) -> Self { Self(pick!(wasm: i64x2_add(self.0, u64x2_splat(c)), sse: _mm_castsi128_pd(_mm_add_epi64(_mm_castpd_si128(self.0), _mm_set1_epi64x(c as i64))), any: map(self.0, |a| f64::from_bits(a.to_bits().wrapping_add(c))))) }
-        #[inline(always)] pub(super) fn bit_and(self, c: u64) -> Self { Self(pick!(wasm: v128_and(self.0, u64x2_splat(c)), sse: _mm_and_pd(self.0, _mm_castsi128_pd(_mm_set1_epi64x(c as i64))), any: map(self.0, |a| f64::from_bits(a.to_bits() & c)))) }
-        #[inline(always)] pub(super) fn bit_xor(self, o: Self) -> Self { Self(pick!(wasm: v128_xor(self.0, o.0), sse: _mm_xor_pd(self.0, o.0), any: zip(self.0, o.0, |a, b| f64::from_bits(a.to_bits() ^ b.to_bits())))) }
-        #[inline(always)] pub(super) fn bit_shl(self, k: u32) -> Self { Self(pick!(wasm: i64x2_shl(self.0, k), sse: _mm_castsi128_pd(_mm_sll_epi64(_mm_castpd_si128(self.0), _mm_cvtsi32_si128(k as i32))), any: map(self.0, |a| f64::from_bits(a.to_bits() << k)))) }
-        #[inline(always)] pub(super) fn bit_shr(self, k: u32) -> Self { Self(pick!(wasm: u64x2_shr(self.0, k), sse: _mm_castsi128_pd(_mm_srl_epi64(_mm_castpd_si128(self.0), _mm_cvtsi32_si128(k as i32))), any: map(self.0, |a| f64::from_bits(a.to_bits() >> k)))) }
+        #[inline(always)] pub(super) fn bit_add(self, c: u64) -> Self { Self(pick!(wasm: i64x2_add(self.0, u64x2_splat(c)), sse: _mm_castsi128_pd(_mm_add_epi64(_mm_castpd_si128(self.0), _mm_set1_epi64x(c as i64))), neon: vreinterpretq_f64_u64(vaddq_u64(vreinterpretq_u64_f64(self.0), vdupq_n_u64(c))), any: map(self.0, |a| f64::from_bits(a.to_bits().wrapping_add(c))))) }
+        #[inline(always)] pub(super) fn bit_and(self, c: u64) -> Self { Self(pick!(wasm: v128_and(self.0, u64x2_splat(c)), sse: _mm_and_pd(self.0, _mm_castsi128_pd(_mm_set1_epi64x(c as i64))), neon: vreinterpretq_f64_u64(vandq_u64(vreinterpretq_u64_f64(self.0), vdupq_n_u64(c))), any: map(self.0, |a| f64::from_bits(a.to_bits() & c)))) }
+        #[inline(always)] pub(super) fn bit_xor(self, o: Self) -> Self { Self(pick!(wasm: v128_xor(self.0, o.0), sse: _mm_xor_pd(self.0, o.0), neon: vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(self.0), vreinterpretq_u64_f64(o.0))), any: zip(self.0, o.0, |a, b| f64::from_bits(a.to_bits() ^ b.to_bits())))) }
+        #[inline(always)] pub(super) fn bit_shl(self, k: u32) -> Self { Self(pick!(wasm: i64x2_shl(self.0, k), sse: _mm_castsi128_pd(_mm_sll_epi64(_mm_castpd_si128(self.0), _mm_cvtsi32_si128(k as i32))), neon: vreinterpretq_f64_u64(vshlq_u64(vreinterpretq_u64_f64(self.0), vdupq_n_s64(k as i64))), any: map(self.0, |a| f64::from_bits(a.to_bits() << k)))) }
+        #[inline(always)] pub(super) fn bit_shr(self, k: u32) -> Self { Self(pick!(wasm: u64x2_shr(self.0, k), sse: _mm_castsi128_pd(_mm_srl_epi64(_mm_castpd_si128(self.0), _mm_cvtsi32_si128(k as i32))), neon: vreinterpretq_f64_u64(vshlq_u64(vreinterpretq_u64_f64(self.0), vdupq_n_s64(-(k as i64)))), any: map(self.0, |a| f64::from_bits(a.to_bits() >> k)))) }
         // The low 32 bits of four lanes.
         #[inline(always)] pub(super) fn low_words(lo: Self, hi: Self) -> I32x4 {
             I32x4(pick!(wasm: i32x4_shuffle::<0, 2, 4, 6>(lo.0, hi.0),
                 sse: _mm_castps_si128(_mm_shuffle_ps::<0b10_00_10_00>(_mm_castpd_ps(lo.0), _mm_castpd_ps(hi.0))),
+                neon: vuzp1q_s32(vreinterpretq_s32_f64(lo.0), vreinterpretq_s32_f64(hi.0)),
                 any: [lo.0[0], lo.0[1], hi.0[0], hi.0[1]].map(|a| a.to_bits() as i32)))
         }
     }

@@ -1,6 +1,6 @@
 // Every operation of the SIMD types gives the same bits in all builds: wasm --release (SIMD128
-// instructions), wasm debug (scalar bodies), native (SSE2 on x86-64), native with --native-cpu (SSE4.1
-// and FMA where the CPU has them) and native x86-64 with the scalar bodies. Then the code section of the
+// instructions), wasm debug (scalar bodies), native (SSE2 on x86-64, NEON on ARM), native with --native-cpu
+// (SSE4.1 and FMA where the CPU has them) and native with the scalar bodies. Then the code section of the
 // release .wasm must hold the instruction expected for each operation.
 //
 // Inputs are all pairs of edge values (NaN, infinities, denormals, -0.0, integer extremes) and random bits.
@@ -225,11 +225,11 @@ function runNative(dir) {
   must(spawnSync(python, [driver, path.join(dir, lib), job, data, out], { encoding: 'utf8' }), `native run of ${dir}`);
   return new Uint8Array(fs.readFileSync(out));
 }
-// The scalar bodies, built natively: the generated Rust without the target feature that selects SSE2.
+// The scalar bodies, built natively: the generated Rust without the target feature that selects SSE2 or NEON.
 function buildScalar(from) {
   const dir = path.join(tmp, 'native-scalar');
   fs.mkdirSync(dir);
-  const text = fs.readFileSync(path.join(from, fs.readdirSync(from).find((f) => f.endsWith('.rs'))), 'utf8').replaceAll('target_feature = "sse2"', 'target_feature = "no-such-feature"');
+  const text = fs.readFileSync(path.join(from, fs.readdirSync(from).find((f) => f.endsWith('.rs'))), 'utf8').replace(/target_feature = "(sse2|neon)"/g, 'target_feature = "no-such-feature"');
   fs.writeFileSync(path.join(dir, 'scalar.rs'), text);
   const gnu = path.join(os.homedir(), '.rustup/toolchains/stable-x86_64-pc-windows-gnu/bin/rustc.exe');
   const rustc = process.platform === 'win32' && fs.existsSync(gnu) ? gnu : 'rustc';
@@ -246,7 +246,7 @@ if (python) {
   results[`native ${process.arch}`] = runNative(native);
   results['native --native-cpu'] = runNative(build('native-cpu', '--target=cdylib', '--release', '--native-cpu'));
   // Elsewhere the scalar bodies are all there is.
-  if (process.arch === 'x64') results['native scalar'] = runNative(buildScalar(native));
+  if (['x64', 'arm64'].includes(process.arch)) results['native scalar'] = runNative(buildScalar(native));
 } else console.log('no python 3: only the wasm builds are compared');
 
 // --- compare ---
