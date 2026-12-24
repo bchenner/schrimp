@@ -373,7 +373,7 @@ fn msl_ty(ty: &TypeExpr) -> &'static str {
     }
 }
 
-fn block_calls(blk: &Block, target: &str) -> bool {
+pub fn block_calls(blk: &Block, target: &str) -> bool {
     for st in &blk.stmts {
         match st {
             Stmt::Expr(e) | Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } => {

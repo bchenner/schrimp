@@ -1185,7 +1185,6 @@ impl<'w> Checker<'w> {
                 true
             }
             (Ty::Never, _) | (_, Ty::Never) => true,
-            _ if self.gpu && is_number(&self.seen(&a)) && is_number(&self.seen(&b)) => true,
             (Ty::Var(i), Ty::Var(j)) if i == j => true,
             (Ty::Var(i), other) | (other, Ty::Var(i)) => {
                 let ok = match (self.vars[*i].kind, other) {
@@ -1207,8 +1206,9 @@ impl<'w> Checker<'w> {
                     }
                     self.vars[*i].to = Some(other.clone());
                 }
-                ok
+                ok || self.gpu && is_number(&self.seen(other))
             }
+            (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) if self.gpu => true,
             (Ty::Slice(x), Ty::Slice(y)) | (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.unify(x, y),
             (Ty::Option(x), Ty::Option(y)) => self.unify(x, y),

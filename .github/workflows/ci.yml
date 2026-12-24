@@ -122,6 +122,12 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-targets.mjs
 
+      - name: Every shader is valid WGSL (naga)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          cargo install naga-cli --locked --version 31.0.1
+          node scripts/test-shaders.mjs
+
       - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-simd.mjs
@@ -209,7 +215,8 @@ jobs:
           # Wave 2: @shared_tile, Tex2D/Sampler, @soa + swizzles, @diff AD, plane_* subgroups, PTX/AMDGPU/MSL/Metal 4, gpu_graph, @verify proof-gate
           "$SCHRIMP" check examples/v06_gpu_full.smp --json
           "$SCHRIMP" test examples/v06_gpu_full.smp
-          "$SCHRIMP" build examples/v06_gpu_full.smp --target=wgsl -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=wgsl -o out/ci_v05 2> out/ci_v05_left_out.txt
+          grep -q 'gemm_mma` is left out' out/ci_v05_left_out.txt
           "$SCHRIMP" build examples/v06_gpu_full.smp --target=ptx -o out/ci_v05
           "$SCHRIMP" build examples/v06_gpu_full.smp --target=amdgpu -o out/ci_v05
           "$SCHRIMP" build examples/v06_gpu_full.smp --target=msl -o out/ci_v05

@@ -1,7 +1,7 @@
 // Uses every library target the way its host would: a Rust crate (native and wasm), Python, a
 // wheel, and the JavaScript loader from a file and over HTTP.
 //
-// usage: node scripts/test-targets.mjs
+// usage: node scripts/test-targets.mjs [part of a name]
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -642,7 +642,8 @@ test of_the_other_file { assert(false, "runs only with its own file"); }
 };
 
 let failed = 0;
-for (const [name, run] of Object.entries(tests)) {
+const chosen = Object.entries(tests).filter(([name]) => name.includes(process.argv[2] || ''));
+for (const [name, run] of chosen) {
   try {
     const note = await run();
     console.log(`ok   ${name}${note ? ` (${note})` : ''}`);
@@ -652,5 +653,5 @@ for (const [name, run] of Object.entries(tests)) {
   }
 }
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-console.log(JSON.stringify({ ok: failed === 0, passed: Object.keys(tests).length - failed, failed }));
+console.log(JSON.stringify({ ok: failed === 0, passed: chosen.length - failed, failed }));
 process.exit(failed ? 1 : 0);

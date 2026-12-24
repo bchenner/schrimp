@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::ast_walk::{Visit, VisitMut, walk_block, walk_expr_mut, walk_item_mut};
 use crate::autodiff::emit_wgsl_autodiff;
+use crate::codegen_gpu_native::block_calls;
 use crate::typeck::{Ty, check_types};
 
 #[derive(Clone, Debug)]
@@ -192,15 +193,13 @@ fn emit_constants(out: &mut String, prog: &Program, fns: &[&FnDecl]) {
 }
 
 fn collect_gpu_kernels(prog: &Program) -> Vec<&FnDecl> {
-    let mut kernels = Vec::new();
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.sig.is_gpu {
-                kernels.push(f);
-            }
-        }
-    }
-    kernels
+    kernels_with_and_without_wgsl(prog).0
+}
+
+/// WGSL does not know tensor cores: a kernel with a `tile_mma` is left out.
+pub fn kernels_with_and_without_wgsl(prog: &Program) -> (Vec<&FnDecl>, Vec<&FnDecl>) {
+    let fns = prog.items.iter().filter_map(|item| if let Item::Fn(f) = item { Some(f) } else { None });
+    fns.filter(|f| f.sig.is_gpu).partition(|f| !block_calls(&f.body, "tile_mma"))
 }
 
 fn collect_gpu_helpers(prog: &Program) -> Vec<&FnDecl> {

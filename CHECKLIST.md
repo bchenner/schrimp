@@ -48,7 +48,7 @@
 ## 3. GPU Compilation, Shaders & Hardware Execution (Tracks 3, 5)
 - [x] **Unified host + `gpu fn` syntax in one `.smp` file**
 - [x] **Static GPU safety checks:** host capability ban (`GPU001`), O(N) WGSL barrier uniformity check (`GPU002`), `@ref` CPU reference validation (`GPU003`)
-- [x] **Portable WGSL compute codegen (`--target=wgsl`)** with per-kernel standalone `@group(0)` files, multi-kernel `@group(k)` isolation, and automatic 16-byte uniform struct padding; whole numbers and loop counters are `i32`, `u32` or `f32` as in the program *(scripts/test-targets.mjs looks at the text of the shader; no shader compiler runs in CI)*
+- [x] **Portable WGSL compute codegen (`--target=wgsl`)** with per-kernel standalone `@group(0)` files, multi-kernel `@group(k)` isolation, and automatic 16-byte uniform struct padding; whole numbers and loop counters are `i32`, `u32` or `f32` as in the program *(scripts/test-shaders.mjs: naga accepts every shader of the programs in this repo, except for the line `enable subgroups;`, which it does not know yet)*; a kernel with `tile_mma` is left out with a warning
 - [x] **Native hardware GPU runner (`schrimp-gpu` via `wgpu`)** executing real Schrimp `.wgsl` kernels on Vulkan/DX12/Metal silicon
 - [x] **Differential CPU `@ref` vs. Hardware GPU precision oracle** measuring max channel error (LSB/ULP), SQNR (dB), and exact pixel diff counts
 - [x] **`schrimp test --gpu`** validating every `gpu fn` directly against real GPU drivers

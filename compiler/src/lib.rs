@@ -68,7 +68,7 @@ use crate::sha256::sha256_hex;
 use crate::codegen_rust::{
     EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper, fns_without_c_export,
 };
-use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
+use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel, kernels_with_and_without_wgsl};
 use crate::codegen_wheel::emit_python_wheel_package;
 use crate::codegen_wit::emit_wit;
 use crate::comptime_eval::evaluate_program;
@@ -1089,6 +1089,9 @@ fn cmd_build(args: &[String]) {
             println!("{{\"ok\":true,\"target\":\"wit\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
         }
         "wgsl" => {
+            for f in kernels_with_and_without_wgsl(&prog).1 {
+                eprintln!("warning: `gpu fn {}` is left out: `tile_mma` needs tensor cores, use --target=ptx or --target=msl4", f.sig.name);
+            }
             let wgsl = emit_wgsl(&prog);
             let p = out_dir.join(format!("{}.wgsl", stem));
             fs::write(&p, wgsl).expect("write wgsl");

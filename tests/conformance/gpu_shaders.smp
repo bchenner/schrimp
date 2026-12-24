@@ -1,0 +1,35 @@
+mod gpu_shaders;
+// Numbers of all kinds in shaders. scripts/test-shaders.mjs asks a shader compiler whether they are valid WGSL.
+const STEP: i32 = -3;
+const GAIN: f32 = 2.0;
+
+@gpu_helper fn wrapped(x: i32, n: i32) i32 { ret ((x % n) + n) % n; }
+@gpu_helper fn sign_of(x: f32) f32 { if x < 0.0 { ret -1.0; } ret 1.0; }
+
+gpu fn blur(xs: []i32, mut out: []i32) {
+  let mut s: i32 = 0;
+  for k in -2..3 { let at = clamp_i32(tid as i32 + k, 0, 99); s += xs[at as u32] * 3; }
+  if s > -1 { s = max_i32(s, 7) - 1; }
+  let least: i32 = -2147483648;
+  if s == least { s = wrapped(STEP * s, 9); }
+  out[tid] = s << 2;
+}
+gpu fn counted(xs: []u32, mut out: []f32) {
+  let mut n: u32 = 0;
+  for k in 0..4 { n += k * 2 + (xs[tid + k] & 255); }
+  let mut m = 5;
+  while m > 0 { m -= 1; n = min_u32(n, 1000) + (m as u32); }
+  out[tid] = (n as f32) * GAIN * sign_of(0.5 - n as f32);
+}
+gpu fn picked(xs: []f32, limit: i32, mut out: []f32) {
+  let i = tid as i32;
+  let far: i32 = if i > limit { limit } else { i - 1 };
+  out[tid] = if far < 0 { 0.0 } else { xs[far as u32] };
+}
+@workgroup(8, 8) gpu fn grid(xs: []f32, width: u32, mut out: []f32) {
+  let at = gid_y * width + gid_x;
+  let left = max_i32(gid_x as i32 - 1, 0) as u32;
+  out[at] = xs[at] * 0.5 + xs[gid_y * width + left] * 0.5;
+}
+//= on_the_cpu(3) -> 4
+pub fn on_the_cpu(x: i32) i32 { ret wrapped(x + 1, 9); }
