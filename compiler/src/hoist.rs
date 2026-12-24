@@ -412,6 +412,11 @@ impl<'a> Scanner<'a> {
             }
             ExprKind::Binary(BinOp::Add, l, r) => self.index_poly(l)?.add(&self.index_poly(r)?),
             ExprKind::Binary(BinOp::Mul, l, r) => self.index_poly(l)?.mul(&self.index_poly(r)?),
+            // Only while no bit is lost, which `__smp_index_fits` tests for the largest index.
+            ExprKind::Binary(BinOp::Shl, l, r) => match r.kind {
+                ExprKind::Int(k @ 0..=30) => self.index_poly(l)?.mul(&Poly::lit(1 << k)?),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -429,6 +434,7 @@ impl<'a> Scanner<'a> {
                     }
                 }
             }
+            ExprKind::Binary(BinOp::Shl, l, _) => self.parts_that_fit(l, scope, out),
             ExprKind::Ident(n) => {
                 if let Some(at) = self.lets[..scope].iter().rposition(|l| l.name == n) {
                     if let Some(value) = self.lets[at].value {

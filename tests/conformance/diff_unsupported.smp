@@ -1,5 +1,5 @@
 // `@diff` refuses what its derivatives would count as the constant 0.
-//! reject AD005 x7
+//! reject AD005 x8
 //! reject AD002 x1
 mod diff_unsupported;
 
@@ -16,6 +16,8 @@ fn cast(x: f32, n: i32) f32 { ret x * (n as f32); }
 fn value_if(x: f32) f32 { ret if x > 0.0 { x } else { 0.0 }; }
 @diff
 fn remainder(x: f32) f32 { ret x % 2.0; }
+@diff
+fn remainder_assign(x: f32) f32 { let mut y: f32 = x; y %= 2.0; ret y; }
 @diff
 fn long_loop(x: f32) f32 { let mut y: f32 = x; for i in 0..65 { y = y * x; } ret y; }
 

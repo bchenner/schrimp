@@ -1,0 +1,11 @@
+//! reject TYP006 x3
+//! reject TYP002 x5
+mod operators_rejected;
+fn too_far(x: u32) u32 { ret x << 32; }
+fn too_far_for_a_byte(x: u8) u8 { let mut y = x; y >>= 8; ret y; }
+fn backwards(x: i64) i64 { ret x << -1; }
+fn of_a_float(x: f32) f32 { ret x << 2; }
+fn by_a_float(x: u32) u32 { ret x >> 2.0; }
+fn of_a_bool(x: bool) bool { ret x << 1; }
+fn float_bits(mut x: f64) { x &= 1.0; }
+fn assign_float(mut x: f64) { x <<= 1; }

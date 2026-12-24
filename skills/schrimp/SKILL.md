@@ -89,7 +89,7 @@ pub fn binary_search(xs: []i64, target: i64) i64
 - **Zero-Trust Proof-Carrying Bundles (`.smp.cert.json`):** `smp verify --tv --emit-bundle=out/cert` exports non-vacuous `.smt2`, zero-Mathlib Lean 4 (`Int` + `omega`), Mid-IR TV `.smt2`, witnessed `--release` Rust, and a SHA-256 chain verifiable by zero-Schrimp `scripts/verify-cert.py`.
 
 ## 4. Bits & SIMD (full list: `SPEC.md` section 2)
-- Shift with `shl_u32(x, k)`, `shr_u32(x, k)` and the same for `i32 u64 i64` (`shr_i32` copies the sign). `k >= width` traps in every build.
+- Shift with `x << k` and `x >> k` (any integer type; `>>` copies the sign of a signed `x`; `h ^= h << 13;` works too). A `k` not below the width traps in every build.
 - Methods of every integer: `rotate_left rotate_right leading_zeros trailing_zeros count_ones swap_bytes wrapping_add wrapping_sub wrapping_mul wrapping_neg saturating_add saturating_sub`. Floats: `x.to_bits()`, `f32::from_bits(u)`. Give the receiver a type: `let mut h: u32 = 5;`.
 - Vectors `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: real SIMD128/SSE2 instructions, the same bits on every target, no `unsafe`. Write the loop over whole vectors, then a scalar loop for the rest:
 

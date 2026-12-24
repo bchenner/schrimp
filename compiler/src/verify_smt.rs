@@ -45,6 +45,16 @@ impl IntWidth {
         }
     }
 
+    /// A shift by less than this never traps, whatever the target: `usize` has 32 bits in wasm.
+    pub fn shift_limit(self) -> u32 {
+        match self {
+            Self::U8 | Self::I8 => 8,
+            Self::U16 | Self::I16 => 16,
+            Self::U32 | Self::I32 | Self::Usize | Self::Isize => 32,
+            Self::U64 | Self::I64 | Self::MathInt => 64,
+        }
+    }
+
     pub fn is_unsigned(self) -> bool {
         matches!(self, Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Usize)
     }

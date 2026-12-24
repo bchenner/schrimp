@@ -371,6 +371,17 @@ fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
 // a release build. A constant amount leaves no test behind. `shr_i32` and `shr_i64` copy the sign bit.
 #[cold] #[inline(never)] const fn __smp_bad_shift() -> ! { panic!("shift amount is not below the width of the value") }
 #[inline(always)] const fn __smp_shift_by(s: u32, bits: u32) -> u32 { if s >= bits { __smp_bad_shift() } s }
+// `x << k` and `x >> k` for an amount that may be too large. The amount can have another type than `x`.
+trait SmpShift { const WIDTH: u32; fn amount(&self) -> u32; }
+impl<T: SmpShift> SmpShift for &T { const WIDTH: u32 = T::WIDTH; #[inline(always)] fn amount(&self) -> u32 { (**self).amount() } }
+macro_rules! __smp_shift_int { ($($t:ty)*) => { $(impl SmpShift for $t {
+    const WIDTH: u32 = <$t>::BITS;
+    #[inline(always)] fn amount(&self) -> u32 { u32::try_from(*self).unwrap_or(u32::MAX) }
+})* } }
+__smp_shift_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+#[inline(always)] fn __smp_shift_ok<T: SmpShift, K: SmpShift>(_: &T, k: &K) { if k.amount() >= T::WIDTH { __smp_bad_shift() } }
+#[inline(always)] fn __smp_shl<T: SmpShift + std::ops::Shl<u32, Output = T>, K: SmpShift>(x: T, k: K) -> T { __smp_shift_ok(&x, &k); x << k.amount() }
+#[inline(always)] fn __smp_shr<T: SmpShift + std::ops::Shr<u32, Output = T>, K: SmpShift>(x: T, k: K) -> T { __smp_shift_ok(&x, &k); x >> k.amount() }
 #[inline(always)] const fn shl_u32(x: u32, s: u32) -> u32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
 #[inline(always)] const fn shr_u32(x: u32, s: u32) -> u32 { x.wrapping_shr(__smp_shift_by(s, 32)) }
 #[inline(always)] const fn shl_i32(x: i32, s: u32) -> i32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
@@ -716,17 +727,21 @@ impl<'a, T: Copy> StridedView1<'a, T> {
     fn __smp_as_v1(&self) -> Self { *self }
     /// `copy(xs[a..b:2])`: an owned `Vec`, not a second view.
     pub fn to_owned(&self) -> Vec<T> { self.to_vec() }
-    pub fn at(&self, i: usize) -> T {
-        assert!(i < self.len, "StridedView1 index out of bounds");
-        let phys = (self.offset as isize) + (i as isize) * self.stride;
-        self.data[phys as usize]
-    }
+    pub fn at(&self, i: usize) -> T { self[i] }
     pub fn slice(&self, s: Option<isize>, e: Option<isize>, st: isize, inc: bool) -> Self {
         let (offset, len, stride) = __smp_slice_axis(self.offset, self.len, self.stride, s, e, st, inc);
         Self { data: self.data, offset, len, stride }
     }
     pub fn is_c_contiguous(&self) -> bool { self.len <= 1 || self.stride == 1 }
     pub fn to_vec(&self) -> Vec<T> { (0..self.len).map(|i| self.at(i)).collect() }
+}
+
+impl<T> std::ops::Index<usize> for StridedView1<'_, T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        assert!(i < self.len, "StridedView1 index out of bounds");
+        &self.data[((self.offset as isize) + (i as isize) * self.stride) as usize]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -1,0 +1,22 @@
+mod verify_operators;
+// What the verifier knows about `<<`, `>>` and the compound assignments.
+
+@verify(bounds, arith)
+//= bucket([1, 2, 3, 4], 4294967295) -> 4
+pub fn bucket(xs: []u32, h: u32) u32 req xs.len >= 4 { ret xs[(h >> 30) as usize]; }
+@verify(bounds, arith)
+//= bucket_64([1, 2, 3, 4], 9223372036854775808n) -> 3
+pub fn bucket_64(xs: []u32, h: u64) u32 req xs.len >= 4 { ret xs[(h >> 62) as usize]; }
+@verify(bounds, arith)
+//= by_shift_assign([1, 2, 3, 4], 4294967295) -> 4
+pub fn by_shift_assign(xs: []u32, h: u32) u32 req xs.len >= 4 { let mut at: u32 = h; at >>= 30; ret xs[at as usize]; }
+@verify(bounds, arith)
+//= by_remainder([1, 2, 3, 4], 10) -> 3
+pub fn by_remainder(xs: []u32, i: usize) u32 req xs.len > 0 { let mut at: usize = i; at %= xs.len; ret xs[at]; }
+@verify(arith)
+//= power(12) -> 4096
+//= power(40) -> 0
+pub fn power(k: u32) u32 { if k < 32 { ret (1 as u32) << k; } ret 0; }
+@verify(arith)
+//= small_amount(200, 7) -> 0
+pub fn small_amount(x: u8, k: u8) u8 req k < 8 { let mut y: u8 = x; y <<= k; ret y; }

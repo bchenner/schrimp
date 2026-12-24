@@ -358,26 +358,19 @@ pub extern "C" fn schrimp_free(ptr: *mut u8, len: usize) {
 enum Checked {
     /// Both sides are integers of one type: `__smp_add(a, b)`.
     Same(&'static str),
-    /// The types are not known here: a test beside the plain operator, which leaves rustc's type
-    /// inference as it was. It is empty for floats and vectors.
-    Any(ArithOp),
+    /// The types are not known here: a test (`__smp_add_ok`) beside the plain operator, which leaves
+    /// rustc's type inference as it was. It is empty for floats and vectors.
+    Any(&'static str),
 }
 
 impl Checked {
     /// `*place op= value`, where `place` is a `&mut` expression. The value is evaluated first, as Rust does.
     /// `index` is evaluated before the borrow, which it may need to read (`v[v.len - 1] += 1`).
-    fn assign(&self, index: &str, place: &str, value: &str) -> String {
+    fn assign(&self, index: &str, place: &str, op: AssignOp, value: &str) -> String {
         let set = |step: String| format!("{{ let __r = {}; {}let __p = {}; {} }}", value, index, place, step);
         match self {
             Checked::Same(f) => set(format!("*__p = {}(*__p, __r);", f)),
-            Checked::Any(op) => {
-                let sign = match op {
-                    ArithOp::Add => "+=",
-                    ArithOp::Sub => "-=",
-                    ArithOp::Mul => "*=",
-                };
-                set(format!("__smp_{}_ok(&*__p, &__r); *__p {} __r;", op.name(), sign))
-            }
+            Checked::Any(ok) => set(format!("{}(&*__p, &__r); *__p {} __r;", ok, op.as_str())),
         }
     }
 }
@@ -1368,7 +1361,7 @@ impl RustGen {
                 target, op, value, span,
             } => {
                 let v = self.expr_str(value);
-                let checked = self.assign_check(target, *op, value, *span);
+                let checked = op.bin().and_then(|b| self.check_of(b, target, value, *span));
                 // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
                 if let ExprKind::Field(base, swiz) = &target.kind {
                     if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
@@ -1398,7 +1391,7 @@ impl RustGen {
                             let i = self.proved_index_str(idx);
                             let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
                             self.line(&match checked {
-                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
+                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), *op, &v),
                                 None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
                             });
                             return;
@@ -1407,7 +1400,7 @@ impl RustGen {
                             let i = self.expr_str(idx);
                             let place = format!("{}.get_unchecked_mut(({}) as usize)", s, i);
                             self.line(&match checked {
-                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), &v),
+                                Some(c) => c.assign("", &format!("{} unsafe {{ {} }}", w.inline_tag(), place), *op, &v),
                                 None => format!("{} unsafe {{ *{} {} {}; }}", w.inline_tag(), place, op.as_str(), v),
                             });
                             return;
@@ -1424,9 +1417,10 @@ impl RustGen {
                         ExprKind::Index(base, idx) => c.assign(
                             &format!("let __i = {}; ", self.usize_str(idx)),
                             &format!("&mut {}[__i]", self.expr_str_raw_ident(base)),
+                            *op,
                             &v,
                         ),
-                        _ => c.assign("", &format!("&mut {}", t), &v),
+                        _ => c.assign("", &format!("&mut {}", t), *op, &v),
                     },
                     None => match &target.kind {
                         // `v[v.len - 1] = x`: the index reads what the store borrows.
@@ -1627,12 +1621,31 @@ impl RustGen {
                 ArithOp::Sub => "__smp_sub",
                 ArithOp::Mul => "__smp_mul",
             })),
-            _ => Some(Checked::Any(op)),
+            _ => Some(Checked::Any(match op {
+                ArithOp::Add => "__smp_add_ok",
+                ArithOp::Sub => "__smp_sub_ok",
+                ArithOp::Mul => "__smp_mul_ok",
+            })),
         }
     }
 
-    fn assign_check(&self, target: &Expr, op: AssignOp, value: &Expr, span: Span) -> Option<Checked> {
-        self.arith_check(ArithOp::of_assign(op)?, target, value, span)
+    /// The same for `x << k` and `x >> k`: the program stops when `k` is not below the width of `x`.
+    fn shift_check(&self, right: bool, x: &Expr, k: &Expr, span: Span) -> Option<Checked> {
+        if self.plain_arith || self.fits_proved.contains(&(span.start, span.end)) {
+            return None;
+        }
+        match (self.nums.num(x), self.nums.num(k)) {
+            (Num::Int { ty: Some(t), .. }, Num::Int { range, .. }) if range.lo >= 0 && range.hi < i128::from(t.sure_bits()) => None,
+            (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(if right { "__smp_shr" } else { "__smp_shl" })),
+            _ => Some(Checked::Any("__smp_shift_ok")),
+        }
+    }
+
+    fn check_of(&self, op: BinOp, l: &Expr, r: &Expr, span: Span) -> Option<Checked> {
+        match op {
+            BinOp::Shl | BinOp::Shr => self.shift_check(op == BinOp::Shr, l, r, span),
+            _ => self.arith_check(ArithOp::of_bin(op)?, l, r, span),
+        }
     }
 
     /// An index that `@verify(bounds)` showed to be in bounds: its value is no more than a length.
@@ -1715,10 +1728,10 @@ impl RustGen {
             ),
             ExprKind::Binary(op, l, r) => {
                 let (a, b) = (self.expr_str(l), self.expr_str(r));
-                match ArithOp::of_bin(*op).and_then(|o| self.arith_check(o, l, r, expr.span)) {
+                match self.check_of(*op, l, r, expr.span) {
                     Some(Checked::Same(f)) => format!("{}({}, {})", f, a, b),
-                    Some(Checked::Any(o)) => {
-                        format!("({{ let __o = ({}, {}); __smp_{}_ok(&__o.0, &__o.1); __o.0 {} __o.1 }})", a, b, o.name(), op.as_str())
+                    Some(Checked::Any(ok)) => {
+                        format!("({{ let __o = ({}, {}); {}(&__o.0, &__o.1); __o.0 {} __o.1 }})", a, b, ok, op.as_str())
                     }
                     None => format!("({} {} {})", a, op.as_str(), b),
                 }
@@ -2181,7 +2194,7 @@ impl RustGen {
             Num::NotInt => None,
             Num::Int { .. } if self.nums.neg_always_fits(x) => None,
             Num::Int { .. } => Some(Checked::Same("__smp_neg")),
-            Num::Unknown => Some(Checked::Any(ArithOp::Sub)),
+            Num::Unknown => Some(Checked::Any("__smp_neg_ok")),
         }
     }
 

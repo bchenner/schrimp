@@ -570,6 +570,8 @@ struct Checker<'w> {
     lits: Vec<Lit>,
     /// `-x` where the type of `x` was not known yet.
     negated: Vec<(Span, Ty)>,
+    /// `x << 3`: the place and value of the amount, and the type of `x`.
+    shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
     /// `None` where `ret` leaves a closure.
     ret: Option<Ty>,
@@ -604,6 +606,7 @@ impl<'w> Checker<'w> {
             spans: Vec::new(),
             lits: Vec::new(),
             negated: Vec::new(),
+            shifts: Vec::new(),
             tps: Vec::new(),
             ret: None,
             gpu: false,
@@ -695,6 +698,15 @@ impl<'w> Checker<'w> {
         }
         for lit in std::mem::take(&mut self.lits) {
             self.literal_fits(&lit);
+        }
+        for (span, k, ty) in std::mem::take(&mut self.shifts) {
+            if let Ty::Int(n) = self.shallow(&ty) {
+                let bits = int_type_range(&TypeExpr::Named(n.to_string(), vec![])).map_or(0, |(lo, hi)| (hi - lo).count_ones());
+                if !(0..i128::from(bits)).contains(&k) {
+                    let msg = format!("shift amount {} is not below the width of `{}`", k, n);
+                    self.report(LITERAL_RANGE, msg, span, format!("`{}` has {} bits: write 0 to {}", n, bits, bits - 1));
+                }
+            }
         }
         let spans = std::mem::take(&mut self.spans);
         spans.into_iter().map(|(s, t)| ((s.start, s.end), self.deep(&t))).collect()
@@ -1205,15 +1217,16 @@ impl<'w> Checker<'w> {
                     return;
                 }
                 let v = self.infer(value);
-                let bin = match op {
-                    AssignOp::Add => BinOp::Add,
-                    AssignOp::Sub => BinOp::Sub,
-                    AssignOp::Mul => BinOp::Mul,
-                    _ => BinOp::Div,
+                let (sides, sign) = (((target, &t), (value, &v)), op.as_str());
+                let bin = op.bin().expect("`=` is handled above");
+                let fine = match bin {
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => self.bits(sign, sides.0, sides.1, *span).is_some(),
+                    BinOp::Shl | BinOp::Shr => self.shift(sign, sides.0, sides.1, *span).is_some(),
+                    _ => self.arithmetic(bin, sign, sides.0, sides.1, *span).is_some(),
                 };
                 // `a += b` exists for numbers and `str` only.
                 let no_assign = matches!(self.seen(&t), Ty::Named(..)) && !self.gpu;
-                if self.arithmetic(bin, op.as_str(), (target, &t), (value, &v), *span).is_some() && no_assign {
+                if fine && no_assign {
                     let t = self.deep(&t);
                     self.report(BAD_OPERAND, format!("cannot use `{}` on `{}`", op.as_str(), t), *span, "write `a = a + b`");
                 }
@@ -1603,7 +1616,10 @@ impl<'w> Checker<'w> {
                 self.compare(op, (l, &a), (r, &b), span);
                 Ty::Bool
             }
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => self.bits(op, (l, &a), (r, &b), span),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                self.bits(op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown)
+            }
+            BinOp::Shl | BinOp::Shr => self.shift(op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
             _ => self.arithmetic(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
         }
     }
@@ -1613,6 +1629,9 @@ impl<'w> Checker<'w> {
         let int_literal = |e: &Expr| matches!(e.kind, ExprKind::Int(_));
         let is_float = |t: &Ty| matches!(t, Ty::Float(_) | Ty::AnyFloat);
         let label = match (l.0, r.0) {
+            _ if sign.starts_with("<<") || sign.starts_with(">>") => {
+                "a shift works on an integer, by an integer; the bits of a float are `x.to_bits()`".to_string()
+            }
             (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b)) => "write the number with a decimal point: `2.0`".to_string(),
             _ if is_number(&a) && is_number(&b) => "convert one side with `as`: numbers are never converted silently".to_string(),
             _ if [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
@@ -1659,7 +1678,31 @@ impl<'w> Checker<'w> {
         None
     }
 
-    fn bits(&mut self, op: BinOp, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Ty {
+    /// `x << k`: the amount can have another integer type than `x`. `None` after a report.
+    fn shift(&mut self, sign: &str, x: (&Expr, &Ty), k: (&Expr, &Ty), span: Span) -> Option<Ty> {
+        let (a, b) = (self.seen(x.1), self.seen(k.1));
+        let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::AnyInt);
+        let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_)) || (self.gpu && !is_plain(t));
+        if !(int(&a) || open(&a)) || !(int(&b) || open(&b)) {
+            self.bad_operands(sign, x, k, span);
+            return None;
+        }
+        let amount = match &k.0.kind {
+            ExprKind::Int(v) => Some(*v),
+            ExprKind::Unary(UnOp::Neg, v) => match v.kind {
+                ExprKind::Int(v) => Some(-v),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(k_value) = amount {
+            self.shifts.push((k.0.span, k_value, x.1.clone()));
+        }
+        Some(if int(&a) { x.1.clone() } else { Ty::Unknown })
+    }
+
+    /// `& | ^`. `None` after a report.
+    fn bits(&mut self, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Option<Ty> {
         let (a, b) = (self.seen(l.1), self.seen(r.1));
         let no_bits = |c: &Self, t: &Ty| {
             matches!(t, Ty::Float(_) | Ty::AnyFloat)
@@ -1670,10 +1713,10 @@ impl<'w> Checker<'w> {
         let known = |t: &Ty| *t == Ty::Bool || is_number(t);
         let ok = !no_bits(self, &a) && !no_bits(self, &b) && (!known(&a) || !known(&b) || self.unify(l.1, r.1));
         if !ok {
-            self.bad_operands(op.as_str(), l, r, span);
-            return Ty::Unknown;
+            self.bad_operands(sign, l, r, span);
+            return None;
         }
-        if known(&a) && known(&b) { l.1.clone() } else { Ty::Unknown }
+        Some(if known(&a) && known(&b) { l.1.clone() } else { Ty::Unknown })
     }
 
     fn compare(&mut self, op: BinOp, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) {
@@ -2119,6 +2162,7 @@ impl<'w> Checker<'w> {
         self.index_value(idx, "usize");
         match self.seen(&t) {
             Ty::Vec(t) | Ty::Slice(t) => *t,
+            Ty::Named(n, mut args) if n == "StridedView1" && args.len() == 1 => args.remove(0),
             t if is_number(&t) || is_plain(&t) || self.is_user_type(&t) => {
                 let msg = format!("cannot index into `{}`", self.deep(&t));
                 self.report(BAD_OPERAND, msg, span, "only a slice or a `Vec` has elements");

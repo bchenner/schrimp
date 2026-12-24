@@ -243,14 +243,35 @@ gpu fn b(mut out: []i32) { out[tid] = FIRST; }
     assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i']);
   },
 
+  'wgsl: shifts and compound assignments, with an amount of any integer type'() {
+    const src = path.join(tmp, 'gbits.smp');
+    fs.writeFileSync(src, `mod gbits;
+gpu fn mix(xs: []u32, ks: []i32, mut out: []u32) {
+  let mut h: u32 = xs[tid];
+  h ^= h << 13; h ^= h >> 17; h |= xs[tid] << ks[tid]; h <<= ks[tid]; h &= 255; h %= 7;
+  out[tid] = h << 1 + 2;
+}
+`);
+    const r = runSmp(['build', src, '--target=wgsl', '-o', tmp]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'gbits.wgsl'), 'utf8');
+    // WGSL takes a u32 amount only, and wants parentheses where it mixes shifts with other operators.
+    assert.match(text, /h ?<< ?13u/);
+    assert.match(text, /h ?>> ?17u/);
+    assert.equal(text.match(/<< ?u32\(ks\[/g)?.length, 1, text);
+    assert.match(text, /<<= ?u32\(ks\[/);
+    assert.match(text, /h &= /);
+    assert.match(text, /h %= /);
+  },
+
   'import-c: an enum value it cannot compute is an error, a named constant is not'() {
     const h = path.join(tmp, 'e.h');
     const values = (body) => {
       fs.writeFileSync(h, `#define BASE 40\ntypedef enum { ${body} } Kind;\n`);
-      return runSmp(['import-c', h, '--json']);
+      return runSmp(['import-c', h]);
     };
     const ok = values('A = BASE, B, C = A, D');
-    assert.match(ok.stdout.replace(/\s/g, ''), /A\D+40\D+B\D+41\D+C\D+40\D+D\D+41/, ok.stdout);
+    assert.deepEqual(ok.stdout.match(/const [ABCD]: i32 = -?\d+/g), ['const A: i32 = 40', 'const B: i32 = 41', 'const C: i32 = 40', 'const D: i32 = 41'], ok.stdout);
     const bad = values('A = sizeof(int), B');
     assert.match(bad.stdout + bad.stderr, /FFI002/);
   },

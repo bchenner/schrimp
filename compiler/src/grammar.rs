@@ -272,11 +272,15 @@ if_stmt ::= "if" ws1 expr ws block (ws "else" ws (if_stmt | block))?
 while_stmt ::= "while" ws1 expr ws block
 for_stmt ::= "for" ws1 ident ws1 "in" ws1 expr ws ("..=" | "..") ws expr ws block
 ret_stmt ::= "ret" (ws1 expr)? ws ";"?
-assign_op ::= "=" | "+=" | "-=" | "*=" | "/="
+assign_op ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 expr ::= or_expr
 or_expr ::= and_expr (ws "||" ws and_expr)*
-and_expr ::= cmp_expr (ws "&&" ws cmp_expr)*
-cmp_expr ::= add_expr (ws ("==" | "!=" | "<=" | ">=" | "<" | ">") ws add_expr)*
+and_expr ::= bitor_expr (ws "&&" ws bitor_expr)*
+bitor_expr ::= bitxor_expr (ws "|" ws bitxor_expr)*
+bitxor_expr ::= bitand_expr (ws "^" ws bitand_expr)*
+bitand_expr ::= cmp_expr (ws "&" ws cmp_expr)*
+cmp_expr ::= shift_expr (ws ("==" | "!=" | "<=" | ">=" | "<" | ">") ws shift_expr)*
+shift_expr ::= add_expr (ws ("<<" | ">>") ws add_expr)*
 add_expr ::= mul_expr (ws ("+" | "-") ws mul_expr)*
 mul_expr ::= unary_expr (ws ("*" | "/" | "%") ws unary_expr)*
 unary_expr ::= ("-" | "!") unary_expr | postfix_expr
@@ -289,7 +293,7 @@ closure_expr ::= ("||" | "|" ws (ident (ws "," ws ident)*)? ws "|") ws (block | 
 struct_lit_fields ::= (ws ident ws ":" ws expr (ws "," ws ident ws ":" ws expr)* (ws "," ws ".." expr)? (ws ",")?)?
 path ::= ident ("::" ident)*
 ident ::= [a-zA-Z_][a-zA-Z0-9_]*
-number ::= "0x" [0-9a-fA-F_]+ | [0-9][0-9_]* ("." [0-9_]+)?
+number ::= "0x" [0-9a-fA-F_]+ | [0-9][0-9_]* ("." [0-9_]+)? ([eE] [+-]? [0-9]+)?
 string ::= "\"" ([^"\\] | "\\" [nrt\\"0])* "\""
 ws ::= [ \t\r\n]*
 ws1 ::= [ \t\r\n]+

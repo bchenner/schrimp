@@ -123,6 +123,12 @@ struct EvalCtx<'a> {
     call_depth: u32,
     alloc_bytes: usize,
     diags: &'a mut Vec<Diagnostic>,
+    /// Integer types of the locals in scope, innermost last: `x << 4` drops the bits its type has no room for.
+    local_types: Vec<(String, Option<TypeExpr>)>,
+    const_types: HashMap<String, TypeExpr>,
+    /// `ret`, `break` or `cont` inside a value (`let x = if c { ret 1; } else { 2 };`): the value is
+    /// given up, and the block around it goes on with this.
+    leaving: Option<Flow>,
 }
 
 /// Pure, sandboxed, fuel-bounded compile-time evaluator (zero I/O, zero OS handles).
@@ -157,6 +163,9 @@ pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
         call_depth: 0,
         alloc_bytes: 0,
         diags,
+        local_types: Vec::new(),
+        const_types: HashMap::new(),
+        leaving: None,
     };
 
     // 1. Evaluate `const` declarations in order (folding `comptime { ... }` inside them)
@@ -164,6 +173,8 @@ pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
         if let Item::Const(c) = item {
             ctx.fuel = DEFAULT_FUEL;
             ctx.alloc_bytes = 0;
+            ctx.leaving = None;
+            ctx.local_types.clear();
             ctx.evaluating_consts.insert(c.name.clone());
             let mut env = HashMap::new();
             let val_opt = match &c.value.kind {
@@ -179,6 +190,7 @@ pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
             ctx.evaluating_consts.remove(&c.name);
             if let Some(val) = val_opt.and_then(|v| ctx.fit(v, &c.ty, c.value.span)) {
                 c.value = val.to_expr(c.value.span, Some(&c.ty));
+                ctx.const_types.insert(c.name.clone(), c.ty.clone());
                 ctx.consts.insert(c.name.clone(), val);
             }
         }
@@ -297,6 +309,8 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
         ctx.fuel = fuel_budget;
         ctx.call_depth = 0;
         ctx.alloc_bytes = 0;
+        ctx.leaving = None;
+        ctx.local_types.clear();
         let mut env = HashMap::new();
         if let Some(val) = ctx.eval_block_value(&blk_clone, &mut env) {
             *expr = val.to_expr(expr.span, None);
@@ -456,12 +470,110 @@ impl<'a> EvalCtx<'a> {
         }
     }
 
+    /// A block inside an expression.
+    fn eval_inner_block(&mut self, blk: &Block, env: &mut HashMap<String, ComptimeVal>) -> Option<ComptimeVal> {
+        match self.eval_block(blk, env)? {
+            (val, Flow::None) => Some(val),
+            (_, flow) => {
+                self.leaving = Some(flow);
+                None
+            }
+        }
+    }
+
     fn eval_block(
         &mut self,
         blk: &Block,
         env: &mut HashMap<String, ComptimeVal>,
     ) -> Option<(ComptimeVal, Flow)> {
-        let mut locals = Vec::new();
+        let types = self.local_types.len();
+        let mut hidden = Vec::new();
+        let res = self.eval_stmts(blk, env, &mut hidden);
+        // The names of the block end here, and the ones they hid come back, however the block was left.
+        for (name, before) in hidden.into_iter().rev() {
+            match before {
+                Some(v) => env.insert(name, v),
+                None => env.remove(&name),
+            };
+        }
+        self.local_types.truncate(types);
+        res.or_else(|| self.leaving.take().map(|flow| (ComptimeVal::Void, flow)))
+    }
+
+    /// Declares a local. `hidden` gets what the name stood for until now.
+    fn declare(
+        &mut self,
+        name: &str,
+        v: ComptimeVal,
+        ty: Option<TypeExpr>,
+        env: &mut HashMap<String, ComptimeVal>,
+        hidden: &mut Vec<(String, Option<ComptimeVal>)>,
+    ) {
+        hidden.push((name.to_string(), env.insert(name.to_string(), v)));
+        self.local_types.push((name.to_string(), ty));
+    }
+
+    /// The type of a value as far as it is written down: `None` for literals.
+    fn type_of(&self, e: &Expr) -> Option<TypeExpr> {
+        let named = |n: &str| Some(TypeExpr::Named(n.to_string(), Vec::new()));
+        match &e.kind {
+            ExprKind::Ident(n) => match self.local_types.iter().rev().find(|(name, _)| name == n) {
+                Some((_, ty)) => ty.clone(),
+                None => self.const_types.get(n).cloned(),
+            },
+            ExprKind::Cast(_, ty) => Some(ty.clone()),
+            ExprKind::Unary(_, x) => self.type_of(x),
+            ExprKind::Binary(op, l, r) => match op {
+                BinOp::Shl | BinOp::Shr => self.type_of(l),
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    self.type_of(l).or_else(|| self.type_of(r))
+                }
+                _ => None,
+            },
+            ExprKind::Index(base, _) => match self.type_of(base)? {
+                TypeExpr::Slice(t) => Some(*t),
+                TypeExpr::Named(n, mut args) if n == "Vec" && args.len() == 1 => args.pop(),
+                _ => None,
+            },
+            ExprKind::Field(_, f) if f == "len" => named("usize"),
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Ident(n) => match self.comptime_fns.get(n) {
+                    Some(f) => Some(f.sig.ret.clone()),
+                    None => shift_builtin(n).and_then(|_| named(&n[4..])),
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `x << k` and `x >> k`. Without a known type `x` is exact, and must fit where it is stored.
+    fn shift(&mut self, right: bool, x: i128, k: i128, ty: Option<TypeExpr>, span: Span) -> Option<ComptimeVal> {
+        let limits = ty.as_ref().and_then(int_type_range);
+        let bits = limits.map_or(64, |(lo, hi)| i128::from((hi - lo).count_ones()));
+        if !(0..bits).contains(&k) {
+            let sign = if right { ">>" } else { "<<" };
+            self.diags.push(Diagnostic::error(
+                "CMP005",
+                format!("shift amount {} is not in 0..{} in comptime `{}`", k, bits, sign),
+                span,
+                "the same shift traps at run time",
+            ));
+            return None;
+        }
+        match limits {
+            _ if right => Some(ComptimeVal::Int(x >> k)),
+            Some((lo, hi)) => Some(ComptimeVal::Int(((x << k) - lo).rem_euclid(hi - lo + 1) + lo)),
+            None => self.int(x << k, "<<", span),
+        }
+    }
+
+    fn eval_stmts(
+        &mut self,
+        blk: &Block,
+        env: &mut HashMap<String, ComptimeVal>,
+        hidden: &mut Vec<(String, Option<ComptimeVal>)>,
+    ) -> Option<(ComptimeVal, Flow)> {
         for st in &blk.stmts {
             if !self.tick(blk.span) {
                 return None;
@@ -474,8 +586,8 @@ impl<'a> EvalCtx<'a> {
                         Some(t) => self.fit(v, t, value.span)?,
                         None => v,
                     };
-                    env.insert(name.clone(), v);
-                    locals.push(name.clone());
+                    let ty = ty.clone().or_else(|| self.type_of(value));
+                    self.declare(name, v, ty, env, hidden);
                 }
                 Stmt::Assign {
                     target,
@@ -484,16 +596,13 @@ impl<'a> EvalCtx<'a> {
                     span,
                 } => {
                     let rhs = self.eval_expr(value, env)?;
+                    let ty = self.type_of(target);
                     if let ExprKind::Ident(n) = &target.kind {
-                        let cur = env.get(n).cloned().unwrap_or(ComptimeVal::Int(0));
-                        let updated = match op {
-                            AssignOp::Set => rhs,
-                            AssignOp::Add => self.eval_binop(BinOp::Add, cur, rhs, *span)?,
-                            AssignOp::Sub => self.eval_binop(BinOp::Sub, cur, rhs, *span)?,
-                            AssignOp::Mul => self.eval_binop(BinOp::Mul, cur, rhs, *span)?,
-                            AssignOp::Div => self.eval_binop(BinOp::Div, cur, rhs, *span)?,
+                        let Some(cur) = env.get(n).cloned() else {
+                            return self.cannot("an assignment to a name that is not a local", target.span);
                         };
-                        env.insert(n.clone(), updated);
+                        let v = self.assigned(*op, cur, rhs, ty, *span)?;
+                        env.insert(n.clone(), v);
                     } else if let ExprKind::Index(base, idx) = &target.kind {
                         if let ExprKind::Ident(n) = &base.kind {
                             let iv = match self.eval_expr(idx, env)? {
@@ -508,19 +617,27 @@ impl<'a> EvalCtx<'a> {
                                     return None;
                                 }
                             };
+                            let Some(ComptimeVal::Array(arr)) = env.get(n) else {
+                                return self.cannot("an assignment to an element of something that is not a local array", target.span);
+                            };
+                            let Some(cur) = arr.get(iv).cloned() else {
+                                self.diags.push(Diagnostic::error(
+                                    "CMP005",
+                                    format!("comptime array index {} out of bounds (len {})", iv, arr.len()),
+                                    *span,
+                                    "index out of bounds",
+                                ));
+                                return None;
+                            };
+                            let v = self.assigned(*op, cur, rhs, ty, *span)?;
                             if let Some(ComptimeVal::Array(arr)) = env.get_mut(n) {
-                                if iv >= arr.len() {
-                                    self.diags.push(Diagnostic::error(
-                                        "CMP005",
-                                        format!("comptime array index {} out of bounds (len {})", iv, arr.len()),
-                                        *span,
-                                        "index out of bounds",
-                                    ));
-                                    return None;
-                                }
-                                arr[iv] = rhs;
+                                arr[iv] = v;
                             }
+                        } else {
+                            return self.cannot("an assignment to an element of an expression", target.span);
                         }
+                    } else {
+                        return self.cannot("an assignment to a field", target.span);
                     }
                 }
                 Stmt::If {
@@ -573,20 +690,28 @@ impl<'a> EvalCtx<'a> {
                         _ => return None,
                     };
                     let mut i = s;
+                    let ty = self.type_of(start).or_else(|| self.type_of(end));
+                    let types = self.local_types.len();
+                    let before = env.remove(var);
+                    self.local_types.push((var.clone(), ty));
+                    let mut left = Some(Flow::None);
                     while if *inclusive { i <= e } else { i < e } {
-                        if !self.tick(*span) {
-                            return None;
-                        }
                         env.insert(var.clone(), ComptimeVal::Int(i));
-                        let (_, flow) = self.eval_block(body, env)?;
-                        match flow {
-                            Flow::None | Flow::Continue => {}
-                            Flow::Break => break,
-                            Flow::Return(rv) => return Some((ComptimeVal::Void, Flow::Return(rv))),
+                        left = if self.tick(*span) { self.eval_block(body, env).map(|(_, flow)| flow) } else { None };
+                        match left {
+                            Some(Flow::None | Flow::Continue) => {}
+                            _ => break,
                         }
                         i = i.saturating_add(1);
                     }
-                    env.remove(var);
+                    self.local_types.truncate(types);
+                    match before {
+                        Some(v) => env.insert(var.clone(), v),
+                        None => env.remove(var),
+                    };
+                    if let Flow::Return(rv) = left? {
+                        return Some((ComptimeVal::Void, Flow::Return(rv)));
+                    }
                 }
                 Stmt::Ret { value, .. } => {
                     let rv = if let Some(v) = value {
@@ -608,10 +733,30 @@ impl<'a> EvalCtx<'a> {
         } else {
             ComptimeVal::Void
         };
-        for l in locals {
-            env.remove(&l);
-        }
         Some((val, Flow::None))
+    }
+
+    /// The new value of `a op= b`, of the type of `a`.
+    fn assigned(&mut self, op: AssignOp, cur: ComptimeVal, rhs: ComptimeVal, ty: Option<TypeExpr>, span: Span) -> Option<ComptimeVal> {
+        let v = match (op.bin(), &cur, &rhs) {
+            (None, ..) => rhs,
+            (Some(b), ComptimeVal::Int(x), ComptimeVal::Int(k)) if b.is_shift() => self.shift(b == BinOp::Shr, *x, *k, ty.clone(), span)?,
+            (Some(b), ..) => self.eval_binop(b, cur, rhs, span)?,
+        };
+        match ty {
+            Some(t) => self.fit(v, &t, span),
+            None => Some(v),
+        }
+    }
+
+    fn cannot<T>(&mut self, what: &str, span: Span) -> Option<T> {
+        self.diags.push(Diagnostic::error(
+            "CMP001",
+            format!("{} cannot run at compile time", what),
+            span,
+            "comptime code changes its own locals and the elements of local arrays only",
+        ));
+        None
     }
 
     fn eval_expr(
@@ -666,8 +811,20 @@ impl<'a> EvalCtx<'a> {
             }
             ExprKind::Binary(op, l, r) => {
                 let lv = self.eval_expr(l, env)?;
+                // The right side of `&&` and `||` may not run, and may be an error if it does.
+                match (op, &lv) {
+                    (BinOp::And, ComptimeVal::Bool(false)) => return Some(ComptimeVal::Bool(false)),
+                    (BinOp::Or, ComptimeVal::Bool(true)) => return Some(ComptimeVal::Bool(true)),
+                    _ => {}
+                }
                 let rv = self.eval_expr(r, env)?;
-                self.eval_binop(*op, lv, rv, expr.span)
+                match (&lv, &rv) {
+                    (ComptimeVal::Int(x), ComptimeVal::Int(k)) if op.is_shift() => {
+                        let ty = self.type_of(l);
+                        self.shift(*op == BinOp::Shr, *x, *k, ty, expr.span)
+                    }
+                    _ => self.eval_binop(*op, lv, rv, expr.span),
+                }
             }
             ExprKind::Cast(inner, ty) => {
                 let v = self.eval_expr(inner, env)?;
@@ -745,13 +902,9 @@ impl<'a> EvalCtx<'a> {
                 else_blk,
             } => {
                 let cv = matches!(self.eval_expr(cond, env)?, ComptimeVal::Bool(true));
-                if cv {
-                    self.eval_block_value(then_blk, env)
-                } else {
-                    self.eval_block_value(else_blk, env)
-                }
+                self.eval_inner_block(if cv { then_blk } else { else_blk }, env)
             }
-            ExprKind::Comptime(blk) | ExprKind::Block(blk) => self.eval_block_value(blk, env),
+            ExprKind::Comptime(blk) | ExprKind::Block(blk) => self.eval_inner_block(blk, env),
             ExprKind::Call { callee, args } => {
                 let ExprKind::Ident(fn_name) = &callee.kind else {
                     self.diags.push(Diagnostic::error(
@@ -862,11 +1015,14 @@ impl<'a> EvalCtx<'a> {
                 }
                 self.call_depth += 1;
                 let mut fn_env = HashMap::new();
+                let outer = std::mem::take(&mut self.local_types);
                 for (p, v) in fdecl.sig.params.iter().zip(eval_args.into_iter()) {
                     let v = self.fit(v, &p.ty, expr.span)?;
                     fn_env.insert(p.name.clone(), v);
+                    self.local_types.push((p.name.clone(), Some(p.ty.clone())));
                 }
                 let res = self.eval_block_value(&fdecl.body, &mut fn_env);
+                self.local_types = outer;
                 self.call_depth -= 1;
                 self.fit(res?, &fdecl.sig.ret, expr.span)
             }

@@ -1,0 +1,9 @@
+//! reject CMP005 x4
+//! reject CMP001 x1
+mod comptime_rejected;
+struct P { x: i64 }
+const TOO_FAR: u32 = comptime { let x: u32 = 1; x << 32 };
+const NO_TYPE: u8 = comptime { 3 << 7 };
+const SUM: u32 = comptime { let mut x: u8 = 200; x += 100; 1 };
+const ZERO: i64 = comptime { let mut x: i64 = 5; x %= 0; x };
+const FIELD: i64 = comptime { let mut p = P { x: 1 }; p.x = 2; p.x };

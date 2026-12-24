@@ -551,6 +551,54 @@ impl<'a> VcGen<'a> {
         Term::Var(name)
     }
 
+    /// `x << k`, `x >> k`, `shl_T(x, k)` and `shr_T(x, k)`: the amount must be below the width (`OVF001`),
+    /// else the program traps. `literal` is the amount if it is written as a number.
+    #[allow(clippy::too_many_arguments)]
+    fn verify_shift(
+        &mut self,
+        right: bool,
+        w: Option<IntWidth>,
+        limit: u32,
+        x: Option<Term>,
+        k: Option<Term>,
+        literal: Option<i128>,
+        span: Span,
+        env: &mut SsaEnv,
+        in_ghost: bool,
+    ) -> Term {
+        if !in_ghost && self.wants_arith {
+            let sh = k.clone().unwrap_or_else(|| self.opaque(None, env));
+            let hint = match w {
+                Some(_) => format!("shift amount must satisfy `0 <= k < {}`", limit),
+                None => format!("shift amount must satisfy `0 <= k < {}`: give the shifted value a type, as in `(1 as u32) << k`", limit),
+            };
+            self.check_and_record(
+                env,
+                ObligationKind::Overflow,
+                format!("{}_shift_width", if right { "shr" } else { "shl" }),
+                span,
+                self.span_snippet(span),
+                Formula::and_all(vec![Formula::Ge(sh.clone(), Term::int(0)), Formula::Lt(sh, Term::int(i64::from(limit)))]),
+                hint,
+                None,
+            );
+        }
+        let value = match (x, k, literal) {
+            (Some(x), _, Some(k)) if right && (0..i128::from(limit)).contains(&k) => return Term::ShrConst(Box::new(x), k as u32),
+            // Another width drops other bits, so it is another function.
+            (Some(x), Some(k), _) => {
+                w.map(|w| Term::App(format!("fn_{}_{:?}", if right { "shr" } else { "shl" }, w).to_lowercase(), vec![x, k]))
+            }
+            _ => None,
+        };
+        // The solver has no range for the other shifts, so the result gets the one of its type.
+        let r = self.opaque(w, env);
+        if let Some(v) = value {
+            env.assumptions.push(NamedAssumption { label: format!("shift_{}", self.next_ob), formula: Formula::Eq(r.clone(), v) });
+        }
+        r
+    }
+
     /// The term that stands for a value bound to a parameter or field of type `ty`. Every bound name needs
     /// one: a contract would otherwise read the caller's own variable of the same name.
     fn bound_term(&mut self, ty: &TypeExpr, value: &Expr, term: Option<Term>, env: &mut SsaEnv) -> Term {
@@ -858,6 +906,7 @@ impl<'a> VcGen<'a> {
                 }
             }
             ExprKind::Cast(_, ty) => type_to_width(ty),
+            ExprKind::Binary(op, l, _) if op.is_shift() => self.infer_width(l, env),
             ExprKind::Binary(op, l, r) => {
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd) {
                     self.infer_width(l, env).or_else(|| self.infer_width(r, env))
@@ -1053,6 +1102,13 @@ impl<'a> VcGen<'a> {
                 let lt = self.lower_term_pure(l, env, use_entry, subst, len_subst)?;
                 let rt = self.lower_term_pure(r, env, use_entry, subst, len_subst)?;
                 match op {
+                    BinOp::Shr => match r.kind {
+                        ExprKind::Int(k @ 0..=7) => Some(Term::ShrConst(Box::new(lt), k as u32)),
+                        ExprKind::Int(k) if self.infer_width(l, env).is_some_and(|w| (0..i128::from(w.shift_limit())).contains(&k)) => {
+                            Some(Term::ShrConst(Box::new(lt), k as u32))
+                        }
+                        _ => None,
+                    },
                     BinOp::Add => Some(Term::add(lt, rt)),
                     BinOp::Sub => Some(Term::sub(lt, rt)),
                     BinOp::Mul => Some(Term::mul(lt, rt)),
@@ -1341,6 +1397,16 @@ impl<'a> VcGen<'a> {
             ExprKind::Binary(op, l, r) => {
                 let lt = self.verify_expr(l, env, in_ghost);
                 let rt = self.verify_expr(r, env, in_ghost);
+                if op.is_shift() {
+                    let w = self.infer_width(l, env);
+                    let k = match r.kind {
+                        ExprKind::Int(k) => Some(k),
+                        _ => None,
+                    };
+                    // Any integer type has 8 bits.
+                    let limit = w.map_or(8, IntWidth::shift_limit);
+                    return Some(self.verify_shift(*op == BinOp::Shr, w, limit, lt, rt, k, expr.span, env, in_ghost));
+                }
                 // IEEE-754 float arithmetic never traps on `/` by 0 or integer overflow!
                 if self.is_float_expr(l, env) || self.is_float_expr(r, env) {
                     return None;
@@ -1564,43 +1630,12 @@ impl<'a> VcGen<'a> {
 
                 // 3. Built-in shifts: the amount must be below the width (`OVF001`), else the call traps
                 if let (Some((bits, right)), 2) = (self.shift_builtin(&cname), args.len()) {
-                    if !in_ghost && self.wants_arith {
-                        let sh = arg_terms[1].clone().unwrap_or_else(|| self.opaque(Some(IntWidth::U32), env));
-                        self.check_and_record(
-                            env,
-                            ObligationKind::Overflow,
-                            format!("{}_shift_width", cname),
-                            expr.span,
-                            self.span_snippet(expr.span),
-                            Formula::and_all(vec![
-                                Formula::Ge(sh.clone(), Term::int(0)),
-                                Formula::Lt(sh, Term::int(i64::from(bits))),
-                            ]),
-                            format!("shift amount must satisfy `0 <= k < {}`", bits),
-                            None,
-                        );
-                    }
-                    let w = IntWidth::from_type_name(&cname[4..]);
-                    let value = match (arg_terms[0].clone(), arg_terms[1].clone(), &args[1].expr.kind) {
-                        (Some(x), _, ExprKind::Int(k)) if right && (0..i128::from(bits)).contains(k) => {
-                            let shr = Term::ShrConst(Box::new(x), *k as u32);
-                            if w.is_some_and(IntWidth::is_unsigned) {
-                                return Some(shr);
-                            }
-                            Some(shr)
-                        }
-                        (Some(x), Some(k), _) => Some(Term::App(format!("fn_{}", cname), vec![x, k])),
+                    let k = match args[1].expr.kind {
+                        ExprKind::Int(k) => Some(k),
                         _ => None,
                     };
-                    // The solver has no range for the other shifts, so the result gets the one of its type.
-                    let r = self.opaque(w, env);
-                    if let Some(v) = value {
-                        env.assumptions.push(NamedAssumption {
-                            label: format!("shift_{}", self.next_ob),
-                            formula: Formula::Eq(r.clone(), v),
-                        });
-                    }
-                    return Some(r);
+                    let w = IntWidth::from_type_name(&cname[4..]);
+                    return Some(self.verify_shift(right, w, bits, arg_terms[0].clone(), arg_terms[1].clone(), k, expr.span, env, in_ghost));
                 }
 
                 // 4. Totality ban on panicking primitives inside `@total` / `@lemma`
@@ -2155,6 +2190,18 @@ impl<'a> VcGen<'a> {
                     }
                 }
                 Stmt::Assign { target, op, value, span } => {
+                    // These are checked as `a = a op b`.
+                    let spelled_out = match op.bin() {
+                        Some(b) if !matches!(b, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) => Some(Expr {
+                            kind: ExprKind::Binary(b, Box::new(target.clone()), Box::new(value.clone())),
+                            span: *span,
+                        }),
+                        _ => None,
+                    };
+                    let (op, value) = match &spelled_out {
+                        Some(e) => (&AssignOp::Set, e),
+                        None => (op, value),
+                    };
                     let rhs_t = self.verify_expr(value, env, in_ghost);
                     // Verify target index bounds if target is `arr[i] = val`
                     if matches!(target.kind, ExprKind::Index(_, _)) {
