@@ -4,9 +4,10 @@ use crate::ast::*;
 use crate::autodiff::check_autodiff;
 use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
 use crate::ast_walk::{Visit, comptime_fns_called, overlap, place_name, place_root, walk_block};
-use crate::codegen_wgsl::{constants_in, wgsl_const};
+use crate::codegen_wgsl::{constants_in, name_is_in_the_way, wgsl_const};
+use crate::kernel_ir::{NOT_FOR_GPU, is_wgsl_name, lower_kernels};
 use crate::manifest::SchrimpManifest;
-use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::span::{Applicability, Diagnostic, Severity, Span, json_str};
 use crate::declarations::check_declarations;
 use crate::ownership::check_ownership;
 use crate::typeck::check_types;
@@ -70,6 +71,7 @@ pub fn check_program_with_options(
     check_declarations(prog, &mut diags);
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
+    check_target_attrs(prog, &mut diags);
     check_gpu_numbers(prog, &mut diags);
     check_reserved_names(prog, &mut diags);
     check_constants(prog, &mut diags);
@@ -658,7 +660,24 @@ pub fn check_program_with_options(
             diags.push(d);
         }
     }
+    // 7. Kernels that no shader can say (GPU014, GPU015, GPU002, GPU007). What has an error already is not looked at again.
+    let kernels = lower_kernels(prog, &types);
+    let mut fresh = Vec::new();
     diags.extend(types.diags);
+    for (f, d) in kernels.diags {
+        let told = |o: &Diagnostic| o.severity == Severity::Error && f.start <= o.span.start && o.span.end <= f.end;
+        if !diags.iter().any(told) {
+            fresh.push(d);
+        }
+    }
+    diags.extend(fresh);
+    if !diags.iter().any(|d| d.severity == Severity::Error) {
+        for f in kernels.fns.iter().filter(|f| f.is_kernel && is_wgsl_name(&f.name) && name_is_in_the_way(prog, &f.name)) {
+            let msg = format!("the kernel `{0}` hides the `{0}` of WGSL, which the shader needs", f.name);
+            let at = prog.items.iter().find_map(|i| if let Item::Fn(d) = i { (d.sig.name == f.name).then_some(d.sig.span) } else { None });
+            diags.push(Diagnostic::error(NOT_FOR_GPU, msg, at.unwrap_or_default(), format!("call it `{}_kernel`", f.name)));
+        }
+    }
 
     diags
 }
@@ -794,8 +813,16 @@ fn check_fn(
             _ => continue,
         };
         let sizes = attr.args.get(sizes_from..).unwrap_or(&[]);
-        let wrong = sizes.iter().find(|a| !a.value.parse::<u32>().is_ok_and(|n| n > 0));
+        // Every GPU has 256 invocations in a workgroup, some have more, and 16384 on a side is the end of WGSL tools.
+        let most = if attr.name == "workgroup" { 16384 } else { u32::MAX };
+        let wrong = sizes.iter().find(|a| !a.value.parse::<u32>().is_ok_and(|n| n > 0 && n <= most));
         let what = match wrong {
+            Some(a) if a.value.parse::<u64>().is_ok_and(|n| n > 0) => {
+                let msg = format!("the size `{}` in `@{}` of `{}` is too large", a.value, attr.name, f.sig.name);
+                let hint = if attr.name == "workgroup" { "a workgroup of 256 runs on every GPU: write `@workgroup(256)` or less" } else { "a GPU has 16 KB of shared memory" };
+                diags.push(Diagnostic::error("GPU010", msg, attr.span, hint));
+                continue;
+            }
             Some(a) => format!("the size `{}`", a.value),
             None if attr.args.len() < needed => "a missing size".to_string(),
             None => continue,
@@ -1014,7 +1041,7 @@ fn root_ident(expr: &Expr) -> Option<String> {
 fn expr_mentions_thread(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => {
-            matches!(s.as_str(), "tid" | "gid_x" | "gid_y" | "lid_x" | "lid_y" | "thread_id" | "lane_id")
+            matches!(s.as_str(), "tid" | "gid_x" | "gid_y" | "lid_x" | "lid_y" | "lane_id")
         }
         ExprKind::Binary(_, l, r) => expr_mentions_thread(l) || expr_mentions_thread(r),
         ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Cast(e, _) => {
@@ -1586,7 +1613,7 @@ fn check_expr_with_ghost(
                         "GPU002",
                         "non-uniform barrier call inside thread-divergent branch (deadlock hazard)",
                         expr.span,
-                        "hoist `sync_block()` out of branches conditioned on `tid`/`thread_id`",
+                        "hoist `sync_block()` out of branches conditioned on `tid`",
                     ));
                 }
             }
@@ -2458,6 +2485,46 @@ fn check_gpu_numbers(prog: &Program, diags: &mut Vec<Diagnostic>) {
                     "use `f32`, `i32`, `u32` or `usize`; pack smaller numbers into a `u32`",
                 ));
             }
+        }
+    }
+}
+
+/// `@target(avx2)` compiles the body of a function a second time, for CPUs with AVX2 (see `emit_fn`).
+fn check_target_attrs(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    for item in &prog.items {
+        let attrs: Vec<&Attr> = match item {
+            Item::Fn(f) => f.sig.attrs.iter().collect(),
+            Item::Declare(DeclareItem::Fn(sig)) => sig.attrs.iter().collect(),
+            Item::Spec(s) => s.sigs.iter().flat_map(|sig| &sig.attrs).collect(),
+            Item::PluginInterface(p) => p.sigs.iter().flat_map(|sig| &sig.attrs).collect(),
+            Item::Struct(s) => s.attrs.iter().collect(),
+            Item::Enum(e) => e.attrs.iter().collect(),
+            Item::Test(t) => t.attrs.iter().collect(),
+            _ => continue,
+        };
+        for attr in attrs.into_iter().filter(|a| a.name == "target") {
+            let name = |a: &AttrArg| a.key.iter().map(|k| format!("{}=", k)).collect::<String>() + &a.value;
+            let unknown = attr.args.iter().map(name).find(|n| n != "avx2");
+            let (code, msg, hint) = match (item, unknown) {
+                (Item::Fn(f), _) if f.sig.is_gpu => (
+                    "CPU002",
+                    format!("`{}` is a `gpu fn`, and `@target` chooses between CPUs", f.sig.name),
+                    "remove `@target`, or write it on a `fn` that runs on the CPU",
+                ),
+                (Item::Fn(_), Some(n)) => {
+                    ("CPU001", format!("`@target` knows no CPU feature `{}`", n), "write `@target(avx2)`; there is no other feature")
+                }
+                (Item::Fn(_), None) if attr.args.is_empty() => {
+                    ("CPU001", "`@target` names no CPU feature".to_string(), "write `@target(avx2)`; there is no other feature")
+                }
+                (Item::Fn(_), None) => continue,
+                _ => (
+                    "CPU002",
+                    "`@target` compiles a body for another CPU, and there is no body of a `fn` here".to_string(),
+                    "write it on the `fn` that has the body",
+                ),
+            };
+            diags.push(Diagnostic::error(code, msg, attr.span, hint));
         }
     }
 }

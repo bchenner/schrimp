@@ -1,0 +1,10 @@
+mod iterators_owned;
+// What a closure of a chain can do with the values it gets, and with those around it.
+
+pub fn keeps_a_look(names: []str) Vec[str] { ret names.iter().filter(|n| n.len > 1).collect(); }
+pub fn taken_often(xs: []i32) usize { let s: Vec[i32] = [1, 2]; let all: Vec[Vec[i32]] = xs.iter().map(|x| s).collect(); ret all.len; } //! OWN007 the closure runs once for every element
+pub fn copied_often(xs: []i32) usize { let s: Vec[i32] = [1, 2]; let all: Vec[Vec[i32]] = xs.iter().map(|x| copy(s)).collect(); ret all.len; }
+pub fn over_strings(xs: []str) usize { let mut n: usize = 0; for x in xs { n += x.len; } ret n; } //! OWN007 go over the indexes: `for i in 0..xs.len { .. xs[i] .. }`
+pub fn over_lists(xs: Vec[Vec[i32]]) usize { let mut n: usize = 0; for x in xs { n += x.len; } ret n; } //! OWN007 with `copy(xs[i])` where you need a value
+pub fn over_indexes(xs: []str) usize { let mut n: usize = 0; for i in 0..xs.len { n += xs[i].len; } ret n; }
+pub fn grows_in_a_step(mut xs: Vec[i32]) usize { ret xs.iter().map(|x| { xs.push(x); x }).count(); } //! OWN008 `xs`

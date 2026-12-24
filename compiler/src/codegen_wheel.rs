@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::ast::*;
-use crate::codegen_rust::{is_ffi_exportable, python_bindings};
+use crate::boundary::Boundary;
 use crate::sha256::sha256_b64url_nopad;
 
 /// Pure-Rust zero-dependency DLPack C ABI + zero-copy export/consume shims appended to
@@ -188,21 +188,13 @@ pub fn emit_python_wheel_package(
     fs::copy(lib_path, &dest_lib).map_err(|e| format!("copy cdylib into wheel pkg: {}", e))?;
 
     // What the library exports: `lib.<name>` of anything else would fail when the package is imported.
-    let mut exported_fns = Vec::new();
-    let mut torch_ops = Vec::new();
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            let has_torch = f.sig.attrs.iter().any(|a| a.name == "torch_op");
-            if f.sig.is_pub && !f.sig.is_gpu && is_ffi_exportable(&f.sig) {
-                exported_fns.push(f.sig.name.clone());
-                if has_torch {
-                    torch_ops.push(f.sig.name.clone());
-                }
-            }
-        }
-    }
+    let boundary = Boundary::new(prog);
+    let exports = boundary.exports();
+    let exported_fns: Vec<String> = exports.iter().map(|sig| boundary.name(&sig.name)).collect();
+    let is_torch_op = |sig: &&&FnSig| sig.attrs.iter().any(|a| a.name == "torch_op");
+    let torch_ops: Vec<String> = exports.iter().filter(is_torch_op).map(|sig| boundary.name(&sig.name)).collect();
 
-    let init_py = build_wheel_init_py(pkg_name, lib_filename, &python_bindings(prog), &exported_fns, &torch_ops);
+    let init_py = build_wheel_init_py(pkg_name, lib_filename, &boundary.python(), &exported_fns, &torch_ops);
     let init_path = pkg_dir.join("__init__.py");
     fs::write(&init_path, &init_py).map_err(|e| e.to_string())?;
 

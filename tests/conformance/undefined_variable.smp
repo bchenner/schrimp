@@ -1,4 +1,4 @@
-//! reject NAM001 x7
+//! reject NAM001 x11
 mod undefined_variable;
 // A variable that is not in scope is reported once per function, also in proof code.
 
@@ -11,6 +11,14 @@ pub fn loop_variable(n: usize) usize { let mut s = 0; for i in 0..n { s += i; } 
 pub fn assigned(x: i32) i32 { let mut total = x; totl = 3; ret total; }
 pub fn in_closure(x: i32) i32 { let f = |a| a + b; ret f(x); }
 pub fn in_contract(x: i32) i32 req x < limitt { ret x; }
+
+// A type is not a value.
+enum Color { Red, Blue }
+struct Dot { x: f32 }
+pub fn variant_with_a_dot() i32 { let c = Color.Red; ret 0; }
+pub fn method_with_a_dot() i32 { let v = F32x4.splat(1.0); ret 0; }
+pub fn bare_struct() i32 { let d = Dot; ret 0; }
+pub fn bare_vector() i32 { let v = Vec3; ret 0; }
 
 // In scope.
 pub fn shadowed(x: i32) i32 { let x = x + LIMIT; let f = |x, y| x + y; for x in 0..3 { let y = x; } ret f(x, 1); }

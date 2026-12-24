@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, changes_number, place_root, plain_range, vector_gather, walk_block, walk_expr};
+use crate::ast_walk::{Visit, place_root, plain_range, vector_gather, walk_block, walk_expr};
 use crate::builtins::on_a_number;
 use crate::num_ranges::builtin_rets;
 use crate::sha256::sha256_hex;
@@ -160,7 +160,6 @@ impl Reach {
     fn of_method(method: &str) -> Reach {
         match method {
             m if keeps_length(m) => Reach::Elements,
-            m if changes_number(m) => Reach::Whole,
             _ => Reach::Method,
         }
     }
@@ -488,14 +487,15 @@ fn only_reads(method: &str) -> bool {
         method,
         "len" | "is_empty" | "get" | "contains" | "first" | "last" | "iter" | "as_slice" | "clone" | "to_vec" | "lane" | "store" | "at" | "row"
             | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits" | "capacity" | "is_sorted" | "starts_with" | "ends_with"
-            | "binary_search" | "binary_search_by" | "binary_search_by_key" | "partition_point" | "windows" | "chunks"
-            | "chunks_exact" | "split_at" | "split_first" | "split_last" | "concat" | "repeat"
+            | "binary_search" | "partition_point" | "windows" | "chunks" | "chunks_exact" | "join" | "repeat" | "as_str" | "as_bytes" | "bytes"
+            | "chars" | "lines" | "split" | "split_whitespace" | "find" | "rfind" | "strip_prefix" | "strip_suffix" | "parse" | "trim"
+            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase"
     )
 }
 
 /// Methods that move or replace elements and leave the length alone.
 fn keeps_length(method: &str) -> bool {
-    matches!(method, "sort" | "sort_f64" | "reverse" | "swap" | "fill")
+    matches!(method, "sort" | "sort_f32" | "sort_f64" | "sort_by_key" | "reverse" | "swap" | "fill" | "copy_within" | "rotate_left" | "rotate_right")
 }
 
 /// Integer methods whose result has the type of the receiver.
@@ -512,7 +512,7 @@ fn keeps_int_type(method: &str) -> bool {
 
 /// Integer methods that divide by their argument, also those whose name promises to wrap.
 fn divides(method: &str) -> bool {
-    let bare = ["wrapping_", "saturating_", "overflowing_", "strict_"].iter().find_map(|p| method.strip_prefix(p)).unwrap_or(method);
+    let bare = ["wrapping_", "saturating_"].iter().find_map(|p| method.strip_prefix(p)).unwrap_or(method);
     matches!(bare, "div" | "rem" | "div_euclid" | "rem_euclid") || matches!(method, "div_ceil" | "next_multiple_of")
 }
 
@@ -522,7 +522,7 @@ fn may_overflow(method: &str) -> bool {
         method,
         "abs" | "pow" | "div_euclid" | "rem_euclid" | "next_power_of_two" | "next_multiple_of" | "ilog" | "ilog2" | "ilog10" | "isqrt"
             | "sum" | "product"
-    ) || method.starts_with("strict_")
+    )
 }
 
 /// Library functions that write to an argument without `mut` at the call.
@@ -2910,7 +2910,7 @@ impl<'a> VcGen<'a> {
     fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg], e: &Expr, env: &mut Env, m: Mode) -> V {
         let p = match &receiver.kind {
             // A method that writes to the element needs the checked form.
-            ExprKind::Index(..) => self.place(receiver, env, m, m == Mode::Run && on_a_number(method) && !changes_number(method)),
+            ExprKind::Index(..) => self.place(receiver, env, m, m == Mode::Run && on_a_number(method)),
             ExprKind::Ident(_) | ExprKind::Field(..) => self.place(receiver, env, m, false),
             _ => None,
         };
@@ -3001,7 +3001,6 @@ impl<'a> VcGen<'a> {
                     _ => {}
                 }
             }
-            Val::Int(_) | Val::Float(_) if changes_number(method) => {}
             Val::Int(x) => {
                 let w = width(&ty);
                 let int = |t| V { ty: ty.clone(), val: Val::Int(t) };
@@ -3076,7 +3075,7 @@ impl<'a> VcGen<'a> {
                         return V { ty: to, val: Val::Int(r) };
                     }
                     m if m.starts_with("is_") => return self.unknown("float_test", &named("bool"), false),
-                    "partial_cmp" | "total_cmp" | "to_string" => return V { ty: self.opaque_type(), val: Val::Other },
+                    "to_string" | "to_le_bytes" | "to_be_bytes" => return V { ty: self.opaque_type(), val: Val::Other },
                     _ => {
                         let t = if known { self.float_op(method, &ts) } else { Term::var(self.fresh("float", None)) };
                         return V { ty, val: Val::Float(t) };

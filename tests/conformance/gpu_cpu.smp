@@ -1,0 +1,116 @@
+mod gpu_cpu;
+// The CPU version of a kernel computes what the shader does, also where a function for the CPU would stop.
+// scripts/test-kernels.mjs runs the same kernels as shaders.
+
+//= wrapped([1, -2147483648], [0, 5], [9, 9], [9, 9]) -> void; out=[2147483647, -2147483648], uns=[4294967293, 12]
+pub fn wrapped(xs: []i32, us: []u32, mut out: []i32, mut uns: []u32) { wraps(xs, us, mut out, mut uns); }
+gpu fn wraps(xs: []i32, us: []u32, mut out: []i32, mut uns: []u32) {
+  out[tid] = xs[tid] * 2147483647 + xs[tid];
+  out[tid] += -xs[tid];
+  uns[tid] = (us[tid] - 1) * 3;
+}
+
+//= divided([7, -2147483648, -7, 7], [0, -1, 2, -2], [0, 0, 0, 0], [0, 0, 0, 0]) -> void; whole=[7, -2147483648, -3, -3], rest=[0, 0, -1, 1]
+pub fn divided(xs: []i32, by: []i32, mut whole: []i32, mut rest: []i32) { divides(xs, by, mut whole, mut rest); }
+gpu fn divides(xs: []i32, by: []i32, mut whole: []i32, mut rest: []i32) {
+  whole[tid] = xs[tid] / by[tid];
+  rest[tid] = xs[tid] % by[tid];
+}
+//= divided_u32([7, 7], [0, 2], [1, 1]) -> void; out=[7, 4]
+pub fn divided_u32(xs: []u32, by: []u32, mut out: []u32) { divides_u32(xs, by, mut out); }
+gpu fn divides_u32(xs: []u32, by: []u32, mut out: []u32) { out[tid] = xs[tid] / by[tid] + xs[tid] % by[tid]; }
+
+//= shifted([-8, 1, 3], [33, 31, 0], [0, 0, 0]) -> void; out=[-20, -2147483648, 6]
+pub fn shifted(xs: []i32, by: []u32, mut out: []i32) { shifts(xs, by, mut out); }
+gpu fn shifts(xs: []i32, by: []u32, mut out: []i32) { out[tid] = (xs[tid] << by[tid]) + (xs[tid] >> by[tid]); }
+
+//= cast([3e9, -3e9, -1.9, 5e9, 2.5], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]) -> void; out=[2147483647, -2147483648, -1, 2147483647, 2], uns=[3000000000, 0, 0, 4294967295, 2]
+pub fn cast(xs: []f32, mut out: []i32, mut uns: []u32) { casts(xs, mut out, mut uns); }
+gpu fn casts(xs: []f32, mut out: []i32, mut uns: []u32) {
+  out[tid] = xs[tid] as i32;
+  uns[tid] = xs[tid] as u32;
+}
+
+//= rounded([2.5, -2.5, 0.5, 1.4], [0, 0, 0, 0]) -> void; out=[3, -3, 1, 1]
+pub fn rounded(xs: []f32, mut out: []f32) { rounds(xs, mut out); }
+gpu fn rounds(xs: []f32, mut out: []f32) { out[tid] = round_f32(xs[tid]); }
+
+// A helper stops on the CPU as every function does. Inside a kernel its numbers wrap around as well.
+//= twice_here(5) -> 10
+//= twice_here(2147483649) -> trap
+//= twice_there([2147483649, 4], [0, 0]) -> void; out=[2, 8]
+@gpu_helper fn twice(x: u32) u32 { ret x * 2; }
+pub fn twice_here(x: u32) u32 { ret twice(x); }
+pub fn twice_there(xs: []u32, mut out: []u32) { doubles(xs, mut out); }
+gpu fn doubles(xs: []u32, mut out: []u32) { out[tid] = twice(xs[tid]); }
+
+// `usize`, a length and an index are `u32`. `+` of two of them wraps around, so `at` is below `tid`.
+//= at_the_end([1, 2, 3], 4294967295, [0, 0, 0]) -> void; out=[1, 4, 5]
+pub fn at_the_end(xs: []f32, n: usize, mut out: []f32) { ends(xs, n, mut out); }
+gpu fn ends(xs: []f32, n: usize, mut out: []f32) {
+  let at = tid + n;
+  out[tid] = if at < xs.len { xs[at] + xs[xs.len - 1] } else { xs[tid as i32] };
+}
+//= outside([1, 2], [0, 0]) -> trap
+pub fn outside(xs: []f32, mut out: []f32) { leaves(xs, mut out); }
+gpu fn leaves(xs: []f32, mut out: []f32) { out[tid] = xs[tid + 1]; }
+
+// Five elements and groups of four: the second group runs whole. What is outside the grid reads 0 and writes nothing,
+// and nobody sees what an earlier group left in the shared memory.
+//= rotated([1, 2, 3, 4, 5], [9, 9, 9, 9, 9]) -> void; out=[2, 3, 4, 1, 0]
+pub fn rotated(xs: []u32, mut out: []u32) { rotates(xs, mut out); }
+@shared(line, u32, 4)
+@workgroup(4)
+gpu fn rotates(xs: []u32, mut out: []u32) {
+  line[lid_x] = xs[tid];
+  sync_block();
+  out[tid] = line[(lid_x + 1) % 4];
+}
+//= cleared([0, 0, 0, 0, 0, 0]) -> void; out=[7, 7, 0, 0, 0, 0]
+pub fn cleared(mut out: []u32) { clears(mut out); }
+@shared(line, u32, 4)
+@workgroup(4)
+gpu fn clears(mut out: []u32) {
+  if tid < 2 { line[lid_x] = 7; }
+  sync_block();
+  out[tid] = line[lid_x];
+}
+
+// Barriers in a loop, a variable that lives across them, and an invocation that has left.
+//= passed([1, 2, 3, 4], 2, [0, 0, 0, 0]) -> void; out=[23, 20, 0, 22]
+//= passed([1, 2, 3, 4], 0, [0, 0, 0, 0]) -> void; out=[1, 2, 0, 4]
+pub fn passed(xs: []u32, rounds: u32, mut out: []u32) { passes(xs, rounds, mut out); }
+@shared(line, u32, 4)
+@workgroup(4)
+gpu fn passes(xs: []u32, rounds: u32, mut out: []u32) {
+  let mut sum = xs[tid];
+  for r in 0..rounds {
+    line[lid_x] = sum;
+    sync_block();
+    sum += line[(lid_x + 1 + r) % 4] + line[(lid_x + 3 + r) % 4];
+    sync_block();
+  }
+  if tid == 2 { ret; }
+  out[tid] = sum;
+}
+
+// Right of the grid `tid` is not the first element of the next row.
+//= beside([1, 2, 3, 4, 5, 6], 3, 2, [0, 0, 0, 0, 0, 0]) -> void; out=[2, 3, 0, 5, 6, 0]
+pub fn beside(xs: []f32, width: u32, height: u32, mut out: []f32) { looks_right(xs, width, height, mut out); }
+@shared_tile(tile, f32, 4, 4)
+@workgroup(4, 4)
+gpu fn looks_right(xs: []f32, width: u32, height: u32, mut out: []f32) {
+  tile_set(tile, lid_y, lid_x, xs[tid]);
+  sync_block();
+  out[tid] = tile_get(tile, lid_y, (lid_x + 1) % 4);
+}
+
+//= turned([1, 2, 3, 4, 5, 6], 3, 2, [0, 0, 0, 0, 0, 0]) -> void; out=[1, 4, 0, 2, 5, 0]
+pub fn turned(xs: []f32, width: u32, height: u32, mut out: []f32) { turns(xs, width, height, mut out); }
+@shared_tile(tile, f32, 4, 4)
+@workgroup(4, 4)
+gpu fn turns(xs: []f32, width: u32, height: u32, mut out: []f32) {
+  if gid_x < width && gid_y < height { tile_set(tile, lid_y, lid_x, xs[tid]); }
+  sync_block();
+  out[tid] = tile_get(tile, lid_x, lid_y);
+}

@@ -32,18 +32,89 @@ const VIEWS = {
 };
 const is64 = (t) => t === 'u64' || t === 'i64';
 
-// Reads `pub fn` signatures out of source text. Enough for FFI-exportable scalar/slice signatures.
+// An array or a struct lies in memory with the layout of C. The compiler has the same rules for the wrappers
+// it writes; this second version tests them. `null` for a type that does not cross the boundary.
+function smallValue(type, decls) {
+  const align = (n, a) => Math.ceil(n / a) * a;
+  const number = (t) => VIEWS[t] && {
+    size: VIEWS[t].BYTES_PER_ELEMENT,
+    align: VIEWS[t].BYTES_PER_ELEMENT,
+    get: (buf, at) => normalize(new VIEWS[t](buf, at, 1)[0], t),
+    put: (buf, at, v) => { new VIEWS[t](buf, at, 1)[0] = is64(t) ? BigInt(v) : Number(v); },
+    norm: (v) => normalize(v, t),
+  };
+  const any = (t) => {
+    const array = /^\[(.*);\s*(\w+)\]$/.exec(t);
+    if (array) {
+      const of = any(array[1].trim());
+      const n = Number(decls.consts.get(array[2]) ?? array[2]);
+      if (!of || !(n > 0)) return null;
+      const each = (f) => Array.from({ length: n }, (_, i) => f(i));
+      return {
+        size: of.size * n,
+        align: of.align,
+        get: (buf, at) => each((i) => of.get(buf, at + i * of.size)),
+        put: (buf, at, v) => { each((i) => of.put(buf, at + i * of.size, v[i])); },
+        norm: (v) => (v.length === n ? v.map(of.norm) : v),
+      };
+    }
+    const fields = decls.structs.get(t);
+    if (!fields) return number(t) ?? null;
+    let end = 0;
+    const parts = fields.map(([name, text]) => {
+      const part = any(text);
+      if (!part) return null;
+      const at = align(end, part.align);
+      end = at + part.size;
+      return { name, part, at };
+    });
+    if (parts.includes(null)) return null;
+    const most = Math.max(...parts.map((p) => p.part.align));
+    const object = (f) => Object.fromEntries(parts.map((p) => [p.name, f(p)]));
+    return {
+      size: align(end, most),
+      align: most,
+      get: (buf, at) => object((p) => p.part.get(buf, at + p.at)),
+      put: (buf, at, v) => { for (const p of parts) p.part.put(buf, at + p.at, v[p.name]); },
+      norm: (v) => object((p) => p.part.norm(v[p.name])),
+    };
+  };
+  return VIEWS[type] ? null : any(type);
+}
+
+// The type that starts at `text[i]`, or '' if a contract or the body does.
+function typeAt(text, i) {
+  if (text[i] !== '[') return /^\w*/.exec(text.slice(i))[0];
+  let depth = 0;
+  for (let k = i; ; k++) {
+    if (text[k] === '[') depth++;
+    if (text[k] === ']' && --depth === 0) return text.slice(i, k + 1);
+  }
+}
+
+// Reads `pub fn` signatures out of source text: numbers, `bool`, slices of them, and arrays and structs.
+// `ty` and `ret` are the name of a number type, or what `smallValue` makes of the type.
 export function parseExports(src) {
   const text = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
   const out = new Map();
-  for (const m of text.matchAll(/\bpub\s+fn\s+(\w+)\s*\(([^)]*)\)\s*([\w]*)/g)) {
+  const vector = (names) => [...names].map((n) => [n, 'f32']);
+  const decls = {
+    consts: new Map([...text.matchAll(/\bconst\s+(\w+)\s*:\s*\w+\s*=\s*(\d+)\s*;/g)].map((m) => [m[1], m[2]])),
+    structs: new Map([['Vec2', vector('xy')], ['Vec3', vector('xyz')], ['Vec4', vector('xyzw')]]),
+  };
+  for (const m of text.matchAll(/\bpub\s+struct\s+(\w+)\s*\{([^}]*)\}/g)) {
+    decls.structs.set(m[1], m[2].split(',').filter((f) => f.trim()).map((f) => f.split(':').map((s) => s.trim())));
+  }
+  for (const m of text.matchAll(/\bpub\s+fn\s+(\w+)\s*\(([^)]*)\)\s*/g)) {
     const params = m[2].split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
-      const p = /^(?:(cap|mut|move|out)\s+)?(\w+)\s*:\s*(\[\])?\s*(\w+)$/.exec(s);
-      if (!p) return null;
-      return { mode: p[1] || 'read', name: p[2], slice: !!p[3], ty: p[4] };
+      const p = /^(?:(cap|mut|move|out)\s+)?(\w+)\s*:\s*(\[\])?\s*(.+)$/.exec(s);
+      const ty = !p || p[1] === 'cap' || VIEWS[p[4]] ? p?.[4] : p[3] ? null : smallValue(p[4], decls);
+      if (!ty) return null;
+      return { mode: p[1] || 'read', name: p[2], slice: !!p[3], ty };
     });
     if (params.includes(null)) continue;
-    const ret = VIEWS[m[3]] ? m[3] : 'void';
+    const type = typeAt(text, m.index + m[0].length);
+    const ret = VIEWS[type] ? type : smallValue(type, decls) ?? 'void';
     out.set(m[1], { name: m[1], params, ret });
   }
   return out;
@@ -51,6 +122,7 @@ export function parseExports(src) {
 
 export function normalize(v, ty) {
   if (ty === 'void' || v === undefined) return undefined;
+  if (typeof ty === 'object') return ty.norm(v);
   switch (ty) {
     case 'bool': return !!v;
     case 'f32': return Math.fround(Number(v));
@@ -71,6 +143,7 @@ export function show(v) {
   if (typeof v === 'bigint') return `${v}n`;
   if (Object.is(v, -0)) return '-0';
   if (Array.isArray(v)) return `[${v.map(show).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.entries(v).map(([k, x]) => `${k}: ${show(x)}`).join(', ')}}`;
   return String(v);
 }
 
@@ -97,24 +170,34 @@ export class WasmModule {
     const e = this.e;
     const raw = [];
     const views = [];
+    // Guard zones around the data: an out-of-bounds read or write lands on a known pattern.
+    const place = (p, T, n) => {
+      const pad = 64;
+      const bytes = n * T.BYTES_PER_ELEMENT + 2 * pad;
+      const base = e.schrimp_alloc(bytes);
+      const ptr = base + pad + ((16 - (base % 16)) % 16);
+      new Uint8Array(e.memory.buffer, base, bytes).fill(0xa5);
+      views.push({ p, T, ptr, n, base, bytes });
+      return ptr;
+    };
+    if (typeof sig.ret === 'object') raw.push(place({ name: 'the result', mode: 'read', ty: sig.ret }, Uint8Array, sig.ret.size));
     for (let i = 0; i < sig.params.length; i++) {
       const p = sig.params[i];
       if (p.mode === 'cap') continue;
+      if (typeof p.ty === 'object') {
+        const ptr = place(p, Uint8Array, p.ty.size);
+        p.ty.put(e.memory.buffer, ptr, args[i]);
+        raw.push(ptr);
+        continue;
+      }
       if (!p.slice) {
         raw.push(is64(p.ty) ? BigInt(args[i]) : Number(args[i]));
         continue;
       }
       const T = VIEWS[p.ty];
       const n = args[i].length;
-      // Guard zones around the data: an out-of-bounds read or write lands on a known pattern.
-      const pad = 64;
-      const bytes = n * T.BYTES_PER_ELEMENT + 2 * pad;
-      const base = e.schrimp_alloc(bytes);
-      const off = pad + ((16 - (base % 16)) % 16) % 16;
-      new Uint8Array(e.memory.buffer, base, bytes).fill(0xa5);
-      const ptr = base + off;
+      const ptr = place(p, T, n);
       new T(e.memory.buffer, ptr, n).set(args[i].map(is64(p.ty) ? BigInt : Number));
-      views.push({ p, T, ptr, n, base, bytes });
       raw.push(ptr, n);
     }
     let trap = null;
@@ -128,9 +211,10 @@ export class WasmModule {
     const slices = views.map((v) => ({
       name: v.p.name,
       mode: v.p.mode,
-      data: Array.from(new v.T(e.memory.buffer, v.ptr, v.n)),
+      data: typeof v.p.ty === 'object' ? v.p.ty.get(e.memory.buffer, v.ptr) : Array.from(new v.T(e.memory.buffer, v.ptr, v.n)),
       guard: guardIntact(e.memory.buffer, v),
     }));
+    if (typeof sig.ret === 'object') ret = slices[0].data;
     if (trap) this.reset();
     else for (const v of views) e.schrimp_free(v.base, v.bytes);
     return { trap, ret: normalize(ret, sig.ret), slices };
@@ -147,6 +231,9 @@ function guardIntact(buf, v) {
 
 export function sameValue(a, b) {
   if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => sameValue(x, b[i]));
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => k in b && sameValue(a[k], b[k]));
+  }
   if (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b)) return true;
   return Object.is(a, b);
 }

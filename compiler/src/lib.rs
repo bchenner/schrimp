@@ -4,6 +4,7 @@ mod array_lens;
 mod ast;
 mod ast_walk;
 mod autodiff;
+mod boundary;
 mod builtins;
 mod c_header;
 mod check;
@@ -14,17 +15,21 @@ mod codegen_wgsl;
 mod codegen_wheel;
 mod codegen_wit;
 mod comptime_eval;
+mod counted_loops;
 mod db;
 mod declarations;
 mod fmt;
 mod grammar;
 mod harmless;
 mod hoist;
+mod kernel_ir;
+mod kernel_rust;
 mod lexer;
 mod lockfile;
 mod loop_sums;
 mod measured_loops;
 mod manifest;
+mod method_list;
 mod mid_ir;
 mod mid_tv;
 mod num_ranges;
@@ -56,6 +61,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::time::Instant;
 
+use crate::boundary::Boundary;
 use crate::c_header::{
     emit_schrimp_bindings_from_c, format_c_header_json, parse_c_header_file,
 };
@@ -66,7 +72,7 @@ use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
 use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
 use crate::sha256::sha256_hex;
 use crate::codegen_rust::{
-    EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper, fns_without_c_export,
+    EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper,
 };
 use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel, kernels_with_and_without_wgsl};
 use crate::codegen_wheel::emit_python_wheel_package;
@@ -135,7 +141,7 @@ fn print_help() {
          \x20 schrimp check <file.smp> [--outline] [--locked] [--lockfile=<path>] [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
          \x20 schrimp fmt <file.smp> [--compact|--human] [-w]\n\
-         \x20 schrimp query <layout|graph|tokens|grammar|goals> [file.smp] [--fn=<name>] [--solver=builtin|z3|both] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
+         \x20 schrimp query <layout|graph|tokens|grammar|goals|methods> [file.smp] [--fn=<name>] [--solver=builtin|z3|both] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
          \x20 schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--fuzz] [--dst] [--seed=N] [--runs=K]\n\
          \x20 schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--emit-bundle=<dir>] [--solver=builtin|z3|both] [--tv] [--fuzz] [--no-cache]\n\
          \x20 schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]\n\
@@ -405,10 +411,15 @@ fn cmd_fmt(args: &[String]) {
 
 fn cmd_query(args: &[String]) {
     if args.is_empty() {
-        eprintln!("usage: schrimp query <layout|graph|tokens|grammar> [file.smp]");
+        eprintln!("usage: schrimp query <layout|graph|tokens|grammar|goals|methods> [file.smp]");
         exit(2);
     }
     let sub = args[0].as_str();
+    if sub == "methods" {
+        let list = if args[1..].iter().any(|a| a == "--json") { method_list::method_json() + "\n" } else { method_list::method_list() };
+        print!("{}", list);
+        return;
+    }
     if sub == "grammar" {
         let rest = &args[1..];
         let file = rest.iter().find(|a| !a.starts_with('-'));
@@ -489,7 +500,7 @@ fn cmd_query(args: &[String]) {
             );
         }
         other => {
-            eprintln!("unknown query `{}` (expected layout|graph|tokens|grammar)", other);
+            eprintln!("unknown query `{}` (expected layout|graph|tokens|grammar|goals|methods)", other);
             exit(2);
         }
     }
@@ -1012,7 +1023,6 @@ fn cmd_build(args: &[String]) {
     }
 
     keep_used(&mut prog);
-    let hosts_see = as_hosts_see_it(&prog);
 
     fs::create_dir_all(&out_dir).expect("create output dir");
     let stem = Path::new(file)
@@ -1021,7 +1031,7 @@ fn cmd_build(args: &[String]) {
         .unwrap_or("out");
 
     let exports_c = extern_c || matches!(target.as_str(), "wasm" | "cdylib" | "py" | "wheel");
-    let not_exported = if exports_c { fns_without_c_export(&hosts_see) } else { Vec::new() };
+    let not_exported = if exports_c { Boundary::new(&prog).left_out() } else { Vec::new() };
     for (name, why) in &not_exported {
         eprintln!("warning: `pub fn {}` is not exported: {}", name, why);
     }
@@ -1083,7 +1093,7 @@ fn cmd_build(args: &[String]) {
             );
         }
         "wit" => {
-            let wit = emit_wit(&hosts_see);
+            let wit = emit_wit(&as_hosts_see_it(&prog));
             let p = out_dir.join(format!("{}.wit", stem));
             fs::write(&p, wit).expect("write wit");
             println!("{{\"ok\":true,\"target\":\"wit\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
@@ -1213,7 +1223,7 @@ fn cmd_build(args: &[String]) {
                 exit(1);
             }
             if target == "wheel" {
-                match emit_python_wheel_package(&hosts_see, stem, &lib_name, &lib_p, &out_dir) {
+                match emit_python_wheel_package(&prog, stem, &lib_name, &lib_p, &out_dir) {
                     Ok((pkg_dir, wheel_tag)) => {
                         println!(
                             "{{\"ok\":true,\"target\":\"wheel\",\"pkg_dir\":{},\"wheel_tag\":{},\"lib\":{},\"dlpack\":true,\"abi3\":true,\"ms\":{}}}",
@@ -1229,7 +1239,7 @@ fn cmd_build(args: &[String]) {
                     }
                 }
             } else if target == "py" {
-                let py_code = emit_python_wrapper(&hosts_see, &lib_name);
+                let py_code = emit_python_wrapper(&prog, &lib_name);
                 let py_p = out_dir.join(format!("{}.py", stem));
                 fs::write(&py_p, py_code).expect("write py");
                 println!(
@@ -1239,9 +1249,12 @@ fn cmd_build(args: &[String]) {
                     t0.elapsed().as_millis()
                 );
             } else {
+                let h_p = out_dir.join(format!("{}.h", stem));
+                fs::write(&h_p, Boundary::new(&prog).c_header(stem)).expect("write header");
                 println!(
-                    "{{\"ok\":true,\"target\":\"cdylib\",\"out\":{},\"ms\":{}}}",
+                    "{{\"ok\":true,\"target\":\"cdylib\",\"out\":{},\"header\":{},\"ms\":{}}}",
                     json_str(&lib_p.display().to_string()),
+                    json_str(&h_p.display().to_string()),
                     t0.elapsed().as_millis()
                 );
             }
@@ -1283,7 +1296,7 @@ fn cmd_build(args: &[String]) {
             if !st.success() {
                 exit(1);
             }
-            let js_code = emit_wasm_js_wrapper(&hosts_see, &wasm_name);
+            let js_code = emit_wasm_js_wrapper(&prog, &wasm_name);
             let js_p = out_dir.join(format!("{}.mjs", stem));
             fs::write(&js_p, js_code).expect("write mjs");
             let size = fs::metadata(&wasm_p).map(|m| m.len()).unwrap_or(0);

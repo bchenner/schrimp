@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, walk_block, walk_expr};
+use crate::ast_walk::{Visit, walk_block, walk_expr, walk_stmt};
 use crate::builtins::{FUNCTIONS, METHODS};
 
 #[derive(Debug, Default)]
@@ -52,6 +52,18 @@ impl Harmless {
         let mut v = Walk { of: self, ok: true };
         walk_block(&mut v, b);
         v.ok
+    }
+
+    /// The same for a statement, or for the last expression of a block.
+    pub fn part(&self, part: Result<&Stmt, &Expr>) -> bool {
+        match part {
+            Ok(st) => {
+                let mut v = Walk { of: self, ok: true };
+                walk_stmt(&mut v, st);
+                v.ok
+            }
+            Err(e) => self.expr(e),
+        }
     }
 
     fn expr(&self, e: &Expr) -> bool {

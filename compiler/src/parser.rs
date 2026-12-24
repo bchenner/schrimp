@@ -13,7 +13,7 @@ pub struct Parser {
 
 /// `for x in xs { .. }` is read as `for __at_x in 0..xs.len { let x = xs[__at_x]; .. }`, and a list that is more than a
 /// name gets one first: `{ let __in_x = xs[2..]; for .. }`.
-const EACH_AT: &str = "__at_";
+pub const EACH_AT: &str = "__at_";
 const EACH_IN: &str = "__in_";
 
 /// The parts of a loop that was written as `for x in xs`.

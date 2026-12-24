@@ -58,17 +58,17 @@ export function genProgram(R, name, { fns = 8, reckless = 0.02, wrong = false } 
 }
 
 const GENERIC = [
-  { name: 'same', text: 'fn same[T](move v: T) T { ret v; }' },
+  { name: 'same', text: '@target(avx2) fn same[T](move v: T) T { ret v; }' },
   { name: 'choose', text: 'fn choose[T: Copy](c: bool, a: T, b: T) T { if c { ret a; } ret b; }' },
-  { name: 'larger', text: 'fn larger[T: Ord + Copy](a: T, b: T) T { ret if a > b { a } else { b }; }' },
+  { name: 'larger', text: '@target(avx2) fn larger[T: Ord + Copy](a: T, b: T) T { ret if a > b { a } else { b }; }' },
   { name: 'total', text: 'fn total[T: Num](xs: []T) T { let mut s = xs[0]; for i in 1..xs.len { s = s + xs[i]; } ret s; }' },
   { name: 'count', text: 'fn count[T](xs: []T) usize { ret xs.len; }' },
   { name: 'found', text: 'fn found[T: Eq](xs: []T, x: T) bool { ret xs.contains(x) && xs[0] == x; }' },
   { name: 'middle', text: 'fn middle[T: Num](a: T, b: T, two: T) T { let mut s = a * two; s -= a; s += b; s /= two; ret s % b; }' },
-  { name: 'or_empty', text: 'fn or_empty[T: Default + Clone](x: T?) T { ret copy(x).unwrap_or_default(); }' },
+  { name: 'or_empty', text: '@target(avx2) fn or_empty[T: Default + Clone](x: T?) T { ret copy(x).unwrap_or_default(); }' },
   { name: 'front', text: 'fn front[T: Copy](xs: []T) T? { if xs.len == 0 { ret None; } ret some(xs[0]); }' },
-  { name: 'rest_of', text: 'fn rest_of[T](xs: []T) []T { ret xs[1..]; }' },
-  { name: 'both', text: 'fn both[T: Copy](mut xs: []T, mut ys: []T) { xs[0] = ys[0]; }' },
+  { name: 'rest_of', text: '@target(avx2) fn rest_of[T](xs: []T) []T { ret xs[1..]; }' },
+  { name: 'both', text: '@target(avx2) fn both[T: Copy](mut xs: []T, mut ys: []T) { xs[0] = ys[0]; }' },
   { name: 'Duo', text: 'struct Duo[A, B] { left: A, right: B }' },
 ];
 
@@ -108,7 +108,7 @@ class Program {
         const fields = Array.from({ length: n }, (_, i) => ({ name: `f${i}`, t: field() }));
         if (!copy && fields.every((f) => this.copies(f.t))) fields.push({ name: 'list', t: vec(R.pick(INTS)) });
         this.structs.set(name, fields);
-        decls.push(`${attr}struct ${name} { ${fields.map((f) => `${f.name}: ${f.t.s}`).join(', ')} }`);
+        decls.push(`${attr}pub struct ${name} { ${fields.map((f) => `${f.name}: ${f.t.s}`).join(', ')} }`);
       }
       type(name, isEnum ? 'enum' : 'struct');
     }
@@ -400,8 +400,35 @@ class Fn {
       () => `same(${e(t)})`,
       ...this.waysFor(t, d, e),
     ];
-    if (this.copies(t)) ways.push(() => `choose(${this.cond(d - 1)}, ${e(t)}, ${e(t)})`);
+    if (this.copies(t)) {
+      ways.push(() => `choose(${this.cond(d - 1)}, ${e(t)}, ${e(t)})`);
+      ways.push(() => `${this.chain(t)}.fold(${this.leaf(t)}, ${this.closure([t, t], () => this.value(t))})`);
+    }
     return this.oneOf(ways, () => this.leaf(t));
+  }
+
+  /// `xs.iter()` over values of type `t`, and up to two more steps.
+  chain(t) {
+    const steps = [
+      () => `.filter(${this.closure([t], () => this.cond(0))})`,
+      () => `.map(${this.closure([t], () => this.oneOf([() => this.value(t)], () => this.leaf(t)))})`,
+      () => this.R.pick(['.rev()', `.skip(${this.small()})`, `.take(${this.small()})`]),
+    ];
+    return `${this.part(slice(t))}.iter()${Array.from({ length: this.R.int(3) }, () => this.R.pick(steps)()).join('')}`;
+  }
+
+  /// A closure that is only an argument: it reads its parameters and what is around it.
+  closure(params, body) {
+    this.closures++;
+    try {
+      return this.scoped(() => {
+        const names = params.map((t) => this.bind({ name: this.fresh(), t }).name);
+        if (new Set(names).size < names.length) throw new Stuck();
+        return `|${names.join(', ')}| ${body()}`;
+      });
+    } finally {
+      this.closures--;
+    }
   }
 
   /// An option that can be used up: one that copies, or a copy.
@@ -431,6 +458,7 @@ class Fn {
           () => `middle(${e(t)}, ${e(t)}, ${e(t)})`,
           () => `or_empty(${this.use(this.placeToRead((x) => x === opt(t)), 'read')})`,
           () => this.mapRead(t, e),
+          () => `${this.chain(t)}.${R.pick(['min', 'max'])}().unwrap_or(${e(t)})`,
         ];
         const c = this.p.consts.find((x) => x.t === t);
         if (c) ways.push(() => c.name);
@@ -438,6 +466,7 @@ class Fn {
           const long = (x) => x.k === 'vec' || x.k === 'slice' || x.k === 'str';
           ways.push(() => `${this.use(this.placeToRead(long), 'read')}.len`);
           ways.push(() => `count(${this.borrowed(slice(this.p.type(1, false)))})`);
+          ways.push(() => `${this.chain(this.p.copyType(1))}.count()`);
         }
         return ways;
       }
@@ -468,6 +497,7 @@ class Fn {
         () => `vec_filled(${e(t.of)}, ${this.small()})`,
         () => `copy(${this.part(slice(t.of))})`,
         () => `${this.part(slice(t.of))}.to_vec()`,
+        () => { if (!this.copies(t.of)) throw new Stuck(); return `${this.chain(t.of)}.collect()`; },
       ];
       case 'opt': {
         const list = (x) => (x.k === 'vec' || x.k === 'slice') && x.of === t.of;
@@ -513,6 +543,10 @@ class Fn {
     const list = (x) => x.k === 'vec' || x.k === 'slice';
     return this.oneOf([
       () => this.compare(d), () => this.compare(d), () => this.compare(d),
+      () => {
+        const t = this.p.copyType(1);
+        return `${this.chain(t)}.${R.pick(['any', 'all'])}(${this.closure([t], () => this.cond(0))})`;
+      },
       () => `(${this.cond(d - 1)} ${R.pick(['&&', '||'])} ${this.cond(d - 1)})`,
       () => `${this.use(this.placeToRead((x) => x.k === 'opt'), 'read')}.${R.pick(['is_some', 'is_none'])}()`,
       () => `${this.use(this.placeToRead((x) => list(x) || x === STR), 'read')}.is_empty()`,
@@ -897,7 +931,9 @@ class Fn {
     }
     if (ret !== VOID) body.push(line(R.chance(0.15) ? last.slice(4, -1) : last));
     const list = params.map((x) => `${x.mode === 'read' ? '' : `${x.mode} `}${x.name}: ${x.t.s}`).join(', ');
-    return { name: this.name, head: `pub fn ${this.name}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, body, calls: this.calls, careful: this.reckless === 0 };
+    // On a line of its own: those who read the text look for `pub fn` at the start of a line.
+    const target = /[147]$/.test(this.name) ? '@target(avx2)\n' : '';
+    return { name: this.name, head: `${target}pub fn ${this.name}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, body, calls: this.calls, careful: this.reckless === 0 };
   }
 
   /// One statement that breaks one rule, whatever the rest of the function does.
@@ -914,7 +950,7 @@ class Fn {
     const makes = [
       ['OWN002', () => { const v = owned().name; return `let zz1 = ${v}; let zz2 = ${v};`; }],
       ['OWN002', () => { const v = whole((x) => x.own && x.t.k === 'vec' && !this.borrowers(x).length).name; return `let zz1 = || ${v}; let zz2 = zz1(); let zz3 = zz1();`; }],
-      ['OWN002', () => { const v = owned().name; return `let mut zz1: Vec[${this.vars.find((x) => x.name === v && x.own).t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v}); }`; }],
+      ['OWN002', () => { const v = owned(); return `let mut zz1: Vec[${v.t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v.name}); }`; }],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'int').name} += 1;`],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'vec').name}.clear();`],
       ['OWN007', () => `let zz1 = same(${whole((v) => v.kind === 'param' && !v.own && !this.copies(v.t)).name});`],
@@ -948,6 +984,7 @@ class Fn {
       ['TYP007', () => 'let zz1 = Duo { left: 1 };'],
       ['TYP008', () => { const v = enumOf(); return `match ${v.name} { ${v.t.s}::V0 => {} }`; }],
       ['TYP008', () => `let zz1 = match ${ints()} { 0 => 1, 1 => 2 };`],
+      ['TYP014', () => R.pick(['break;', 'if true { cont; }'])],
     ];
     for (let i = 0; i < 40; i++) {
       const [code, make] = R.pick(makes);

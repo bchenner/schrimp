@@ -354,25 +354,25 @@ impl NameEffects {
         self.resized.iter().any(|r| is_in(place, r))
     }
 
-    /// A struct with `place` in it may be another one afterwards.
-    pub fn replaces_around(&self, place: &str) -> bool {
-        self.resized.iter().any(|r| r != place && is_in(place, r))
+    pub fn join(&mut self, other: &NameEffects) {
+        self.bound.extend(other.bound.iter().cloned());
+        self.written.extend(other.written.iter().cloned());
+        self.resized.extend(other.resized.iter().cloned());
     }
 
     /// `place` names one number, before the block and anywhere in it.
     pub fn keeps(&self, place: &str) -> bool {
-        !self.binds(place) && !self.writes(place) && !self.replaces_around(place)
+        !self.binds(place) && !self.writes(place)
     }
-}
-
-/// Methods of a number that change it.
-pub fn changes_number(method: &str) -> bool {
-    matches!(method, "clone_from" | "borrow_mut" | "make_ascii_lowercase" | "make_ascii_uppercase" | "toggle")
 }
 
 /// Methods that leave the length of a `Vec` alone.
 fn keeps_length(method: &str) -> bool {
-    matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
+    matches!(
+        method,
+        "len" | "is_empty" | "sort" | "sort_f32" | "sort_f64" | "sort_by_key" | "copy_within" | "as_slice" | "as_mut_slice" | "iter" | "chunks"
+            | "chunks_exact" | "windows"
+    )
 }
 
 /// The place of `e`, up to the first index.
@@ -381,6 +381,18 @@ fn before_index(e: &Expr) -> Option<String> {
 }
 
 pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
+    effects(uses, |v| walk_block(v, blk))
+}
+
+/// The same for a statement, or for the last expression of a block.
+pub fn part_effects(part: Result<&Stmt, &Expr>, uses: ParamUses) -> NameEffects {
+    effects(uses, |v| match part {
+        Ok(st) => walk_stmt(v, st),
+        Err(e) => walk_expr(v, e),
+    })
+}
+
+fn effects(uses: ParamUses, walk: impl FnOnce(&mut dyn Visit)) -> NameEffects {
     struct V<'a> {
         fx: NameEffects,
         uses: ParamUses<'a>,
@@ -426,9 +438,6 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                     if let (Some(p), false) = (field_path(receiver), keeps_length(method)) {
                         self.fx.resized.insert(p);
                     }
-                    if changes_number(method) {
-                        self.write(receiver);
-                    }
                     match vector_store(method, args) {
                         Some((xs, _)) => self.write(xs),
                         None => self.args("", args),
@@ -454,7 +463,7 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
         }
     }
     let mut v = V { fx: NameEffects::default(), uses };
-    walk_block(&mut v, blk);
+    walk(&mut v);
     v.fx
 }
 

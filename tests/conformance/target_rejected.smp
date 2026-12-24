@@ -1,0 +1,31 @@
+//! reject CPU001 x5
+//! reject CPU001 at target_rejected.smp:14
+//! reject CPU001 at target_rejected.smp:18
+//! reject CPU002 x7
+//! reject CPU002 at target_rejected.smp:21
+//! reject CPU002 at target_rejected.smp:22
+//! reject CPU002 at target_rejected.smp:23
+//! reject CPU002 at target_rejected.smp:24
+//! reject CPU002 at target_rejected.smp:25
+//! reject CPU002 at target_rejected.smp:26
+//! reject CPU002 at target_rejected.smp:27
+mod target_rejected;
+// `fma` and `avx512f` would be reasonable words, and there are none of them.
+@target(fma) pub fn unknown(x: f32) f32 { ret x; }
+@target pub fn nothing(x: f32) f32 { ret x; }
+@target() pub fn empty(x: f32) f32 { ret x; }
+@target(cpu = avx2) pub fn named(x: f32) f32 { ret x; }
+@target(avx2, avx512f) pub fn one_of_two(x: f32) f32 { ret x; }
+
+// Nothing here has a body for the CPU.
+@target(avx2) gpu fn kernel(xs: []f32, mut out: []f32) { out[tid] = xs[tid]; }
+@target(avx2) declare fn later(x: f32) f32;
+sealed spec Doubling { @target(avx2) fn doubled(x: f32) f32; }
+@target(avx2) struct Pair { a: f32, b: f32 }
+@target(avx2) enum Side { Left, Right }
+@target(avx2) test nothing_to_choose { assert(1 == 1, "one"); }
+@target(sse9) gpu fn both_wrong(mut out: []f32) { out[tid] = 1.0; }
+
+@target(avx2) pub fn doubled(x: f32) f32 { ret x * 2.0; }
+@target(avx2) @gpu_helper fn shared(x: f32) f32 { ret x * 2.0; }
+fn later(x: f32) f32 { ret x; }

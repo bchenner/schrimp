@@ -12,18 +12,22 @@
 // test: `smp check` is stricter in places on purpose. It needs cargo, because no command of `smp` writes
 // Rust for a program with errors.
 //
+// --methods calls every method in the table of `smp query methods` with right arguments, which must build,
+// and with one thing wrong, which `smp check` must report.
+//
 // usage: node scripts/fuzz-check-rustc.mjs [--seed=1] [--programs=200] [--fns=8] [--seconds=N] [--reckless=0.02]
-//                                          [--batch=40] [--wrong | --rejected] [--show=5] [--no-shrink] [--log=FILE]
+//                                          [--batch=40] [--wrong | --rejected | --methods] [--show=5] [--no-shrink] [--log=FILE]
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { methodCalls } from './lib/smp-method-calls.mjs';
 import { rng } from './lib/smp-random.mjs';
 import { genProgram, printProgram } from './lib/smp-typed-random.mjs';
 import { runSmp } from './lib/smp-wasm.mjs';
 
-const opt = { seed: 1, programs: 200, fns: 8, seconds: Infinity, reckless: 0.02, batch: 40, show: 5, log: '', wrong: false, rejected: false, 'no-shrink': false };
+const opt = { seed: 1, programs: 200, fns: 8, seconds: Infinity, reckless: 0.02, batch: 40, show: 5, log: '', wrong: false, rejected: false, methods: false, 'no-shrink': false };
 for (const a of process.argv.slice(2)) {
   const m = /^--([\w-]+)(?:=(.*))?$/.exec(a);
   if (!m || !(m[1] in opt)) throw new Error(`unknown option ${a}`);
@@ -87,7 +91,7 @@ function rustc(cases, dir, unchecked = false) {
     fs.writeFileSync(file, printProgram({ ...c.prog, name: c.name }, c.keep));
     mods.push(`#[path = "${c.name}.rs"] mod ${c.name};`);
     if (unchecked) continue;
-    const b = smp(['build', file, '--target=rust-module', '-o', dir]);
+    const b = smp(['build', file, '--target=rust-module', '--extern-c', '-o', dir]);
     if (b.status !== 0) throw new Error(`smp build failed after smp check passed (exit ${b.status})\n${printProgram(c.prog, c.keep)}\n${b.stdout}${b.stderr}`);
   }
   if (unchecked) {
@@ -203,7 +207,7 @@ function shrink(bad) {
     if (!best) break;
     ({ keep, f } = best);
   }
-  return printProgram(prog, keep).split('\n').filter((l) => !/^(mod|fn|const)\b/.test(l) || uses(/^\w+ (\w+)/.exec(l)[1], f.body)).join('\n');
+  return printProgram(prog, keep).split('\n').filter((l) => !/^(@target\(avx2\) )?(mod|fn|const)\b/.test(l) || uses(/^(?:@\S+ )?\w+ (\w+)/.exec(l)[1], f.body)).join('\n');
 }
 
 /// Everything that was found, short, for the file of --log.
@@ -229,7 +233,45 @@ const stats = { programs: 0, functions: 0, accepted: 0, rejected: {} };
 let failed = 0;
 const kinds = new Map();
 
-if (opt.wrong) {
+if (opt.methods) {
+  const table = JSON.parse(smp(['query', 'methods', '--json']).stdout);
+  const { decls, right, bad, rows } = methodCalls(table, rng(opt.seed));
+  const label = new Map();
+  /// Programs of 200 calls each. A function is named after its place in the list.
+  const programs = (calls, dir) => {
+    const cases = [];
+    for (let i = 0; i < calls.length; i += 200) {
+      const fns = calls.slice(i, i + 200).map((c, k) => ({ name: `f${i + k}`, head: `pub fn f${i + k}(${c.params})`, body: [{ text: c.body }], calls: new Set() }));
+      fns.forEach((f, k) => label.set(f, calls[i + k].label));
+      const name = `m${cases.length}`;
+      cases.push({ name, prog: { name, decls, fns }, keep: fns, file: path.join(dir, `${name}.smp`) });
+    }
+    return cases;
+  };
+  const complain = (what, f, about) => {
+    failed++;
+    const kind = `${label.get(f).split(',')[0]}: ${what}`;
+    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    if (kinds.get(kind) === 1 && kinds.size <= 8 * opt.show) console.log(`\n=== ${label.get(f)}: ${what} ===\n${f.head} { ${f.body[0].text} }\n${about}`);
+  };
+  const dir = fs.mkdtempSync(path.join(tmp, 'm'));
+  const cases = programs(right, dir);
+  for (const c of cases) {
+    c.keep = accepted(c.prog, c.keep, c.file, (e) => complain('a right call is reported', c.prog.fns.find((f) => f.name === e.fn) ?? c.prog.fns[0], `${e.code} ${e.message}`));
+    stats.accepted += c.keep.length;
+  }
+  for (const e of disagreements(cases, dir)) complain('rustc does not accept a right call', e.case.prog.fns.find((f) => f.name === e.fn) ?? e.case.prog.fns[0], short(e));
+  for (const c of programs(bad, dir)) {
+    const errors = check(c.prog, c.keep, c.file);
+    for (const e of errors) stats.rejected[e.code] = (stats.rejected[e.code] ?? 0) + 1;
+    // An error in one function can keep a later stage from looking at the others.
+    const missed = c.keep.filter((f) => !errors.some((e) => e.fn === f.name));
+    for (const f of missed) if (!check(c.prog, [f], c.file).length) complain('a wrong call passes', f, '');
+  }
+  const called = new Set(right.map((c) => c.label));
+  if (called.size !== rows) complain(`${rows} rows, but only ${called.size} are called`, cases[0].prog.fns[0], '');
+  Object.assign(stats, { programs: cases.length, functions: right.length, wrong: bad.length, rows });
+} else if (opt.wrong) {
   for (; stats.programs < opt.programs && Date.now() < deadline; stats.programs++) {
     const seed = opt.seed + stats.programs;
     const prog = genProgram(rng(seed), 'wrong', { fns: 2, reckless: 0, wrong: true });

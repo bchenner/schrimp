@@ -1,0 +1,245 @@
+mod near;
+// One test stands for `xs[p]`, `xs[p + 1]` and `xs[p + 2]`. It must stop every program that one of the accesses
+// would have stopped, and no other.
+
+//= three([1, 2, 3, 4], 0) -> 123
+//= three([1, 2, 3, 4], 1) -> 234
+//= three([1, 2, 3, 4], 2) -> trap
+//= three([1, 2, 3, 4], 4294967295) -> trap
+//= three([1, 2], 0) -> trap
+//= three([], 0) -> trap
+pub fn three(xs: []u32, p: usize) u32 { let a = xs[p]; let b = xs[p + 1]; ret a * 100 + b * 10 + xs[p + 2]; }
+//= largest_first([1, 2, 3, 4], 1) -> 432
+//= largest_first([1, 2, 3, 4], 2) -> trap
+//= largest_first([1, 2, 3, 4], 4294967294) -> trap
+pub fn largest_first(xs: []u32, p: usize) u32 { ret xs[p + 2] * 100 + xs[p + 1] * 10 + xs[p]; }
+//= stores(1, [0, 0, 0, 0]) -> void; out=[0, 7, 8, 9]
+//= stores(2, [0, 0, 0, 0]) -> trap
+pub fn stores(p: usize, mut out: []u32) { out[p] = 7; out[p + 1] = 8; out[p + 2] = 9; }
+//= adds(1, [1, 2, 3, 4]) -> void; out=[1, 3, 5, 7]
+//= adds(2, [1, 2, 3, 4]) -> trap
+pub fn adds(p: usize, mut out: []u32) { out[p] += 1; out[p + 1] += 2; out[p + 2] += 3; }
+//= through_names([1, 2, 3, 4, 5, 6], [1, 0], 0) -> 456
+//= through_names([1, 2, 3, 4, 5, 6], [1, 0], 1) -> 123
+//= through_names([1, 2, 3, 4, 5], [1, 0], 0) -> trap
+//= through_names([1, 2, 3], [4294967295], 0) -> trap
+pub fn through_names(xs: []u32, tri: []u32, k: usize) u32 {
+  let p: usize = 3 * (tri[k] as usize);
+  let q = p + 1;
+  let a = xs[p]; let b = xs[q]; let c = xs[q + 1];
+  ret a * 100 + b * 10 + c;
+}
+//= in_a_loop([1, 2, 3, 4], [2, 0, 1]) -> 15
+//= in_a_loop([1, 2, 3, 4], [2, 0, 3]) -> trap
+//= in_a_loop([1, 2, 3, 4], []) -> 0
+pub fn in_a_loop(xs: []u32, at: []u32) u32 { let mut s: u32 = 0; for k in 0..at.len { let p = at[k] as usize; s += xs[p] + xs[p + 1]; } ret s; }
+//= product([1, 2, 3, 4, 5, 6], 2, 2) -> 11
+//= product([1, 2, 3, 4, 5], 2, 2) -> trap
+//= product([1, 2, 3, 4, 5], 65536, 65536) -> trap
+pub fn product(xs: []u32, y: u32, w: u32) u32 { ret xs[(y * w) as usize] + xs[(y * w + 1) as usize]; }
+
+// The type of the index ends before the list does.
+//= small_type(300, 253) -> 2
+//= small_type(300, 254) -> trap
+//= small_type(255, 252) -> 2
+//= small_type(255, 253) -> trap
+//= small_type(0, 0) -> trap
+pub fn small_type(len: usize, p: u8) f32 { let xs: Vec[f32] = vec_filled(1.0, len); ret xs[(p + 1) as usize] + xs[(p + 2) as usize]; }
+//= cut_by_a_cast([1, 2, 3], 256) -> 3
+//= cut_by_a_cast([1, 2, 3], 255) -> trap
+pub fn cut_by_a_cast(xs: []u32, p: u32) u32 { ret xs[(p as u8) as usize] + xs[((p + 1) as u8) as usize]; }
+//= cut_between([1, 2, 3], 4294967296n) -> 3
+//= cut_between([1, 2, 3], 4294967298n) -> trap
+pub fn cut_between(xs: []u32, p: u64) u32 { ret xs[p as usize] + xs[(p + 1) as usize]; }
+//= signed([1, 2, 3], 0) -> 3
+//= signed([1, 2, 3], -1) -> trap
+//= signed([1, 2, 3], 2) -> trap
+pub fn signed(xs: []u32, p: i32) u32 { ret xs[p as usize] + xs[(p + 1) as usize]; }
+//= behind([1, 2, 3], 1) -> 6
+//= behind([1, 2, 3], 0) -> trap
+//= behind([1, 2, 3], 2) -> trap
+pub fn behind(xs: []u32, p: usize) u32 { ret xs[p - 1] + xs[p] + xs[p + 1]; }
+
+// Only a part of the accesses is sure to come.
+//= last_is_maybe([1, 2, 3], 1, false) -> 5
+//= last_is_maybe([1, 2, 3], 1, true) -> trap
+//= last_is_maybe([1, 2, 3], 0, true) -> 6
+pub fn last_is_maybe(xs: []u32, p: usize, far: bool) u32 { let mut s = xs[p] + xs[p + 1]; if far { s += xs[p + 2]; } ret s; }
+//= middle_is_maybe([1, 2, 3], 0, true) -> 6
+//= middle_is_maybe([1, 2, 3], 0, false) -> 4
+//= middle_is_maybe([1, 2, 3], 1, false) -> trap
+pub fn middle_is_maybe(xs: []u32, p: usize, both: bool) u32 { let mut s = xs[p]; if both { s += xs[p + 1]; } ret s + xs[p + 2]; }
+//= right_side([5, 0], 1) -> 1
+//= right_side([5, 1], 1) -> trap
+//= right_side([5, 1], 0) -> 2
+pub fn right_side(xs: []u32, p: usize) u32 { if xs[p] > 0 && xs[p + 1] > 0 { ret 2; } ret 1; }
+//= returns_between([0, 9], 1) -> trap
+//= returns_between([5, 0], 1) -> 0
+//= returns_between([5, 7], 0) -> 12
+pub fn returns_between(xs: []u32, p: usize) u32 { let a = xs[p]; if a == 0 { ret 0; } ret a + xs[p + 1]; }
+//= stops_between([1, 1, 0], 0) -> 2
+//= stops_between([1, 1, 1], 0) -> trap
+pub fn stops_between(xs: []u32, from: u32) u32 { let mut s: u32 = 0; for i in from..9 { let p = i as usize; let a = xs[p]; if a == 0 { break; } s += a; if xs[p + 1] == 7 { s += 1; } } ret s; }
+//= skips_between([1, 0, 1], 3) -> 1
+//= skips_between([0, 0, 0], 3) -> 0
+//= skips_between([0, 0, 1], 3) -> trap
+pub fn skips_between(xs: []u32, n: u32) u32 { let mut s: u32 = 0; for i in 0..n { let p = (i * 1) as usize; let a = xs[p]; if a == 0 { cont; } s += a + xs[p + 1]; if s == 1 { ret s; } } ret s; }
+//= loop_between([1, 2], 1, 0) -> 2
+//= loop_between([1, 2], 1, 1) -> trap
+//= loop_between([1, 2, 5], 1, 2) -> 12
+pub fn loop_between(xs: []u32, p: usize, n: u32) u32 { let mut s = xs[p]; for i in 0..n { s += xs[p + 1]; } ret s; }
+fn at_most(x: u32, most: u32) u32? { if x > most { ret None; } ret some(x); }
+fn leaves(xs: []u32, p: usize, most: u32) u32? { let a = xs[p] + at_most(xs[p + 1], most)? + xs[p + 2]; ret some(a); }
+//= leaves_in_a_sum([1, 2, 3], 0, 2) -> 6
+//= leaves_in_a_sum([1, 2, 3], 1, 2) -> 100
+//= leaves_in_a_sum([1, 2, 3], 1, 3) -> trap
+pub fn leaves_in_a_sum(xs: []u32, p: usize, most: u32) u32 { ret leaves(xs, p, most).unwrap_or(100); }
+
+// A name of the index or the list is another one in between.
+//= other_index([1, 2, 3], 1) -> 3
+//= other_index([1, 2, 3], 3) -> trap
+pub fn other_index(xs: []u32, from: usize) u32 { let mut p = from; let a = xs[p]; p = 0; ret a + xs[p + 1] - 1; }
+//= moved_index([1, 2, 3, 4], 0) -> 10
+//= moved_index([1, 2, 3, 4], 1) -> trap
+pub fn moved_index(xs: []u32, from: usize) u32 { let mut p = from; let mut s = xs[p] + xs[p + 1]; p += 2; s += xs[p] + xs[p + 1]; ret s; }
+//= shadowed([1, 2, 3], 2) -> 5
+pub fn shadowed(xs: []u32, p: usize) u32 { let a = xs[p]; let p: usize = 0; ret a + xs[p + 1]; }
+//= shadowed_list([1, 2, 3], [4, 5], 0) -> 6
+//= shadowed_list([1], [4, 5], 0) -> 6
+pub fn shadowed_list(xs: []u32, ys: []u32, p: usize) u32 { let a = xs[p]; let xs = copy(ys); ret a + xs[p + 1]; }
+//= shorter(3) -> trap
+//= shorter(5) -> 2
+pub fn shorter(n: usize) u32 { let mut v: Vec[u32] = vec_filled(1, n); let p: usize = 1; let a = v[p]; v.pop(); ret a + v[p + 1]; }
+//= longer(2) -> 6
+//= longer(1) -> trap
+pub fn longer(n: usize) u32 { let mut v: Vec[u32] = vec_filled(1, n); let p: usize = n - 1; let a = v[p] + v[p - 1 + 1]; v.push(4); ret a + v[p + 1]; }
+//= other_list([1, 2, 3], 1) -> trap
+//= other_list([1, 2, 3], 0) -> 3
+pub fn other_list(xs: []u32, p: usize) u32 { let mut v: Vec[u32] = copy(xs); let a = v[p]; v = copy(xs[0..2]); ret a + v[p + 1]; }
+
+// Constants, arrays, vectors, members.
+//= constants([1, 2, 3]) -> 6
+//= constants([1, 2]) -> trap
+//= constants([]) -> trap
+pub fn constants(xs: []u32) u32 { ret xs[0] + xs[1] + xs[2]; }
+//= of_an_array(2) -> 7
+//= of_an_array(3) -> trap
+pub fn of_an_array(p: usize) u32 { let t: [u32; 4] = [1, 2, 3, 4]; ret t[p] + t[p + 1]; }
+//= four_lanes([1, 2, 3, 4, 5, 6, 7, 8], 0) -> 36
+//= four_lanes([1, 2, 3, 4, 5, 6, 7, 8, 9], 1) -> 44
+//= four_lanes([1, 2, 3, 4, 5, 6, 7, 8, 9], 2) -> trap
+//= four_lanes([1, 2, 3, 4], 0) -> trap
+pub fn four_lanes(xs: []f32, p: usize) f32 { let a = F32x4::load(xs, p); let b = F32x4::load(xs, p + 4); ret a.add(b).hsum(); }
+//= lanes_and_one([1, 2, 3, 4, 5], 0) -> 15
+//= lanes_and_one([1, 2, 3, 4, 5], 1) -> trap
+//= lanes_and_one([1, 2, 3], 0) -> trap
+pub fn lanes_and_one(xs: []f32, p: usize) f32 { ret xs[p + 4] + F32x4::load(xs, p).hsum(); }
+struct Mesh { pos: Vec[u32], first: usize }
+//= of_a_member([1, 2, 3, 4], 1) -> 9
+//= of_a_member([1, 2, 3, 4], 2) -> trap
+pub fn of_a_member(xs: []u32, first: usize) u32 {
+  let mut m = Mesh { pos: copy(xs), first: first };
+  let mut s = m.pos[m.first] + m.pos[m.first + 1] + m.pos[m.first + 2];
+  m.first = 0;
+  m.pos[m.first] = 0;
+  s += m.pos[m.first] * 100;
+  ret s;
+}
+//= member_moves([1, 2, 3, 4], 1) -> trap
+//= member_moves([1, 2, 3, 4], 0) -> 5
+pub fn member_moves(xs: []u32, first: usize) u32 { let mut m = Mesh { pos: copy(xs), first: first }; let a = m.pos[m.first]; m.first += 2; ret a + m.pos[m.first + 1]; }
+
+// A loop between two literals counts as all its rounds.
+//= four_rounds([1, 2, 3, 4, 5], 0) -> 10
+//= four_rounds([1, 2, 3, 4, 5], 1) -> 14
+//= four_rounds([1, 2, 3, 4, 5], 2) -> trap
+//= four_rounds([1, 2, 3, 4, 5], 4294967295) -> trap
+pub fn four_rounds(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { s += xs[p + k]; } ret s; }
+//= not_from_zero([1, 2, 3, 4, 5], 0) -> 9
+//= not_from_zero([1, 2, 3, 4, 5], 1) -> trap
+pub fn not_from_zero(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 2..=4 { s += xs[p + k] - p as u32; } ret s - 3; }
+//= in_steps([1, 2, 3, 4, 5, 6, 7], 0) -> 12
+//= in_steps([1, 2, 3, 4, 5, 6, 7], 1) -> 15
+//= in_steps([1, 2, 3, 4, 5, 6, 7], 2) -> trap
+pub fn in_steps(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..3 { let q = p + 2 * k; s += xs[q + 1]; } ret s; }
+//= only_numbers([1, 2, 3, 4, 5, 6]) -> 12
+//= only_numbers([1, 2, 3, 4, 5]) -> trap
+pub fn only_numbers(xs: []u32) u32 { let mut s: u32 = 0; for k in 0..3 { s += xs[2 * k + 1]; } ret s; }
+//= no_rounds([1], 5) -> 0
+pub fn no_rounds(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 3..3 { s += xs[p + k]; } ret s; }
+//= breaks([1, 2, 0], 1) -> 2
+//= breaks([1, 2, 1], 1) -> trap
+pub fn breaks(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { if xs[p + k] == 0 { break; } s += xs[p + k]; } ret s; }
+//= skips([1, 2], 1) -> 2
+pub fn skips(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { if k > 0 { cont; } s += xs[p + k]; } ret s; }
+//= sometimes([1, 2], 1) -> 2
+pub fn sometimes(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { if k < 1 { s += xs[p + k]; } } ret s; }
+//= times_a_name([1, 2, 3, 4, 5], 2, 0) -> 9
+//= times_a_name([1, 2, 3, 4, 5], 2, 1) -> trap
+//= times_a_name([1, 2, 3, 4, 5], 0, 4) -> 15
+pub fn times_a_name(xs: []u32, w: usize, p: usize) u32 { let mut s: u32 = 0; for k in 0..3 { s += xs[k * w + p]; } ret s; }
+//= downwards([1, 2, 3, 4], 3) -> 4321
+//= downwards([1, 2, 3, 4], 4) -> trap
+//= downwards([1, 2, 3, 4], 2) -> trap
+pub fn downwards(xs: []u32, p: usize) u32 { let mut s: u32 = 0; for k in 0..4 { s = 10 * s + xs[p - k]; } ret s; }
+//= name_used_twice([1, 2, 3, 4, 5, 6], 1) -> 15
+//= name_used_twice([1, 2, 3, 4, 5, 6], 2) -> trap
+pub fn name_used_twice(xs: []u32, k: usize) u32 { let p = k; let mut s: u32 = 0; for k in 0..3 { let q = p + k; let k = q + 2; s += xs[k]; } ret s; }
+//= rounds_in_u8(400, 250) -> 6
+//= rounds_in_u8(400, 251) -> trap
+//= rounds_in_u8(254, 250) -> trap
+pub fn rounds_in_u8(len: usize, p: u8) f32 { let xs: Vec[f32] = vec_filled(1.0, len); let mut s: f32 = 0.0; for k in 0..6 { s += xs[(p + k) as usize]; } ret s; }
+//= too_large_for_i8(200) -> trap
+//= too_large_for_i8(100) -> trap
+pub fn too_large_for_i8(len: usize) f32 { let xs: Vec[f32] = vec_filled(1.0, len); let mut s: f32 = 0.0; for k in 0..50 { let small: i8 = k; s += xs[(3 * k) as usize]; } ret s; }
+//= blends([1, 2, 3, 4, 5, 6, 7, 8], [1, 0], [10, 100]) -> 3460
+//= blends([1, 2, 3, 4, 5, 6, 7, 8], [1, 2], [10, 100]) -> trap
+pub fn blends(mats: []f32, bones: []u32, weights: []f32) f32 {
+  let mut m: Vec[f32] = vec_filled(0.0, 4);
+  for j in 0..2 { let b: usize = 4 * (bones[j] as usize); let w: f32 = weights[j]; for k in 0..4 { m[k] += w * mats[b + k]; } }
+  let mut s: f32 = 0.0;
+  for k in 0..4 { s = s * 2.0 + m[k]; }
+  ret s;
+}
+//= lanes_in_rounds([1, 2, 3, 4, 5, 6, 7, 8], 0) -> 36
+//= lanes_in_rounds([1, 2, 3, 4, 5, 6, 7, 8], 1) -> trap
+pub fn lanes_in_rounds(xs: []f32, p: usize) f32 { let mut s: f32 = 0.0; for k in 0..2 { s += F32x4::load(xs, p + 4 * k).hsum(); } ret s; }
+
+// The next row lies further than the neighbours in this one.
+//= corners([1, 2, 3, 4, 5, 6], 3, 0) -> 5421
+//= corners([1, 2, 3, 4, 5, 6], 3, 1) -> 6532
+//= corners([1, 2, 3, 4, 5, 6], 3, 2) -> trap
+//= corners([1, 2, 3, 4, 5, 6], 0, 4) -> 6565
+//= corners([1, 2, 3, 4, 5, 6], 0, 5) -> trap
+//= corners([1, 2, 3, 4, 5, 6], 4294967295, 1) -> trap
+pub fn corners(xs: []u32, w: usize, p: usize) u32 { ret xs[p] + 10 * xs[p + 1] + 100 * xs[p + w] + 1000 * xs[p + w + 1]; }
+//= row_first([1, 2, 3, 4, 5, 6], 3, 1) -> 6532
+//= row_first([1, 2, 3, 4, 5, 6], 3, 2) -> trap
+pub fn row_first(xs: []u32, w: usize, p: usize) u32 { ret 1000 * xs[p + w + 1] + 100 * xs[p + w] + 10 * xs[p + 1] + xs[p]; }
+//= not_the_farthest([1, 2, 3, 4, 5, 6], 2, 0) -> 643
+//= not_the_farthest([1, 2, 3, 4, 5, 6], 2, 1) -> trap
+//= not_the_farthest([1, 2, 3, 4, 5, 6], 5, 0) -> trap
+pub fn not_the_farthest(xs: []u32, w: usize, p: usize) u32 { ret xs[p + 2] + 10 * xs[p + w + 1] + 100 * xs[p + 5]; }
+//= row_if_there([1, 2, 3, 4, 5, 6], 3, 1) -> 57
+//= row_if_there([1, 2, 3, 4, 5, 6], 3, 3) -> 9
+//= row_if_there([1, 2, 3, 4, 5, 6], 3, 5) -> trap
+pub fn row_if_there(xs: []u32, w: usize, p: usize) u32 { let mut s: u32 = xs[p] + xs[p + 1]; if p + w + 1 < xs.len { s = xs[p + w + 1] * 10 - 3; } ret s; }
+//= two_rows([1, 2, 3, 4, 5, 6, 7], 2, 1, 1) -> 18
+//= two_rows([1, 2, 3, 4, 5, 6, 7], 2, 1, 3) -> trap
+pub fn two_rows(xs: []u32, w: usize, h: usize, p: usize) u32 { ret xs[p] + xs[p + h] + xs[p + 2 * w] + xs[p + w + h] + xs[p + w] - 2; }
+//= row_moves([1, 2, 3, 4, 5, 6], 1, 0) -> 12
+//= row_moves([1, 2, 3, 4, 5, 6], 3, 0) -> 18
+//= row_moves([1, 2, 3, 4, 5, 6], 4, 0) -> trap
+pub fn row_moves(xs: []u32, w: usize, p: usize) u32 { let mut v = w; let s = xs[p] + xs[p + 1] + xs[p + v]; v += 1; let t = xs[p + v] + xs[p + v + 1]; ret s + t; }
+//= cube([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4, 0) -> 36
+//= cube([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4, 4) -> 68
+//= cube([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4, 5) -> trap
+pub fn cube(f: []f32, w: usize, a: usize, p: usize) f32 {
+  let low: f32 = f[p] + f[p + 1] + f[p + w] + f[p + w + 1];
+  let up: f32 = f[p + a] + f[p + a + 1] + f[p + a + w] + f[p + a + w + 1];
+  ret low + up;
+}
+//= rows_in_u8(400, 100, 150) -> 4
+//= rows_in_u8(400, 100, 155) -> trap
+//= rows_in_u8(251, 100, 150) -> trap
+pub fn rows_in_u8(len: usize, w: u8, p: u8) f32 { let xs: Vec[f32] = vec_filled(1.0, len); ret xs[p as usize] + xs[(p + 1) as usize] + xs[(p + w) as usize] + xs[(p + w + 1) as usize]; }

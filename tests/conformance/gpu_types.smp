@@ -1,0 +1,38 @@
+mod gpu_types;
+// Number types are checked in a kernel as they are elsewhere, with `usize` as another name of `u32`.
+//! reject TYP001 x7
+//! reject TYP002 x7
+//! reject TYP004 x1
+//! reject TYP001 at gpu_types.smp:12
+//! reject TYP002 at gpu_types.smp:19
+@gpu_helper fn half(x: f32) f32 { ret x * 0.5; }
+gpu fn assigned(xs: []f32, ks: []i32, mut out: []f32) {
+  let mut n: u32 = 0;
+  let a: i32 = tid;
+  n = ks[tid];
+  out[tid] = n;
+  let b: f32 = 1;
+  out[tid] = b + xs[tid as i32 + 1];
+}
+gpu fn mixed(xs: []f32, ks: []i32, us: []u32, mut out: []f32) {
+  let a = ks[tid] + us[tid];
+  let b = xs[tid] * us[tid];
+  let c = xs[tid] * 2;
+  let d = xs[tid] & 1;
+  let e = tid + 1.5;
+  if xs[tid] > 0 { out[tid] = 1.0; }
+  if us[tid] { out[tid] = 2.0; }
+}
+gpu fn called(xs: []f32, ks: []i32, mut out: []f32) {
+  out[tid] = half(ks[tid]);
+  out[tid] = min_f32(xs[tid], 1);
+  let v = vec3(1.0, 2.0, tid);
+  out[xs[tid]] = v.x;
+}
+gpu fn fine(xs: []f32, n: usize, k: u32, mut out: []f32) {
+  // Text and numbers without a type take the one they need, and `usize` is `u32` here.
+  let at: usize = tid % n + k;
+  let same: u32 = at + xs.len;
+  if same > 3 { out[tid] = xs[at] * 2.0 + half(1.0); }
+  for i in 0..xs.len { out[tid] += xs[i] * (i as f32); }
+}

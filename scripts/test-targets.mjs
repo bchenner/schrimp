@@ -43,10 +43,415 @@ function rustc(...args) {
   const r = runRustc(args);
   assert.ok(r.ok, r.log);
 }
+// tests/targets/avx2.smp as two Rust modules: as it is, and without the attribute.
+function withAndWithoutAvx2(dir) {
+  const text = fs.readFileSync(path.join(ROOT, 'tests/targets/avx2.smp'), 'utf8');
+  const { out, src } = program(dir, { 'with.smp': text, 'without.smp': text.replaceAll('@target(avx2) ', '') });
+  for (const f of [src, path.join(out, 'without.smp')]) {
+    const r = runSmp(['build', f, '--target=rust-module', '-o', out]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  return { out, src, module: (f) => fs.readFileSync(path.join(out, `${f}.rs`), 'utf8') };
+}
+// Edition 2024 came with Rust 1.85.
+const editions = () => (Number(runRustc(['--version']).log.match(/1\.(\d+)/)[1]) < 85 ? ['2021'] : ['2021', '2024']);
 const wasmExports = (f) => WebAssembly.Module.exports(new WebAssembly.Module(fs.readFileSync(f))).filter((e) => e.kind === 'function').map((e) => e.name).sort();
 const python = ['python3', 'python'].find((p) => spawnSync(p, ['--version']).status === 0);
 
+const cc = ['cc', 'gcc', 'clang'].find((p) => spawnSync(p, ['--version']).status === 0);
+
+// Arrays and structs in both directions: holes between fields, a struct in a struct, one from another file.
+const SMALL = {
+  'small.smp': `mod small;
+use shared::{Cell};
+pub struct Box3 { low: [f32; 3], high: [f32; 3] }
+pub struct Mixed { ok: bool, big: u64, half: f32, cells: [Cell; 2], tiny: i8, at: usize }
+pub fn bounds(xs: []f32) Box3 {
+  let mut b = Box3 { low: [0.0; 3], high: [0.0; 3] };
+  for i in 0..xs.len { b.low[i % 3] = min_f32(xs[i], b.low[i % 3]); b.high[i % 3] = max_f32(xs[i], b.high[i % 3]); }
+  ret b;
+}
+pub fn same(m: Mixed) Mixed { ret copy(m); }
+pub fn grow(mut b: Box3, by: f32) { for k in 0..3 { b.low[k] -= by; b.high[k] += by; } }
+pub fn toggle(mut c: Cell) bool { c.on = !c.on; ret c.on; }
+pub fn back(xs: [bool; 3]) [bool; 3] { ret [xs[2], xs[1], xs[0]]; }
+pub fn next(xs: [i64; 2]) [i64; 2] { ret [xs[0].wrapping_add(1), xs[1].wrapping_add(1)]; }
+pub fn scaled(v: Vec3, k: f32) Vec3 { ret v * k; }
+pub fn below(v: Vec2) u32 { ret 0.wrapping_sub(v.x as u32); }
+pub fn below64(v: Vec2) u64 { let z: u64 = 0; ret z.wrapping_sub(v.x as u64); }
+pub fn moved(xs: []f32, mut out: []f32, d: Vec2) Vec2 { for i in 0..xs.len { out[i] = xs[i] + d.x; } ret vec2(d.y, d.x); }
+pub fn plain(xs: []f32, on: bool) f32 { ret if on { xs[0] } else { 0.0 }; }
+pub fn table(on: bool) u32 { let t: [u32; 2] = [10, 20]; ret t[on as usize]; }
+pub fn count(xs: []bool) u32 { let mut n: u32 = 0; for i in 0..xs.len { n += xs[i] as u32; } ret n; }
+pub fn invert(mut xs: []bool) { for i in 0..xs.len { xs[i] = !xs[i]; } }
+`,
+  'shared.smp': 'mod shared;\npub struct Cell { on: bool, exact: f64 }\n',
+};
+
 const tests = {
+  async 'small values: JavaScript gets and gives objects and arrays'() {
+    const { out, run } = program('small', SMALL);
+    for (const mode of [[], ['--release']]) {
+      const dir = path.join(out, `js${mode.length}`);
+      run('build', '--target=wasm', '-o', dir, ...mode);
+      const { loadSchrimpWasm } = await import(pathToFileURL(path.join(dir, 'small.mjs')));
+      const m = await loadSchrimpWasm();
+      const p = m.alloc(64);
+      const floats = (...xs) => { new Float32Array(m.memory.buffer, p, xs.length).set(xs); return [p, xs.length]; };
+      const f32 = (...xs) => new Float32Array(xs);
+
+      const b = m.bounds(...floats(1, -2, NaN, -4, 5, 6));
+      assert.deepEqual(b, { low: f32(-4, -2, 0), high: f32(1, 5, 6) });
+      assert.equal(m.grow(b, 0.5), undefined);
+      assert.deepEqual(b, { low: f32(-4.5, -2.5, -0.5), high: f32(1.5, 5.5, 6.5) });
+      // Whatever has the fields will do, and stays the object it was.
+      const low = [1, 2, 3];
+      const mine = { low, high: [4, 5, 6], name: 'mine' };
+      m.grow(mine, 1);
+      assert.deepEqual(mine, { low: [0, 1, 2], high: [5, 6, 7], name: 'mine' });
+      assert.equal(mine.low, low);
+
+      const cells = [{ on: true, exact: -0 }, { on: false, exact: NaN }];
+      const mixed = { ok: true, big: 2n ** 64n - 1n, half: -0, cells, tiny: -128, at: 2 ** 32 - 1 };
+      assert.deepEqual(m.same(mixed), mixed);
+      assert.deepEqual(m.same({ ...mixed, ok: false, big: 0n, half: NaN, cells: cells.toReversed() }), { ...mixed, ok: false, big: 0n, half: NaN, cells: cells.toReversed() });
+      assert.equal(m.toggle(cells[0]), false);
+      assert.deepEqual(cells[0], { on: false, exact: -0 });
+      assert.deepEqual(m.back([true, false, false]), [false, false, true]);
+      assert.deepEqual(m.next([-(2n ** 63n), 2n ** 63n - 1n]), new BigInt64Array([1n - 2n ** 63n, -(2n ** 63n)]));
+      assert.deepEqual(m.scaled({ x: 1, y: -2, z: 0 }, -2), { x: -2, y: 4, z: -0 });
+      assert.deepEqual([m.below({ x: 1, y: 0 }), m.below64({ x: 1, y: 0 })], [2 ** 32 - 1, 2n ** 64n - 1n]);
+      floats(1, 2);
+      assert.deepEqual(m.moved(p, 2, p + 8, 2, { x: 10, y: 20 }), { x: 20, y: 10 });
+      assert.deepEqual([...new Float32Array(m.memory.buffer, p + 8, 2)], [11, 12]);
+
+      assert.throws(() => m.scaled({ x: 1, y: 2 }, 2), /TypeError: v\.z is missing/);
+      assert.throws(() => m.grow({ low: [1, 2], high: [1, 2, 3] }, 1), /TypeError: b\.low needs 3 elements/);
+      assert.throws(() => m.same({ ...mixed, cells: [cells[0], { on: true }] }), /TypeError: m\.cells\[\]\.exact is missing/);
+      // A function without such a value is the export itself.
+      assert.equal(m.plain, m.exports.plain);
+      // The memory of the module can grow, and then it is another buffer.
+      m.memory.grow(1);
+      assert.deepEqual(m.scaled({ x: 1, y: 2, z: 3 }, 1), { x: 1, y: 2, z: 3 });
+    }
+  },
+
+  // The exports take pointers: what the wrapper does right, another caller can do wrong.
+  async 'small values: a bad pointer traps, and a bool is never another byte'() {
+    const { out, run } = program('small', SMALL);
+    run('build', '--target=wasm', '--release', '-o', out);
+    const module = new WebAssembly.Module(fs.readFileSync(path.join(out, 'small.wasm')));
+    const each = (call) => {
+      const e = new WebAssembly.Instance(module).exports;
+      const p = e.schrimp_alloc(256);
+      assert.equal(p % 8, 0);
+      const bytes = new Uint8Array(e.memory.buffer, p, 256).fill(0);
+      const r = call(e, p, bytes);
+      return [r, bytes];
+    };
+    const traps = (call) => assert.throws(() => each(call), WebAssembly.RuntimeError, String(call));
+
+    each((e, p) => e.bounds(p, p + 24, 6));
+    each((e, p) => e.bounds(p + 24, p, 6));
+    traps((e) => e.bounds(0, 8, 0));
+    traps((e, p) => e.bounds(p + 2, p + 32, 3));
+    traps((e, p) => e.same(p, 0));
+    traps((e, p) => e.same(p, p + 100));
+    traps((e, p) => e.bounds(p, p + 20, 3));
+    traps((e, p) => e.bounds(p + 8, p, 3));
+    // The slice is empty, so nothing overlaps.
+    each((e, p) => e.bounds(p, p + 8, 0));
+    // The result and what is read, a `mut` slice and what is read.
+    traps((e, p) => e.scaled(p, p, 1));
+    traps((e, p) => e.scaled(p + 8, p, 1));
+    each((e, p) => e.moved(p, p + 8, 2, p + 16, 2, p + 24));
+    traps((e, p) => e.moved(p, p + 8, 2, p + 16, 2, p + 20));
+    traps((e, p) => e.moved(p, p + 8, 2, p + 4, 2, p + 24));
+
+    const holds = (at, byte, call) => (e, p, bytes) => { bytes[at] = byte; return call(e, p); };
+    // `ok`, and `on` of the second cell.
+    for (const at of [0, 40]) {
+      each(holds(at, 1, (e, p) => e.same(p + 128, p)));
+      traps(holds(at, 2, (e, p) => e.same(p + 128, p)));
+    }
+    traps(holds(1, 255, (e, p) => e.back(p + 8, p)));
+    traps(holds(1, 255, (e, p) => e.count(p, 3)));
+    // Memory that a function writes may be new. There another byte counts as `true`.
+    const [on, cell] = each(holds(0, 170, (e, p) => e.toggle(p)));
+    assert.deepEqual([on, cell[0]], [0, 0]);
+    const [, inverted] = each(holds(1, 255, (e, p) => e.invert(p, 3)));
+    assert.deepEqual([...inverted.slice(0, 3)], [1, 0, 1]);
+    // By value it is a number, and every one but 0 is `true`.
+    assert.deepEqual([0, 1, 2, 128].map((x) => each((e) => e.table(x))[0]), [10, 20, 20, 20]);
+  },
+
+  'small values: Python gets structs with the names of the fields'() {
+    if (!python) return 'skipped: no python';
+    const { out, run } = program('small', SMALL);
+    fs.writeFileSync(path.join(out, 'host.py'), `
+import ctypes, math, sys
+sys.path.insert(0, sys.argv[1])
+import small as k
+f = lambda *xs: ((ctypes.c_float * len(xs))(*xs), len(xs))
+b = k.bounds(*f(1, -2, math.nan, -4, 5, 6))
+assert (list(b.low), list(b.high)) == ([-4, -2, 0], [1, 5, 6])
+assert k.grow(b, 0.5) is None
+assert (list(b.low), list(b.high)) == ([-4.5, -2.5, -0.5], [1.5, 5.5, 6.5])
+
+m = k.same({'ok': True, 'big': 2**64 - 1, 'half': -0.0, 'cells': [{'on': True, 'exact': -0.0}, k.Cell(False, math.nan)], 'tiny': -128, 'at': 7})
+assert (m.ok, m.big, m.tiny, m.at) == (True, 2**64 - 1, -128, 7)
+assert math.copysign(1, m.half) == -1 and math.copysign(1, m.cells[0].exact) == -1 and math.isnan(m.cells[1].exact)
+assert (m.cells[0].on, m.cells[1].on) == (True, False)
+assert k.same(m).big == m.big
+c = k.Cell(False, 1.5)
+assert k.toggle(c) is True and c.on is True and c.exact == 1.5
+assert list(k.back((True, False, False))) == [False, False, True]
+assert list(k.next([-2**63, 2**63 - 1])) == [1 - 2**63, -2**63]
+class Own:
+    x, y, z = 1, 2, 3
+for v in (Own(), k.Vec3(1, 2, 3), dict(x=1, y=2, z=3)):
+    r = k.scaled(v, 2)
+    assert (r.x, r.y, r.z) == (2, 4, 6)
+xs, out = f(1, 2), f(0, 0)
+r = k.moved(*xs, *out, k.Vec2(10, 20))
+assert (r.x, r.y, list(out[0])) == (20, 10, [11, 12])
+assert k.plain(*f(3), True) == 3
+for bad in (lambda: k.next([1]), lambda: k.scaled({'x': 1, 'y': 2}, 1), lambda: k.grow({'low': [0] * 3, 'high': [0] * 3}, 1)):
+    try:
+        bad()
+    except (ValueError, KeyError, TypeError):
+        continue
+    raise AssertionError('no error')
+`);
+    for (const target of ['py', 'wheel']) {
+      const dir = path.join(out, target);
+      run('build', `--target=${target}`, '--release', '-o', dir);
+      const r = spawnSync(python, [path.join(out, 'host.py'), dir], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `${target}: ${r.stderr}`);
+    }
+  },
+
+  'small values: C and C++ read the header, and a bad pointer stops the program'() {
+    if (!cc) return 'skipped: no C compiler';
+    const { out, run } = program('small', SMALL);
+    const lib = JSON.parse(run('build', '--target=cdylib', '--release', '-o', out).stdout.trim().split('\n').at(-1)).out;
+    const main = path.join(out, 'main.c');
+    fs.writeFileSync(main, `#include "small.h"
+#include <assert.h>
+#include <math.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  const char *bad = argc > 1 ? argv[1] : "";
+  float xs[6] = {1, -2, 3, -4, 5, 6};
+  Box3 b;
+  Mixed m, n;
+  Vec3 v = {1, 2, 3}, w;
+  if (!strcmp(bad, "null")) bounds(NULL, xs, 6);
+  if (!strcmp(bad, "odd")) bounds((Box3 *)((char *)&b + 1), xs, 3);
+  if (!strcmp(bad, "overlap")) bounds((Box3 *)xs, xs, 6);
+  if (!strcmp(bad, "in place")) scaled(&v, &v, 2);
+  bounds(&b, xs, 6);
+  assert(b.low[0] == -4 && b.low[1] == -2 && b.low[2] == 0 && b.high[0] == 1 && b.high[1] == 5 && b.high[2] == 6);
+  grow(&b, 1);
+  assert(b.low[0] == -5 && b.high[2] == 7);
+  memset(&m, 0, sizeof m);
+  m.ok = true; m.big = UINT64_MAX; m.half = -0.0f; m.tiny = -128; m.at = SIZE_MAX;
+  m.cells[1].on = true; m.cells[1].exact = NAN;
+  if (!strcmp(bad, "bool")) memset(&m.cells[0].on, 7, 1);
+  same(&n, &m);
+  assert(n.ok && n.big == UINT64_MAX && signbit(n.half) && n.tiny == -128 && n.at == SIZE_MAX);
+  assert(!n.cells[0].on && n.cells[1].on && isnan(n.cells[1].exact));
+  assert(toggle(&n.cells[0]) && n.cells[0].on);
+  int64_t pair[2] = {INT64_MIN, INT64_MAX}, after[2];
+  next(after, pair);
+  assert(after[0] == INT64_MIN + 1 && after[1] == INT64_MIN);
+  bool flags[3] = {true, false, false}, turned[3];
+  back(turned, flags);
+  assert(!turned[0] && !turned[1] && turned[2]);
+  scaled(&w, &v, 2);
+  assert(w.x == 2 && w.y == 4 && w.z == 6 && plain(xs, 6, true) == 1);
+  return 0;
+}
+`);
+    const compile = (...args) => {
+      const r = spawnSync(cc, ['-Wall', '-Wextra', '-Werror', ...args], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    const bin = path.join(out, `main${exe}`);
+    compile('-std=c99', main, lib, '-o', bin, ...(process.platform === 'win32' ? [] : ['-lm']));
+    compile('-x', 'c++', '-fsyntax-only', main);
+    const good = spawnSync(bin, { encoding: 'utf8' });
+    assert.equal(good.status, 0, good.stderr);
+    for (const [bad, says] of [
+      ['null', 'the place for the result is null, misaligned or overlaps an argument'],
+      ['odd', 'the place for the result is null, misaligned or overlaps an argument'],
+      ['overlap', 'the place for the result is null, misaligned or overlaps an argument'],
+      ['in place', 'the place for the result is null, misaligned or overlaps an argument'],
+      ['bool', 'a bool in `m` is neither 0 nor 1'],
+    ]) {
+      const r = spawnSync(bin, [bad], { encoding: 'utf8' });
+      assert.notEqual(r.status, 0, bad);
+      assert.ok(r.stderr.includes(`Schrimp FFI: ${says}`), `${bad}: ${r.stderr}`);
+    }
+  },
+
+  'small values: words of C and C++ get another name in the header'() {
+    if (!cc) return 'skipped: no C compiler';
+    const { out, run } = program('words', { 'words.smp': 'mod words;\npub struct union { int: i32, new: [[f64; 2]; 3] }\npub fn double(short: union) union { ret copy(short); }\npub fn none() {}\n' });
+    run('build', '--target=cdylib', '-o', out);
+    const main = path.join(out, 'main.c');
+    fs.writeFileSync(main, '#include "words.h"\nint main(void) { union_ u = { 1, {{0, 1}, {2, 3}, {4, 5}} }; none(); return u.int_ + (int)u.new_[2][1] - 6; }\n');
+    for (const lang of ['c', 'c++']) {
+      const r = spawnSync(cc, ['-Wall', '-Werror', '-fsyntax-only', '-x', lang, main], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    }
+  },
+
+  'small values: a Rust host calls the exports of a module, in edition 2021 and 2024'() {
+    const { out, run } = program('small', SMALL);
+    run('build', '--target=rust-module', '--extern-c', '-o', out);
+    fs.writeFileSync(path.join(out, 'main.rs'), `
+      #![deny(warnings)]
+      mod small;
+      use small::{Box3, Cell, Mixed, Vec3};
+      unsafe extern "C" {
+        fn bounds(ret: *mut Box3, xs: *const f32, len: usize);
+        fn same(ret: *mut Mixed, m: *const Mixed);
+        fn grow(b: *mut Box3, by: f32);
+        fn back(ret: *mut [bool; 3], xs: *const [bool; 3]);
+        fn next(ret: *mut [i64; 2], xs: *const [i64; 2]);
+        fn scaled(ret: *mut Vec3, v: *const Vec3, k: f32);
+      }
+      fn made<T>(f: impl FnOnce(*mut T)) -> T {
+        let mut place = std::mem::MaybeUninit::uninit();
+        f(place.as_mut_ptr());
+        unsafe { place.assume_init() }
+      }
+      fn main() {
+        let xs = [1.0, -2.0, f32::NAN, -4.0, 5.0, 6.0];
+        let mut b = made(|p| unsafe { bounds(p, xs.as_ptr(), xs.len()) });
+        assert_eq!(b, small::bounds(&xs));
+        unsafe { grow(&mut b, 0.5) };
+        assert_eq!((b.low, b.high), ([-4.5, -2.5, -0.5], [1.5, 5.5, 6.5]));
+        let m = Mixed { ok: true, big: u64::MAX, half: -0.0, cells: [Cell { on: false, exact: -0.0 }, Cell { on: true, exact: f64::NAN }], tiny: -128, at: usize::MAX };
+        let n = made(|p| unsafe { same(p, &m) });
+        assert!(n.ok && n.big == u64::MAX && n.half.is_sign_negative() && n.tiny == -128 && n.at == usize::MAX);
+        assert!(n.cells[0] == m.cells[0] && n.cells[0].exact.is_sign_negative() && n.cells[1].on && n.cells[1].exact.is_nan());
+        assert_eq!(made(|p| unsafe { back(p, &[true, false, false]) }), [false, false, true]);
+        assert_eq!(made(|p| unsafe { next(p, &[i64::MIN, i64::MAX]) }), [i64::MIN + 1, i64::MIN]);
+        assert_eq!(made(|p| unsafe { scaled(p, &Vec3 { x: 1.0, y: 2.0, z: 3.0 }, 2.0) }), Vec3 { x: 2.0, y: 4.0, z: 6.0 });
+      }`);
+    for (const edition of ['2021', '2024']) {
+      const bin = path.join(out, `host${edition}${exe}`);
+      rustc(`--edition=${edition}`, '-O', path.join(out, 'main.rs'), '-o', bin);
+      const r = spawnSync(bin, { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    }
+  },
+
+  'small values: two structs with one name, and a type of the runtime beside an own one'() {
+    if (!python) return 'skipped: no python';
+    const { out, run } = program('twins', {
+      'twins.smp': `mod twins;
+use shared::{Outer};
+pub struct Pair { a: u8, b: Vec3 }
+pub fn both(o: Outer, p: Pair) Pair { ret Pair { a: p.a + (o.p.a as u8), b: vec3(o.v.x as f32, p.b.y, p.b.z) }; }
+`,
+      'shared.smp': 'mod shared;\npub struct Pair { a: u32 }\npub struct Vec3 { x: u64 }\npub struct Outer { p: Pair, v: Vec3 }\n',
+    });
+    run('build', '--target=py', '-o', out);
+    fs.writeFileSync(path.join(out, 'host.py'), `import twins as k
+r = k.both(dict(p=dict(a=5), v=dict(x=9)), k.Pair(1, k.Vec3(1, 2, 3)))
+assert (r.a, r.b.x, r.b.y, r.b.z) == (6, 9, 2, 3)
+`);
+    const r = spawnSync(python, [path.join(out, 'host.py')], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  },
+
+  'small values: a program without them has the wrapper it had'() {
+    const src = 'mod old;\npub fn first(xs: []f32) f32 { ret xs[0]; }\npub fn no(on: bool) bool { ret !on; }\n';
+    const { out, run } = program('old', { 'old.smp': src });
+    run('build', '--target=wasm', '-o', out);
+    const text = fs.readFileSync(path.join(out, 'old.mjs'), 'utf8');
+    assert.ok(text.endsWith(`  const e = instance.exports;
+  return {
+    memory: e.memory,
+    alloc: e.schrimp_alloc,
+    free: e.schrimp_free,
+    exports: e,
+    first: e.first,
+    no: e.no,
+  };
+}
+`), text);
+    run('build', '--target=py', '-o', out);
+    assert.ok(fs.readFileSync(path.join(out, 'old.py'), 'utf8').endsWith(`
+_lib.first.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
+_lib.first.restype = ctypes.c_float
+first = _lib.first
+
+_lib.no.argtypes = [ctypes.c_bool]
+_lib.no.restype = ctypes.c_bool
+no = _lib.no
+
+`));
+  },
+
+  'small values: the build says what does not cross, and what to write'() {
+    const { out, run } = program('left', {
+      'left.smp': `mod left;
+pub struct List { at: Vec[f32] }
+pub struct Deep { n: u32, lists: [List; 2] }
+struct Hidden { a: f32 }
+pub struct Two[T] { a: T, b: T }
+@linear pub struct Lock { id: u32 }
+pub enum Kind { A, B(u32) }
+pub fn deep() Deep { ret Deep { n: 1, lists: [List { at: vec_new() }, List { at: vec_new() }] }; }
+pub fn hidden(h: Hidden) f32 { ret h.a; }
+pub fn two(t: Two[f32]) f32 { ret t.a; }
+pub fn lock(id: u32) Lock { ret Lock { id: id }; }
+pub fn kind(k: Kind) u32 { ret 1; }
+pub fn list(xs: []f32) Vec[f32] { ret copy(xs); }
+pub fn part(xs: []f32) []f32 { ret xs[1..]; }
+pub fn points(ps: []Vec3) usize { ret ps.len; }
+pub fn lanes(v: F32x4) f32 { ret v.lane(0); }
+pub fn text(s: str) usize { ret s.len; }
+pub fn maybe(x: f32) f32? { ret some(x); }
+pub fn any[T: Copy](x: T) T { ret x; }
+pub fn bump(mut n: u32) { n += 1; }
+pub fn reset(out n: u32) { n = 1; }
+pub struct Open { id: u32, ..rest }
+pub fn open(o: Open) u32 { ret o.id; }
+pub struct Nothing {}
+pub fn nothing(n: Nothing) u32 { ret 1; }
+pub fn empty(xs: [f32; 0]) u32 { ret 1; }
+pub fn failing(x: f32) f32!str { ret ok(x); }
+pub fn fine(x: f32) f32 { ret x; }
+`,
+    });
+    const said = run('build', '--target=rust-module', '--extern-c', '-o', out).stderr.trim().split('\n').map((l) => l.trim().replace(/^warning: `pub fn (\w+)` is not exported: /, '$1: '));
+    assert.deepEqual(said, [
+      'deep: it returns `Deep`; its field `lists.at` has type `Vec[f32]`; a `Vec` does not cross the boundary: use a `[]f32`, for a result a `mut out: []f32` parameter',
+      'hidden: parameter `h` has type `Hidden`; only a `pub` struct crosses the boundary, and `Hidden` is not',
+      'two: parameter `t` has type `Two[f32]`; `Two` has type parameters, and only a struct without them crosses the boundary',
+      'lock: it returns `Lock`; `Lock` is `@linear`, and nothing outside keeps that promise',
+      'kind: parameter `k` has type `Kind`; an enum does not cross the boundary: use a number',
+      'list: it returns `Vec[f32]`; a `Vec` does not cross the boundary: use a `[]f32`, for a result a `mut out: []f32` parameter',
+      'part: it returns `[]f32`; a slice crosses only as a parameter: write into a `mut out: []T`',
+      'points: parameter `ps` has type `[]Vec3`; a slice crosses only with numbers or bool in it',
+      'lanes: parameter `v` has type `F32x4`; a SIMD vector does not cross the boundary: use `[f32; 4]`',
+      'text: parameter `s` has type `str`; text does not cross the boundary: use its bytes, `[]u8`',
+      'maybe: it returns `f32?`; an optional value and a result do not cross the boundary: use a struct with a `bool` that says whether there is a value',
+      'any: it is generic',
+      'bump: parameter `n` has type `u32`; a `mut` or `out` number does not cross the boundary: return the new value',
+      'reset: parameter `n` has type `u32`; a `mut` or `out` number does not cross the boundary: return the new value',
+      'open: parameter `o` has type `Open`; `Open` is an open record, which does not cross the boundary',
+      'nothing: parameter `n` has type `Nothing`; `Nothing` has no fields',
+      'empty: parameter `xs` has type `[f32; 0]`; an empty array does not cross the boundary',
+      'failing: it returns `f32!str`; an optional value and a result do not cross the boundary: use a struct with a `bool` that says whether there is a value',
+    ]);
+  },
+
   // The host sees plain functions over slices, vectors and its own copies of the types.
   'rust-module: safe functions in a native crate'() {
     const { out } = build('module', '--target=rust-module');
@@ -88,17 +493,17 @@ const tests = {
 
   'rust-module --extern-c: only the program\'s names, next to the host\'s own'() {
     const { out, warnings } = build('extern', '--target=rust-module', '--extern-c');
-    assert.match(warnings, /pub fn peak` is not exported: it returns `Peak`/);
+    assert.deepEqual(warnings.match(/`pub fn \w+` is not exported/g), ['`pub fn repeat` is not exported']);
     fs.writeFileSync(path.join(out, 'lib.rs'), '#![deny(warnings)]\nmod a { include!("kernels.rs"); }\n#[no_mangle] pub extern "C" fn host_fn() -> f64 { a::sum(&[1.0, 2.0]) }\n');
     const wasm = path.join(out, 'host.wasm');
     rustc('--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-O', path.join(out, 'lib.rs'), '-o', wasm);
-    assert.deepEqual(wasmExports(wasm), ['gain', 'host_fn', 'mix_u64', 'peak_at', 'sum']);
+    assert.deepEqual(wasmExports(wasm), ['gain', 'host_fn', 'middle', 'mix_u64', 'peak', 'peak_at', 'sum']);
   },
 
   async 'wasm: loader from a file, a URL, a Response and bytes'() {
     const { out } = build('wasm', '--target=wasm', '--release');
     const wasm = path.join(out, 'kernels.wasm');
-    assert.deepEqual(wasmExports(wasm), ['gain', 'mix_u64', 'peak_at', 'schrimp_alloc', 'schrimp_free', 'sum']);
+    assert.deepEqual(wasmExports(wasm), ['gain', 'middle', 'mix_u64', 'peak', 'peak_at', 'schrimp_alloc', 'schrimp_free', 'sum']);
     const text = fs.readFileSync(path.join(out, 'kernels.mjs'), 'utf8');
     assert.ok(!/^\s*(import|export)\b[^(]*\bfrom\b/m.test(text), 'a browser cannot resolve a static import of node:');
 
@@ -158,7 +563,7 @@ assert k.mix_u64(0) == 11400714819323198485
     const w = build('wheel', '--target=wheel', '--release').out;
     const r = spawnSync(python, ['-c', `import sys\nsys.path.insert(0, sys.argv[1])\nimport kernels\nprint(sorted(n for n in dir(kernels) if n in ('gain', 'sum', 'peak_at', 'mix_u64', 'peak', 'repeat')))`, w], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), "['gain', 'mix_u64', 'peak_at', 'sum']");
+    assert.equal(r.stdout.trim(), "['gain', 'mix_u64', 'peak', 'peak_at', 'sum']");
   },
 
   // `smp test` compiles with optimizations, where rustc leaves its own overflow checks out.
@@ -270,7 +675,10 @@ gpu fn c(mut out: []f32) { out[tid] = lifted(vec3(1.0, 1.0, 1.0)).z; }
     const text = (f) => fs.readFileSync(path.join(tmp, f), 'utf8');
     const consts = (s) => [...s.matchAll(/^const (.*);$/gm)].map((m) => m[1]);
     assert.deepEqual(consts(text('gconst.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'COUNT: u32 = 8u', 'UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
-    assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
+    // What the other kernels need is not there, nor are the functions that only they call.
+    assert.deepEqual(consts(text('gconst_b.wgsl')), ['FIRST: i32 = -3i']);
+    assert.doesNotMatch(text('gconst_b.wgsl'), /fn (scaled|lifted)/);
+    assert.deepEqual(consts(text('gconst_c.wgsl')), ['UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
   },
 
   'hoist: loops over vectors have a copy without bounds tests'() {
@@ -327,12 +735,12 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'pixels')]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'pixels/pixels.rs'), 'utf8');
-    const reads = (name) => text.match(new RegExp(`${name}\\.get_unchecked\\(`, 'g'))?.length ?? 0;
+    const reads = (name) => text.match(new RegExp(`${name}\\.__smp_get_unchecked\\(`, 'g'))?.length ?? 0;
     // The test for `xs[i + 1]` fails in every call, so a loop without it would never run.
     assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
   },
 
-  'hoist: a loop that must get to every access has one copy, unless its few rounds are known'() {
+  'hoist: a loop that must get to every access has one copy'() {
     const src = path.join(tmp, 'sure.smp');
     fs.writeFileSync(src, `mod sure;
 pub fn sum(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { s += xs[i]; } ret s; }
@@ -346,7 +754,27 @@ pub fn told_by_another(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'sure/sure.rs'), 'utf8').split('mod smp_user')[1];
     const loops = (name) => text.split(`fn ${name}(`)[1].split('fn ')[0].match(/for i in /g).length;
-    assert.deepEqual(['sum', 'row', 'part', 'told', 'told_by_another'].map(loops), [1, 2, 2, 2, 2], text);
+    assert.deepEqual(['sum', 'row', 'part', 'told', 'told_by_another'].map(loops), [1, 1, 2, 2, 2], text);
+  },
+
+  'hoist: the small loops of a stencil have no tests, and one copy beside the checked one'() {
+    const src = path.join(tmp, 'stencil.smp');
+    fs.writeFileSync(src, `mod stencil;
+pub fn around(img: []f32, w: usize, h: usize, mut out: []f32) {
+  for y in 1..(h - 1) { for x in 1..(w - 1) {
+    let mut s: f32 = 0.0;
+    for dy in 0..3 { for dx in 0..3 { s += img[(y + dy - 1) * w + x + dx - 1]; } }
+    out[y * w + x] = s;
+  } }
+}
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'stencil')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'stencil/stencil.rs'), 'utf8').split('mod smp_user')[1];
+    const count = (re) => (text.match(re) ?? []).length;
+    assert.deepEqual([count(/for x in /g), count(/for dx in /g), count(/__smp_get_unchecked/g)], [2, 2, 2], text);
+    // The one of Rust states the length in the loop, which the vectors then have to work out for nothing.
+    assert.doesNotMatch(text, /\.get_unchecked/);
   },
 
   'supervise: what a block or a closure wrote before its trap is the same in every build'() {
@@ -425,6 +853,67 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     for (const name of ['hist', 'halve', 'prefix']) assert.doesNotMatch(code(name), /__smp_look/);
   },
 
+  '@target(avx2): the same bits and the same traps as without it, in both editions'() {
+    const { out } = withAndWithoutAvx2('avx2');
+    fs.copyFileSync(path.join(ROOT, 'tests/targets/avx2_host.rs'), path.join(out, 'main.rs'));
+    for (const edition of editions()) {
+      const bin = path.join(out, `host${edition}${exe}`);
+      rustc(`--edition=${edition}`, '-O', path.join(out, 'main.rs'), '-o', bin);
+      const r = spawnSync(bin, { encoding: 'utf8', timeout: 120000 });
+      assert.equal(r.status, 0, r.stdout + r.stderr.slice(0, 4000));
+      const { calls, traps } = JSON.parse(r.stdout);
+      assert.ok(calls > 5000 && traps > 500 && traps < calls / 2, r.stdout);
+    }
+    // Parameters of every kind, and the same text in a crate for a system without AVX2.
+    assert.equal(runSmp(['build', path.join(ROOT, 'tests/conformance/target_avx2.smp'), '--target=rust-module', '-o', out]).status, 0);
+    fs.writeFileSync(path.join(out, 'lib.rs'), '#![deny(warnings)]\npub mod with;\npub mod target_avx2;\n');
+    for (const more of [...editions().map((e) => [`--edition=${e}`]), ['--edition=2021', '--target=wasm32-unknown-unknown']]) {
+      rustc(...more, '--crate-type=lib', path.join(out, 'lib.rs'), '-o', path.join(out, 'libboth.rlib'));
+    }
+  },
+
+  '@target(avx2): the second build has AVX2 instructions, nothing else has, and no product is fused'() {
+    const { out } = withAndWithoutAvx2('avx2-asm');
+    if (process.arch !== 'x64') return 'skipped: no x86-64';
+    fs.writeFileSync(path.join(out, 'lib.rs'), 'pub mod with;\npub mod without;\n');
+    rustc('--edition=2021', '--crate-type=lib', '-O', '-Ccodegen-units=1', '--emit=asm', path.join(out, 'lib.rs'), '-o', path.join(out, 'lib.s'));
+    const asm = fs.readFileSync(path.join(out, 'lib.s'), 'utf8');
+    assert.doesNotMatch(asm, /vfn?m(add|sub)/);
+    // A function starts at the label with its name, which rustc never makes a local one.
+    const wide = asm.split(/^(?=_[ZR]\w+:)/m).filter((f) => /\bymm\d/.test(f)).map((f) => f.slice(0, f.indexOf(':')));
+    // Rust 1.82 leaves `blend` without wide vectors.
+    for (const f of ['gain', 'curve', 'to_float', 'convolve', 'dot', 'dot_wrapping', 'scale', 'lift']) {
+      assert.ok(wide.some((n) => n.includes(`__smp_avx2_${f}17h`) || new RegExp(`__smp_avx2_${f}(?![a-z_0-9])`).test(n)), `${f}: only in ${wide.join(' ')}`);
+    }
+    assert.deepEqual(wide.filter((n) => !n.includes('__smp_avx2_')), []);
+  },
+
+  '@target(avx2): the text, on every target'() {
+    const { out, src, module } = withAndWithoutAvx2('avx2-text');
+    const text = module('with').split('mod smp_user')[1];
+    const gain = text.slice(text.indexOf('    pub fn gain('), text.indexOf('    pub fn sum(')).split('\n').map((l) => l.trim());
+    assert.deepEqual(gain.slice(0, 5).map((l) => l.replace(/span=\d+\.\.\d+/, 'span=S')), [
+      'pub fn gain(xs: &[f32], k: f32, out: &mut [f32]) {',
+      '#[cfg(target_arch = "x86_64")]',
+      'if std::arch::is_x86_feature_detected!("avx2") { /* @smp-witness id=gain#avx2 kind=CpuFeatureCall span=S vc_sha256=none req_guard=true */ return unsafe { __smp_avx2_gain(xs, k, out) }; }',
+      '__smp_any_gain(xs, k, out)',
+      '}',
+    ]);
+    assert.ok(gain.includes('#[cfg(target_arch = "x86_64")] #[target_feature(enable = "avx2")] unsafe fn __smp_avx2_gain(xs: &[f32], k: f32, out: &mut [f32]) { __smp_any_gain(xs, k, out) }'), gain.join('\n'));
+    assert.match(text, /return unsafe \{ __smp_avx2_last_not_below::<T>\(xs, low\) \}/);
+    // The `req` is tested once, and a caller that proved it chooses the build as well.
+    assert.match(text, /__smp_unchecked_dot_proved\(a: &\[f32\], b: &\[f32\]\) -> f32 \{\s*#\[cfg/);
+    assert.equal(text.match(/fn __smp_avx2_/g).length, text.match(/is_x86_feature_detected/g).length);
+    assert.doesNotMatch(module('without'), /avx2/);
+    const rust = (target, file) => {
+      const r = runSmp(['build', src, '-o', path.join(out, target), `--target=${target}`]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return fs.readFileSync(path.join(out, target, file), 'utf8');
+    };
+    assert.match(rust('rust', 'with.rs'), /__smp_avx2_gain/);
+    assert.doesNotMatch(rust('wasm', 'with_wasm.rs'), /avx2/);
+  },
+
   'comptime: what only the compiler calls is not in the output'() {
     const src = path.join(tmp, 'tables.smp');
     fs.writeFileSync(src, `mod tables;
@@ -454,12 +943,13 @@ gpu fn mix(xs: []u32, ks: []i32, mut out: []u32) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'gbits.wgsl'), 'utf8');
     // WGSL takes a u32 amount only, and wants parentheses where it mixes shifts with other operators.
-    assert.match(text, /h ?<< ?13u/);
-    assert.match(text, /h ?>> ?17u/);
-    assert.equal(text.match(/<< ?u32\(ks\[/g)?.length, 1, text);
-    assert.match(text, /<<= ?u32\(ks\[/);
-    assert.match(text, /h &= /);
-    assert.match(text, /h %= /);
+    // Only a number that is known may do without `& 31u`: 32 and more is open on some machines.
+    for (const want of [
+      'h = h ^ (h << 13u);', 'h = h ^ (h >> 17u);', 'h = h | (xs[tid] << (u32(ks[tid]) & 31u));', 'h = h << (u32(ks[tid]) & 31u);',
+      'h = h & 255u;', 'h = h % 7u;', 'out[tid] = h << 3u;',
+    ]) {
+      assert.ok(text.includes(want), `${want}\n${text}`);
+    }
   },
 
   'wgsl: whole numbers have the type they have in the program'() {
@@ -472,6 +962,7 @@ gpu fn blur(xs: []i32, mut out: []i32, mut far: []f32) {
   for k in 0..4 { n += k * 2; }
   if s > -1 { s = max_i32(s, 7) - 1; }
   let least: i32 = -2147483648;
+  if s == least { s = 1; }
   out[tid] = s << 2;
   far[tid] = (n as f32) * 2.0;
 }
@@ -480,13 +971,13 @@ gpu fn blur(xs: []i32, mut out: []i32, mut far: []f32) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'gtypes.wgsl'), 'utf8').replace(/[ ()]/g, '');
     for (const want of [
-      'vars=0i;', 'varn=0u;', 'vark:i32=i32-2i;k<i323i;k=k+1i', ',0i,99i;', '*3i;', 'vark:u32=u320u;k<u324u;k=k+1u', 'n+=k*2u;',
-      'ifs>-1i{', 's=maxs,7i-1i;', '=s<<2u;', '*2.0;',
+      'vars=0i;', 'varn=0u;', 'vark:i32=-2i;k<3i;k=k+1i', ',0i,99i;', '*3i;', 'vark_1:u32=0u;k_1<4u;k_1=k_1+1u', 'n=n+k_1*2u;',
+      'ifs>-1i{', 's=maxs,7i-1i;', '=s<<2u;', '*2.0f;',
     ]) {
       assert.ok(text.includes(want), `${want}\n${text}`);
     }
     // 2147483648i is no number of WGSL, with or without a minus.
-    assert.match(text, /letleast=(-i322147483648u|-2147483647i-1i);/);
+    assert.match(text, /-2147483647i-1i/);
   },
 
   'imports: two kernels that share a file, in one crate with --extern-c'() {
@@ -532,7 +1023,7 @@ pub fn wave(x: f64) f64 { ret sin3(x); }
       }`);
     const wasm = path.join(out, 'host.wasm');
     rustc('--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-O', path.join(out, 'lib.rs'), '-o', wasm);
-    assert.deepEqual(wasmExports(wasm), ['dice', 'gain', 'host_fn', 'noise', 'wave']);
+    assert.deepEqual(wasmExports(wasm), ['dice', 'gain', 'host_fn', 'noise', 'step', 'wave']);
     const { exports: e } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(wasm)));
     assert.deepEqual([e.dice(3), e.noise(4), e.host_fn()], [158, 126, 33 + 33 + 158 + 126]);
     assert.ok(Math.abs(e.wave(0.5) - Math.sin(0.5) * 3) < 1e-12);

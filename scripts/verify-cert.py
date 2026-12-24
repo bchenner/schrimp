@@ -55,6 +55,19 @@ def verify_lean_hygiene(path: pathlib.Path) -> None:
             raise RuntimeError(f"CERT003: proof hole `{code_part.strip()}` at {path}:{lineno}")
 
 
+# The AVX2 build of a function is called with the test for AVX2 on the same line, and does nothing but run
+# the safe body. No proof stands behind that call, so these two lines are the only ones allowed to be about it.
+AVX2_ARGS = r"(?:::<[\w, ]+>)?\([\w, ]*\)"
+AVX2_CALL = re.compile(
+    r'if std::arch::is_x86_feature_detected!\("avx2"\) \{ /\* @smp-witness id=(\w+)#avx2 kind=CpuFeatureCall '
+    r"span=\d+\.\.\d+ vc_sha256=none req_guard=true \*/ return unsafe \{ __smp_avx2_\1" + AVX2_ARGS + r" \}; \}"
+)
+AVX2_FN = re.compile(
+    r'#\[cfg\(target_arch = "x86_64"\)\] #\[target_feature\(enable = "avx2"\)\] '
+    r"unsafe fn __smp_avx2_(\w+)[<(][^{]* \{ __smp_any_\1" + AVX2_ARGS + r" \}"
+)
+
+
 def audit_emitted_rust_tcb(rs_path: pathlib.Path, valid_vc_hashes: set[str]) -> int:
     src = rs_path.read_text(encoding="utf-8")
     idx = src.find(USER_CODE_MARKER)
@@ -70,6 +83,12 @@ def audit_emitted_rust_tcb(rs_path: pathlib.Path, valid_vc_hashes: set[str]) -> 
         if trimmed.startswith("//"):
             continue
         cleaned = line.replace("#[unsafe(no_mangle)]", "")
+        if any(tok in line for tok in ("__smp_avx2_", "target_feature(", "kind=CpuFeatureCall")):
+            if AVX2_CALL.fullmatch(trimmed):
+                witnessed += 1
+            elif not AVX2_FN.fullmatch(trimmed):
+                raise RuntimeError(f"TCB001: AVX2 code without the test for AVX2 at {rs_path.name}:{lineno}: {trimmed}")
+            continue
         has_unsafe = any(
             tok in cleaned
             for tok in ("unsafe {", "unsafe{", "get_unchecked", "from_raw_parts", "transmute", "unreachable_unchecked")
@@ -84,7 +103,10 @@ def audit_emitted_rust_tcb(rs_path: pathlib.Path, valid_vc_hashes: set[str]) -> 
             kv = dict(tok.split("=", 1) for tok in tag.strip().split() if "=" in tok)
             kind = kv.get("kind", "")
             sha = kv.get("vc_sha256", "")
-            if kind == "FfiBoundarySlice":
+            if kind in ("FfiBoundarySlice", "FfiBoundaryValue"):
+                # It stands for the test of the caller's pointer, which has to be there.
+                if "assert!(__smp_ffi_slice_ok::<" not in cleaned.split("@smp-witness")[0]:
+                    raise RuntimeError(f"TCB001: unguarded pointer of a caller at {rs_path.name}:{lineno}: {trimmed}")
                 witnessed += 1
                 continue
             if kind == "HoistedLoopElision" and len(sha) == 64:

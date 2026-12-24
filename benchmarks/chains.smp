@@ -1,0 +1,7 @@
+mod chains;
+// Chains that end in `sum()`: `iter()` gave references before it gave values, and older compilers can build these too.
+
+pub fn total(xs: []f32) f32 { ret xs.iter().sum(); }
+pub fn squares(xs: []f32) f32 { ret xs.iter().map(|x| x * x).sum(); }
+pub fn counted(xs: []u32) u32 { ret xs.iter().sum(); }
+pub fn scaled(xs: []u32) u32 { ret xs.iter().map(|x| x * 3 + 1).sum(); }

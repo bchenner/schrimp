@@ -19,13 +19,13 @@ pub fn peak_at(xs: []i16) usize {
 
 pub fn mix_u64(h: u64) u64 { ret h ^ 11400714819323198485; }
 
-// No C form: a Rust host can call them, a C or wasm host cannot.
 pub struct Peak { at: usize, value: f32 }
 pub fn peak(xs: []f32) Peak {
   let mut p = Peak { at: 0, value: 0.0 };
   for i in 0..xs.len { if xs[i] > p.value { p.at = i; p.value = xs[i]; } }
   ret p;
 }
+// No C form: a Rust host can call it, a C or wasm host cannot.
 pub fn repeat(xs: []u8, n: usize) Vec[u8] {
   let mut v: Vec[u8] = vec_new();
   for _k in 0..n { for i in 0..xs.len { v.push(xs[i]); } }

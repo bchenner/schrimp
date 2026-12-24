@@ -1,5 +1,5 @@
 // A size in a GPU attribute that is not a number used to become 64, 256 or 16.
-//! reject GPU010 x4
+//! reject GPU010 x5
 mod gpu_sizes;
 
 const N: u32 = 32;
@@ -8,6 +8,8 @@ const N: u32 = 32;
 pub gpu fn named(mut out: []f32) { out[tid] = 1.0; }
 @workgroup(0)
 pub gpu fn zero(mut out: []f32) { out[tid] = 1.0; }
+@workgroup(20000)
+pub gpu fn huge(mut out: []f32) { out[tid] = 1.0; }
 @workgroup(8, 8)
 @shared_tile(t, f32, 8, eight)
 pub gpu fn tile(mut out: []f32) { out[tid] = 1.0; }
@@ -15,6 +17,21 @@ pub gpu fn tile(mut out: []f32) { out[tid] = 1.0; }
 @shared_tile(t, f32, 8)
 pub gpu fn short(mut out: []f32) { out[tid] = 1.0; }
 
+// An index that is out of range whatever the data is. Shader compilers refuse such a shader.
+//! reject BND001 x5
+//! reject BND001 at gpu_sizes.smp:27
+const LOW: i32 = -3;
+@workgroup(4)
+@shared(line, f32, 4)
+pub gpu fn beside(xs: []f32, mut out: []f32) {
+  line[lid_x] = xs[LOW];
+  sync_block();
+  let k = 6; let low = 2 - 4 as i32; let same = low;
+  out[tid] = line[k];
+  out[tid] = line[3 - 5 as i32];
+  out[tid] = xs[same];
+  out[low] = 1.0;
+}
 @workgroup(16, 16)
 @shared_tile(t, f32, 16, 16)
 pub gpu fn fine(mut out: []f32) { out[tid] = 1.0; }
