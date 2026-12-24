@@ -329,11 +329,6 @@ pub struct NameEffects {
     resized: HashSet<String>,
 }
 
-/// Throw-away: takes one rule away for paths.
-pub fn broken(rule: &str) -> bool {
-    std::env::var("SMP_BREAK").is_ok_and(|r| r == rule)
-}
-
 impl NameEffects {
     /// `place` may mean something else inside, because its variable is bound there.
     pub fn binds(&self, place: &str) -> bool {
@@ -342,7 +337,7 @@ impl NameEffects {
 
     /// `place`, a part of it or something around it may be written.
     pub fn writes(&self, place: &str) -> bool {
-        self.written.iter().any(|w| if broken("writes_around") { is_in(w, place) } else { overlap(w, place) })
+        self.written.iter().any(|w| overlap(w, place))
     }
 
     /// The list at `place` may be another one or have another length afterwards.
@@ -415,9 +410,7 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { receiver, method, args } => {
                     if let (Some(p), false) = (field_path(receiver), keeps_length(method)) {
-                        if !broken("methods") || !p.contains('.') {
-                            self.fx.resized.insert(p);
-                        }
+                        self.fx.resized.insert(p);
                     }
                     if changes_number(method) {
                         self.write(receiver);

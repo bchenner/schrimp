@@ -59,9 +59,8 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
     names.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, steps) in names {
         // Every write must be one of the steps found, to a name from outside the loop.
-        let (all, no_calls, no_binds) = (crate::ast_walk::broken("sums_exact"), crate::ast_walk::broken("sums_passed"), crate::ast_walk::broken("sums_bound"));
-        let count = |places: &[String]| places.iter().filter(|p| if all { **p == name } else { overlap(p, &name) }).count();
-        if count(&writes.assigns) != steps.len() || !no_calls && count(&writes.passed) > 0 || !no_binds && fx.binds(&name) {
+        let count = |places: &[String]| places.iter().filter(|p| overlap(p, &name)).count();
+        if count(&writes.assigns) != steps.len() || count(&writes.passed) > 0 || fx.binds(&name) {
             continue;
         }
         let Some(ty) = env.int_type_of(&name) else { continue };

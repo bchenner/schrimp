@@ -1,36 +1,409 @@
-name: Throw-away, one rule taken away at a time
+name: Schrimp 3-OS CI (macOS Apple Silicon, Windows, Linux)
 
 on:
+  push:
+    branches: [main]
   pull_request:
+  # More random programs than a pull request gets: gh workflow run ci.yml --ref <branch> -f fuzz_programs=1000 -f fuzz_seed=5000
+  workflow_dispatch:
+    inputs:
+      fuzz_programs: { description: Random programs, default: '40' }
+      fuzz_seed: { description: First seed, default: '1' }
 
 jobs:
-  mutants:
-    name: Mutants (ubuntu-latest)
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+  test-compiler:
+    name: Schrimp CI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Python & Real Microsoft Z3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Z3 verifier dependencies (z3-solver)
+        run: python -m pip install --upgrade pip && python -m pip install -r scripts/requirements-verify.txt
+
+      - name: Run compiler unit tests
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          cargo test --manifest-path compiler/Cargo.toml 2>&1 | tee out/ci/unit-tests.txt
+
+      # The steps after this one run whatever the others found, so one push shows every failure.
+      - name: Build schrimp (release)
+        id: build
+        if: ${{ !cancelled() }}
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      # The compiler of this commit, for people who cannot build it themselves.
+      - name: Keep the compiler
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: schrimp-${{ matrix.os }}
+          path: |
+            compiler/target/release/schrimp
+            compiler/target/release/schrimp.exe
+          retention-days: 14
+
+      - name: Check valid .smp + reject all 7 safety violations
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          ./compiler/target/release/smp version
+          "$SCHRIMP" version
+          "$SCHRIMP" check examples/hello_mvs.smp --json
+          "$SCHRIMP" check examples/v02_features.smp --json
+          "$SCHRIMP" check examples/v03_video_fx.smp --json
+          "$SCHRIMP" check examples/v04_systems.smp --json
+          "$SCHRIMP" check examples/v04_nv12_grade.smp --json
+          if "$SCHRIMP" check examples/bad_safety.smp --json; then
+            echo "ERROR: bad_safety.smp should have failed!"
+            exit 1
+          fi
+          if "$SCHRIMP" check examples/bad_v04_safety.smp --json; then
+            echo "ERROR: bad_v04_safety.smp should have failed with LIN001..004 + GPU004!"
+            exit 1
+          fi
+          "$SCHRIMP" query tokens examples/hello_mvs.smp
+          "$SCHRIMP" query layout examples/v04_systems.smp
+          "$SCHRIMP" query graph examples/v02_features.smp
+
+      - name: Run native Schrimp tests & verify v0.2-v0.4 auto-fix + DST + NV12 WGSL + WIT + CAP003
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          "$SCHRIMP" test examples/hello_mvs.smp
+          "$SCHRIMP" test examples/v02_features.smp
+          "$SCHRIMP" test examples/v03_video_fx.smp
+          "$SCHRIMP" test examples/v04_systems.smp --dst --seed=42
+          "$SCHRIMP" test examples/v04_nv12_grade.smp
+          "$SCHRIMP" build examples/v03_video_fx.smp --target=wgsl -o out/ci
+          test -s out/ci/v03_video_fx_grade_frame_2d_gpu.wgsl
+          "$SCHRIMP" build examples/v04_nv12_grade.smp --target=wgsl -o out/ci
+          test -s out/ci/v04_nv12_grade_nv12_grade_2d_gpu.wgsl
+          test -s out/ci/v04_nv12_grade_tile_luma_preview_gpu.wgsl
+          "$SCHRIMP" build examples/v02_features.smp --target=wit -o out/ci
+          test -s out/ci/v02_features.wit
+          cp Schrimp.toml out/ci/Schrimp.toml
+          printf 'mod cap_block;\npub fn sneaky(cap n: Net) i64 { ret 1; }\n' > out/ci/cap_block.smp
+          if "$SCHRIMP" check out/ci/cap_block.smp --json; then
+            echo "ERROR: Schrimp.toml CAP003 should have blocked Net!"
+            exit 1
+          fi
+          printf 'mod fix_ci;\n@fix_inline("new_fn")\npub fn old_fn(a: i64) i64 { ret a; }\npub fn new_fn(a: i64) i64 { ret a; }\npub fn f() i64 { let x = old_fn(1); x += 2; ret x; }\n' > out/ci/fix_ci.smp
+          "$SCHRIMP" fix out/ci/fix_ci.smp --apply-safe --json
+          "$SCHRIMP" check out/ci/fix_ci.smp --json
+
+      - name: Conformance in debug, --release and as a Rust module
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: node scripts/test-conformance.mjs 2>&1 | tee out/ci/conformance.txt
+
+      - name: Every library target used by its host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-targets.mjs
+
+      - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-simd.mjs
+
+      - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        env:
+          PROGRAMS: ${{ inputs.fuzz_programs || '40' }}
+          SEED: ${{ inputs.fuzz_seed || '1' }}
+        run: node scripts/fuzz-release-diff.mjs "--seed=$SEED" "--programs=$PROGRAMS" "--seconds=$((PROGRAMS * 6))"
+
+      - name: What smp check proves about random functions must be true
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Each system tests other programs.
+        run: node scripts/fuzz-release-diff.mjs --verify --seed=${{ strategy.job-index }}001 --programs=200 --seconds=150
+
+      - name: What smp check accepts, rustc must accept (random typed programs)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240 --log=out/ci/fuzz-log.txt | tee out/ci/fuzz-check-rustc.txt
+
+      - name: Programs with one mistake made on purpose must be rejected by smp check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          node scripts/fuzz-check-rustc.mjs --wrong --seed=1 --programs=400 --seconds=60 | tee out/ci/fuzz-wrong.txt
+
+      - name: List what smp check rejects and rustc accepts (random typed programs)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: node scripts/fuzz-check-rustc.mjs --rejected --seed=1 --programs=120 --seconds=120 --show=4 | tee out/ci/fuzz-rejected.txt
+
+      - name: Keep the output of the tests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ matrix.os }}
+          path: out/ci/*.txt
+          retention-days: 14
+
+      - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          "$SCHRIMP" build examples/hello_mvs.smp --target=wasm --release -o out/ci
+          "$SCHRIMP" build examples/hello_mvs.smp --target=py --release -o out/ci
+          "$SCHRIMP" build examples/hello_mvs.smp --target=wgsl -o out/ci
+
+          node -e "import('./out/ci/hello_mvs.mjs').then(async m => {
+            const w = await m.loadSchrimpWasm();
+            const p = w.alloc(32);
+            new Float64Array(w.memory.buffer, p, 4).set([1, 2, 3, 4]);
+            const res = w.sum_scaled(p, 4, 2.5);
+            w.free(p, 32);
+            console.log('WASM sum_scaled =', res);
+            if (Math.abs(res - 25.0) > 1e-9) process.exit(1);
+          })"
+
+          python3 -c "import sys, ctypes; sys.path.insert(0, 'out/ci'); import hello_mvs; arr = (ctypes.c_double * 4)(1.0, 2.0, 3.0, 4.0); res = hello_mvs.sum_scaled(arr, 4, 2.5); print('PY native sum_scaled =', res); assert abs(res - 25.0) < 1e-9"
+
+      - name: Verify Schrimp v0.5 Wave 1-4 (DST swarm, GPU backends, Proof-Gate, LLVM/MLIR, C FFI, DLPack Wheel, CAS)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          # Wave 1: declare outlines, inspect, comptime, open records, strided views, XGrammar 2, DenseArena, DST swarm, zero-color concurrency
+          "$SCHRIMP" check examples/v05_wave1.smp --json
+          "$SCHRIMP" test examples/v05_wave1.smp
+          "$SCHRIMP" test examples/v05_wave1.smp --dst --seed=100 --runs=5
+          "$SCHRIMP" query grammar examples/v05_wave1.smp --ebnf --tag-dispatch --json
+          if "$SCHRIMP" check examples/bad_v05_wave1.smp --json; then
+            echo "ERROR: bad_v05_wave1.smp should have failed!"
+            exit 1
+          fi
+
+          # Wave 2: @shared_tile, Tex2D/Sampler, @soa + swizzles, @diff AD, plane_* subgroups, PTX/AMDGPU/MSL/Metal 4, gpu_graph, @verify proof-gate
+          "$SCHRIMP" check examples/v06_gpu_full.smp --json
+          "$SCHRIMP" test examples/v06_gpu_full.smp
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=wgsl -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=ptx -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=amdgpu -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=msl -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=msl4 -o out/ci_v05
+          "$SCHRIMP" verify --gpu examples/v06_gpu_full.smp --emit-dir=out/ci_v05 --fuzz
+          test -s out/ci_v05/v06_gpu_full.ptx
+          test -s out/ci_v05/v06_gpu_full_amdgpu.ll
+          test -s out/ci_v05/v06_gpu_full.metal
+          test -s out/ci_v05/v06_gpu_full_m4.metal
+          test -s out/ci_v05/tiled_transpose_blur_proof.smt2
+          test -s out/ci_v05/tiled_transpose_blur_proof.lean
+          if "$SCHRIMP" check examples/bad_v06_gpu.smp --json; then
+            echo "ERROR: bad_v06_gpu.smp should have failed!"
+            exit 1
+          fi
+
+          # Wave 3-4: Direct LLVM/MLIR, C99 header import, FP16/BF16/FP8, SIMD, parallel, DLPack wheel, lockfile & CAS cache
+          "$SCHRIMP" check examples/v07_wave4_interop_simd_fp.smp --json
+          "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp
+          "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp --dst --seed=7
+          "$SCHRIMP" import-c examples/sample_codec.h --json
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=llvm --experimental -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=mlir --experimental -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=wheel -o out/ci_v05
+          test -s out/ci_v05/v07_wave4_interop_simd_fp.ll
+          test -s out/ci_v05/v07_wave4_interop_simd_fp.mlir
+          "$SCHRIMP" lock examples/v05_wave1.smp
+          "$SCHRIMP" check examples/v05_wave1.smp --locked --json
+          "$SCHRIMP" cache status
+
+      - name: Verify Schrimp v0.6 Post-Rattle Upgrades (@verify(bounds), @total, opaque proof cache, smp init --agent)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          "$SCHRIMP" check examples/v06_rattle_upgrades.smp --json
+          "$SCHRIMP" test examples/v06_rattle_upgrades.smp
+          "$SCHRIMP" test examples/v06_rattle_upgrades.smp --dst --seed=42
+          if "$SCHRIMP" check examples/bad_v06_bounds.smp --json; then
+            echo "ERROR: bad_v06_bounds.smp should have failed with BND001 + TOT001!"
+            exit 1
+          fi
+          rm -rf .schrimp-cache/v2/proofs out/ci_v06 out/ci_agent
+          "$SCHRIMP" verify examples/v06_rattle_upgrades.smp --emit-dir=out/ci_v06
+          test -s out/ci_v06/dot_proved_cpu_proof.smt2
+          test -s out/ci_v06/dot_proved_cpu_proof.lean
+          test -s out/ci_v06/scale_gpu_proved_proof.smt2
+          test -s out/ci_v06/scale_gpu_proved_proof.lean
+          WARM_OUT=$("$SCHRIMP" verify examples/v06_rattle_upgrades.smp)
+          echo "$WARM_OUT"
+          echo "$WARM_OUT" | grep -q '"version":2,"hits":6,"misses":0'
+          "$SCHRIMP" build examples/v06_rattle_upgrades.smp --target=rust --release -o out/ci_v06
+          grep -q 'get_unchecked' out/ci_v06/v06_rattle_upgrades.rs
+          "$SCHRIMP" init --agent out/ci_agent
+          test -s out/ci_agent/AGENTS.md
+          test -s out/ci_agent/CLAUDE.md
+          test -s out/ci_agent/skills/schrimp/SKILL.md
+          test -s out/ci_agent/skills/schrimp-gpu/SKILL.md
+          rm -rf out/ci_v06 out/ci_agent
+
+      - name: Verify Schrimp v0.7 Formal Engine, Real Z3 PCC Bundles, Stdlib, Oracle & EVLA-Verify
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          PY=$(command -v python3 || command -v python)
+          "$SCHRIMP" check examples/v07_verified_rattle_parity.smp --json
+          "$SCHRIMP" test examples/v07_verified_rattle_parity.smp
+          "$SCHRIMP" query goals examples/v07_verified_rattle_parity.smp --solver=both
+          if "$SCHRIMP" check examples/bad_v07_verification.smp --json; then
+            echo "ERROR: bad_v07_verification.smp should have failed with OVF001/DIV001/ENS001/REQ001/DEC002/GHO001/LEM001!"
+            exit 1
+          fi
+          rm -rf out/ci_v07
+          for f in \
+            examples/v07_verified_rattle_parity.smp \
+            examples/v07_verifier_regressions.smp \
+            examples/v06_rattle_upgrades.smp \
+            examples/v06_gpu_full.smp \
+            stdlib/verified/search_sort.smp \
+            stdlib/verified/checked_math.smp \
+            stdlib/verified/ring_buffer.smp \
+            stdlib/verified/gpu_verified.smp
+          do
+            stem=$(basename "$f" .smp)
+            "$SCHRIMP" check "$f" --json > /dev/null
+            "$SCHRIMP" test "$f"
+            "$SCHRIMP" verify "$f" --tv --emit-bundle="out/ci_v07/$stem" > /dev/null
+            "$PY" scripts/verify-cert.py "out/ci_v07/$stem/$stem.smp.cert.json"
+          done
+          # Negative tamper check: verify-cert.py MUST reject an untagged unsafe injection!
+          cp -r out/ci_v07/v07_verified_rattle_parity out/ci_v07/tamper
+          printf '\nfn rogue() { unsafe { let _ = 1; } }\n' >> out/ci_v07/tamper/v07_verified_rattle_parity_release.rs
+          if "$PY" scripts/verify-cert.py out/ci_v07/tamper/v07_verified_rattle_parity.smp.cert.json 2>/dev/null; then
+            echo "ERROR: verify-cert.py failed to reject tampered Rust!"
+            exit 1
+          fi
+          rm -rf out/ci_v07
+          node scripts/verify-oracle.mjs
+          node benchmarks/evla/run-evla-verify.mjs
+
+      - name: Run 60-Task EVLA Benchmark & 180-Mutant Anti-Reward-Hacking Audit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node benchmarks/evla/run-evla.mjs
+
+      - name: Build & verify static docs site
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/build-site.mjs
+
+  speed:
+    name: Speed of loops against the base branch (ubuntu-latest)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: cargo build --release --manifest-path compiler/Cargo.toml
-      - name: One rule taken away at a time
+
+      - name: Build this compiler, the one of the base branch and the one of main
+        run: |
+          build() { cargo build --release --manifest-path "$1/compiler/Cargo.toml" --target-dir "$RUNNER_TEMP/$2"; }
+          build . new
+          for ref in main "$GITHUB_BASE_REF"; do
+            dir="$RUNNER_TEMP/src-$(basename "$ref")"
+            [ -d "$dir" ] && continue
+            git worktree add --detach "$dir" "origin/$ref"
+            build "$dir" "$(basename "$ref")"
+          done
+
+      - name: Same loops, interleaved, best of 60
         shell: bash
         run: |
-          export SCHRIMP="$PWD/compiler/target/release/schrimp" SMP="$PWD/compiler/target/release/schrimp"
-          mkdir -p out/m
-          one() {
-            export SMP_BREAK=$1
-            timeout 900 node scripts/test-conformance.mjs fields > out/m/$1.conf 2>&1; c=$?
-            timeout 900 node scripts/fuzz-release-diff.mjs --no-shrink --seed=1000 --programs=120 --seconds=600 > out/m/$1.fuzz 2>&1; f=$?
-            { echo "== MUTANT $1: conformance $c, fuzzer $f"
-              grep -vE '^\s*$' out/m/$1.conf | tail -14 | cut -c1-220
-              grep -E '^===' out/m/$1.fuzz | head -4; tail -1 out/m/$1.fuzz | cut -c1-300; } > out/m/$1.txt
-            cat out/m/$1.txt
-          }
-          export -f one
-          printf '%s\n' none writes_around methods sums_exact sums_passed sums_bound cover_field | xargs -P 4 -I{} bash -c 'one {}'
-          true
+          smp() { echo "$1=$RUNNER_TEMP/$1/release/schrimp"; }
+          base=$(basename "$GITHUB_BASE_REF")
+          if [ "$base" = main ]; then base=; else base=$(smp "$base"); fi
+          node scripts/bench-loops.mjs --runs=60 "$(smp main)" $base "$(smp new)" | tee speed.txt
+          printf '\nWhat the tests cost: the output of `new`, then without its overflow tests, then without bounds tests too\n' | tee -a speed.txt
+          node scripts/bench-loops.mjs --runs=60 "--safety=$RUNNER_TEMP/new/release/schrimp" | tee -a speed.txt
+          { echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  verify-lean4:
+    name: Independent Zero-Mathlib Lean 4 Kernel Audit (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build schrimp compiler (release)
+        run: cargo build --release --manifest-path compiler/Cargo.toml
+
+      - name: Cache Lean 4 (elan)
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-lean-v4.16.0-linux
+
+      - name: Install pinned Lean 4 (v4.16.0, zero Mathlib)
+        shell: bash
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lean" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.16.0
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Kernel-check ALL exported CPU & GPU .lean certificates with real Lean 4
+        shell: bash
+        run: |
+          SCHRIMP="./compiler/target/release/schrimp"
+          rm -rf out/ci_lean
+          for f in \
+            examples/v07_verified_rattle_parity.smp \
+            examples/v07_verifier_regressions.smp \
+            examples/v06_rattle_upgrades.smp \
+            examples/v06_gpu_full.smp \
+            stdlib/verified/search_sort.smp \
+            stdlib/verified/checked_math.smp \
+            stdlib/verified/ring_buffer.smp \
+            stdlib/verified/gpu_verified.smp
+          do
+            stem=$(basename "$f" .smp)
+            "$SCHRIMP" verify "$f" --emit-dir="out/ci_lean/$stem" > /dev/null
+          done
+          count=0
+          for lf in $(find out/ci_lean -name '*.lean' | sort); do
+            if grep -En '^[^-]*\b(sorry|admit|axiom|unsafe)\b' "$lf"; then
+              echo "ERROR: proof hole detected in $lf"
+              exit 1
+            fi
+            echo "lean $lf"
+            lean "$lf"
+            count=$((count + 1))
+          done
+          echo "Independent Lean 4 kernel verified $count zero-Mathlib certificate files (0 sorry, 0 axiom)!"
+          test "$count" -ge 30
