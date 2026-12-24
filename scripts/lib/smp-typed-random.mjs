@@ -950,7 +950,7 @@ class Fn {
     const makes = [
       ['OWN002', () => { const v = owned().name; return `let zz1 = ${v}; let zz2 = ${v};`; }],
       ['OWN002', () => { const v = whole((x) => x.own && x.t.k === 'vec' && !this.borrowers(x).length).name; return `let zz1 = || ${v}; let zz2 = zz1(); let zz3 = zz1();`; }],
-      ['OWN002', () => { const v = owned().name; return `let mut zz1: Vec[${this.vars.find((x) => x.name === v && x.own).t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v}); }`; }],
+      ['OWN002', () => { const v = owned(); return `let mut zz1: Vec[${v.t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v.name}); }`; }],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'int').name} += 1;`],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'vec').name}.clear();`],
       ['OWN007', () => `let zz1 = same(${whole((v) => v.kind === 'param' && !v.own && !this.copies(v.t)).name});`],
