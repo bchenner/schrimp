@@ -128,7 +128,7 @@ A `Vec` of numbers that keeps its length needs no allocation either. The compile
 - `-0.0`, infinities, NaN and overflow are as in IEEE 754 and C: `exp` of `-inf` is `0`, `ln` of `0` is `-inf` and of a negative number NaN, `sin` of an infinity is NaN, `x.pow(0)` is `1` for every `x`. A result too small for a normal number is a subnormal one, not 0.
 - **The scalar functions are not the same on every system.** `sin cos tan exp log pow atan2` with `_f32` or `_f64`, and the methods `x.sin()`, `x.exp()` and so on, are those of the math library of the system (or the one that Rust brings to wasm), and the last bits differ. `sqrt floor ceil round trunc fract min max clamp abs mix smoothstep` do give the same bits. Under `smp test --dst` the functions `sin_f32 .. atan2_f32` and `sin_f64 cos_f64 tan_f64 exp_f64 log_f64` take the ones for vectors, so a test finds the same on every system; `pow_f64`, `atan2_f64` and the methods do not.
 - For the same bits in a scalar, take a lane: `F32x4::splat(x).sin().lane(0)`.
-- `node scripts/bench-simd.mjs` times most of them against a loop over the scalar ones: in wasm they are 1.2 to 7 times as fast. On native x86-64 Linux `exp_f64` and `pow_f32` of the system are the faster ones, 1.3 to 1.5 times.
+- `node scripts/bench-simd.mjs` times most of them against a loop over the scalar ones. In wasm they are about 2 to 4 times as fast, but `sin` of an `F64x2` gains little or nothing. On native x86-64 Linux `exp_f64` and `pow_f32` of the system are the faster ones, 1.2 to 1.7 times.
 
 ---
 
