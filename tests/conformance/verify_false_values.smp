@@ -80,7 +80,7 @@ pub fn literals_returned(c: bool) u8 { if c { ret 200 + 100; } ret 0; }
 @verify(bounds, arith)
 pub fn least(c: bool) i8 { let x: i8 = -128; if c { ret -x; } ret x; }
 @verify(bounds, arith)
-pub fn shifted_later() u8 { let x: u8 = 1 << 9; ret x; }
+pub fn shifted_later() u8 { let k: u32 = 9; let x: u8 = 1 << k; ret x; }
 // `vec_filled` takes a size of any integer type, so `n` is an `i32`.
 @verify(bounds)
 pub fn size_type(xs: []u32, k: u32) u32 {

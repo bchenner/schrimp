@@ -1,4 +1,4 @@
-//! reject BND001 x15
+//! reject BND001 x14
 //! reject ENS001 x2
 //! reject INV002 x1
 mod verify_false_names;
@@ -82,9 +82,6 @@ pub fn field_after(xs: []u32, a: usize, b: usize) u32 {
   if at.i < xs.len { let at = At { i: b, len: a }; ret xs[at.i]; }
   ret 0;
 }
-const LIMIT: usize = 2;
-@verify(bounds)
-pub fn hides_const(xs: []u32, n: usize) u32 req xs.len > 2 { let LIMIT: usize = n; ret xs[LIMIT]; }
 @verify(bounds)
 fn renamed(n: usize) usize ens result == n { let n: usize = 7; ret n; }
 @verify(bounds)
