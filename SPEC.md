@@ -190,7 +190,7 @@ A `gpu fn` is written once and becomes two programs: a compute shader in WGSL, a
 - **Subgroups.** `plane_reduce_sum`, `_min`, `_max`, `plane_prefix_sum`, `plane_any`, `plane_all`, `plane_shuffle`, `plane_shuffle_xor`, `plane_broadcast` and `plane_elect` work on the lanes of a subgroup that are inside the grid. A GPU chooses how many lanes that is (`plane_size()`, 4 to 128). On the CPU a subgroup is the workgroup, or 128 lanes of a larger one. So a result that depends on the size differs from GPU to GPU, and from the CPU.
 - **Where a shader may still differ from the CPU version:**
   - Whole numbers that do not come from floats are the same. `/` of floats, `sqrt_f32`, `sin_f32` and the like may differ in the last digits, as much as the WGSL specification allows, and a GPU may add floats in another order. NaN, infinity and numbers below `1e-37` are not kept reliably. A whole number or a condition made from such a float can differ with it.
-  - An index outside of its slice or shared memory stops the CPU version. A shader reads another element or `0`, and writes another element or none.
+  - An index that is a fixed number and out of range, as `xs[k]` after `let k = 0 - 1 as i32;`, is `BND001`. Any other index outside of its slice or shared memory stops the CPU version. A shader reads another element or `0`, and writes another element or none.
   - If two invocations write one element, or one reads what another writes without a barrier between them, the CPU version has a fixed order and a GPU has none. Nothing finds this at run time.
   - `req` and `ens` are tested on the CPU only.
   - No test compares textures (`Tex2D`, `StorageTex2D`, `Sampler`).

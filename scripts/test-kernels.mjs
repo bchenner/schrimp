@@ -93,6 +93,9 @@ const near = (a, b) => Math.abs(a - b) <= 4e-3 + 1e-3 * Math.abs(a);
 
 let numbers = 0;
 let other = 0;
+// Four colours of 8 bits, each rounded from a float whose last digits may differ.
+const oneStep = (x, y) => [0, 8, 16, 24].every((by) => Math.abs(((x >>> by) & 255) - ((y >>> by) & 255)) <= 1);
+
 // The first difference between what the shader wrote and what the CPU version did, or null.
 function difference(k, line, cpu) {
   if (!line?.startsWith('ok ')) return `the shader did not run: ${line}`;
@@ -105,7 +108,8 @@ function difference(k, line, cpu) {
     if (!p.mut) continue;
     const all = new VIEW[scalar(p.ty)](Uint32Array.from(bufs[at++].split(' '), (w) => parseInt(w, 16)).buffer);
     const got = lanes(p.ty) === 3 ? all.filter((_, j) => j % 4 < 3) : all;
-    const j = data.findIndex((x, j) => !(x === got[j] || (Number.isNaN(x) && Number.isNaN(got[j])) || (p.loose && near(x, got[j]))));
+    const same = (x, y) => x === y || (Number.isNaN(x) && Number.isNaN(y)) || (p.loose && near(x, y)) || (p.bytes && oneStep(x, y));
+    const j = data.findIndex((x, j) => !same(x, got[j]));
     if (j >= 0) return `${p.name}[${j}] is ${got[j]} in the shader and ${data[j]} on the CPU`;
     numbers += data.length;
     other += data.filter((x) => x !== 0).length;
@@ -247,7 +251,7 @@ for (const [i, f] of files.entries()) {
     const body = src.slice(m.index, src.indexOf('\n}', m.index));
     if (params.includes(null) || /\b(plane_\w+|tile_mma|ptx_inline)\(/.test(body)) { notes.left.push(m[3]); continue; }
     const size = [Number(m[1] ?? 64), ...(m[2] ? [Number(m[2])] : [])];
-    kernels.push({ name: m[3], size, params: params.map((p) => ({ name: p[2], slice: !!p[3], mut: p[1] === 'mut', ty: p[4], loose: scalar(p[4]) === 'f32' })) });
+    kernels.push({ name: m[3], size, params: params.map((p) => ({ name: p[2], slice: !!p[3], mut: p[1] === 'mut', ty: p[4], loose: scalar(p[4]) === 'f32', bytes: p[4] === 'u32' && /\b255\.0\b/.test(body) })) });
   }
   if (!kernels.length) continue;
   const text = src + '\n' + kernels.map(wrapper).join('');

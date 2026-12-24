@@ -648,6 +648,8 @@ struct Lower<'a> {
     taken: HashSet<String>,
     /// The statements before the one that is being written.
     out: Vec<S>,
+    /// The locals that are a fixed number: `let k = 9;`.
+    fixed: HashMap<usize, Num>,
     diags: Vec<Diagnostic>,
     said_no_grid: bool,
 }
@@ -671,7 +673,7 @@ impl<'a> Lower<'a> {
             zeros: HashMap::new(),
         };
         let scopes = vec![HashMap::new()];
-        Lower { w, f, types, k, scopes, taken: HashSet::new(), out: Vec::new(), diags: Vec::new(), said_no_grid: false }
+        Lower { w, f, types, k, scopes, taken: HashSet::new(), out: Vec::new(), fixed: HashMap::new(), diags: Vec::new(), said_no_grid: false }
     }
 
     fn report<T>(&mut self, code: &str, msg: String, span: Span, hint: impl Into<String>) -> R<T> {
@@ -966,6 +968,9 @@ impl<'a> Lower<'a> {
                             v = plane;
                         }
                         let l = self.local(name, v.ty.clone(), *is_mut);
+                        if let Some(n) = self.number(&v).filter(|_| !is_mut) {
+                            self.fixed.insert(l, n);
+                        }
                         self.out.push(S::Let(l, v));
                         self.bind(name, Named::Local(l));
                     }
@@ -1145,12 +1150,23 @@ impl<'a> Lower<'a> {
 
     fn index(&mut self, at: &Expr) -> R<KExpr> {
         let i = self.expr(at)?;
-        if i.ty.is_int() { Ok(i) } else { self.report(BAD_OPERAND, format!("an index must be an integer, found `{}`", i.ty), at.span, "the index counts elements from 0") }
+        if !i.ty.is_int() {
+            return self.report(BAD_OPERAND, format!("an index must be an integer, found `{}`", i.ty), at.span, "the index counts elements from 0");
+        }
+        match self.number(&i) {
+            // A shader compiler refuses it, wherever it stands.
+            Some(Num::I(v)) if v < 0 => self.report("BND001", format!("index {} is out of range", v), at.span, "the first element is 0"),
+            _ => Ok(i),
+        }
+    }
+
+    fn number(&self, e: &KExpr) -> Option<Num> {
+        if let Kind::Local(l) = e.kind { self.fixed.get(&l).copied() } else { value(&self.w.consts, e) }
     }
 
     /// A shader compiler refuses a fixed index that is out of range.
     fn below(&mut self, i: &KExpr, len: u32, span: Span) -> R<()> {
-        let at = match value(&self.w.consts, i) {
+        let at = match self.number(i) {
             Some(Num::I(v)) => i64::from(v),
             Some(Num::U(v)) => i64::from(v),
             _ => return Ok(()),
