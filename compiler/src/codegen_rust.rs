@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -97,6 +97,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         seen_after_trap: false,
         nums: NumEnv::new(prog),
         fits_proved: HashSet::new(),
+        named: RefCell::default(),
         plain_arith: false,
         proved_index_spans: HashSet::new(),
         proved_witnesses: BTreeMap::new(),
@@ -505,6 +506,19 @@ impl Names {
     }
 }
 
+/// The `let`s for the indexes of a place that got a name.
+#[derive(Default)]
+struct Named {
+    lets: String,
+    spans: Vec<(usize, usize)>,
+}
+
+impl Named {
+    fn before(&self, value: String) -> String {
+        if self.lets.is_empty() { value } else { format!("{{ {}{} }}", self.lets, value) }
+    }
+}
+
 struct RustGen {
     out: String,
     indent: usize,
@@ -531,6 +545,8 @@ struct RustGen {
     nums: NumEnv,
     /// Arithmetic that a proof or a test before the loop showed to fit its type.
     fits_proved: HashSet<(usize, usize)>,
+    /// Indexes that have a name right now, by their span: see `name_indexes`.
+    named: RefCell<HashMap<(usize, usize), String>>,
     /// Set where overflow is not ours to check: rustc rejects it in constants, and GPU code wraps.
     plain_arith: bool,
     proved_index_spans: HashSet<(usize, usize)>,
@@ -1561,86 +1577,21 @@ impl RustGen {
                     self.names.struct_len_vars.insert(name.clone());
                 }
             }
-            Stmt::Assign {
-                target, op, value, span,
-            } => {
-                if *op == AssignOp::Add && *self.ty(target) == Ty::Str {
-                    let (t, v) = (self.target_str(target), self.text(value));
-                    self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
-                        true => format!("{} = __smp_join({}, {});", t, self.text(target), v),
-                        false => format!("{}.push_str({});", t, v),
-                    });
-                    return;
+            Stmt::Assign { target, op, value, span } => {
+                let joins = *op == AssignOp::Add && *self.ty(target) == Ty::Str;
+                let v = if joins { self.text(value) } else { self.expr_str(value) };
+                // The last index has a name of its own where it needs one.
+                let named = self.name_indexes(if let ExprKind::Index(list, _) = &target.kind { list } else { target });
+                if named.lets.is_empty() {
+                    self.emit_assign(target, *op, value, *span, v);
+                } else {
+                    self.line(&format!("{{ let __value = {}; {}", v, named.lets));
+                    self.indent += 1;
+                    self.emit_assign(target, *op, value, *span, "__value".to_string());
+                    self.indent -= 1;
+                    self.line("}");
                 }
-                let v = self.expr_str(value);
-                let checked = op.bin().and_then(|b| self.check_of(b, target, value, *span));
-                // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
-                let value_first = *op != AssignOp::Set
-                    && matches!(self.ty(target), Ty::Named(..))
-                    && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
-                // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
-                if let ExprKind::Field(base, swiz) = &target.kind {
-                    if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
-                        if let Some(lanes) = parse_swizzle_lanes(swiz) {
-                            let b = self.place_str(base);
-                            if lanes.len() == 1 {
-                                self.line(&format!("{}.{} = {};", b, lanes[0], v));
-                                return;
-                            } else {
-                                let rhs_lanes = ['x', 'y', 'z', 'w'];
-                                let mut assign_s = format!("{{ let __sw_rhs = {}; ", v);
-                                for (i, lch) in lanes.iter().enumerate() {
-                                    assign_s.push_str(&format!("{}.{} = __sw_rhs.{}; ", b, lch, rhs_lanes[i]));
-                                }
-                                assign_s.push('}');
-                                self.line(&assign_s);
-                                return;
-                            }
-                        }
-                    }
-                }
-                if let ExprKind::Index(base, idx) = &target.kind {
-                    if let Some(s) = field_path(base) {
-                        let span_key = (target.span.start, target.span.end);
-                        let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
-                        if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
-                            let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                            let i = self.proved_index_str(idx);
-                            self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, *op, &v));
-                            return;
-                        } else if let Some(h) = self.hoisted.get(&span_key) {
-                            let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                            let i = self.expr_str(idx);
-                            self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, *op, &v));
-                            return;
-                        }
-                    }
-                }
-                let t = self.target_str(target);
-                self.line(&match checked {
-                    // Reading a name twice is free; Rust evaluates the right side of `x += f()` first.
-                    Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
-                        format!("{} = {}({}, {});", t, f, t, v)
-                    }
-                    Some(c) => match &target.kind {
-                        ExprKind::Index(base, idx) => c.assign(
-                            &format!("let __i = {}; ", self.usize_str(idx)),
-                            &format!("&mut {}[__i]", self.place_str(base)),
-                            *op,
-                            &v,
-                        ),
-                        _ => c.assign("", &format!("&mut {}", t), *op, &v),
-                    },
-                    None => match &target.kind {
-                        // `v[v.len - 1] = x`: the index reads what the store borrows.
-                        ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
-                            "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
-                            v, self.usize_str(idx), self.place_str(base), op.as_str()
-                        ),
-                        _ if value_first => format!("{{ let __r = {}; {} {} __r; }}", v, t, op.as_str()),
-                        _ => format!("{} {} {};", t, op.as_str(), v),
-                    },
-                });
+                self.unname(&named);
             }
             Stmt::If {
                 cond,
@@ -1727,6 +1678,86 @@ impl RustGen {
         self.emit_block_body(body);
         self.indent -= 1;
         self.line("}");
+    }
+
+    /// `target op= value;`, where `v` is the value written out.
+    fn emit_assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span, v: String) {
+        if op == AssignOp::Add && *self.ty(target) == Ty::Str {
+            let t = self.target_str(target);
+            self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
+                true => format!("{} = __smp_join({}, {});", t, self.text(target), v),
+                false => format!("{}.push_str({});", t, v),
+            });
+            return;
+        }
+        let checked = op.bin().and_then(|b| self.check_of(b, target, value, span));
+        // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
+        let value_first = op != AssignOp::Set
+            && matches!(self.ty(target), Ty::Named(..))
+            && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
+        // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
+        if let ExprKind::Field(base, swiz) = &target.kind {
+            if self.infer_vec_rank(base).is_some() && op == AssignOp::Set {
+                if let Some(lanes) = parse_swizzle_lanes(swiz) {
+                    let b = self.place_str(base);
+                    if lanes.len() == 1 {
+                        self.line(&format!("{}.{} = {};", b, lanes[0], v));
+                        return;
+                    } else {
+                        let rhs_lanes = ['x', 'y', 'z', 'w'];
+                        let mut assign_s = format!("{{ let __sw_rhs = {}; ", v);
+                        for (i, lch) in lanes.iter().enumerate() {
+                            assign_s.push_str(&format!("{}.{} = __sw_rhs.{}; ", b, lch, rhs_lanes[i]));
+                        }
+                        assign_s.push('}');
+                        self.line(&assign_s);
+                        return;
+                    }
+                }
+            }
+        }
+        if let ExprKind::Index(base, idx) = &target.kind {
+            if let Some(s) = field_path(base) {
+                let span_key = (target.span.start, target.span.end);
+                let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
+                if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
+                    let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
+                    let i = self.proved_index_str(idx);
+                    self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
+                    return;
+                } else if let Some(h) = self.hoisted.get(&span_key) {
+                    let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
+                    let i = self.expr_str(idx);
+                    self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
+                    return;
+                }
+            }
+        }
+        let t = self.target_str(target);
+        self.line(&match checked {
+            // Reading a name twice is free; Rust evaluates the right side of `x += f()` first.
+            Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
+                format!("{} = {}({}, {});", t, f, t, v)
+            }
+            Some(c) => match &target.kind {
+                ExprKind::Index(base, idx) => c.assign(
+                    &format!("let __i = {}; ", self.usize_str(idx)),
+                    &format!("&mut {}[__i]", self.place_str(base)),
+                    op,
+                    &v,
+                ),
+                _ => c.assign("", &format!("&mut {}", t), op, &v),
+            },
+            None => match &target.kind {
+                // `v[v.len - 1] = x`: the index reads what the store borrows.
+                ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
+                    "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
+                    v, self.usize_str(idx), self.place_str(base), op.as_str()
+                ),
+                _ if value_first => format!("{{ let __r = {}; {} {} __r; }}", v, t, op.as_str()),
+                _ => format!("{} {} {};", t, op.as_str(), v),
+            },
+        });
     }
 
     /// Writes a loop in up to three copies: without the checks that tests before it make needless, the same
@@ -2359,8 +2390,10 @@ impl RustGen {
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
                     if name == "view_mut" && args.len() == 1 {
+                        let named = self.name_indexes(&args[0].expr);
                         let list = self.part_mut(&args[0].expr).unwrap_or_else(|| format!("&mut {}[..]", self.place_str(&args[0].expr)));
-                        return format!("view_mut({})", list);
+                        self.unname(&named);
+                        return format!("view_mut({})", named.before(list));
                     }
                     if matches!(name.as_str(), "tex_sample_2d" | "tex_sample_3d" | "tex_load_2d" | "tex_load_3d" | "tex_load_storage_2d" | "tex_dims_2d" | "tex_dims_3d") && !args.is_empty() {
                         let a0 = self.expr_str_raw_ident(&args[0].expr);
@@ -2503,7 +2536,10 @@ impl RustGen {
                 let class = self.ty(receiver).class();
                 let self_use = builtins::self_use(class, method);
                 let part = self.part_of_text(receiver).filter(|_| self_use == SelfUse::Read && method != "clone");
-                let r = part.unwrap_or_else(|| self.receiver_str(receiver, self_use == SelfUse::Change));
+                let changes = self_use == SelfUse::Change;
+                let named = if changes { self.name_indexes(receiver) } else { Named::default() };
+                let r = part.unwrap_or_else(|| self.receiver_str(receiver, changes));
+                self.unname(&named);
                 let mut a: Vec<String> = args.iter().enumerate().map(|(i, arg)| self.method_arg(class, method, i, arg)).collect();
                 let special = simd_lanes(method, args).is_some() || vector_store(method, args).is_some();
                 let lent_key = matches!(class, "DetMap" | "FastDetMap")
@@ -2516,6 +2552,7 @@ impl RustGen {
                         *x = format!("__a{}", i);
                     }
                 }
+                first.push_str(&named.lets);
                 let call = if let Some(call) = self.call_for_value(expr, receiver, method, args, &r, &a) {
                     call
                 } else if lent_key {
@@ -2546,12 +2583,14 @@ impl RustGen {
                     // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
                     // the index come first: both may read `xs`, as in `xs.len - 4`.
                     let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs));
+                    let named = self.name_indexes(xs);
                     let xs = self.place_str(xs);
+                    self.unname(&named);
                     let store = match tag {
                         Some(tag) => format!("{} unsafe {{ __v.store_unchecked(&mut {}[..], __at) }}", tag, xs),
                         None => format!("__v.store(&mut {}[..], __at)", xs),
                     };
-                    format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
+                    format!("{{ let __v = {}; let __at = {}; {}{} }}", r, a[1], named.lets, store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
                 } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.num(receiver), self.plain_arith || self.fits_proved.contains(&(expr.span.start, expr.span.end))) {
@@ -2735,6 +2774,38 @@ impl RustGen {
             ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
             _ => self.plain_str(e),
         }
+    }
+
+    /// For a place that is going to change. Rust borrows `r` before it looks at the indexes in `r[r.len - 1].xs`, so
+    /// those that read `r` get a name first, which `place_str` uses until `unname`.
+    fn name_indexes(&self, place: &Expr) -> Named {
+        let Some(root) = place_root(place) else { return Named::default() };
+        let mut found = Vec::new();
+        let mut at = place;
+        loop {
+            at = match &at.kind {
+                ExprKind::Index(list, i) => {
+                    if mentions(i, root) {
+                        found.push(&**i);
+                    }
+                    list
+                }
+                ExprKind::Field(whole, _) | ExprKind::SliceIndex { base: whole, .. } => whole,
+                _ => break,
+            };
+        }
+        let mut named = Named::default();
+        for (n, i) in found.into_iter().rev().enumerate() {
+            named.lets.push_str(&format!("let __k{} = {}; ", n, self.usize_str(i)));
+            named.spans.push((i.span.start, i.span.end));
+        }
+        let names = named.spans.iter().enumerate().map(|(n, span)| (*span, format!("__k{}", n)));
+        self.named.borrow_mut().extend(names);
+        named
+    }
+
+    fn unname(&self, named: &Named) {
+        self.named.borrow_mut().retain(|span, _| !named.spans.contains(span));
     }
 
     /// The left side of an assignment.
@@ -3056,6 +3127,9 @@ impl RustGen {
     /// An index or a size as `usize`. A 64-bit value that a 32-bit `usize` cannot hold must not turn
     /// into a small one.
     fn usize_str(&self, e: &Expr) -> String {
+        if let Some(name) = self.named.borrow().get(&(e.span.start, e.span.end)) {
+            return name.clone();
+        }
         let s = self.expr_str(e);
         if self.nums.fits_usize(e) {
             return format!("({}) as usize", s);
@@ -3098,6 +3172,7 @@ impl RustGen {
             seen_after_trap: self.seen_after_trap,
             nums: self.nums.clone(),
             fits_proved: self.fits_proved.clone(),
+            named: RefCell::default(),
             plain_arith: self.plain_arith,
             proved_index_spans: self.proved_index_spans.clone(),
             proved_witnesses: self.proved_witnesses.clone(),
@@ -3224,10 +3299,14 @@ impl RustGen {
 
         match mode {
             ParamMode::Mut | ParamMode::Out => {
-                if let Some(part) = self.part_mut(&arg.expr).filter(|_| expect_slice) {
-                    return part;
+                if is_already_mut_param {
+                    return raw;
                 }
-                if is_already_mut_param { raw } else { format!("&mut {}", self.place_str(&arg.expr)) }
+                let named = self.name_indexes(&arg.expr);
+                let part = self.part_mut(&arg.expr).filter(|_| expect_slice);
+                let lent = part.unwrap_or_else(|| format!("&mut {}", self.place_str(&arg.expr)));
+                self.unname(&named);
+                named.before(lent)
             }
             ParamMode::Read => {
                 if expect_slice {

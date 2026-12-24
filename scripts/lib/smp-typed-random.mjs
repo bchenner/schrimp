@@ -291,11 +291,14 @@ class Fn {
     return out;
   }
 
-  /// Fills in the indexes and notes the use.
+  /// Fills in the indexes and notes the use. An index may read the list itself.
   use(place, why) {
     (why === 'change' ? this.changed : this.read).add(place.root);
     let { text } = place;
-    while (text.includes('[]')) text = text.replace('[]', `[${this.index()}]`);
+    for (let at; (at = text.indexOf('[]')) >= 0;) {
+      const list = text.slice(0, at);
+      text = `${list}[${this.R.chance(0.2) ? `${list}.len - 1` : this.index()}]${text.slice(at + 2)}`;
+    }
     return text;
   }
 
