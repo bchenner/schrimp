@@ -459,7 +459,7 @@ pub fn wave(x: f64) f64 { ret sin3(x); }
       #[path = "gain.rs"] pub mod gain;
       #[path = "noise.rs"] pub mod noise;
       #[no_mangle] pub extern "C" fn host_fn() -> u32 {
-        let r: noise::Rng3 = noise::step(noise::Rng3 { state: 1, step: 2 });
+        let r: noise::Rng3 = noise::step(&noise::Rng3 { state: 1, step: 2 });
         r.state + r.step + gain::dice(3) + noise::noise(4)
       }`);
     const wasm = path.join(out, 'host.wasm');
