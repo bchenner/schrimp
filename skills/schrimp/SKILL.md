@@ -38,11 +38,11 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TYP011` | A struct or enum that contains itself | Put it in a `Vec`, or keep an `Id[T]` |
 | `TYP012` | A type parameter of a struct or enum that no field uses | Remove it, or use it in a field |
 | `TYP013` | A type that cannot do what is asked: a float as map key or in `sort`, `<` or `sort` on structs, a call of `fn f[T: Ord]` with a struct | `sort_f64` for a `Vec[f64]`; an integer or `str` as the key; in a generic function add the bound: `[T: Ord]` for `<`, `Eq` for `==`, `Num` for `+ - * / %`, `Clone` for `copy(x)`, `Debug` for `println` |
-| `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
+| `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
 | `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`) | `copy(x)`, or declare the parameter `move x` |
-| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])` |
+| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
 | `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name | Return `Vec[T]`; give the value a name first |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
 | `OWN006` | A returned slice that not exactly one parameter can own | Return `Vec[T]`; call a `comptime fn` that makes a table in a `const` or `comptime` block |

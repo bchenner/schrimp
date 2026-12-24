@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -53,20 +53,34 @@ function swarm(R) {
 /// `nFns` public functions over slices and numbers, and a few private helpers they call.
 export function genProgram(R, nFns) {
   const cfg = swarm(R);
+  const structs = cfg.structs ? genStructs(R, cfg) : {};
   const helpers = [];
-  if (cfg.calls) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true));
+  if (cfg.calls || cfg.structs) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true, structs));
   const fns = [];
-  for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false));
-  const prog = { cfg, helpers, fns, traps: [] };
+  for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false, structs));
+  const prog = { cfg, structs, helpers, fns, traps: [] };
   if (cfg.comptime) for (const h of helpers) if (runsInCompiler(h)) addCompileTimeCalls(R, prog, h);
   return prog;
+}
+
+// The structs of a program: every member with the way to it, the members of a struct inside after that struct.
+// A variable `s` puts a name for each of them in scope (`s.xs`, `s.part.m`), so all code below that takes a
+// variable takes a member as well.
+function genStructs(R, cfg) {
+  const ty = () => (cfg.floats && R.chance(0.2) ? R.pick(['f32', 'f64']) : R.pick(cfg.ints));
+  const few = [ty(), ty()];
+  const list = (path) => ({ path, ty: R.pick(few), list: true });
+  const S1 = [list('zs'), { path: 'm', ty: R.chance(0.5) ? 'usize' : ty() }];
+  const S0 = [list('xs'), list('ys'), { path: 'n', ty: 'usize' }, { path: 'k', ty: ty() }];
+  if (R.chance(0.6)) S0.push({ path: 'part', struct: 'S1' }, ...S1.map((m) => ({ ...m, path: `part.${m.path}` })));
+  return { S1, S0 };
 }
 
 // The compiler gives `usize` 64 bits, because it does not know the target, and wasm gives it 32.
 function runsInCompiler(h) {
   let usize = false;
-  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || v?.k === 'part' || (v?.k === 'method' && v.m !== 'swap'); return typeof v === 'bigint' ? null : v; });
-  return !usize && !h.params.some((p) => p.mut || p.slice);
+  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || ['part', 'struct', 'grow'].includes(v?.k) || (v?.k === 'method' && v.m !== 'swap'); return typeof v === 'bigint' ? null : v; });
+  return !usize && !h.params.some((p) => p.mut || p.slice || p.struct);
 }
 
 // `ret comptime { h0(3, 4) };` for calls that return. The ones that trap do not compile: see `printTraps`.
@@ -82,19 +96,25 @@ function addCompileTimeCalls(R, prog, h) {
   }
 }
 
-function genFn(R, cfg, name, helpers, isHelper) {
+function genFn(R, cfg, name, helpers, isHelper, structs) {
   let uid = 0;
   const fresh = (p) => `${p}${uid++}`;
   const anyInt = () => R.pick(cfg.ints);
   const anyTy = () => (cfg.floats && R.chance(0.3) ? R.pick(['f32', 'f64']) : anyInt());
   const params = [];
   const add = (p, slice, mut, ty) => params.push({ name: fresh(p), slice, mut, ty });
+  const lists = Object.values(structs).flat().filter((m) => m.list);
+  const listTy = () => (lists.length && R.chance(0.7) ? R.pick(lists).ty : anyTy());
   if (isHelper) {
-    const slice = cfg.arrays && R.chance(0.4);
-    add('p', slice, R.chance(0.5), anyInt());
+    const struct = cfg.structs && R.chance(0.5) ? R.pick(Object.keys(structs)) : null;
+    const slice = !struct && (cfg.arrays || cfg.structs) && R.chance(0.4);
+    const mut = R.chance(cfg.structs ? 0.7 : 0.5);
+    if (struct) params.push({ name: fresh('p'), struct, mut, ty: struct });
+    else add('p', slice, mut, slice && cfg.structs ? listTy() : anyInt());
+    if (cfg.structs && R.chance(0.4)) add('p', true, false, listTy());
     if (slice || R.chance(0.5)) add('p', false, false, anyTy());
   } else {
-    for (let i = R.range(1, 2); i > 0; i--) add('xs', true, false, anyTy());
+    for (let i = R.range(1, 2); i > 0; i--) add('xs', true, false, listTy());
     if (R.chance(0.6)) add('out', true, true, anyTy());
     add('n', false, false, 'usize');
     if (R.chance(0.7)) add('a', false, false, anyTy());
@@ -103,11 +123,16 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const ret = anyTy();
 
   // Names in scope, innermost last: kind is val, mut, loop, slice, mutslice, vec, or rows for a list of
-  // arrays. `n` is the length of an array, `[T; n]`; a `Vec` has none, also where it never changes.
-  const top = params.map((p) => ({ name: p.name, ty: p.ty, kind: p.slice ? (p.mut ? 'mutslice' : 'slice') : p.mut ? 'mut' : 'val' }));
+  // arrays, or struct. `n` is the length of an array, `[T; n]`; a `Vec` has none, also where it never changes.
+  const members = (name, struct, mut) => [
+    { name, ty: struct, kind: 'struct', mut },
+    ...structs[struct].map((m) => ({ name: `${name}.${m.path}`, ty: m.struct ?? m.ty, kind: m.struct ? 'struct' : m.list ? (mut ? 'vec' : 'slice') : mut ? 'mut' : 'val', mut })),
+  ];
+  const isMember = (x) => x.name.includes('.');
+  const top = params.flatMap((p) => (p.struct ? members(p.name, p.struct, p.mut) : [{ name: p.name, ty: p.ty, kind: p.slice ? (p.mut ? 'mutslice' : 'slice') : p.mut ? 'mut' : 'val' }]));
   const isArray = (x) => ['slice', 'mutslice', 'vec'].includes(x.kind);
   const vars = (sc, f) => [...new Map(sc.map((x) => [x.name, x])).values()].filter(f);
-  const isScalar = (x) => !isArray(x) && x.kind !== 'rows';
+  const isScalar = (x) => !isArray(x) && x.kind !== 'rows' && x.kind !== 'struct';
   const scalars = (sc, ty) => vars(sc, (x) => isScalar(x) && x.ty === ty);
   const rows = (sc, ty) => vars(sc, (x) => x.kind === 'rows' && x.ty === ty);
   // `loose`: a loop variable between two literals. Only its use gives it a type.
@@ -206,18 +231,67 @@ function genFn(R, cfg, name, helpers, isHelper) {
     if (c < 92 && vs.length && (isFloat(ty) || INT[ty][0])) return { k: 'neg', x: v(R.pick(vs)), ty };
     const as = vars(sc, isArray);
     if (c < 95 && ty === 'usize' && as.length) return len(R.pick(as));
-    const hs = helpers.filter((x) => x.ret === ty && !x.params.some((p) => p.mut) && whole(sc, x));
-    if (!hs.length) return leaf();
-    const h = R.pick(hs);
-    return { k: 'call', fn: h.name, args: h.params.map((p) => (p.slice ? whole(sc, h) : expr(sc, p.ty, d - 1))), ty };
+    const hs = helpers.filter((x) => x.ret === ty && !x.params.some((p) => p.mut));
+    const h = hs.length ? R.pick(hs) : null;
+    const args = h && lent(sc, h);
+    return args ? { k: 'call', fn: h.name, args: args.map((a, i) => a ?? expr(sc, h.params[i].ty, d - 1)), ty } : leaf();
   }
 
-  // The slice a helper asks for, or true when it asks for none.
-  function whole(sc, h) {
-    const p = h.params[0];
-    if (!p.slice) return true;
-    const from = vars(sc, (x) => isArray(x) && x.ty === p.ty && (!p.mut || x.kind !== 'slice'));
-    return from.length ? { k: 'whole', arr: R.pick(from).name } : null;
+  // The lists and structs a helper asks for, with null for its numbers. Null if there is nothing to give it, or
+  // only something that it gets as `mut` already: `h(mut s.xs, s.ys)`, but not `h(mut s, s.ys)`.
+  function lent(sc, h) {
+    let first = null;
+    const args = h.params.map((p) => {
+      if (!p.slice && !p.struct) return null;
+      const from = vars(sc, (x) => x.ty === p.ty && (p.struct ? x.kind === 'struct' && (!p.mut || x.mut) : isArray(x) && (!p.mut || x.kind !== 'slice')) && !(first && inside(x.name, first)));
+      const near = from.filter((x) => first && isMember(x) && x.name.split('.')[0] === first.split('.')[0]);
+      const x = from.length ? R.pick(near.length && R.chance(0.7) ? near : from).name : null;
+      if (p.mut) first = x;
+      return x && { k: 'whole', arr: x, struct: p.struct };
+    });
+    return args.some((a, i) => !a && (h.params[i].slice || h.params[i].struct)) ? null : args;
+  }
+  const inside = (a, b) => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+
+  // A call that changes its first argument.
+  function changing(sc, muts) {
+    const calls = helpers.filter((h) => h.params[0].mut).flatMap((h) => {
+      const lists = lent(sc, h);
+      const numbers = muts.filter((m) => m.ty === h.params[0].ty).map((m) => m.name);
+      const to = lists?.[0]?.arr ?? (lists && numbers.length ? R.pick(numbers) : null);
+      return to ? [[h, lists, to]] : [];
+    });
+    if (!calls.length) return null;
+    const [h, lists, name] = R.pick(calls);
+    return { k: 'callmut', fn: h.name, name, args: h.params.slice(1).map((p, i) => lists[i + 1] ?? expr(sc, p.ty, 1)) };
+  }
+
+  // What a struct is made of: numbers, and lists that are filled or copied from another one.
+  const parts = (sc, struct) => structs[struct].filter((m) => !m.struct).map((m) => {
+    if (!m.list) return { path: m.path, ty: m.ty, e: m.ty === 'usize' && R.chance(0.6) ? bound(sc) : expr(sc, m.ty, 1) };
+    return { path: m.path, ty: m.ty, list: true, ...newItems(sc, m.ty) };
+  });
+  function newItems(sc, ty) {
+    const from = vars(sc, (x) => isArray(x) && x.ty === ty);
+    return from.length && R.chance(0.7) ? { from: R.pick(from).name } : { e: expr(sc, ty, 0), n: R.pick([0, 1, 4, 9, 33]) };
+  }
+  function structStmt(sc) {
+    const all = vars(sc, (x) => x.kind === 'struct' && x.mut);
+    const c = R.int(100);
+    if (!all.length || c < 20) {
+      const old = vars(sc, (x) => x.kind === 'struct' && !isMember(x));
+      const same = cfg.shadow && old.length && R.chance(0.5) ? R.pick(old) : null;
+      const struct = same?.ty ?? R.pick(Object.keys(structs));
+      const s = { k: 'struct', let: true, name: same?.name ?? fresh('s'), struct, parts: parts(sc, struct) };
+      sc.push(...members(s.name, struct, true));
+      return s;
+    }
+    if (c < 40) { const x = R.pick(all); return { k: 'struct', name: x.name, struct: x.ty, parts: parts(sc, x.ty) }; }
+    const lists = vars(sc, (x) => x.kind === 'vec' && isMember(x));
+    const a = R.pick(lists);
+    if (c < 60) return { k: 'grow', arr: a.name, ty: a.ty, m: '=', ...newItems(sc, a.ty) };
+    const m = R.pick(['push', 'push', 'pop', 'clear']);
+    return { k: 'grow', arr: a.name, ty: a.ty, m, ...(m === 'push' ? { e: expr(sc, a.ty, 1) } : {}) };
   }
 
   function cond(sc, d) {
@@ -237,6 +311,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
     const c = R.int(100);
     const muts = vars(sc, (x) => x.kind === 'mut');
     const stores = vars(sc, (x) => x.kind === 'mutslice' || x.kind === 'vec');
+    if (cfg.structs && R.chance(0.2)) return [(R.chance(0.4) && changing(sc, muts)) || structStmt(sc)];
     if ((cfg.arrays || cfg.rows || cfg.methods) && R.chance(0.2)) {
       const s = list(sc, stores);
       if (s) return [s];
@@ -244,7 +319,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
     if (c < 16 || !muts.length) {
       const ty = anyTy();
       const e = expr(sc, ty, 2);
-      const old = cfg.shadow && R.chance(0.3) ? vars(sc, (x) => ['val', 'mut'].includes(x.kind)) : [];
+      const old = cfg.shadow && R.chance(0.3) ? vars(sc, (x) => ['val', 'mut'].includes(x.kind) && !isMember(x)) : [];
       const x = { name: old.length ? R.pick(old).name : fresh('t'), ty, kind: R.chance(0.6) ? 'mut' : 'val' };
       sc.push(x);
       return [{ k: 'let', name: x.name, mut: x.kind === 'mut', ty, bare: typed(e) && R.chance(0.4), e }];
@@ -291,13 +366,8 @@ function genFn(R, cfg, name, helpers, isHelper) {
       sc.push(x);
       return [part];
     }
-    const hs = helpers.filter((h) => h.params[0].mut && (h.params[0].slice ? whole(sc, h) : muts.some((m) => m.ty === h.params[0].ty)));
-    if (hs.length) {
-      const h = R.pick(hs);
-      const x = h.params[0].slice ? { name: whole(sc, h).arr } : R.pick(muts.filter((m) => m.ty === h.params[0].ty));
-      const args = h.params.slice(1).map((p) => expr(sc, p.ty, 1));
-      return [{ k: 'callmut', fn: h.name, name: x.name, args }];
-    }
+    const call = changing(sc, muts);
+    if (call) return [call];
     const x = R.pick(muts);
     return [{ k: 'set', name: x.name, op: '=', e: expr(sc, x.ty, 2) }];
   }
@@ -367,7 +437,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
       const step = R.chance(0.6) ? { k: 'set', name: s.name, op: `${op}=`, e } : { k: 'set', name: s.name, op: '=', e: bin(op, v(s), e) };
       return R.chance(0.3) ? { k: 'if', c: cond(seen, 1), t: [step], e: null } : step;
     });
-    const stores = vars(sc, (y) => y.kind === 'mutslice');
+    const stores = vars(sc, (y) => y.kind === 'mutslice' || (y.kind === 'vec' && isMember(y)));
     if (stores.length && R.chance(0.3)) { const o = R.pick(stores); steps.push({ k: 'put', arr: o.name, i: v(x), op: accOp(o.ty), e: amount(o.ty) }); }
     const lets = elems.map((e) => ({ k: 'let', name: e.name, mut: false, ty: e.ty, bare: false, e: { k: 'idx', arr: e.from.name, i: v(x), ty: e.ty } }));
     return { k: 'for', v: x.name, ty: 'usize', lo: num('usize', R.chance(0.8) ? 0 : 1), hi: len(a), incl: false, body: [...lets, ...steps] };
@@ -397,6 +467,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
   sc.push(acc);
   if (R.chance(0.5)) body.push(...stmt(sc, 0, 0));
   if (cfg.arrays || cfg.rows) for (let i = R.int(3); i > 0; i--) body.push(newList(sc));
+  if (cfg.structs) body.push(structStmt(sc));
   for (let i = R.range(1, 2); i > 0; i--) body.push(cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0));
   body.push({ k: 'ret', e: scalars(sc, ret).some((x) => x.name === acc.name) && R.chance(0.7) ? v(acc) : expr(sc, ret, 1) });
   return { name, params, ret, body, pub: true };
@@ -461,6 +532,14 @@ export function printProgram(prog) {
       default: throw new Error(e.k);
     }
   }
+  const items = (x) => (x.from ? `copy(${x.from}[0..])` : `vec_filled(${ex(x.e)}, ${x.n})`);
+  const made = (struct, way, parts) => {
+    const all = prog.structs[struct].filter((m) => !m.path.includes('.')).map((m) => {
+      const x = parts.find((y) => y.path === way + m.path);
+      return `${m.path}: ${m.struct ? made(m.struct, `${way}${m.path}.`, parts) : m.list ? items(x) : ex(x.e)}`;
+    });
+    return `${struct} { ${all.join(', ')} }`;
+  };
   function st(s, ind) {
     const p = '  '.repeat(ind);
     const body = (b) => `{\n${b.map((x) => st(x, ind + 1)).join('')}${p}}`;
@@ -480,6 +559,8 @@ export function printProgram(prog) {
       case 'copied': return `${p}let mut ${s.name}${s.bare ? '' : `: [${s.ty}; ${s.n}]`} = ${s.from};\n`;
       case 'copyto': return `${p}${s.arr} = ${s.from};\n`;
       case 'method': return `${p}${s.arr}.${s.m}(${s.args.map((a) => ex(a)).join(', ')});\n`;
+      case 'struct': return `${p}${s.let ? 'let mut ' : ''}${s.name} = ${made(s.struct, '', s.parts)};\n`;
+      case 'grow': return `${p}${s.arr}${s.m === '=' ? ` = ${items(s)}` : `.${s.m}(${s.e ? ex(s.e) : ''})`};\n`;
       case 'put2': return `${p}${s.arr}[${ex(s.i)}][${ex(s.j)}] ${s.op} ${ex(s.e)};\n`;
       case 'part': {
         const part = `${s.from}[${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)}]`;
@@ -502,7 +583,11 @@ export function printProgram(prog) {
     return `${f.pub ? 'pub ' : ''}${f.comptime ? 'comptime ' : ''}fn ${f.name}(${ps}) ${f.ret} {\n${f.body.map((s) => st(s, 1)).join('')}}\n`;
   };
   const consts = prog.traps.filter(Array.isArray).map(([name, e]) => `const ${name}: ${e.ty} = ${ex(e)};\n`);
-  return `mod fuzz;\n${[...prog.helpers, ...prog.fns].map(fn).join('\n')}${consts.join('')}`;
+  const structs = Object.entries(prog.structs ?? {}).map(([name, ms]) => {
+    const own = ms.filter((m) => !m.path.includes('.')).map((m) => `${m.path}: ${m.struct ?? (m.list ? `Vec[${m.ty}]` : m.ty)}`);
+    return `struct ${name} { ${own.join(', ')} }\n`;
+  });
+  return `mod fuzz;\n${structs.join('')}${[...prog.helpers, ...prog.fns].map(fn).join('\n')}${consts.join('')}`;
 }
 
 /// The same program as two files: the helpers in `shared.smp`, next to private functions with the names of the first file.
@@ -562,7 +647,15 @@ export function interpreter(prog) {
   };
 
   function run(f, args) {
-    const env = f.params.map((p, i) => ({ name: p.name, ty: p.ty, ...(p.slice ? { data: args[i] } : { box: args[i]?.box ?? { v: args[i] } }) }));
+    const env = f.params.flatMap((p, i) => (p.struct
+      ? args[i].map((m) => ({ ...m, name: p.name + m.name }))
+      : [{ name: p.name, ty: p.ty, ...(p.slice ? { data: args[i] } : { box: args[i]?.box ?? { v: args[i] } }) }]));
+    const flat = (struct) => (prog.structs[struct] ?? []).filter((m) => !m.struct);
+    // The members of the struct in `name`, without that name.
+    const struct = (name, ty) => flat(ty).map((m) => ({ ...find(`${name}.${m.path}`, m.ty, !!m.list), name: `.${m.path}` }));
+    // A list that grows makes each copy of it take longer.
+    const long = (xs) => { steps += xs.length >> 3; return xs; };
+    const items = (x) => (x.from ? long(find(x.from, x.ty, true).data).slice() : Array(x.n).fill(ev(x.e)));
     const row = (e) => { const a = find(e.arr, e.ty ?? e.e.ty, true); return { ty: a.ty, data: a.data[at(a, ev(e.i))] }; };
     const find = (n, ty, isData) => {
       const x = env.findLast((y) => y.name === n);
@@ -585,7 +678,7 @@ export function interpreter(prog) {
         case 'len': return BigInt(find(e.arr, null, true).data.length);
         case 'idx': { const a = find(e.arr, e.ty, true); return a.data[at(a, ev(e.i))]; }
         case 'idx2': { const a = row(e); return a.data[at(a, ev(e.j))]; }
-        case 'whole': return find(e.arr, null, true).data;
+        case 'whole': return e.struct ? struct(e.arr, e.struct) : find(e.arr, null, true).data;
         case 'ifx': return ev(e.c) ? ev(e.a) : ev(e.b);
         case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
         case 'call': step(); return run(callee(e.fn), e.args.map(ev));
@@ -614,10 +707,31 @@ export function interpreter(prog) {
         case 'method': {
           const a = find(s.arr, null, true);
           const xs = s.args.map(ev);
+          long(a.data);
           if (s.m === 'swap') { const [i, j] = xs.map((x) => at(a, x)); [a.data[i], a.data[j]] = [a.data[j], a.data[i]]; }
           if (s.m === 'fill') a.data.fill(xs[0]);
           if (s.m === 'reverse') a.data.reverse();
           if (s.m === 'sort') a.data.sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+          return undefined;
+        }
+        case 'struct': {
+          const made = s.parts.map((x) => ({ name: `${s.name}.${x.path}`, ty: x.ty, ...(x.list ? { data: items(x) } : { box: { v: ev(x.e) } }) }));
+          if (s.let) env.push(...made);
+          else {
+            for (const x of made) {
+              const to = find(x.name, x.ty, !!x.data);
+              if (x.data) to.data.splice(0, to.data.length, ...x.data);
+              else to.box.v = x.box.v;
+            }
+          }
+          return undefined;
+        }
+        case 'grow': {
+          const { data } = find(s.arr, s.ty, true);
+          if (s.m === '=') { const xs = items(s); data.splice(0, data.length, ...xs); }
+          if (s.m === 'push') data.push(ev(s.e));
+          if (s.m === 'pop') data.pop();
+          if (s.m === 'clear') data.length = 0;
           return undefined;
         }
         case 'put2': {
@@ -666,7 +780,12 @@ export function interpreter(prog) {
         case 'brk': return BRK;
         case 'cnt': return CNT;
         case 'ret': return new Ret(ev(s.e));
-        case 'callmut': run(callee(s.fn), [callee(s.fn).params[0].slice ? find(s.name, callee(s.fn).params[0].ty, true).data : find(s.name, callee(s.fn).params[0].ty, false), ...s.args.map(ev)]); return undefined;
+        case 'callmut': {
+          const f = callee(s.fn);
+          const [p] = f.params;
+          run(f, [p.struct ? struct(s.name, p.struct) : p.slice ? find(s.name, p.ty, true).data : find(s.name, p.ty, false), ...s.args.map(ev)]);
+          return undefined;
+        }
         default: throw new Error(s.k);
       }
     };
@@ -719,10 +838,11 @@ export function* smallerFn(f) {
   for (const s of lists.flat()) {
     for (const n of ['e', 'c', 'i', 'j', 'lo', 'hi']) visit(s, n);
     for (const xs of [s.args, s.es]) xs?.forEach((_, j) => visit(xs, j));
+    s.parts?.forEach((x) => visit(x, 'e'));
   }
   for (const [o, key] of slots) {
     const e = o[key];
-    const parts = [e.l, e.r, e.x, e.a, e.b, e.i, e.d].filter((x) => x?.ty === e.ty);
+    const parts = [e.l, e.r, e.x, e.a, e.b, e.i, e.d].filter((x) => x && x.ty === e.ty);
     if (e.k !== 'lit' && isInt(e.ty)) parts.push({ k: 'lit', ty: e.ty, v: 1n });
     for (const s of parts) yield () => { o[key] = s; return () => { o[key] = e; }; };
   }

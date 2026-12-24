@@ -1,0 +1,38 @@
+mod struct_loops;
+// Loops over lists that are fields of a struct. Each export copies its slices into the struct first, and then
+// runs its loop several times, so that the copies do not count for much.
+
+struct Pair { a: Vec[f32], b: Vec[f32] }
+struct Grid { at: Vec[f32], next: Vec[f32], w: usize, h: usize, rate: f32 }
+struct Tally { a: Vec[i32], b: Vec[i32], sum: i32 }
+
+pub fn products(a: []f32, b: []f32, rounds: usize) f32 {
+  let mut p = Pair { a: copy(a), b: copy(b) };
+  let mut s: f32 = 0.0;
+  for r in 0..rounds { s += dot(p); p.a[r] = s; }
+  ret s;
+}
+fn dot(p: Pair) f32 { let mut s: f32 = 0.0; for i in 0..p.a.len { s += p.a[i] * p.b[i]; } ret s; }
+
+pub fn diffuse(at: []f32, w: usize, h: usize, rounds: usize, mut out: []f32) {
+  let mut g = Grid { at: copy(at), next: copy(at), w: w, h: h, rate: 0.2 };
+  for r in 0..rounds { step(mut g); }
+  for i in 0..out.len { out[i] = g.at[i]; }
+}
+fn step(mut g: Grid) {
+  for y in 1..(g.h - 1) {
+    for x in 1..(g.w - 1) {
+      let p: usize = y * g.w + x;
+      let around = g.at[p - 1] + g.at[p + 1] + g.at[p - g.w] + g.at[p + g.w];
+      g.next[p] = g.at[p] + g.rate * (around - 4.0 * g.at[p]);
+    }
+  }
+  for i in 0..g.at.len { g.at[i] = g.next[i]; }
+}
+
+pub fn tally(a: []i32, b: []i32, rounds: usize) i32 {
+  let mut t = Tally { a: copy(a), b: copy(b), sum: 0 };
+  for r in 0..rounds { t.a[r] = r as i32; add_up(mut t); }
+  ret t.sum;
+}
+fn add_up(mut t: Tally) { for i in 0..t.a.len { t.sum += t.a[i] * t.b[i]; } }

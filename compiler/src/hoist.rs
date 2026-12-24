@@ -4,7 +4,8 @@
 //! `src[(y - 1) * w + x]`, `xs[n - 1 - i]`, or `let o = 12 * t;` and then `rows[o + 3]`), every term
 //! is largest at one end of the loop and smallest at the other. The last lane of
 //! `F32x4::load(xs, 4 * i)` counts as an index too. Codegen computes the largest and the smallest
-//! index once, before the loop, and picks one of two copies:
+//! index once, before the loop, and picks one of two copies. A list or a number in a struct (`p.xs[p.w * y + x]`)
+//! goes by its path, as if `p.xs` and `p.w` were names of their own:
 //!
 //! ```text
 //! if every_index_of_the_hoisted_accesses_is_in_bounds { loop without those checks }
@@ -20,7 +21,9 @@
 //! `Scanner::is_certain` for what "sure" takes. Loops of a few rounds (`FEW_ROUNDS`) keep both copies.
 //!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
-//! lose their check, and each was proved from names that nothing in the body can rebind or write.
+//! lose their check, and each was proved from names that nothing in the body can rebind or write. For a path
+//! that also goes for everything around it: `p = q`, `p.xs.push(1)`, `f(mut p)` and `let p = q` all end it, and
+//! a change to another field does not (`NameEffects`).
 //! The same goes for the overflow checks of the index arithmetic (`HoistPlan::fits`): `Scanner::cover`
 //! asks for a test for every step of an index that could leave its type, also where the whole index
 //! would be in bounds again.
@@ -28,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{NameEffects, ParamUses, Visit, name_effects, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
+use crate::ast_walk::{NameEffects, ParamUses, Visit, field_path, name_effects, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
 use crate::num_ranges::IntTy;
 use crate::span::Span;
 
@@ -40,7 +43,7 @@ const MAX_LIT: i64 = i32::MAX as i64;
 /// adds rows of a matrix took 1.5 times as long.
 const FEW_ROUNDS: i128 = 64;
 
-/// `coef * vars[0] * vars[1] * ...`
+/// `coef * vars[0] * vars[1] * ...`, each a name or a path like `p.w`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Term {
     pub coef: i64,
@@ -202,8 +205,8 @@ pub struct HoistInput<'a> {
     pub end: &'a Expr,
     pub inclusive: bool,
     pub body: &'a Block,
-    /// Slices and `Vec`s in scope before the loop.
-    pub arrays: &'a HashSet<String>,
+    /// Whether a name or a path from before the loop is a slice, an array or a `Vec`.
+    pub is_list: &'a dyn Fn(&str) -> bool,
     /// Accesses that already lost their check (an SMT proof or an outer hoisted loop).
     pub done: &'a dyn Fn(&(usize, usize)) -> bool,
     pub lemma_fns: &'a HashSet<String>,
@@ -213,7 +216,7 @@ pub struct HoistInput<'a> {
     /// Cover `xs[i]` in `for i in 0..xs.len` too: LLVM does not see that it is in bounds once codegen has
     /// cut the loop into blocks.
     pub in_blocks: bool,
-    /// The integer type of the loop variable or a name from outside the body, if it is known to have one.
+    /// The integer type of the loop variable or a name or path from outside the body, if it is known to have one.
     pub int_type_of: &'a dyn Fn(&str) -> Option<IntTy>,
     /// The body comes to an end, and nobody outside the program sees how much of it ran before a trap.
     pub harmless: bool,
@@ -318,8 +321,10 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         if dup.contains(&a.span) || (inp.done)(&a.span) {
             continue;
         }
-        // `for i in 0..xs.len { xs[i] }`: LLVM removes this check by itself.
-        if !inp.in_blocks && !inp.inclusive && a.index.is_just(inp.loop_var) && is_len_of(inp.end, &a.slice) {
+        // `for i in 0..xs.len { xs[i] }`: LLVM removes this check by itself. The length of a list in a struct is
+        // in memory that the loop may write to, as far as LLVM knows.
+        let is_name = !a.slice.contains('.');
+        if is_name && !inp.in_blocks && !inp.inclusive && a.index.is_just(inp.loop_var) && is_len_of(inp.end, &a.slice) {
             continue;
         }
         if a.conditional || leaves_early {
@@ -526,10 +531,7 @@ impl<'a> Scanner<'a> {
                 self.expr(receiver);
                 args.iter().for_each(|a| self.expr(&a.expr));
                 if let Some((xs, at)) = vector_store(method, args) {
-                    let lanes = match &xs.kind {
-                        ExprKind::Ident(s) => (self.inp.lanes_of)(s),
-                        _ => None,
-                    };
+                    let lanes = field_path(xs).and_then(|s| (self.inp.lanes_of)(&s));
                     self.access(xs, at, lanes, e.span);
                 }
             }
@@ -559,8 +561,8 @@ impl<'a> Scanner<'a> {
     fn access(&mut self, base: &Expr, at: &'a Expr, lanes: Option<i64>, span: Span) {
         let span = (span.start, span.end);
         self.all_spans.push(span);
-        let (ExprKind::Ident(s), Some(lanes)) = (&base.kind, lanes) else { return };
-        if !self.inp.arrays.contains(s) || self.fx.bound.contains(s) || self.fx.resized.contains(s) {
+        let (Some(slice), Some(lanes)) = (field_path(base), lanes) else { return };
+        if self.fx.binds(&slice) || self.fx.resizes(&slice) || !(self.inp.is_list)(&slice) {
             return;
         }
         let scope = self.lets.len();
@@ -572,7 +574,7 @@ impl<'a> Scanner<'a> {
         let ty = self.type_of(at, scope);
         if (index.terms.is_empty() || ty.is_some()) && self.cover(at, scope, true, &mut cover).is_some() {
             let certain = !self.conditional && self.is_certain(&cover);
-            self.accesses.push(Access { slice: s.clone(), span, index, ty, lanes, cover, conditional: self.conditional, certain });
+            self.accesses.push(Access { slice, span, index, ty, lanes, cover, conditional: self.conditional, certain });
         }
     }
 
@@ -609,9 +611,9 @@ impl<'a> Scanner<'a> {
                 if n == self.inp.loop_var {
                     return Some(Poly::var(n));
                 }
-                let fixed = !(self.fx.bound.contains(n) || self.fx.written.contains(n));
-                (fixed && (!cast || (self.inp.int_type_of)(n).is_some())).then(|| Poly::var(n))
+                (self.fx.keeps(n) && (!cast || (self.inp.int_type_of)(n).is_some())).then(|| Poly::var(n))
             }
+            ExprKind::Field(..) => self.fixed_field(e).map(|p| Poly::var(&p)),
             ExprKind::Binary(BinOp::Add, l, r) => self.index_poly(l, scope, cast)?.add(&self.index_poly(r, scope, cast)?),
             ExprKind::Binary(BinOp::Sub, l, r) => self.index_poly(l, scope, cast)?.sub(&self.index_poly(r, scope, cast)?),
             ExprKind::Binary(BinOp::Mul, l, r) => self.index_poly(l, scope, cast)?.mul(&self.index_poly(r, scope, cast)?),
@@ -630,6 +632,11 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// The path to an integer in a struct from outside the body, which leaves it alone.
+    fn fixed_field(&self, e: &Expr) -> Option<String> {
+        field_path(e).filter(|p| self.fx.keeps(p) && (self.inp.int_type_of)(p).is_some())
+    }
+
     fn let_at(&self, name: &str, scope: usize) -> Option<usize> {
         self.lets[..scope].iter().rposition(|l| l.name == name)
     }
@@ -641,6 +648,7 @@ impl<'a> Scanner<'a> {
                 Some(at) => self.type_of(self.lets[at].value?, at),
                 None => Some(OfType::Var(n.clone())),
             },
+            ExprKind::Field(..) => self.fixed_field(e).map(OfType::Var),
             ExprKind::Binary(BinOp::Shl, l, _) => self.type_of(l, scope),
             ExprKind::Binary(_, l, r) => self.type_of(l, scope).or_else(|| self.type_of(r, scope)),
             ExprKind::Cast(_, TypeExpr::Named(t, _)) => Some(OfType::Named(t.clone())),
@@ -662,6 +670,10 @@ impl<'a> Scanner<'a> {
                         Some(())
                     }
                 },
+                ExprKind::Field(..) => {
+                    out.names.insert(self.fixed_field(e)?);
+                    Some(())
+                }
                 ExprKind::Cast(x, _) => {
                     if !bounded {
                         out.tests.push(self.fits(e, scope)?);
@@ -702,7 +714,7 @@ impl<'a> Scanner<'a> {
             // `(a + b) * c` is smaller than `a + b` when `c` is zero.
             let part_is_less = *op == BinOp::Add || matches!(other.kind, ExprKind::Int(n) if n > 0);
             let is_leaf = match &part.kind {
-                ExprKind::Int(_) => true,
+                ExprKind::Int(_) | ExprKind::Field(..) => true,
                 ExprKind::Ident(n) => self.let_at(n, scope).is_none(),
                 _ => false,
             };
@@ -718,7 +730,7 @@ impl<'a> Scanner<'a> {
 }
 
 fn is_len_of(e: &Expr, slice: &str) -> bool {
-    matches!(&e.kind, ExprKind::Field(b, f) if f == "len" && matches!(&b.kind, ExprKind::Ident(n) if n == slice))
+    matches!(&e.kind, ExprKind::Field(b, f) if f == "len" && field_path(b).is_some_and(|p| p == slice))
 }
 
 fn body_has_loop(b: &Block) -> bool {
@@ -787,31 +799,29 @@ fn body_leaves_loop(b: &Block) -> bool {
 /// Slices whose `.len` is compared with something that changes in the loop (`i < w.len`).
 /// That comparison is most likely the access's own bounds guard, which LLVM already uses.
 fn slices_compared_by_len(b: &Block, loop_var: &str, fx: &NameEffects) -> BTreeSet<String> {
-    struct Names<'a>(&'a mut dyn FnMut(&Expr));
+    struct Names<'a>(&'a mut dyn FnMut(&Expr) -> bool);
     impl Visit for Names<'_> {
         fn expr(&mut self, e: &Expr) -> bool {
-            (self.0)(e);
-            true
+            (self.0)(e)
         }
     }
     fn lens(e: &Expr, out: &mut BTreeSet<String>) {
         let mut f = |x: &Expr| {
             if let ExprKind::Field(b, f) = &x.kind {
                 if f == "len" {
-                    if let ExprKind::Ident(n) = &b.kind {
-                        out.insert(n.clone());
-                    }
+                    out.extend(field_path(b));
                 }
             }
+            true
         };
         walk_expr(&mut Names(&mut f), e);
     }
     fn varies(e: &Expr, loop_var: &str, fx: &NameEffects) -> bool {
         let mut hit = false;
         let mut f = |x: &Expr| {
-            if let ExprKind::Ident(n) = &x.kind {
-                hit |= n == loop_var || fx.bound.contains(n) || fx.written.contains(n);
-            }
+            let path = field_path(x);
+            hit |= path.as_ref().is_some_and(|p| p == loop_var || fx.binds(p) || fx.writes(p));
+            path.is_none()
         };
         walk_expr(&mut Names(&mut f), e);
         hit

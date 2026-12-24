@@ -135,6 +135,11 @@ const FILES = {
     ['rows', f32(256 * 256), new Float32Array(256 * 256), 256, 256],
     ['total', f32(N), N],
   ],
+  struct_loops: [
+    ['products', f32(N), f32(N), 20],
+    ['diffuse', f32(256 * 256), 256, 256, 20, new Float32Array(256 * 256)],
+    ['tally', i32(N, 30), i32(N, 30), 20],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {

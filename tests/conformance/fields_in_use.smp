@@ -1,0 +1,25 @@
+//! reject OWN008 x11
+mod fields_in_use;
+struct Part { xs: Vec[u32], n: u32 }
+struct P { all: Vec[u32], one: Vec[u32], k: u32, part: Part }
+fn add(mut a: []u32, b: []u32) { a[0] += b[0]; }
+fn both(mut a: []u32, mut b: []u32) { a[0] = b[0]; }
+
+pub fn its_struct_is_replaced(mut p: P) u32 { let xs = p.part.xs[0..]; p.part = Part { xs: [], n: 0 }; ret xs[0]; }
+pub fn all_of_it_is_replaced(mut p: P, move q: P) u32 { let xs = p.part.xs[0..]; p = q; ret xs[0]; }
+pub fn the_field_is_replaced(mut p: P) u32 { let xs = p.all[0..]; p.all = []; ret xs[0]; }
+pub fn a_closure_has_the_field(mut p: P) u32 { let mut f = |x| { p.k += x; 7 }; let a = f(1); p.k = 3; ret a + f(2); }
+pub fn a_closure_has_the_struct(mut p: P) u32 { let mut f = |x| { p.part.n += x; 7 }; let a = f(1); p.part = Part { xs: [], n: 0 }; ret a + f(2); }
+
+// Rust borrows all of a `Vec` to get to one of its elements.
+pub fn elements_of_a_vec(mut ps: Vec[P]) { add(mut ps[0].all, ps[0].one); }
+pub fn two_fields_of_an_element(mut ps: Vec[P]) { both(mut ps[0].all, mut ps[1].one); }
+pub fn a_slice_of_an_element(mut ps: Vec[P]) u32 { let xs = ps[0].all[0..]; ps[1].one.push(1); ret xs[0]; }
+pub fn a_closure_with_an_element(mut ps: Vec[P]) u32 { let mut f = |x| { ps[0].k += x; 7 }; let a = f(1) + ps[1].part.n; ret a + f(2); }
+pub fn a_closure_with_an_element_of_a_slice(mut ps: []P) u32 { let mut f = |x| { ps[0].k += x; 7 }; let a = f(1) + ps[1].part.n; ret a + f(2); }
+pub fn one_lane_by_two_names() { let mut v = vec3(1.0, 2.0, 3.0); lane(mut v.x, mut v.r); }
+fn lane(mut x: f32, mut y: f32) { x = y; }
+
+pub fn fine(mut p: P) u32 { let xs = p.part.xs[0..]; p.part.n = 3; p.all = []; p.k += xs[0]; ret xs[1]; }
+pub fn fine_in_a_slice(mut ps: []P) u32 { let xs = ps[0].all[0..]; ps[1].one.push(1); ps[0].k = 2; add(mut ps[0].one, ps[1].part.xs); ret xs[0]; }
+pub fn fine_with_a_closure(mut p: P) u32 { let mut f = |x| { p.k += x; 7 }; let a = f(1); p.all.push(a); p.part.n = 1; ret a + f(2) + p.one[0]; }

@@ -1,0 +1,25 @@
+//! reject OWN001 x10
+mod fields_overlap;
+struct Part { xs: Vec[u32], n: u32 }
+struct P { all: Vec[u32], one: Vec[u32], k: u32, part: Part }
+fn whole(mut p: P, xs: []u32) { p.k += xs[0]; }
+fn both(mut a: []u32, mut b: []u32) { a[0] = b[0]; }
+fn add(mut a: []u32, b: []u32) { a[0] += b[0]; }
+fn read_first(b: []u32, mut a: []u32) { a[0] += b[0]; }
+fn part_and(mut q: Part, xs: []u32) { q.n += xs[0]; }
+fn plus(mut a: Vec[u32], q: Part) { a.push(q.n); }
+fn number(mut n: u32, p: P) { n += p.k; }
+
+pub fn a_struct_and_its_field(mut p: P) { whole(mut p, p.one); }
+pub fn a_part_and_its_field(mut p: P) { part_and(mut p.part, p.part.xs); }
+pub fn a_field_and_its_struct(mut p: P) { plus(mut p.part.xs, p.part); }
+pub fn a_number_and_its_struct(mut p: P) { number(mut p.k, p); }
+pub fn one_field_twice(mut p: P) { both(mut p.all, mut p.all); }
+pub fn one_field_twice_read(mut p: P) { add(mut p.all, p.all); }
+pub fn read_and_mut(mut p: P) { read_first(p.all, mut p.all); }
+pub fn two_parts(mut p: P) { both(mut p.all[0..1], mut p.all[1..2]); }
+pub fn an_element_and_its_list(mut ps: []Part) { part_and(mut ps[0], ps[0].xs); }
+pub fn two_elements(mut ps: []Part) { both(mut ps[0].xs, mut ps[1].xs); }
+
+pub fn fine(mut p: P) { add(mut p.all, p.one); both(mut p.all, mut p.part.xs); plus(mut p.all, p.part); part_and(mut p.part, p.one); }
+pub fn numbers_are_fine(mut p: P) { whole(mut p, [p.k]); add(mut p.all, [p.all[0]]); }
