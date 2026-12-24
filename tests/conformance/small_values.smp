@@ -1,0 +1,105 @@
+// Arrays, `Vec2` to `Vec4` and structs of numbers go to a caller outside and come back.
+mod small_values;
+
+const N: usize = 3;
+pub struct Box3 { low: [f32; N], high: [f32; N] }
+
+//= bounds([1, -2, 3, -4, 5, 6]) -> { low: [-4, -2, 3], high: [1, 5, 6] }
+//= bounds([NaN, -0, 1]) -> { low: [Infinity, -0, 1], high: [-Infinity, -0, 1] }
+//= bounds([]) -> { low: [Infinity, Infinity, Infinity], high: [-Infinity, -Infinity, -Infinity] }
+pub fn bounds(xs: []f32) Box3 {
+  let mut b = Box3 { low: [f32::INFINITY; 3], high: [f32::NEG_INFINITY; 3] };
+  for i in 0..xs.len {
+    let k: usize = i % 3;
+    b.low[k] = min_f32(xs[i], b.low[k]);
+    b.high[k] = max_f32(xs[i], b.high[k]);
+  }
+  ret b;
+}
+
+//= inside({ low: [0, 0, 0], high: [1, 1, 1] }, { x: 0.5, y: 0.5, z: 1 }) -> true
+//= inside({ low: [0, 0, 0], high: [1, 1, 1] }, { x: 0.5, y: 0.5, z: NaN }) -> false
+pub fn inside(b: Box3, p: Vec3) bool {
+  let at = [p.x, p.y, p.z];
+  for k in 0..3 { if !(at[k] >= b.low[k] && at[k] <= b.high[k]) { ret false; } }
+  ret true;
+}
+
+// Every type of number, with a hole behind each small one.
+pub struct Mixed { ok: bool, big: u64, tiny: i8, least: i64, short: u16, half: f32, byte: u8, exact: f64, place: usize, on: bool }
+//= mixed({ ok: true, big: 18446744073709551615n, tiny: -128, least: -9223372036854775808n, short: 65535, half: -0, byte: 255, exact: NaN, place: 4294967295, on: false }) -> { ok: false, big: 0n, tiny: -127, least: 9223372036854775807n, short: 1, half: 0, byte: 0, exact: NaN, place: 4294967294, on: true }
+pub fn mixed(m: Mixed) Mixed {
+  ret Mixed {
+    ok: !m.ok, big: m.big.wrapping_add(1), tiny: m.tiny + 1, least: m.least.wrapping_sub(1), short: m.short.wrapping_add(2),
+    half: -m.half, byte: m.byte.wrapping_add(1), exact: -m.exact, place: m.place - 1, on: !m.on,
+  };
+}
+
+pub struct Cell { on: bool, at: [i16; 2] }
+pub struct Grid { cells: [[Cell; 2]; 2], flags: [bool; 3], size: Vec2 }
+//= turned({ cells: [[{ on: true, at: [1, 2] }, { on: false, at: [3, 4] }], [{ on: false, at: [5, 6] }, { on: true, at: [7, 8] }]], flags: [true, false, false], size: { x: 2, y: 3 } }) -> { cells: [[{ on: true, at: [1, 2] }, { on: false, at: [5, 6] }], [{ on: false, at: [3, 4] }, { on: true, at: [7, 8] }]], flags: [false, false, true], size: { x: 3, y: 2 } }
+pub fn turned(g: Grid) Grid {
+  let mut t = copy(g);
+  t.cells[0][1] = copy(g.cells[1][0]);
+  t.cells[1][0] = copy(g.cells[0][1]);
+  t.flags.reverse();
+  t.size = vec2(g.size.y, g.size.x);
+  ret t;
+}
+
+//= grow({ low: [0, 0, 0], high: [1, 1, 1] }, 0.5, [1, 2, 3, 4]) -> void; b={ low: [-0.5, -0.5, -0.5], high: [1.5, 1.5, 1.5] }; m=[2, 4, 6, 8]
+pub fn grow(mut b: Box3, by: f32, mut m: [f32; 4]) {
+  for k in 0..3 { b.low[k] -= by; b.high[k] += by; }
+  for k in 0..4 { m[k] *= 2.0; }
+}
+
+//= flip([true, false, true], { on: false, at: [1, 2] }) -> 2; all=[false, true, false]; c={ on: true, at: [1, 2] }
+pub fn flip(mut all: [bool; 3], mut c: Cell) usize {
+  for k in 0..3 { all[k] = !all[k]; }
+  c.on = !c.on;
+  let mut n: usize = 0;
+  for k in 0..3 { if !all[k] { n += 1; } }
+  ret n;
+}
+
+@copy pub struct Pair { a: i64, b: u32 }
+//= pairs({ a: -1n, b: 7 }, { a: 5n, b: 8 }) -> [{ a: 5n, b: 8 }, { a: -1n, b: 7 }]
+pub fn pairs(p: Pair, move q: Pair) [Pair; 2] { ret [q, p]; }
+
+//= product([1, 2, 3, 4], [5, 6, 7, 8]) -> [19, 22, 43, 50]
+pub fn product(a: [f64; 4], b: [f64; 4]) [f64; 4] {
+  ret [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3]];
+}
+
+//= counted([1, 0, 3], [0, 0, 0]) -> { n: 2, full: false }; out=[1, 3, 0]
+//= counted([1, 2, 3], [0, 0]) -> trap
+pub struct Counted { n: u32, full: bool }
+pub fn counted(xs: []i32, mut out: []i32) Counted {
+  let mut n: u32 = 0;
+  for i in 0..xs.len { if xs[i] != 0 { out[n as usize] = xs[i]; n += 1; } }
+  ret Counted { n: n, full: n as usize == out.len };
+}
+
+//= colours({ x: 1, y: 2, z: 3, w: 4 }) -> { x: 4, y: 3, z: 2, w: 1 }
+pub fn colours(c: Vec4) Vec4 { ret vec4(c.w, c.z, c.y, c.x); }
+
+//= long([1, 2, 3], 9) -> [1, 2, 3, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+pub fn long(xs: []u8, rest: u8) [u8; 12] { let mut t: [u8; 12] = [rest; 12]; for i in 0..xs.len { t[i] = xs[i]; } ret t; }
+
+// What a verified function takes for granted about a struct is tested when it comes from outside.
+pub struct Within { at: usize, end: usize } inv at < end
+//= element([10, 20, 30], { at: 1, end: 3 }) -> 20
+//= element([10, 20, 30], { at: 7, end: 3 }) -> trap
+@verify(bounds)
+pub fn element(xs: []u32, w: Within) u32 req w.end <= xs.len { ret xs[w.at]; }
+
+//= both(true, false) -> 1
+//= both(true, true) -> 2
+pub fn both(a: bool, b: bool) u32 { ret (a as u32) + (b as u32); }
+//= set([true, false, true], [true, false, false]) -> 2; out=[true, true, false]
+pub fn set(xs: []bool, mut out: []bool) usize {
+  let mut n: usize = 0;
+  for i in 0..xs.len { if xs[i] { n += 1; } }
+  for i in 0..out.len { out[i] = i < n; }
+  ret n;
+}
