@@ -261,7 +261,14 @@ export function verifier(prog, word) {
     }
 
     // For a call from outside this only decides whether the promises count.
-    const asked = f.req.every((c) => holds(c) === true) && f.params.every((p, i) => !p.struct || (STRUCT_INV[p.struct]?.(args[i]) ?? true));
+    // The test at the entry computes as the program does: a `req` whose own sum overflows stops the call.
+    const passes = (c) => {
+      if (depth > 1) return holds(c) === true;
+      const was = met;
+      met = false;
+      try { return ev(c); } catch (e) { if (e instanceof Trap) return false; throw e; } finally { met = was; }
+    };
+    const asked = f.req.every(passes) && f.params.every((p, i) => !p.struct || (STRUCT_INV[p.struct]?.(args[i]) ?? true));
     if (only) return asked;
     if (!asked && depth > 1) { promise(false, `\`req\` of \`${f.name}\` is false`); throw new Budget(); }
     if (!asked) met = false;

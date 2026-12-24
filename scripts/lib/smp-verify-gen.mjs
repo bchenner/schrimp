@@ -812,7 +812,7 @@ export function printVerified(prog, marks = []) {
         break;
       case 'mst': out += `match ${ex(s.i)} { ${s.of} => `; body(s.t); out += ', _ => '; body(s.body); out += ' }'; break;
       case 'for': case 'while':
-        out += s.k === 'for' ? `for ${s.v} in ${ex(s.lo)}..${s.incl ? '=' : ''}${ex(s.hi)}` : `while ${ex(s.c)}`;
+        out += s.k === 'for' ? `for ${s.v} in ${s.ty !== 'i32' && bare(s.hi) ? typed(s.lo) : ex(s.lo)}..${s.incl ? '=' : ''}${ex(s.hi)}` : `while ${ex(s.c)}`;
         for (const c of s.invs) mark(c, s.invs, () => { out += `\n${p}  inv ${ex(c)}`; });
         if (s.dec) out += `\n${p}  decreases ${ex(s.dec)}`;
         out += `\n${p}`;
