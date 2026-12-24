@@ -393,7 +393,7 @@ function kernel(R, name, consts, helpers) {
   return { name, params, size, text: `${attrs.join('\n')}\ngpu fn ${name}(${decl}) {\n${g.lines.join('\n')}\n}\n` };
 }
 
-/// A program with `n` kernels, and `pub fn r_<kernel>` for each, which wasm can call.
+/// A program with `n` kernels.
 export function genKernels(R, name, n) {
   const consts = [
     { name: 'KI', ty: 'i32', text: `const KI: i32 = ${R.pick(['-7', '3', '2147483647', '-2147483648'])};` },
@@ -405,12 +405,7 @@ export function genKernels(R, name, n) {
   const helpers = [];
   for (let i = 0; i < 4; i++) helpers.push(helper(R, `${R.pick(['h', 'mix', 'select'])}${i}`, consts, [...helpers]));
   const kernels = Array.from({ length: n }, (_, i) => kernel(R, `k${i}`, consts, helpers));
-  const wrap = (k) => {
-    const flat = k.params.flatMap((p) => (p.ty === 'Vec3' ? [...'xyz'].map((l) => `${p.name}_${l}: f32`) : [`${p.mut ? 'mut ' : ''}${p.name}: ${p.slice ? '[]' : ''}${p.ty}`]));
-    const args = k.params.map((p) => (p.ty === 'Vec3' ? `vec3(${[...'xyz'].map((l) => `${p.name}_${l}`).join(', ')})` : `${p.mut ? 'mut ' : ''}${p.name}`));
-    return `pub fn r_${k.name}(${flat.join(', ')}) { ${k.name}(${args.join(', ')}); }\n`;
-  };
-  const text = [`mod ${name};`, ...consts.map((c) => c.text), ...helpers.map((h) => h.text), ...kernels.map((k) => k.text + wrap(k))].join('\n');
+  const text = [`mod ${name};`, ...consts.map((c) => c.text), ...helpers.map((h) => h.text), ...kernels.map((k) => k.text)].join('\n');
   return { kernels, text };
 }
 
@@ -436,4 +431,38 @@ export function genInput(R, k) {
   });
   const size = k.size.length === 2 ? [w, h] : [n, 1];
   return { values, groups: [Math.ceil(size[0] / k.size[0]), Math.ceil(size[1] / (k.size[1] ?? 1))] };
+}
+
+/// The program with one word changed: another type, name, function or operator, or a number of another kind.
+export function makeMistake(R, text) {
+  const tokens = text.split(/(\s+|[(){}[\],;]|\b)/).filter((t) => t);
+  const start = tokens.lastIndexOf('gpu');
+  const words = 'gpu fn let mut if else for in while ret break cont as i32 u32 f32 bool Vec3 usize'.split(' ');
+  const names = [...new Set(tokens.slice(start).filter((t) => /^[a-z_]\w*$/i.test(t) && !words.includes(t)))];
+  const alike = [
+    ['i32', 'u32', 'f32', 'bool', 'Vec3', 'usize'],
+    ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '&&', '||', '==', '<', '>='],
+    ['tid', 'gid_x', 'gid_y', 'lid_x', 'lid_y'],
+    ['break', 'cont', 'ret'],
+  ];
+  for (;;) {
+    // Mostly in the kernel, which comes last.
+    const i = R.chance(0.8) ? start + R.int(tokens.length - start) : R.int(tokens.length);
+    const t = tokens[i];
+    const row = alike.find((a) => a.includes(t.trim()));
+    let to = null;
+    if (t.trim() === 'as' && R.chance(0.5)) {
+      const changed = [...tokens];
+      changed.splice(i, 3);
+      return { text: changed.join(''), what: `\`as ${tokens[i + 2]}\` left out` };
+    }
+    if (row) to = R.pick(row);
+    else if (/^\d+$/.test(t) && tokens[i + 1] !== '.' && tokens[i - 1] !== '.') to = R.pick([`${t}.0`, '0', '32', '4294967295', '-1']);
+    else if (/_(f32|i32|u32)$/.test(t)) to = t.replace(/\w{3}$/, R.pick(['f32', 'i32', 'u32']));
+    else if (names.includes(t)) to = R.pick(names);
+    if (to === null || to === t.trim()) continue;
+    const changed = [...tokens];
+    changed[i] = t.replace(t.trim(), () => to);
+    return { text: changed.join(''), what: `\`${t.trim()}\` became \`${to}\`` };
+  }
 }

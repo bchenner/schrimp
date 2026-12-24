@@ -1,0 +1,27 @@
+mod gpu_left_out;
+// What a shader cannot do is an error of `smp check`, not of the program that reads the shader.
+//! reject GPU014 x19
+//! reject GPU014 at gpu_left_out.smp:13
+struct Point { x: f32, y: f32 }
+fn plain(x: f32) f32 { ret x; }
+gpu fn returns(mut out: []f32) f32 { ret 1.0; }
+gpu fn generic[T: Num](x: T, mut out: []f32) { out[tid] = 1.0; }
+gpu fn again(mut out: []f32) { again(mut out); }
+@gpu_helper fn deeper(n: u32) u32 { if n == 0 { ret 0; } ret deeper(n - 1); }
+gpu fn deep(mut out: []u32) { out[tid] = deeper(3); }
+gpu fn cpu(mut out: []f32) { out[tid] = plain(1.0); }
+gpu fn renamed(mut out: []f32) { let z = out; }
+gpu fn place(mut out: []f32) { tid = 3; }
+gpu fn vecs(mut out: Vec[f32]) { }
+gpu fn structs(ps: []Point, mut out: []f32) { }
+gpu fn list(mut out: []f32) { let t = [1.0, 2.0]; }
+gpu fn grows(mut out: []f32) { let mut v: Vec[f32] = vec_new(); v.push(1.0); }
+gpu fn point(mut out: []f32) { let p = Point { x: 1.0, y: 2.0 }; }
+gpu fn part(xs: []f32, mut out: []f32) { let ys = xs[1..3]; }
+gpu fn chosen(mut out: []u32) { out[tid] = match tid { 0 => 1, _ => 2 }; }
+gpu fn text(mut out: []u32) { println("x"); }
+gpu fn exact(xs: []f32, mut out: []f32) { out[tid] = xs[tid].tanh(); }
+gpu fn filter(mut out: []f32) { }
+gpu fn clamp(xs: []i32, mut out: []i32) { out[tid] = clamp_i32(xs[tid], 0, 9); }
+// `clamp` hides the `clamp` of WGSL, which its shader needs. This one hides nothing that is called here.
+gpu fn cross(mut out: []f32) { let filter = 1.0; out[tid] = filter; }

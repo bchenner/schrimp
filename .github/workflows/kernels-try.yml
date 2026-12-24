@@ -28,4 +28,4 @@ jobs:
           cargo build --release --manifest-path compiler/gpu-runner/Cargo.toml
           compiler/gpu-runner/target/release/schrimp-gpu info
       - run: |
-          timeout 600 node scripts/test-kernels.mjs --programs=12 --show=6
+          timeout 900 node scripts/test-kernels.mjs --programs=60 --seed=${{ github.run_number }}000 --mistakes=400 --show=6

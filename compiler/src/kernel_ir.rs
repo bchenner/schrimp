@@ -513,9 +513,7 @@ pub fn lower_kernels(prog: &Program, types: &TypeInfo) -> Kernels {
         }
         out.diags.extend(diags.into_iter().map(|d| (f.span, d)));
     }
-    if out.diags.is_empty() {
-        recursion(&w, &mut out);
-    }
+    recursion(&w, &mut out);
     out.consts = w.consts;
     out
 }
