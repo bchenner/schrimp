@@ -1,0 +1,6 @@
+//! reject BND001 x1
+mod verify_gather;
+// Nothing is known of the lanes of a vector, so a function that promises its bounds cannot use `gather`.
+
+@verify(bounds)
+fn looked_up(xs: []f32, at: U32x4) F32x4 { ret F32x4::gather(xs, at); }

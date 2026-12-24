@@ -1,12 +1,13 @@
 // Every operation of the SIMD types gives the same bits in all builds: wasm --release (SIMD128
-// instructions), wasm debug (scalar bodies), native x86-64 (SSE2), native with --native-cpu (SSE4.1
-// and FMA where the CPU has them) and native with the scalar bodies. Then the code section of the
+// instructions), wasm debug (scalar bodies), native (SSE2 on x86-64), native with --native-cpu (SSE4.1
+// and FMA where the CPU has them) and native x86-64 with the scalar bodies. Then the code section of the
 // release .wasm must hold the instruction expected for each operation.
 //
 // Inputs are all pairs of edge values (NaN, infinities, denormals, -0.0, integer extremes) and random bits.
 //
 // usage: node scripts/test-simd.mjs [--seed=N] [--filter=name]     needs python 3 for the native builds
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,6 +56,7 @@ for (const v of Object.keys(LANES)) {
   op(`${id}_hmax`, [v], lane, 'a.hmax()', `i8x16.shuffle ${isF ? `${w}.pmax` : `${w}.max${sign}|${w}.min${sign}`}`);
   const m = { F32x4: 'i32x4', F64x2: 'i64x2' }[v] ?? w;
   op(`${id}_bitmask`, both, 'u32', 'a.lt(b).bitmask()', `${m}.bitmask`);
+  op(`${id}_count`, both, 'u32', 'a.lt(b).count()', `${m}.bitmask`);
   op(`${id}_any`, both, 'u32', 'if a.lt(b).any() { 1 } else { 0 }', 'v128.any_true');
   op(`${id}_all`, both, 'u32', 'if a.lt(b).all() { 1 } else { 0 }', `${m}.all_true`);
   for (const [f, x] of [['and', 'v128.and|v128.andnot|v128.bitselect'], ['or', 'v128.or'], ['xor', 'v128.xor'], ['not', 'v128.not|v128.andnot|v128.bitselect|v128.xor']]) {
@@ -72,6 +74,9 @@ for (const v of Object.keys(LANES)) {
     op(`${id}_sqrt`, [v], v, 'a.sqrt()', `${w}.sqrt`);
     op(`${id}_sqrt_lane`, [v], lane, 'a.sqrt().lane(1)', `${w}.sqrt`);
     op(`${id}_clamp`, [v, v, v], v, 'a.clamp(b, c)', `${w}.pmin ${w}.pmax`);
+    op(`${id}_flush`, [v], v, 'a.flush()', `${w}.abs`);
+    for (const f of ['sin', 'cos', 'tan', 'exp', 'exp2', 'ln', 'log2']) op(`${id}_${f}`, [v], v, `a.${f}()`, `${w}.mul`);
+    op(`${id}_sin_cos`, [v], v, 'a.sin_cos().sin.sub(a.sin_cos().cos)', `${w}.mul`);
     for (const [f, x] of [['floor', 'floor'], ['ceil', 'ceil'], ['trunc', 'trunc'], ['round_even', 'nearest']]) op(`${id}_${f}`, [v], v, `a.${f}()`, `${w}.${x}`);
   }
   if (v !== 'U32x4' && v !== 'U8x16') for (const f of ['neg', 'abs']) op(`${id}_${f}`, [v], v, `a.${f}()`, `${w}.${f}`);
@@ -82,6 +87,17 @@ for (const v of Object.keys(LANES)) {
   }
   if (v === 'I16x8' || v === 'U8x16') for (const f of ['sat_add', 'sat_sub']) op(`${id}_${f}`, both, v, `a.${f}(b)`, `${w}.${f.slice(4)}_sat${sign}`);
 }
+for (const v of ['F32x4', 'I32x4', 'U32x4']) {
+  op(`${v.toLowerCase()}_pack`, [v, v], v, 'a.pack(a.lt(b))', 'i8x16.swizzle');
+  for (const at of ['I32x4', 'U32x4']) op(`${v.toLowerCase()}_gather_${at.toLowerCase()}`, [at, v], v, `${v}::gather(xb, a.and(${at}::splat(8191)))`, 'i32x4.extract_lane');
+}
+for (const f of ['pow', 'atan2']) op(`f32x4_${f}`, ['F32x4', 'F32x4'], 'F32x4', `a.${f}(b)`, 'f32x4.div|f64x2.div');
+for (const f of ['asin', 'acos']) op(`f32x4_${f}`, ['F32x4'], 'F32x4', `a.${f}()`, 'f32x4.sqrt');
+op('f32x4_to_u32', ['F32x4'], 'U32x4', 'a.to_u32()', 'i32x4.trunc_sat_f32x4_u');
+op('u32x4_to_f32', ['U32x4'], 'F32x4', 'a.to_f32()', 'f32x4.convert_i32x4_u');
+op('f64x2_to_i32', ['F64x2'], 'I32x4', 'a.to_i32()', 'i32x4.trunc_sat_f64x2_s_zero');
+op('i32x4_to_f64_lo', ['I32x4'], 'F64x2', 'a.to_f64_lo()', 'f64x2.convert_low_i32x4_s');
+op('i32x4_to_f64_hi', ['I32x4'], 'F64x2', 'a.to_f64_hi()', 'f64x2.convert_low_i32x4_s');
 op('f32x4_fma', ['F32x4', 'F32x4', 'F32x4'], 'F32x4', 'a.fma(b, c)', 'f64x2.promote_low_f32x4 f64x2.mul f64x2.add');
 op('f32x4_to_i32', ['F32x4'], 'I32x4', 'a.to_i32()', 'i32x4.trunc_sat_f32x4_s');
 op('f32x4_to_bits', ['F32x4'], 'U32x4', 'a.to_bits()', 'f32x4.ne|f32x4.eq');
@@ -225,12 +241,13 @@ function buildScalar(from) {
 const wasmDir = build('wasm', '--target=wasm', '--release');
 const wasm = path.join(wasmDir, 'simd_ops.wasm');
 const results = { 'wasm --release': runWasm(wasm), 'wasm debug': runWasm(path.join(build('wasm-debug', '--target=wasm'), 'simd_ops.wasm')) };
-if (python && process.arch === 'x64') {
-  const sse2 = build('native', '--target=cdylib', '--release');
-  results['native SSE2'] = runNative(sse2);
+if (python) {
+  const native = build('native', '--target=cdylib', '--release');
+  results[`native ${process.arch}`] = runNative(native);
   results['native --native-cpu'] = runNative(build('native-cpu', '--target=cdylib', '--release', '--native-cpu'));
-  results['native scalar'] = runNative(buildScalar(sse2));
-} else console.log('no python 3 or not x86-64: only the wasm builds are compared');
+  // Elsewhere the scalar bodies are all there is.
+  if (process.arch === 'x64') results['native scalar'] = runNative(buildScalar(native));
+} else console.log('no python 3: only the wasm builds are compared');
 
 // --- compare ---
 const failures = [];
@@ -268,7 +285,9 @@ if (code.get('shift_by_amount').straight) failures.push('a shift by a variable a
 const debugOps = [...simdInstructions(fs.readFileSync(path.join(tmp, 'wasm-debug', 'simd_ops.wasm'))).values()].flatMap((f) => [...f.simd()]);
 if (debugOps.length) failures.push(`the debug build should hold no SIMD instructions, it has ${[...new Set(debugOps)].join(' ')}`);
 
+// The same on every system, so that two runs can be compared.
+const digest = crypto.createHash('sha256').update(ref).digest('hex').slice(0, 32);
 if (!process.argv.includes('--keep')) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); else console.log(tmp);
 for (const f of failures) console.error(`FAIL ${f}`);
-console.log(JSON.stringify({ ok: failures.length === 0, operations: picked.length, builds: Object.keys(results), lanes_compared: compared, instructions_checked: instructions, failed: failures.length }));
+console.log(JSON.stringify({ ok: failures.length === 0, operations: picked.length, builds: Object.keys(results), lanes_compared: compared, instructions_checked: instructions, digest, failed: failures.length }));
 process.exit(failures.length ? 1 : 0);

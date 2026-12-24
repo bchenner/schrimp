@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, changes_number, place_root, plain_range, walk_block, walk_expr};
+use crate::ast_walk::{Visit, changes_number, place_root, plain_range, vector_gather, walk_block, walk_expr};
 use crate::builtins::on_a_number;
 use crate::num_ranges::builtin_rets;
 use crate::sha256::sha256_hex;
@@ -2444,6 +2444,10 @@ impl<'a> VcGen<'a> {
                 return self.simd_load(simd, args, e, env, m);
             }
             let vals = self.args(None, args, env, m);
+            if m == Mode::Run && self.wants_bounds && vector_gather(callee, args).is_some() {
+                let (goal, hint) = (self.no_proof(), "the lanes of a vector are not known here: read `xs[i]` with an `i` that `req`, `inv` or a guard keeps in range");
+                self.oblige(env, ObligationKind::Bounds, "bounds_gather".to_string(), e.span, self.text(e.span), goal, hint, None);
+            }
             // `u32::pow(x, k)` is `x.pow(k)`.
             if let (Some(name), Some(_), Mode::Run) = (p.last(), p.first().and_then(|t| width(&named(t))), m) {
                 self.method_stops(name, None, e, env);

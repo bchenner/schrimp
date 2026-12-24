@@ -5,7 +5,7 @@
 //! - two rows with the same name and another number of parameters are two ways to call it;
 //! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver;
 //! - `[T: Clone]` says what a type argument must be able to do, also one of the receiver: `fn sort[T: Sort]()`.
-//!   Besides the bounds a program can write there are `Sort`, `Hash` and `Inspect`, see `abilities.rs`;
+//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect` and `Places`, see `abilities.rs`;
 //! - `Any` is a value the type checker does not look at (closures, borrowed Rust types, values that
 //!   codegen casts to the right type).
 //!
@@ -81,6 +81,10 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn exp_f32(x: f32) f32", "fn log_f32(x: f32) f32", "fn pow_f32(a: f32, b: f32) f32",
         "fn atan2_f32(y: f32, x: f32) f32", "fn mix_f32(a: f32, b: f32, t: f32) f32",
         "fn smoothstep_f32(e0: f32, e1: f32, x: f32) f32",
+        "fn sin_f64(x: f64) f64", "fn cos_f64(x: f64) f64", "fn tan_f64(x: f64) f64",
+        "fn exp_f64(x: f64) f64", "fn log_f64(x: f64) f64", "fn pow_f64(a: f64, b: f64) f64",
+        "fn atan2_f64(y: f64, x: f64) f64", "fn mix_f64(a: f64, b: f64, t: f64) f64",
+        "fn smoothstep_f64(e0: f64, e1: f64, x: f64) f64",
         "fn smp_canon_f32(x: f32) f32", "fn smp_canon_f64(x: f64) f64",
     ]),
     group("Vectors", &[
@@ -195,6 +199,7 @@ pub const TYPES: &[&str] = &[
     "struct F16 {}", "struct Bf16 {}", "struct F8E4 {}", "struct F8E5 {}",
     "struct F32x4 {}", "struct F64x2 {}", "struct I32x4 {}", "struct U32x4 {}", "struct I16x8 {}", "struct U8x16 {}",
     "struct M32x4 {}", "struct M64x2 {}", "struct M16x8 {}", "struct M8x16 {}",
+    "struct SinCos[T] { sin: T, cos: T }",
 ];
 
 /// Second spelling of a runtime type.
@@ -350,7 +355,7 @@ is_ascii_whitespace make_ascii_lowercase make_ascii_uppercase to_ascii_lowercase
             "fn min(o: Self) Self", "fn max(o: Self) Self", "fn clamp(lo: Self, hi: Self) Self",
             "fn div_euclid(o: Self) Self", "fn rem_euclid(o: Self) Self",
             "fn is_nan() bool", "fn is_finite() bool", "fn is_infinite() bool", "fn is_normal() bool",
-            "fn is_sign_negative() bool", "fn is_sign_positive() bool",
+            "fn is_sign_negative() bool", "fn is_sign_positive() bool", "fn flush() Self",
             "fn to_string() str", "fn clone() Self",
         ],
         statics: &[],
@@ -604,8 +609,9 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         rows: &[
             "fn swizzle(a: usize, b: usize, c: usize, d: usize) Self",
             "fn shuffle(w: Self, a: usize, b: usize, c: usize, d: usize) Self",
+            "fn pack(m: M) Self",
         ],
-        statics: &["fn new(a: T, b: T, c: T, d: T) Self"],
+        statics: &["fn new(a: T, b: T, c: T, d: T) Self", "fn gather[I: Places](xs: []T, at: I) Self"],
         also: "",
     },
     Methods {
@@ -629,7 +635,9 @@ max min or or_else partial_cmp transpose unwrap_or_else",
     on("float vector[T, M]", &[
         "fn mul(o: Self) Self", "fn div(o: Self) Self", "fn neg() Self", "fn abs() Self", "fn sqrt() Self",
         "fn floor() Self", "fn ceil() Self", "fn trunc() Self", "fn round_even() Self", "fn clamp(lo: Self, hi: Self) Self",
-        "fn hsum() T",
+        "fn hsum() T", "fn flush() Self",
+        "fn sin() Self", "fn cos() Self", "fn tan() Self", "fn sin_cos() SinCos[Self]",
+        "fn exp() Self", "fn exp2() Self", "fn ln() Self", "fn log2() Self",
     ]),
     on("int32 vector[T, M]", &["fn mul(o: Self) Self", "fn shl(k: u32) Self", "fn shr(k: u32) Self", "fn hsum() T"]),
     on("bits", &["fn and(o: Self) Self", "fn or(o: Self) Self", "fn xor(o: Self) Self", "fn not() Self"]),
@@ -637,6 +645,7 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         on: "mask",
         rows: &[
             "fn select[V](a: V, b: V) V", "fn any() bool", "fn all() bool", "fn bitmask() u32", "fn lane(i: usize) bool",
+            "fn count() u32",
         ],
         statics: &["fn splat(b: bool) Self"],
         also: "",
@@ -645,14 +654,18 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         on: "F32x4",
         rows: &[
             "fn fma(b: Self, c: Self) Self", "fn to_i32() I32x4", "fn to_bits() U32x4", "fn widen_lo() F64x2", "fn widen_hi() F64x2",
+            "fn to_u32() U32x4", "fn pow(y: Self) Self", "fn atan2(x: Self) Self", "fn asin() Self", "fn acos() Self",
         ],
         statics: &["fn from_bits(b: U32x4) Self", "fn narrow(lo: F64x2, hi: F64x2) Self"],
         also: "",
     },
-    on("I32x4", &["fn neg() Self", "fn abs() Self", "fn to_f32() F32x4", "fn to_u32() U32x4"]),
+    on("F64x2", &["fn to_i32() I32x4"]),
+    on("I32x4", &[
+        "fn neg() Self", "fn abs() Self", "fn to_f32() F32x4", "fn to_u32() U32x4", "fn to_f64_lo() F64x2", "fn to_f64_hi() F64x2",
+    ]),
     Methods {
         on: "U32x4",
-        rows: &["fn rotate_left(k: u32) Self", "fn to_i32() I32x4", "fn to_bytes() U8x16"],
+        rows: &["fn rotate_left(k: u32) Self", "fn to_i32() I32x4", "fn to_f32() F32x4", "fn to_bytes() U8x16"],
         statics: &["fn from_bytes(b: U8x16) Self"],
         also: "",
     },
@@ -800,7 +813,7 @@ pub fn is_number_type(name: &str) -> bool {
 pub fn copies(name: &str) -> Option<bool> {
     const COPY: &[&str] = &[
         "Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io", "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
-        "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf",
+        "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf", "SinCos",
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",

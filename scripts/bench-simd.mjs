@@ -1,6 +1,7 @@
 // Times each kernel of benchmarks/simd_kernels.smp written with plain numbers against the same one
 // written with 128-bit vectors, in wasm (this Node) and as a native library (called from Python).
-// Runs are interleaved, each number is the best of --runs, and both versions must give the same bytes.
+// Runs are interleaved, each number is the best of --runs, and both versions must give the same bytes, or
+// numbers that are close where a math function of the system is compared with one on vectors.
 //
 // usage: node scripts/bench-simd.mjs [--runs=40] [--native-cpu]
 
@@ -17,9 +18,11 @@ const SMP = path.resolve(import.meta.dirname, '../benchmarks/simd_kernels.smp');
 let seed = 7;
 const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
 const f32 = (n, lo = -1, hi = 1) => Float32Array.from({ length: n }, () => lo + (hi - lo) * rnd());
+const f64 = (n, lo, hi) => Float64Array.from(f32(n, lo, hi));
+const u32 = (n, below) => Uint32Array.from({ length: n }, () => Math.floor(rnd() * below));
 const u8 = (n) => Uint8Array.from({ length: n }, () => Math.floor(rnd() * 256));
 
-// name, what one call works on, arguments: a typed array is a slice, a number an f32
+// name, what one call works on, arguments: a typed array is a slice, a number an f32. Then how far numbers may be apart.
 const KERNELS = [
   ['mat4_mul', '256 matrices', [f32(4096), f32(4096), new Float32Array(4096)]],
   ['bounds', '1024 points', [f32(3072, -100, 100), new Float32Array(6)]],
@@ -29,8 +32,26 @@ const KERNELS = [
   ['yuv', '4096 pixels', [u8(4096), u8(2048), u8(2048), new Uint8Array(16384)]],
   ['mix', '4096 samples', [f32(4096), f32(4096), 0.8, 0.7, new Int16Array(4096)]],
   ['peak', '4096 f32', [f32(4096)]],
+  ['sine', '4096 f32', [f32(4096, -100, 100), new Float32Array(4096)], 1e-6],
+  ['sine64', '4096 f64', [f64(4096, -100, 100), new Float64Array(4096)], 1e-14],
+  ['rotor', '4096 f32', [f32(4096, -100, 100), new Float32Array(4096), new Float32Array(4096)], 1e-6],
+  ['exp', '4096 f32', [f32(4096, -20, 20), new Float32Array(4096)], 1e-6],
+  ['exp64', '4096 f64', [f64(4096, -20, 20), new Float64Array(4096)], 1e-14],
+  ['ln', '4096 f32', [f32(4096, 0, 100), new Float32Array(4096)], 1e-6],
+  ['gamma', '4096 f32', [f32(4096, 0, 1), 2.2, new Float32Array(4096)], 1e-6],
+  ['angle', '4096 f32', [f32(4096), f32(4096), new Float32Array(4096)], 1e-6],
+  ['table', '4096 f32', [f32(4096), u32(4096, 4096), new Float32Array(4096)]],
+  ['keep', '4096 f32', [f32(4096), new Float32Array(4096)]],
 ];
 
+/** The same bytes, or numbers that differ by no more than `far`, in proportion above 1. */
+function close(a, b, far) {
+  return a.length === b.length && a.every((x, i) => {
+    const y = b[i];
+    if (Buffer.compare(Buffer.from(x.buffer, x.byteOffset, x.byteLength), Buffer.from(y.buffer, y.byteOffset, y.byteLength)) === 0) return true;
+    return !!far && x.every((v, k) => Math.abs(v - y[k]) <= far * Math.max(1, Math.abs(v)));
+  });
+}
 function build(dir, ...args) {
   const out = path.join(tmp, dir);
   const r = runSmp(['build', SMP, '-o', out, '--release', ...args]);
@@ -40,7 +61,7 @@ function build(dir, ...args) {
 
 function wasm() {
   const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(path.join(build('wasm', '--target=wasm'), 'simd_kernels.wasm'))), {}).exports;
-  return KERNELS.map(([name, , args]) => {
+  return KERNELS.map(([name, , args, far]) => {
     const views = args.map((a) => {
       if (typeof a === 'number') return a;
       const at = Math.ceil(e.schrimp_alloc(a.byteLength + 16) / 16) * 16;
@@ -48,9 +69,9 @@ function wasm() {
     });
     const raw = views.flatMap((v) => (typeof v === 'number' ? [v] : [v.at, v.n]));
     const fill = () => views.forEach((v) => { if (v.a) new v.a.constructor(e.memory.buffer, v.at, v.n).set(v.a); });
-    const state = () => views.filter((v) => v.a).map((v) => Buffer.from(new Uint8Array(e.memory.buffer, v.at, v.a.byteLength)).toString('base64')).join();
+    const state = () => views.filter((v) => v.a).map((v) => new v.a.constructor(e.memory.buffer, v.at, v.a.length).slice());
     const fns = [e[`${name}_scalar`], e[`${name}_simd`]];
-    const results = fns.map((f) => { fill(); const r = f(...raw); return `${r} ${state()}`; });
+    const results = fns.map((f) => { fill(); const r = f(...raw); return [Float64Array.of(r), ...state()]; });
     // The timer is coarse, so one sample is as many calls as take about a millisecond.
     fill();
     let calls = 1;
@@ -62,7 +83,7 @@ function wasm() {
       for (let i = 0; i < calls; i++) fns[k](...raw);
       best[k] = Math.min(best[k], ((performance.now() - t) * 1e6) / calls);
     }
-    return { best, same: results[0] === results[1] };
+    return { best, same: close(results[0], results[1], far) };
   });
 }
 
@@ -93,7 +114,8 @@ for name, args in kernels:
             f = fns[k]; fill(); t = time.perf_counter_ns()
             for _ in range(calls): f(*raw)
             best[k] = min(best[k], (time.perf_counter_ns() - t) / calls)
-    out.append({'best': [b - idle for b in best], 'same': results[0] == results[1]})
+    results = [[r, *(base64.b64encode(s).decode() for s in state)] for r, state in results]
+    out.append({'best': [b - idle for b in best], 'results': results})
 print(json.dumps(out))
 `;
 function native() {
@@ -105,9 +127,14 @@ function native() {
   fs.writeFileSync(job, JSON.stringify(KERNELS.map(([name, , args]) => [name, args.map((a) => (typeof a === 'number' ? a : [Buffer.from(a.buffer).toString('base64'), a.length]))])));
   const driver = path.join(dir, 'driver.py');
   fs.writeFileSync(driver, DRIVER);
-  const r = spawnSync(python, [driver, lib, job, String(runs)], { encoding: 'utf8' });
+  const r = spawnSync(python, [driver, lib, job, String(runs)], { encoding: 'utf8', maxBuffer: 1 << 28 });
   if (r.status !== 0) { console.error(r.stderr); process.exit(1); }
-  return JSON.parse(r.stdout);
+  return JSON.parse(r.stdout).map(({ best, results }, i) => {
+    const [, , args, far] = KERNELS[i];
+    const slices = args.filter((a) => typeof a !== 'number');
+    const numbers = ([ret, ...state]) => [Float64Array.of(ret), ...state.map((s, k) => new slices[k].constructor(new Uint8Array(Buffer.from(s, 'base64')).buffer))];
+    return { best, same: close(numbers(results[0]), numbers(results[1]), far) };
+  });
 }
 
 const tables = { wasm: wasm(), native: native() };

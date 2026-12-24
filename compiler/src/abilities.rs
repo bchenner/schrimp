@@ -25,6 +25,8 @@ pub enum Can {
     Default,
     /// `inspect(x)`
     Inspect,
+    /// `F32x4::gather(xs, x)`
+    Places,
 }
 
 pub const BOUNDS: &str = "Ord, Eq, Num, Copy, Clone, Debug, Default";
@@ -51,6 +53,7 @@ impl Can {
             "Sort" => Some(&[Can::Sort]),
             "Hash" => Some(&[Can::Hash]),
             "Inspect" => Some(&[Can::Inspect]),
+            "Places" => Some(&[Can::Places]),
             _ => Can::of_bound(bound),
         }
     }
@@ -65,7 +68,7 @@ impl Can {
             Can::Clone => "Clone",
             Can::Show => "Debug",
             Can::Default => "Default",
-            Can::Sort | Can::Hash | Can::Inspect => return None,
+            Can::Sort | Can::Hash | Can::Inspect | Can::Places => return None,
         })
     }
 
@@ -93,6 +96,7 @@ impl Can {
             Can::Show => "cannot be printed",
             Can::Default => "has no default value",
             Can::Inspect => "cannot be inspected",
+            Can::Places => "does not have an index in each lane",
         }
     }
 
@@ -108,6 +112,7 @@ impl Can {
             Can::Show => "print its parts",
             Can::Default => "numbers, `bool`, `str`, lists and options have one: use `unwrap_or(x)`",
             Can::Inspect => "inspect its parts",
+            Can::Places => "use a `U32x4` or an `I32x4`: `U32x4::splat(i)` is the same index four times",
         }
     }
 }
@@ -131,7 +136,8 @@ pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
         return Runtime::No;
     }
     match can {
-        Can::Order | Can::Sort | Can::Hash | Can::Num => Runtime::No,
+        Can::Places if matches!(name, "I32x4" | "U32x4") => Runtime::Yes,
+        Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Places => Runtime::No,
         Can::Default if !capability && !WITH_DEFAULT.contains(&name) && !is_vector => Runtime::No,
         Can::Copy if builtins::copies(name) == Some(false) => Runtime::No,
         Can::Eq | Can::Inspect if capability => Runtime::No,

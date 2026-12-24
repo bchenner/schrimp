@@ -1,6 +1,6 @@
 mod simd_kernels;
-// Eight CPU kernels, each once with plain numbers and once with 128-bit vectors. Both give the same
-// bits for finite input. scripts/bench-simd.mjs times them and compares the results.
+// CPU kernels, each once with plain numbers and once with 128-bit vectors. Both give the same bits for
+// finite input, except for those with math functions. scripts/bench-simd.mjs times them and compares the results.
 
 // --- out = a * b for column-major 4x4 matrices, one after the other ---
 pub fn mat4_mul_scalar(a: []f32, b: []f32, mut out: []f32) u32 {
@@ -231,4 +231,50 @@ pub fn peak_simd(xs: []f32) f32 {
   let mut m: f32 = p.max(q).hmax();
   while i < xs.len { m = max_f32(m, abs_f32(xs[i])); i += 1; }
   ret m;
+}
+
+// --- the math functions: a scalar one is that of the system, so the last bits differ ---
+pub fn sine_scalar(x: []f32, mut out: []f32) u32 { for i in 0..x.len { out[i] = sin_f32(x[i]); } ret 0; }
+pub fn sine_simd(x: []f32, mut out: []f32) u32 { for i in 0..(x.len / 4) { F32x4::load(x, i * 4).sin().store(mut out, i * 4); } ret 0; }
+pub fn sine64_scalar(x: []f64, mut out: []f64) u32 { for i in 0..x.len { out[i] = sin_f64(x[i]); } ret 0; }
+pub fn sine64_simd(x: []f64, mut out: []f64) u32 { for i in 0..(x.len / 2) { F64x2::load(x, i * 2).sin().store(mut out, i * 2); } ret 0; }
+pub fn rotor_scalar(x: []f32, mut re: []f32, mut im: []f32) u32 { for i in 0..x.len { re[i] = cos_f32(x[i]); im[i] = sin_f32(x[i]); } ret 0; }
+pub fn rotor_simd(x: []f32, mut re: []f32, mut im: []f32) u32 {
+  for i in 0..(x.len / 4) {
+    let t = F32x4::load(x, i * 4).sin_cos();
+    t.cos.store(mut re, i * 4);
+    t.sin.store(mut im, i * 4);
+  }
+  ret 0;
+}
+pub fn exp_scalar(x: []f32, mut out: []f32) u32 { for i in 0..x.len { out[i] = exp_f32(x[i]); } ret 0; }
+pub fn exp_simd(x: []f32, mut out: []f32) u32 { for i in 0..(x.len / 4) { F32x4::load(x, i * 4).exp().store(mut out, i * 4); } ret 0; }
+pub fn exp64_scalar(x: []f64, mut out: []f64) u32 { for i in 0..x.len { out[i] = exp_f64(x[i]); } ret 0; }
+pub fn exp64_simd(x: []f64, mut out: []f64) u32 { for i in 0..(x.len / 2) { F64x2::load(x, i * 2).exp().store(mut out, i * 2); } ret 0; }
+pub fn ln_scalar(x: []f32, mut out: []f32) u32 { for i in 0..x.len { out[i] = log_f32(x[i]); } ret 0; }
+pub fn ln_simd(x: []f32, mut out: []f32) u32 { for i in 0..(x.len / 4) { F32x4::load(x, i * 4).ln().store(mut out, i * 4); } ret 0; }
+pub fn gamma_scalar(x: []f32, g: f32, mut out: []f32) u32 { for i in 0..x.len { out[i] = pow_f32(x[i], g); } ret 0; }
+pub fn gamma_simd(x: []f32, g: f32, mut out: []f32) u32 { for i in 0..(x.len / 4) { F32x4::load(x, i * 4).pow(F32x4::splat(g)).store(mut out, i * 4); } ret 0; }
+pub fn angle_scalar(y: []f32, x: []f32, mut out: []f32) u32 { for i in 0..x.len { out[i] = atan2_f32(y[i], x[i]); } ret 0; }
+pub fn angle_simd(y: []f32, x: []f32, mut out: []f32) u32 { for i in 0..(x.len / 4) { F32x4::load(y, i * 4).atan2(F32x4::load(x, i * 4)).store(mut out, i * 4); } ret 0; }
+
+// --- a table read at four places at once ---
+pub fn table_scalar(xs: []f32, at: []u32, mut out: []f32) u32 { for i in 0..at.len { out[i] = xs[at[i] as usize]; } ret 0; }
+pub fn table_simd(xs: []f32, at: []u32, mut out: []f32) u32 { for i in 0..(at.len / 4) { F32x4::gather(xs, U32x4::load(at, i * 4)).store(mut out, i * 4); } ret 0; }
+
+// --- the numbers above 0, moved together; returns how many ---
+pub fn keep_scalar(x: []f32, mut out: []f32) u32 {
+  let mut n: usize = 0;
+  for i in 0..x.len { if x[i] > 0.0 { out[n] = x[i]; n += 1; } }
+  ret n as u32;
+}
+pub fn keep_simd(x: []f32, mut out: []f32) u32 {
+  let mut n: usize = 0;
+  for i in 0..(x.len / 4) {
+    let v = F32x4::load(x, i * 4);
+    let m = v.gt(F32x4::splat(0.0));
+    v.pack(m).store(mut out, n);
+    n += m.count() as usize;
+  }
+  ret n as u32;
 }

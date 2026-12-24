@@ -1,0 +1,55 @@
+mod float_f64;
+// Every function on `f32` has one on `f64`. The last bit is up to the system, so apart from results that every library
+// gets right, only the distance to the right one is tested.
+
+//= zero(0) -> 0
+//= zero(NaN) -> NaN
+//= zero(Infinity) -> NaN
+pub fn zero(x: f64) f64 { ret sin_f64(x) + tan_f64(x) + (cos_f64(x) - 1.0); }
+//= grow(0) -> 1
+//= grow(-Infinity) -> 0
+//= grow(710) -> Infinity
+pub fn grow(x: f64) f64 { ret exp_f64(x); }
+//= shrink(1) -> 0
+//= shrink(0) -> -Infinity
+//= shrink(-1) -> NaN
+pub fn shrink(x: f64) f64 { ret log_f64(x); }
+//= power(2, 10) -> 1024
+//= power(-2, 3) -> -8
+//= power(-2, 0.5) -> NaN
+//= power(1e200, 2) -> Infinity
+pub fn power(x: f64, y: f64) f64 { ret pow_f64(x, y); }
+//= angle(0, 1) -> 0
+//= angle(1, 0) -> Math.PI / 2
+//= angle(0, -1) -> Math.PI
+pub fn angle(y: f64, x: f64) f64 { ret atan2_f64(y, x); }
+//= blend(10, 20, 0.25) -> 12.5
+pub fn blend(a: f64, b: f64, t: f64) f64 { ret mix_f64(a, b, t); }
+//= smooth(0, 2, 1) -> 0.5
+//= smooth(0, 2, 5) -> 1
+//= smooth(0, 2, -5) -> 0
+pub fn smooth(a: f64, b: f64, x: f64) f64 { ret smoothstep_f64(a, b, x); }
+
+//= near(0.5, 0.479425538604203) -> true
+//= near(1000000, -0.34999350217129294) -> true
+pub fn near(x: f64, s: f64) bool {
+  let e: f64 = 0.000000000000001;
+  let c = cos_f64(x);
+  ret abs_f64(sin_f64(x) - s) < e && abs_f64(s * s + c * c - 1.0) < e && abs_f64(tan_f64(x) * c - s) < e;
+}
+//= there_and_back(3.7) -> true
+pub fn there_and_back(x: f64) bool { ret abs_f64(log_f64(exp_f64(x)) - x) < 0.000000000000001 * 4.0; }
+
+// 1e-30 is the border: a number below it in size becomes 0, all others stay.
+//= flushed([1e-31, -1e-31, 1e-29, -1e-29, 5e-324, 0, NaN, -Infinity]) -> void; xs=[0, 0, 1e-29, -1e-29, 0, 0, NaN, -Infinity]
+pub fn flushed(mut xs: []f64) { for i in 0..xs.len { xs[i] = xs[i].flush(); } }
+//= flushed32([1e-31, -1e-31, 1e-29, -1e-29, 1e-45, 0, NaN, Infinity]) -> void; xs=[0, 0, 1e-29, -1e-29, 0, 0, NaN, Infinity]
+pub fn flushed32(mut xs: []f32) { for i in 0..xs.len { xs[i] = xs[i].flush(); } }
+// A sound that fades out ends, instead of going on for ever in numbers that a CPU is slow with.
+//= fades(0.5) -> 100
+pub fn fades(k: f32) i32 {
+  let mut y: f32 = 1.0;
+  let mut n: i32 = 0;
+  while y != 0.0 && n < 1000 { y = (y * k).flush(); n += 1; }
+  ret n;
+}

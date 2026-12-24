@@ -13,20 +13,25 @@ struct Item<'a> {
     defines: HashSet<&'a str>,
     /// An `impl` is kept once every one of these is kept: its trait and its type.
     needs: Option<HashSet<&'a str>>,
+    /// What an `impl` without a trait has: it is only kept if one of these is used.
+    methods: HashSet<&'a str>,
     refs: HashSet<&'a str>,
 }
 
 /// The items of `prelude` that `user` reaches, in their original order.
 pub fn prelude_for(prelude: &str, user: &str) -> String {
     let items = split_items(prelude);
-    let defined: HashSet<&str> = items.iter().flat_map(|i| i.defines.iter().copied()).collect();
+    let defined: HashSet<&str> = items.iter().flat_map(|i| i.defines.iter().chain(&i.methods).copied()).collect();
     let mut used: HashSet<&str> = idents(user).into_iter().filter(|n| defined.contains(n)).collect();
     let mut kept = vec![false; items.len()];
     loop {
         let mut changed = false;
         for (k, it) in items.iter().enumerate() {
             let reached = match &it.needs {
-                Some(needs) => needs.iter().filter(|n| defined.contains(*n)).all(|n| used.contains(n)),
+                Some(needs) => {
+                    needs.iter().filter(|n| defined.contains(*n)).all(|n| used.contains(n))
+                        && (it.methods.is_empty() || it.methods.iter().any(|n| used.contains(n)))
+                }
                 None => it.defines.iter().any(|n| used.contains(n)),
             };
             if !kept[k] && reached {
@@ -256,13 +261,16 @@ fn classify<'a>(src: &'a str, t: &[Tok<'a>], macro_needs: &HashMap<&'a str, Hash
     }
     let kw = t[head].text;
     let is_call = t.get(head + 1).is_some_and(|x| x.text == "!");
+    let methods = HashSet::new();
     if kw == "impl" {
-        return Item { text, defines, needs: Some(impl_header(&t[head..])), refs };
+        let needs = impl_header(&t[head..]);
+        let methods = if needs.contains("for") { methods } else { names_inside(t) };
+        return Item { text, defines, needs: Some(needs), methods, refs };
     }
     if kw == "macro_rules" {
         defines.insert(t[head + 2].text);
     } else if let (true, Some(needs)) = (is_call, macro_needs.get(kw)) {
-        return Item { text, defines, needs: Some(needs.clone()), refs };
+        return Item { text, defines, needs: Some(needs.clone()), methods, refs };
     } else if kw == "const" && t[head + 1].text == "fn" {
         defines.insert(t[head + 2].text);
     } else if is_call || kw == "trait" {
@@ -275,7 +283,32 @@ fn classify<'a>(src: &'a str, t: &[Tok<'a>], macro_needs: &HashMap<&'a str, Hash
     } else {
         defines.insert(t[head + 1].text);
     }
-    Item { text, defines, needs: None, refs }
+    Item { text, defines, needs: None, methods, refs }
+}
+
+/// The functions and constants right inside the braces of an `impl`.
+fn names_inside<'a>(t: &[Tok<'a>]) -> HashSet<&'a str> {
+    let mut depth = 0;
+    let mut names = HashSet::new();
+    for w in t.windows(2) {
+        match w[0].text {
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => depth -= 1,
+            "fn" | "const" if depth == 1 && w[1].text != "fn" => drop(names.insert(w[1].text)),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// For a program that never runs under `--dst`: of `{ if __smp_dst_on() { a } else { b } }` on one line only
+/// `b` stays, so that what `a` needs is not kept.
+pub fn without_dst(prelude: &str) -> String {
+    let short = |l: &str| {
+        let (head, rest) = l.split_once("{ if __smp_dst_on() { ")?;
+        Some(format!("{}{{ {}", head, rest.split_once(" } else { ")?.1.strip_suffix(" }")?))
+    };
+    prelude.lines().map(|l| short(l).unwrap_or_else(|| l.to_string()) + "\n").collect()
 }
 
 #[cfg(test)]
@@ -295,6 +328,11 @@ macro_rules! ints { ($($t:ty)*) => { $(impl Num for $t { fn num(self) -> i64 { s
 trait Num { fn num(self) -> i64; }
 ints! { u8 u16 }
 static A: u8 = 1;
+impl V { fn norm(self) -> f32 { root(self.x) } }
+impl V { fn twice(self) -> V { fn part(x: f32) -> f32 { x } mk(part(self.x) * 2.0) } }
+fn root(x: f32) -> f32 { x.sqrt() }
+fn part_of(x: f32) -> f32 { let part = x; part }
+fn wave(x: f32) -> f32 { if __smp_dst_on() { root(x) } else { x.sin() } }
 #[cfg(a)] type W = u32;
 #[cfg(not(a))] type W = u64;
 "##;
@@ -317,7 +355,40 @@ static A: u8 = 1;
         has("mk(1.0).show()", &["Show for V", "Show for f32", "struct V"], &["Num"]);
         has("3u8.num()", &["macro_rules! ints", "ints! { u8 u16 }", "trait Num"], &["Show"]);
         has("let a: W = 0;", &["cfg(a)", "cfg(not(a))"], &["static A"]);
+        // Methods in an `impl` of their own come one by one. A name inside of one does not count.
+        has("mk(1.0).norm()", &["fn norm", "fn root"], &["fn twice"]);
+        has("mk(1.0).twice()", &["fn twice"], &["fn norm", "fn root"]);
+        has("mk(part_of(1.0))", &["fn part_of"], &["fn twice"]);
+        has("norm(1.0)", &[], &["fn norm"]);
         has("\"mk show A\" // mk\n /* A */ 'a'", &[], &["fn", "static"]);
+    }
+
+    #[test]
+    fn only_a_test_needs_what_dst_takes() {
+        assert!(prelude_for(P, "wave(1.0)").contains("fn root"));
+        assert_eq!(prelude_for(&without_dst(P), "wave(1.0)"), "fn wave(x: f32) -> f32 { x.sin() }\n");
+    }
+
+    /// The math on vectors is long: a program gets only the functions it calls.
+    #[test]
+    fn a_program_gets_no_math_it_does_not_use() {
+        let whole = without_dst(crate::runtime_prelude::CORE_RUNTIME_PRELUDE);
+        let of = |user: &str| prelude_for(&whole, user);
+        let all = ["fn sin_cos", "fn exp", "fn exp2", "fn ln", "fn log2", "fn pow", "fn atan2", "fn asin", "fn gather", "fn flush"];
+        let has = |text: &str, f: &str| text.contains(&format!("pub {}(", f)) || text.contains(&format!("pub {}<", f));
+        for (user, wanted) in [
+            ("F32x4::splat(x).add(y).sqrt()", &[][..]),
+            ("F32x4::splat(x).exp()", &["fn exp"]),
+            ("F32x4::splat(x).sin()", &["fn sin_cos"]),
+            ("F64x2::splat(x).log2()", &["fn log2"]),
+            ("F32x4::gather(xs, at).flush()", &["fn gather", "fn flush"]),
+        ] {
+            let text = of(user);
+            let found: Vec<&str> = all.into_iter().filter(|f| has(&text, f)).collect();
+            assert_eq!(found, wanted, "{}", user);
+        }
+        assert!(!of("F32x4::splat(x).add(y)").contains("__smp_poly"));
+        assert!(!of("sin_f32(x) + sin_f64(y)").contains("F32x4"), "a scalar needs no vectors");
     }
 
     #[test]

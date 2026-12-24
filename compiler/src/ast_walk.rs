@@ -242,6 +242,14 @@ pub fn vector_load<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Expr, 
     }
 }
 
+/// The slice and the places in `F32x4::gather(xs, at)`.
+pub fn vector_gather<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr)> {
+    match (&callee.kind, args) {
+        (ExprKind::Path(p), [xs, at]) if p.len() == 2 && p[1] == "gather" && simd_type(&p[0]).is_some() => Some((&xs.expr, &at.expr)),
+        _ => None,
+    }
+}
+
 /// The slice and the place in `v.store(mut xs, at)`. Only vectors have a method like that.
 pub fn vector_store<'a>(method: &str, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr)> {
     match args {

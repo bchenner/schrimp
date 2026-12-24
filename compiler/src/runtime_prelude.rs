@@ -389,19 +389,11 @@ fn __smp_ffi_disjoint<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize
     n == 0 || m == 0 || if p <= q { q - p >= n } else { p - q >= m }
 }
 
-// Strict IEEE-754 NaN canonicalization & deterministic software math in --dst
+// One NaN for all, and what `--dst` takes instead of the math library of the system.
 fn smp_canon_f32(x: f32) -> f32 { if x.is_nan() { f32::from_bits(0x7fc0_0000) } else { x } }
 fn smp_canon_f64(x: f64) -> f64 { if x.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { x } }
-fn __smp_det_sin_f32(x: f32) -> f32 {
-    let pi = 3.141592653589793f64;
-    let mut r = (x as f64) % (2.0 * pi);
-    if r > pi { r -= 2.0 * pi; } else if r < -pi { r += 2.0 * pi; }
-    if r > pi * 0.5 { r = pi - r; } else if r < -pi * 0.5 { r = -pi - r; }
-    let r2 = r * r;
-    let res = r * (1.0 - r2 / 6.0 * (1.0 - r2 / 20.0 * (1.0 - r2 / 42.0 * (1.0 - r2 / 72.0))));
-    smp_canon_f32(res as f32)
-}
-fn __smp_det_cos_f32(x: f32) -> f32 { __smp_det_sin_f32(x + 1.5707963267948966f32) }
+fn __smp_det_f32(x: F32x4) -> f32 { smp_canon_f32(x.lane(0)) }
+fn __smp_det_f64(x: F64x2) -> f64 { smp_canon_f64(x.lane(0)) }
 
 fn schrimp_assert(cond: bool, msg: impl AsRef<str>) { if !cond { panic!("assertion failed: {}", msg.as_ref()); } }
 thread_local! {
@@ -479,16 +471,29 @@ fn round_f64(x: f64) -> f64 { x.round() }
 fn trunc_f64(x: f64) -> f64 { x.trunc() }
 fn fract_f64(x: f64) -> f64 { x - x.floor() }
 fn sqrt_f64(x: f64) -> f64 { x.sqrt() }
-fn sin_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_sin_f32(x) } else { x.sin() } }
-fn cos_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_cos_f32(x) } else { x.cos() } }
-fn tan_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_sin_f32(x) / __smp_det_cos_f32(x) } else { x.tan() } }
+fn sin_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).sin()) } else { x.sin() } }
+fn cos_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).cos()) } else { x.cos() } }
+fn tan_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).tan()) } else { x.tan() } }
+fn exp_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).exp()) } else { smp_canon_f32(x.exp()) } }
+fn log_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).ln()) } else { smp_canon_f32(x.ln()) } }
 fn sqrt_f32(x: f32) -> f32 { smp_canon_f32(x.sqrt()) }
-fn pow_f32(a: f32, b: f32) -> f32 { smp_canon_f32(a.powf(b)) }
-fn exp_f32(x: f32) -> f32 { smp_canon_f32(x.exp()) }
-fn log_f32(x: f32) -> f32 { smp_canon_f32(x.ln()) }
-fn atan2_f32(y: f32, x: f32) -> f32 { smp_canon_f32(y.atan2(x)) }
+fn pow_f32(a: f32, b: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(a).pow(F32x4::splat(b))) } else { smp_canon_f32(a.powf(b)) } }
+fn atan2_f32(y: f32, x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(y).atan2(F32x4::splat(x))) } else { smp_canon_f32(y.atan2(x)) } }
+fn sin_f64(x: f64) -> f64 { if __smp_dst_on() { __smp_det_f64(F64x2::splat(x).sin()) } else { smp_canon_f64(x.sin()) } }
+fn cos_f64(x: f64) -> f64 { if __smp_dst_on() { __smp_det_f64(F64x2::splat(x).cos()) } else { smp_canon_f64(x.cos()) } }
+fn tan_f64(x: f64) -> f64 { if __smp_dst_on() { __smp_det_f64(F64x2::splat(x).tan()) } else { smp_canon_f64(x.tan()) } }
+fn exp_f64(x: f64) -> f64 { if __smp_dst_on() { __smp_det_f64(F64x2::splat(x).exp()) } else { smp_canon_f64(x.exp()) } }
+fn log_f64(x: f64) -> f64 { if __smp_dst_on() { __smp_det_f64(F64x2::splat(x).ln()) } else { smp_canon_f64(x.ln()) } }
+fn pow_f64(a: f64, b: f64) -> f64 { smp_canon_f64(a.powf(b)) }
+fn atan2_f64(y: f64, x: f64) -> f64 { smp_canon_f64(y.atan2(x)) }
 fn mix_f32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+fn mix_f64(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 { let t = clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+// A number below 1e-30 in size becomes 0, long before it gets so small that a CPU is slow with it.
+trait SmpFlush { fn flush(self) -> Self; }
+impl SmpFlush for f32 { #[inline(always)] fn flush(self) -> f32 { if self.abs() < 1e-30 { 0.0 } else { self } } }
+impl SmpFlush for f64 { #[inline(always)] fn flush(self) -> f64 { if self.abs() < 1e-30 { 0.0 } else { self } } }
 
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec2 { pub x: f32, pub y: f32 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
@@ -1585,6 +1590,7 @@ mod __smp_simd {
                     pick!(wasm: $bits_wasm(self.0) as u32, sse: { let $x = self.0; ($bits_sse) as u32 },
                           any: self.arr().iter().enumerate().fold(0, |acc, (i, x)| acc | ((*x != 0) as u32) << i))
                 }
+                #[inline(always)] pub fn count(self) -> u32 { self.bitmask().count_ones() }
                 #[inline(always)] pub fn any(self) -> bool {
                     pick!(wasm: v128_any_true(self.0), sse: _mm_movemask_epi8(self.0) != 0, any: self.arr().iter().any(|x| *x != 0))
                 }
@@ -1861,6 +1867,103 @@ mod __smp_simd {
         }
         #[inline(always)] pub fn hmax(self) -> u8 { !self.not().hmin() }
     }
+
+    // Between vectors of other types, lane by lane what `as` does: toward zero, the nearest number if it does not fit,
+    // and 0 for a NaN.
+    impl F64x2 {
+        // Lanes 2 and 3 of the result are 0.
+        #[inline(always)] pub fn to_i32(self) -> I32x4 {
+            // cvttpd2dq gives i32::MIN for all it cannot convert, which is right for what is too small.
+            I32x4(pick!(wasm: i32x4_trunc_sat_f64x2_zero(self.0),
+                sse: _mm_cvttpd_epi32(_mm_min_pd(_mm_and_pd(self.0, _mm_cmpeq_pd(self.0, self.0)), _mm_set1_pd(2147483647.0))),
+                any: [self.0[0] as i32, self.0[1] as i32, 0, 0]))
+        }
+    }
+    impl I32x4 {
+        #[inline(always)] pub fn to_f64_lo(self) -> F64x2 { F64x2(pick!(wasm: f64x2_convert_low_i32x4(self.0), sse: _mm_cvtepi32_pd(self.0), any: [self.0[0] as f64, self.0[1] as f64])) }
+        #[inline(always)] pub fn to_f64_hi(self) -> F64x2 { self.swizzle::<2, 3, 2, 3>().to_f64_lo() }
+    }
+    impl U32x4 {
+        #[inline(always)] pub fn to_f32(self) -> F32x4 {
+            // Both halves fit in an f32, so only the sum is rounded.
+            pick!(wasm: F32x4(f32x4_convert_u32x4(self.0)),
+                sse: { let part = |x: U32x4| x.to_i32().to_f32(); part(self.shr(16)).mul(F32x4::splat(65536.0)).add(part(self.and(Self::splat(0xffff)))) },
+                any: F32x4(map(self.0, |a| a as f32)))
+        }
+    }
+    impl F32x4 {
+        #[inline(always)] pub fn to_u32(self) -> U32x4 {
+            pick!(wasm: U32x4(u32x4_trunc_sat_f32x4(self.0)),
+                sse: {
+                    // From 2^31 on `low` is 0x80000000, and `high` has the other bits. From 2^32 on all bits are set.
+                    let x = self.max(Self::splat(0.0));
+                    let (low, high) = (I32x4(_mm_cvttps_epi32(x.0)), I32x4(_mm_cvttps_epi32(x.sub(Self::splat(2147483648.0)).0)));
+                    U32x4(_mm_or_si128(low.or(high.and(low.shr(31))).0, x.ge(Self::splat(4294967296.0)).0))
+                },
+                any: U32x4(map(self.0, |a| a as u32)))
+        }
+    }
+
+    // `v.pack(m)`: the lanes where the mask is set move to the front in their order, and the others are 0.
+    // For each of the 16 masks: the bytes that end up in each place, 0x80 for none.
+    const PACK_BYTES: [[u8; 16]; 16] = {
+        let mut t = [[0x80; 16]; 16];
+        let mut k = 0;
+        while k < 256 {
+            let (m, lane, byte) = (k / 16, k / 4 % 4, k % 4);
+            if m >> lane & 1 == 1 { t[m][4 * (m & ((1 << lane) - 1)).count_ones() as usize + byte] = (4 * lane + byte) as u8; }
+            k += 1;
+        }
+        t
+    };
+    // SSE2 has no such instruction: there the lanes that move by one or three places move by one, then by two.
+    const PACK_STEPS: [[[u32; 4]; 2]; 16] = {
+        let mut t = [[[0; 4]; 2]; 16];
+        let mut k = 0;
+        while k < 64 {
+            let (m, lane) = (k / 4, k % 4);
+            let by = lane - (m & ((1 << lane) - 1)).count_ones() as usize;
+            if m >> lane & 1 == 1 && by & 1 == 1 { t[m][0][lane] = !0; }
+            if m >> lane & 1 == 1 && by & 2 == 2 { t[m][1][lane - (by & 1)] = !0; }
+            k += 1;
+        }
+        t
+    };
+    impl U32x4 {
+        #[inline(always)] pub fn pack(self, m: M32x4) -> Self {
+            pick!(wasm: Self(i8x16_swizzle(self.0, core::mem::transmute(PACK_BYTES[m.bitmask() as usize & 15]))),
+                sse41: Self(_mm_shuffle_epi8(self.0, core::mem::transmute(PACK_BYTES[m.bitmask() as usize & 15]))),
+                sse: {
+                    let [one, two] = PACK_STEPS[m.bitmask() as usize & 15];
+                    let x = m.select(self, Self::splat(0));
+                    let down = x.and(Self::of(one));
+                    let x = x.xor(down).or(Self(_mm_srli_si128::<4>(down.0)));
+                    let down = x.and(Self::of(two));
+                    x.xor(down).or(Self(_mm_srli_si128::<8>(down.0)))
+                },
+                any: { let (mut a, mut n) = ([0; 4], 0); for i in 0..4 { if m.0[i] != 0 { a[n] = self.0[i]; n += 1; } } Self(a) })
+        }
+    }
+    impl I32x4 { #[inline(always)] pub fn pack(self, m: M32x4) -> Self { self.to_u32().pack(m).to_i32() } }
+    impl F32x4 { #[inline(always)] pub fn pack(self, m: M32x4) -> Self { Self::from_bits(self.raw().to_u32().pack(m)) } }
+
+    // The bits of the lanes as they are, for the functions after this module. CPUs do not agree on those of a NaN.
+    impl F32x4 {
+        #[inline(always)] pub(super) fn raw(self) -> I32x4 { I32x4(pick!(wasm: self.0, sse: _mm_castps_si128(self.0), any: map(self.0, |a| a.to_bits() as i32))) }
+    }
+    impl F64x2 {
+        #[inline(always)] pub(super) fn bit_add(self, c: u64) -> Self { Self(pick!(wasm: i64x2_add(self.0, u64x2_splat(c)), sse: _mm_castsi128_pd(_mm_add_epi64(_mm_castpd_si128(self.0), _mm_set1_epi64x(c as i64))), any: map(self.0, |a| f64::from_bits(a.to_bits().wrapping_add(c))))) }
+        #[inline(always)] pub(super) fn bit_and(self, c: u64) -> Self { Self(pick!(wasm: v128_and(self.0, u64x2_splat(c)), sse: _mm_and_pd(self.0, _mm_castsi128_pd(_mm_set1_epi64x(c as i64))), any: map(self.0, |a| f64::from_bits(a.to_bits() & c)))) }
+        #[inline(always)] pub(super) fn bit_xor(self, o: Self) -> Self { Self(pick!(wasm: v128_xor(self.0, o.0), sse: _mm_xor_pd(self.0, o.0), any: zip(self.0, o.0, |a, b| f64::from_bits(a.to_bits() ^ b.to_bits())))) }
+        #[inline(always)] pub(super) fn bit_shl(self, k: u32) -> Self { Self(pick!(wasm: i64x2_shl(self.0, k), sse: _mm_castsi128_pd(_mm_sll_epi64(_mm_castpd_si128(self.0), _mm_cvtsi32_si128(k as i32))), any: map(self.0, |a| f64::from_bits(a.to_bits() << k)))) }
+        #[inline(always)] pub(super) fn bit_shr(self, k: u32) -> Self { Self(pick!(wasm: u64x2_shr(self.0, k), sse: _mm_castsi128_pd(_mm_srl_epi64(_mm_castpd_si128(self.0), _mm_cvtsi32_si128(k as i32))), any: map(self.0, |a| f64::from_bits(a.to_bits() >> k)))) }
+        // The low 32 bits of four lanes.
+        #[inline(always)] pub(super) fn low_words(lo: Self, hi: Self) -> I32x4 {
+            I32x4(pick!(wasm: i32x4_shuffle::<0, 2, 4, 6>(lo.0, hi.0),
+                sse: _mm_castps_si128(_mm_shuffle_ps::<0b10_00_10_00>(_mm_castpd_ps(lo.0), _mm_castpd_ps(hi.0))),
+                any: [lo.0[0], lo.0[1], hi.0[0], hi.0[1]].map(|a| a.to_bits() as i32)))
+        }
+    }
 }
 pub type F32x4 = __smp_simd::F32x4;
 pub type F64x2 = __smp_simd::F64x2;
@@ -1873,6 +1976,417 @@ pub type M64x2 = __smp_simd::M64x2;
 pub type M16x8 = __smp_simd::M16x8;
 pub type M8x16 = __smp_simd::M8x16;
 // === @smp-simd-end ===
+
+// `V::gather(xs, at)` has `xs[at.lane(i)]` in lane i, with one test for all lanes.
+pub trait SmpPlaces: Copy { fn places(self) -> [i64; 4]; fn inside(self, len: usize) -> bool; }
+impl SmpPlaces for U32x4 {
+    #[inline(always)] fn places(self) -> [i64; 4] { [self.lane(0) as i64, self.lane(1) as i64, self.lane(2) as i64, self.lane(3) as i64] }
+    #[inline(always)] fn inside(self, len: usize) -> bool { len > u32::MAX as usize || self.lt(Self::splat(len as u32)).all() }
+}
+// A negative lane is 2^31 or more as a `u32`, and stays out of bounds however long the slice is.
+impl SmpPlaces for I32x4 {
+    #[inline(always)] fn places(self) -> [i64; 4] { [self.lane(0) as i64, self.lane(1) as i64, self.lane(2) as i64, self.lane(3) as i64] }
+    #[inline(always)] fn inside(self, len: usize) -> bool { self.to_u32().lt(U32x4::splat(len.min(1 << 31) as u32)).all() }
+}
+#[cold] #[inline(never)]
+fn __smp_no_such_place(at: [i64; 4], len: usize) -> ! {
+    let i = at.into_iter().find(|i| *i < 0 || *i as u64 >= len as u64).unwrap_or(0);
+    panic!("index out of bounds: the len is {len} but the index is {i}")
+}
+#[inline(always)]
+fn __smp_gather<T: Copy, I: SmpPlaces>(xs: &[T], at: I) -> [T; 4] {
+    let places = at.places();
+    if !at.inside(xs.len()) { __smp_no_such_place(places, xs.len()) }
+    places.map(|i| unsafe { *xs.get_unchecked(i as usize) })
+}
+impl F32x4 { #[inline(always)] pub fn gather<I: SmpPlaces>(xs: &[f32], at: I) -> Self { let [a, b, c, d] = __smp_gather(xs, at); Self::new(a, b, c, d) } }
+impl I32x4 { #[inline(always)] pub fn gather<I: SmpPlaces>(xs: &[i32], at: I) -> Self { let [a, b, c, d] = __smp_gather(xs, at); Self::new(a, b, c, d) } }
+impl U32x4 { #[inline(always)] pub fn gather<I: SmpPlaces>(xs: &[u32], at: I) -> Self { let [a, b, c, d] = __smp_gather(xs, at); Self::new(a, b, c, d) } }
+// The same as `flush` of a scalar.
+impl F32x4 { #[inline(always)] pub fn flush(self) -> Self { self.abs().lt(Self::splat(1e-30)).select(Self::splat(0.0), self) } }
+impl F64x2 { #[inline(always)] pub fn flush(self) -> Self { self.abs().lt(Self::splat(1e-30)).select(Self::splat(0.0), self) } }
+
+// === @smp-math-begin ===
+// sin, cos, exp, ln and their like on F32x4 and F64x2. They are made of + - * / sqrt, comparisons and bits only: no `fma`
+// and nothing of the system's math library, so the same bits come out everywhere. SPEC.md has the error of each one and
+// scripts/test-math.mjs measures it.
+// The methods are the usual ones: a multiple of pi/2 or ln 2 taken off in parts (Cody and Waite, 1980), for a huge number
+// with as many bits of 2/pi as it takes (Payne and Hanek, 1983), and one polynomial for what is left. The numbers in the
+// polynomials are our own, fitted to the smallest relative error and rounded to the lane; no code or table is taken over.
+#[derive(Clone, Copy, Debug, PartialEq)] pub struct SinCos<T> { pub sin: T, pub cos: T }
+impl<T: SmpInspect> SmpInspect for SinCos<T> { fn smp_inspect(&self) -> String { format!("SinCos({}, {})", self.sin.smp_inspect(), self.cos.smp_inspect()) } }
+
+// c0 + x * (c1 + x * (c2 + ..)).
+macro_rules! __smp_poly {
+    ($v:ident $x:expr, $c:literal) => { $v::splat($c) };
+    ($v:ident $x:expr, $c:literal $($more:literal)+) => { __smp_poly!($v $x, $($more)+).mul($x).add($v::splat($c)) };
+}
+// Adding 1.5 * 2^52 (or 1.5 * 2^23) to a number rounds it to a whole one, which then stands in the low bits of the sum.
+#[inline(always)] fn __smp_whole_f64(x: F64x2) -> F64x2 { x.add(F64x2::splat(6755399441055744.0)) }
+#[inline(always)] fn __smp_unwhole_f64(t: F64x2) -> F64x2 { t.sub(F64x2::splat(6755399441055744.0)) }
+#[inline(always)] fn __smp_whole_f32(x: F32x4) -> F32x4 { x.add(F32x4::splat(12582912.0)) }
+#[inline(always)] fn __smp_unwhole_f32(t: F32x4) -> F32x4 { t.sub(F32x4::splat(12582912.0)) }
+// 2^n for the n in the low bits of `t`.
+#[inline(always)] fn __smp_pow2_f64(t: F64x2) -> F64x2 { t.bit_add(1023).bit_shl(52) }
+// p * 2^n in two steps, because 2^n alone can be too large or too small for a lane. Only the last step rounds.
+#[inline(always)] fn __smp_scale_f64(p: F64x2, n: F64x2) -> F64x2 {
+    let half = __smp_whole_f64(n.mul(F64x2::splat(0.5)));
+    p.mul(__smp_pow2_f64(half)).mul(__smp_pow2_f64(__smp_whole_f64(n.sub(__smp_unwhole_f64(half)))))
+}
+#[inline(always)] fn __smp_scale_f32(p: F32x4, t: F32x4) -> F32x4 {
+    #[inline(always)] fn pow2(n: I32x4) -> F32x4 { F32x4::from_bits(n.add(I32x4::splat(127)).shl(23).to_u32()) }
+    let n = t.raw().sub(I32x4::splat(0x4b400000));
+    let half = n.shr(1);
+    p.mul(pow2(half)).mul(pow2(n.sub(half)))
+}
+// Changes the sign of the lanes where the sign bit of `by` is set.
+#[inline(always)] fn __smp_flip_f32(x: F32x4, by: I32x4) -> F32x4 { F32x4::from_bits(x.raw().xor(by.and(I32x4::splat(i32::MIN))).to_u32()) }
+#[inline(always)] fn __smp_flip_f64(x: F64x2, by: F64x2) -> F64x2 { x.bit_xor(by.bit_and(1 << 63)) }
+
+// The functions named `quarter` give q and r with x = q * pi/2 + r and r from -pi/4 to pi/4, for x from 0 up. Only the two
+// lowest bits of q count. This one is for a single large x, which is m * 2^e: the bits of 2/pi that make multiples of 4
+// are left out, and of the next 192 enough remain also where x is as close to a multiple of pi/2 as an f64 can be.
+// Gives r as the sum of two numbers.
+#[cold] #[inline(never)]
+fn __smp_quarter_far(x: f64) -> (f64, f64, i32) {
+    // 2/pi after the point, with 64 zeros in front.
+    const TWO_BY_PI: [u64; 20] = [
+        0, 0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041, 0xfe5163abdebbc561, 0xb7246e3a424dd2e0, 0x06492eea09d1921c,
+        0xfe1deb1cb129a73e, 0xe88235f52ebb4484, 0xe99c7026b45f7e41, 0x3991d639835339f4, 0x9c845f8bbdf9283b, 0x1ff897ffde05980f,
+        0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7, 0x4f463f669e5fea2d, 0x7527bac7ebe5f17b, 0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08,
+        0x56033046fc7b6bab,
+    ];
+    if !x.is_finite() { return (f64::NAN, f64::NAN, 0); }
+    let bits = x.to_bits();
+    let from = (bits >> 52) as usize - 1013;
+    let word = |k: usize| {
+        let two = (TWO_BY_PI[from / 64 + k] as u128) << 64 | TWO_BY_PI[from / 64 + k + 1] as u128;
+        (two >> (64 - from % 64)) as u64 as u128
+    };
+    let m = (bits & (!0 >> 12) | 1 << 52) as u128;
+    let mid = m * word(1) + (m * word(2) >> 64);
+    let turns = (m * word(0) + (mid >> 64)) << 64 | mid as u64 as u128;
+    // q stands in the two highest bits, rounded to the nearest.
+    let q = turns.wrapping_add(1 << 125) >> 126;
+    let rest = turns.wrapping_sub(q << 126) as i128;
+    let zeros = rest.unsigned_abs().leading_zeros();
+    let r = (rest.unsigned_abs() << zeros >> 64) * 0xc90fdaa22168c235;
+    let one = f64::from_bits(((898 - zeros) as u64) << 52);
+    let one = if rest < 0 { -one } else { one };
+    let hi = r as f64;
+    (hi * one, r.wrapping_sub(hi as u128) as i128 as f64 * one, q as i32)
+}
+#[inline(always)]
+fn __smp_quarter_f32(x: F32x4) -> (F32x4, I32x4) {
+    #[inline(always)] fn half(x: F64x2) -> (F64x2, F64x2) {
+        let t = __smp_whole_f64(x.mul(F64x2::splat(0.6366197723675814)));
+        let n = __smp_unwhole_f64(t);
+        (x.sub(n.mul(F64x2::splat(1.5707963109016418))).sub(n.mul(F64x2::splat(1.5893254773528196e-08))), t)
+    }
+    let ((a, t), (b, u)) = (half(x.widen_lo()), half(x.widen_hi()));
+    let near = (F32x4::narrow(a, b), F64x2::low_words(t, u));
+    if x.ge(F32x4::splat(134217728.0)).any() { __smp_quarter_far_f32(x, near) } else { near }
+}
+// Leaves the other lanes alone: what a lane gives must not depend on its neighbours.
+#[cold] #[inline(never)]
+fn __smp_quarter_far_f32(x: F32x4, near: (F32x4, I32x4)) -> (F32x4, I32x4) {
+    let (mut r, mut q) = near;
+    for i in 0..4 {
+        if x.lane(i) >= 134217728.0 {
+            let (hi, lo, k) = __smp_quarter_far(x.lane(i) as f64);
+            r = r.with_lane(i, (hi + lo) as f32);
+            q = q.with_lane(i, k);
+        }
+    }
+    (r, q)
+}
+// Here pi/2 has four parts of 33 bits, and what the subtractions lose is kept: r is the sum of the first two results.
+#[inline(always)]
+fn __smp_quarter_f64(x: F64x2) -> (F64x2, F64x2, F64x2) {
+    #[inline(always)] fn minus(a: F64x2, b: F64x2) -> (F64x2, F64x2) {
+        let s = a.sub(b);
+        let v = s.sub(a);
+        (s, a.sub(s.sub(v)).sub(b.add(v)))
+    }
+    let t = __smp_whole_f64(x.mul(F64x2::splat(0.6366197723675814)));
+    let n = __smp_unwhole_f64(t);
+    let (a, lost) = minus(x.sub(n.mul(F64x2::splat(1.5707963267341256))), n.mul(F64x2::splat(6.077100506303966e-11)));
+    let (a, more) = minus(a, n.mul(F64x2::splat(2.0222662487111665e-21)));
+    let lost = lost.add(more).sub(n.mul(F64x2::splat(8.4784276603689e-32)));
+    let r = a.add(lost);
+    let near = (r, a.sub(r).add(lost), t);
+    if x.ge(F64x2::splat(1048576.0)).any() { __smp_quarter_far_f64(x, near) } else { near }
+}
+#[cold] #[inline(never)]
+fn __smp_quarter_far_f64(x: F64x2, near: (F64x2, F64x2, F64x2)) -> (F64x2, F64x2, F64x2) {
+    let (mut r, mut rest, mut t) = near;
+    for i in 0..2 {
+        if x.lane(i) >= 1048576.0 {
+            let (hi, lo, k) = __smp_quarter_far(x.lane(i));
+            r = r.with_lane(i, hi);
+            rest = rest.with_lane(i, lo);
+            t = t.with_lane(i, 6755399441055744.0 + k as f64);
+        }
+    }
+    (r, rest, t)
+}
+
+impl F32x4 {
+    #[inline(always)]
+    pub fn sin_cos(self) -> SinCos<Self> {
+        let (r, q) = __smp_quarter_f32(self.abs());
+        let z = r.mul(r);
+        let s = r.add(r.mul(z).mul(__smp_poly!(F32x4 z, -0.16666655242443085 0.008332189172506332 -0.00019518287444952875)));
+        let c = F32x4::splat(1.0).sub(z.mul(F32x4::splat(0.5)));
+        let c = c.add(z.mul(z).mul(__smp_poly!(F32x4 z, 0.04166664555668831 -0.0013887310633435845 2.4432567443000153e-05)));
+        let odd = q.and(I32x4::splat(1)).eq(I32x4::splat(1));
+        SinCos {
+            sin: __smp_flip_f32(odd.select(c, s), q.shl(30).xor(self.raw())),
+            cos: __smp_flip_f32(odd.select(s, c), q.add(I32x4::splat(1)).shl(30)),
+        }
+    }
+    #[inline(always)] pub fn sin(self) -> Self { self.sin_cos().sin }
+    #[inline(always)] pub fn cos(self) -> Self { self.sin_cos().cos }
+    #[inline(always)] pub fn tan(self) -> Self { let t = self.sin_cos(); t.sin.div(t.cos) }
+}
+impl F64x2 {
+    #[inline(always)]
+    pub fn sin_cos(self) -> SinCos<Self> {
+        let (r, rest, q) = __smp_quarter_f64(self.abs());
+        let z = r.mul(r);
+        let half = z.mul(F64x2::splat(0.5));
+        let w = F64x2::splat(1.0).sub(half);
+        let s = z.mul(r).mul(__smp_poly!(F64x2 z, -0.1666666666666663 0.008333333333321907 -0.00019841269829446256
+            2.7557313577911295e-06 -2.5050741667077327e-08 1.5895908323741744e-10));
+        let s = r.add(s.add(rest.mul(w)));
+        let c = z.mul(z).mul(__smp_poly!(F64x2 z, 0.041666666666666595 -0.0013888888888873342 2.4801587289001795e-05
+            -2.7557314216856394e-07 2.087570535770133e-09 -1.1358746598096063e-11));
+        let c = w.add(F64x2::splat(1.0).sub(w).sub(half).add(c.sub(r.mul(rest))));
+        // 2.0 where q is odd.
+        let odd = q.bit_and(1).bit_shl(62).ne(F64x2::splat(0.0));
+        SinCos {
+            sin: __smp_flip_f64(odd.select(c, s), q.bit_shl(62).bit_xor(self)),
+            cos: __smp_flip_f64(odd.select(s, c), q.bit_add(1).bit_shl(62)),
+        }
+    }
+    #[inline(always)] pub fn sin(self) -> Self { self.sin_cos().sin }
+    #[inline(always)] pub fn cos(self) -> Self { self.sin_cos().cos }
+    #[inline(always)] pub fn tan(self) -> Self { let t = self.sin_cos(); t.sin.div(t.cos) }
+}
+
+// Outside of what `clamp` leaves, the result is 0 or infinite. `clamp` lets a NaN through.
+impl F32x4 {
+    #[inline(always)]
+    pub fn exp(self) -> Self {
+        let x = self.clamp(F32x4::splat(-104.0), F32x4::splat(89.0));
+        let t = __smp_whole_f32(x.mul(F32x4::splat(1.442695)));
+        let n = __smp_unwhole_f32(t);
+        let r = x.sub(n.mul(F32x4::splat(0.693359375))).sub(n.mul(F32x4::splat(-0.00021219444)));
+        let e = __smp_poly!(F32x4 r, 0.4999999403953552 0.1666652113199234 0.04166826978325844 0.00836868491023779 0.001382041722536087);
+        __smp_scale_f32(F32x4::splat(1.0).add(r.add(r.mul(r).mul(e))), t)
+    }
+}
+impl F32x4 {
+    #[inline(always)]
+    pub fn exp2(self) -> Self {
+        let x = self.clamp(F32x4::splat(-151.0), F32x4::splat(129.0));
+        let t = __smp_whole_f32(x);
+        let r = x.sub(__smp_unwhole_f32(t));
+        let e = __smp_poly!(F32x4 r, 0.6931471824645996 0.24022647738456726 0.05550359562039375 0.00961849931627512
+            0.0013390971580520272 0.00015329332381952554);
+        __smp_scale_f32(F32x4::splat(1.0).add(r.mul(e)), t)
+    }
+}
+impl F64x2 {
+    #[inline(always)]
+    pub fn exp(self) -> Self {
+        let x = self.clamp(F64x2::splat(-746.0), F64x2::splat(710.0));
+        let n = __smp_unwhole_f64(__smp_whole_f64(x.mul(F64x2::splat(1.4426950408889634))));
+        let hi = x.sub(n.mul(F64x2::splat(0.6931471805598903)));
+        let lo = n.mul(F64x2::splat(5.497923018708371e-14));
+        let r = hi.sub(lo);
+        let e = __smp_poly!(F64x2 r, 0.5000000000000011 0.16666666666666452 0.041666666666527324 0.00833333333347197
+            0.0013888888944213699 0.0001984126955129105 2.4801492597104046e-05 2.7557548967989857e-06 2.763040251389457e-07
+            2.50113011843668e-08);
+        __smp_scale_f64(F64x2::splat(1.0).add(hi.sub(lo.sub(r.mul(r).mul(e)))), n)
+    }
+}
+impl F64x2 {
+    #[inline(always)]
+    pub fn exp2(self) -> Self {
+        let x = self.clamp(F64x2::splat(-1076.0), F64x2::splat(1025.0));
+        let n = __smp_unwhole_f64(__smp_whole_f64(x));
+        let r = x.sub(n);
+        let e = __smp_poly!(F64x2 r, 0.6931471805599453 0.24022650695910108 0.055504108664821715 0.009618129107601597
+            0.001333355814654839 0.00015403530449048218 1.5252733631928706e-05 1.321543882963607e-06 1.0178160881324549e-07
+            7.0732341002809015e-09 4.4387408585772476e-10);
+        __smp_scale_f64(F64x2::splat(1.0).add(r.mul(e)), n)
+    }
+}
+
+// x = m * 2^k with m from sqrt(1/2) to sqrt(2), as m - 1 and k. A subnormal number is made a normal one first.
+#[inline(always)]
+fn __smp_split_f32(x: F32x4) -> (F32x4, F32x4) {
+    let small = x.lt(F32x4::splat(f32::MIN_POSITIVE));
+    let i = small.select(x.mul(F32x4::splat(33554432.0)), x).raw().sub(I32x4::splat(0x3f3504f3));
+    let m = F32x4::from_bits(i.and(I32x4::splat(0x7fffff)).add(I32x4::splat(0x3f3504f3)).to_u32());
+    (m.sub(F32x4::splat(1.0)), i.shr(23).to_f32().sub(small.select(F32x4::splat(25.0), F32x4::splat(0.0))))
+}
+#[inline(always)]
+fn __smp_split_f64(x: F64x2) -> (F64x2, F64x2) {
+    let small = x.lt(F64x2::splat(f64::MIN_POSITIVE));
+    // The offset makes the exponent bits those of m * 2^k with this m, still with 1023 on top.
+    let i = small.select(x.mul(F64x2::splat(18014398509481984.0)), x).bit_add(0x3ff0000000000000 - 0x3fe6a09e667f3bcd);
+    let m = i.bit_and(!0 >> 12).bit_add(0x3fe6a09e667f3bcd);
+    // As the low bits of 2^52 the exponent becomes a number.
+    let k = i.bit_shr(52).bit_add(0x4330000000000000).sub(F64x2::splat(4503599627370496.0 + 1023.0));
+    (m.sub(F64x2::splat(1.0)), k.sub(small.select(F64x2::splat(54.0), F64x2::splat(0.0))))
+}
+// A logarithm is `y` for a positive finite x.
+#[inline(always)]
+fn __smp_log_ends_f32(x: F32x4, y: F32x4) -> F32x4 {
+    let zero = F32x4::splat(0.0);
+    let y = x.gt(zero).select(y, x.eq(zero).select(F32x4::splat(f32::NEG_INFINITY), F32x4::splat(f32::NAN)));
+    x.eq(F32x4::splat(f32::INFINITY)).select(x, y)
+}
+#[inline(always)]
+fn __smp_log_ends_f64(x: F64x2, y: F64x2) -> F64x2 {
+    let zero = F64x2::splat(0.0);
+    let y = x.gt(zero).select(y, x.eq(zero).select(F64x2::splat(f64::NEG_INFINITY), F64x2::splat(f64::NAN)));
+    x.eq(F64x2::splat(f64::INFINITY)).select(x, y)
+}
+impl F32x4 {
+    #[inline(always)]
+    pub fn ln(self) -> Self {
+        let (f, k) = __smp_split_f32(self);
+        let z = f.mul(f);
+        let l = __smp_poly!(F32x4 f, 0.3333331346511841 -0.25000008940696716 0.2000207155942917 -0.16667991876602173 0.14220364391803741
+            -0.12406168133020401 0.11883413046598434 -0.11670447885990143 0.06750023365020752);
+        let y = f.mul(z).mul(l).add(k.mul(F32x4::splat(-0.00021219444))).sub(z.mul(F32x4::splat(0.5)));
+        __smp_log_ends_f32(self, k.mul(F32x4::splat(0.693359375)).add(f.add(y)))
+    }
+}
+impl F32x4 {
+    #[inline(always)]
+    pub fn log2(self) -> Self {
+        let (f, k) = __smp_split_f32(self);
+        let l = __smp_poly!(F32x4 f, 0.4426950514316559 -0.7213475108146667 0.4808967113494873 -0.36068394780158997 0.2886117994785309
+            -0.23990830779075623 0.2042110711336136 -0.18865002691745758 0.18686723709106445 -0.11559858918190002);
+        __smp_log_ends_f32(self, k.add(f.add(f.mul(l))))
+    }
+}
+// ln(1 + f) = f - half + rest, with half = f * f / 2: half and rest.
+#[inline(always)]
+fn __smp_ln1p_f64(f: F64x2) -> (F64x2, F64x2) {
+    let s = f.div(F64x2::splat(2.0).add(f));
+    let z = s.mul(s);
+    let half = f.mul(f).mul(F64x2::splat(0.5));
+    let l = __smp_poly!(F64x2 z, 0.6666666666666734 0.3999999999941708 0.28571428741880545 0.22222198623216052 0.18183561809048765
+        0.1531411315029629 0.1479533916030594);
+    (half, s.mul(half.add(z.mul(l))))
+}
+impl F64x2 {
+    #[inline(always)]
+    pub fn ln(self) -> Self {
+        let (f, k) = __smp_split_f64(self);
+        let (half, rest) = __smp_ln1p_f64(f);
+        let y = f.sub(half.sub(rest.add(k.mul(F64x2::splat(5.497923018708371e-14)))));
+        __smp_log_ends_f64(self, k.mul(F64x2::splat(0.6931471805598903)).add(y))
+    }
+}
+impl F64x2 {
+    #[inline(always)]
+    pub fn log2(self) -> Self {
+        let (f, k) = __smp_split_f64(self);
+        let (half, rest) = __smp_ln1p_f64(f);
+        // ln(1 + f) = hi + lo, where hi has so few bits that its product with 1/ln 2 (in two parts too) is exact.
+        let a = f.sub(half);
+        let c = a.mul(F64x2::splat(134217729.0));
+        let hi = c.sub(c.sub(a));
+        let lo = f.sub(hi).sub(half).add(rest);
+        let top = hi.mul(F64x2::splat(1.4426946640014648));
+        let low = lo.add(hi).mul(F64x2::splat(3.768874985636099e-07)).add(lo.mul(F64x2::splat(1.4426946640014648)));
+        let y = k.add(top);
+        __smp_log_ends_f64(self, y.add(low.add(k.sub(y).add(top))))
+    }
+}
+
+impl F32x4 {
+    // 2^(y * log2 x) in f64: an error in log2 x grows with y, and f64 has the bits to spare.
+    #[inline(always)]
+    pub fn pow(self, y: Self) -> Self {
+        #[inline(always)] fn half(x: F64x2, y: F64x2) -> F64x2 {
+            let i = x.bit_add(0x3ff0000000000000 - 0x3fe6a09e667f3bcd);
+            let k = i.bit_shr(52).bit_add(0x4330000000000000).sub(F64x2::splat(4503599627370496.0 + 1023.0));
+            let (m, one) = (i.bit_and(!0 >> 12).bit_add(0x3fe6a09e667f3bcd), F64x2::splat(1.0));
+            let s = m.sub(one).div(m.add(one));
+            let z = s.mul(s);
+            let l = k.add(s.mul(__smp_poly!(F64x2 z, 2.88539008177785 0.9617966941133261 0.5770779423763851 0.41220925087908356
+                0.31990576697377243 0.2828990715515775)));
+            let l = x.lt(F64x2::splat(f64::INFINITY)).select(l, x);
+            let l = x.eq(F64x2::splat(0.0)).select(F64x2::splat(f64::NEG_INFINITY), l);
+            let v = y.mul(l).clamp(F64x2::splat(-200.0), F64x2::splat(200.0));
+            let t = __smp_whole_f64(v);
+            let r = v.sub(__smp_unwhole_f64(t));
+            one.add(r.mul(__smp_poly!(F64x2 r, 0.6931471807046289 0.24022651066669937 0.05550410365505931 0.009618038119794206
+                0.0013333935493066741 0.00015466759550659964 1.519605087642474e-05))).mul(__smp_pow2_f64(t))
+        }
+        let (x, zero, one, inf) = (self.abs(), F32x4::splat(0.0), F32x4::splat(1.0), F32x4::splat(f32::INFINITY));
+        let p = F32x4::narrow(half(x.widen_lo(), y.widen_lo()), half(x.widen_hi(), y.widen_hi()));
+        let (whole, y2) = (y.trunc().eq(y), y.mul(F32x4::splat(0.5)));
+        let odd = whole.and(y2.trunc().ne(y2));
+        let p = odd.select(__smp_flip_f32(p, self.raw()), p);
+        let p = self.lt(zero).and(self.ne(inf.neg())).and(whole.not()).select(F32x4::splat(f32::NAN), p);
+        let always_one = y.eq(zero).or(self.eq(one)).or(self.eq(one.neg()).and(y.abs().eq(inf)));
+        always_one.select(one, p)
+    }
+}
+impl F32x4 {
+    // The angle of the point (x, self), from -pi to pi. pi and pi/2 have a second part that an f32 has no room for.
+    #[inline(always)]
+    pub fn atan2(self, x: Self) -> Self {
+        let zero = F32x4::splat(0.0);
+        let (ax, ay) = (x.abs(), self.abs());
+        let (least, most) = (ax.min(ay), ax.max(ay));
+        // Also right where both are 0 or both are infinite.
+        let a = most.eq(zero).select(zero, least.eq(most).select(F32x4::splat(1.0), least.div(most)));
+        let z = a.mul(a);
+        let t = a.add(a.mul(z).mul(__smp_poly!(F32x4 z, -0.33333298563957214 0.1999853253364563 -0.14264078438282013 0.10951347649097443
+            -0.0840103030204773 0.05791645869612694 -0.03113703243434429 0.010892747901380062 -0.0017887415597215295)));
+        let (steep, left) = (ay.gt(ax), x.raw().lt(I32x4::splat(0)));
+        let t = steep.xor(left).select(t.neg(), t);
+        let hi = steep.select(F32x4::splat(1.5707964), left.select(F32x4::splat(3.1415927), zero));
+        let lo = steep.select(F32x4::splat(-4.371139e-08), left.select(F32x4::splat(-8.742278e-08), zero));
+        let angle = __smp_flip_f32(hi.add(t.add(lo)), self.raw());
+        x.eq(x).and(self.eq(self)).select(angle, F32x4::splat(f32::NAN))
+    }
+}
+// asin(x) for x from 0 to 1/2. Above that asin(x) = pi/2 - 2 * asin(sqrt((1 - x) / 2)): the mask, and the asin on the right.
+#[inline(always)]
+fn __smp_asin_f32(x: F32x4) -> (M32x4, F32x4) {
+    let half = F32x4::splat(0.5);
+    let big = x.gt(half);
+    let z = big.select(F32x4::splat(1.0).sub(x).mul(half), x.mul(x));
+    let s = big.select(z.sqrt(), x);
+    (big, s.add(s.mul(z).mul(__smp_poly!(F32x4 z, 0.16666752099990845 0.0749531239271164 0.04546863213181496 0.024187663570046425 0.04215312376618385))))
+}
+impl F32x4 {
+    #[inline(always)]
+    pub fn asin(self) -> Self {
+        let (big, p) = __smp_asin_f32(self.abs());
+        let y = F32x4::splat(1.5707964).sub(p.add(p).add(F32x4::splat(4.371139e-08)));
+        __smp_flip_f32(big.select(y, p), self.raw())
+    }
+    #[inline(always)]
+    pub fn acos(self) -> Self {
+        let (big, p) = __smp_asin_f32(self.abs());
+        let left = self.raw().lt(I32x4::splat(0));
+        let ends = left.select(F32x4::splat(3.1415927).sub(p.add(p).add(F32x4::splat(8.742278e-08))), p.add(p));
+        let y = F32x4::splat(1.5707964).sub(left.select(p.neg(), p).add(F32x4::splat(4.371139e-08)));
+        big.select(ends, y)
+    }
+}
+// === @smp-math-end ===
 
 fn cpu_parallel_chunks_mut<T: Send, F: Fn(usize, &mut [T]) + Sync>(_cpu: CpuPool, data: &mut [T], f: F) {
     let dst = __smp_dst_on();

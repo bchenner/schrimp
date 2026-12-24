@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, callee_name, mentions, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
+use crate::ast_walk::{Visit, callee_name, mentions, vector_gather, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
 use crate::check::type_size_align_by_name;
 
 /// The stack of a wasm module has 1 MiB. Clearing more than this takes longer than allocating it.
@@ -213,6 +213,9 @@ impl Visit for Uses<'_> {
             }
             ExprKind::Call { callee, args } => {
                 if let Some((_, at, _)) = vector_load(callee, args).filter(|(xs, ..)| self.is(xs)) {
+                    return self.all([at]);
+                }
+                if let Some((_, at)) = vector_gather(callee, args).filter(|(xs, _)| self.is(xs)) {
                     return self.all([at]);
                 }
                 let sig = self.fns.get(callee_name(callee));

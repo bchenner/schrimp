@@ -667,7 +667,7 @@ fn is_quiet_builtin(name: &str) -> bool {
 fn is_quiet_method(name: &str) -> bool {
     matches!(
         name,
-        "min" | "max" | "clamp" | "abs" | "signum" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "mul_add" | "neg"
+        "min" | "max" | "clamp" | "abs" | "signum" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "mul_add" | "neg" | "flush"
             | "add" | "sub" | "mul" | "div" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or" | "xor" | "not" | "select"
             | "shl" | "shr" | "swizzle" | "shuffle" | "lane" | "with_lane" | "hsum" | "sat_add" | "sat_sub" | "widen_lo" | "widen_hi"
             | "narrow" | "to_f32" | "to_i32" | "to_u32" | "any" | "all" | "wrapping_add" | "wrapping_sub" | "wrapping_mul"

@@ -981,26 +981,27 @@ impl<'w> Checker<'w> {
     fn lacks(&self, t: &Ty, can: Can) -> Option<Ty> {
         let first = |ts: &[&Ty]| ts.iter().find_map(|t| self.lacks(t, can));
         let ok = match t {
-            Ty::Unknown | Ty::Var(_) | Ty::Never | Ty::Int(_) | Ty::AnyInt => true,
+            Ty::Unknown | Ty::Var(_) | Ty::Never => true,
+            Ty::Int(_) | Ty::AnyInt => can != Can::Places,
             Ty::Fn(..) => matches!(can, Can::Copy | Can::Clone),
             Ty::Param(n) => self.loose_params || !self.tps.contains(n) || self.bounds.iter().any(|(t, b)| t == n && b.gives(can)),
-            Ty::Unit | Ty::Bool => can != Can::Num,
-            Ty::Float(_) | Ty::AnyFloat => !matches!(can, Can::Sort | Can::Hash),
-            Ty::Str => !matches!(can, Can::Num | Can::Copy),
+            Ty::Unit | Ty::Bool => !matches!(can, Can::Num | Can::Places),
+            Ty::Float(_) | Ty::AnyFloat => !matches!(can, Can::Sort | Can::Hash | Can::Places),
+            Ty::Str => !matches!(can, Can::Num | Can::Copy | Can::Places),
             Ty::Slice(_) if matches!(can, Can::Copy | Can::Clone | Can::Default) => true,
             Ty::Vec(_) if can == Can::Copy => false,
             Ty::Vec(_) | Ty::Option(_) if can == Can::Default => true,
             Ty::Result(..) if can == Can::Default => false,
             // Rust has it up to there.
             Ty::Array(_, n) if can == Can::Default && *n > 32 => false,
-            Ty::Slice(x) | Ty::Vec(x) | Ty::Array(x, _) | Ty::Option(x) if can != Can::Num => return first(&[&**x]),
-            Ty::Result(x, e) if can != Can::Num => return first(&[&**x, &**e]),
+            Ty::Slice(x) | Ty::Vec(x) | Ty::Array(x, _) | Ty::Option(x) if !matches!(can, Can::Num | Can::Places) => return first(&[&**x]),
+            Ty::Result(x, e) if !matches!(can, Can::Num | Can::Places) => return first(&[&**x, &**e]),
             Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..) | Ty::Option(_) | Ty::Result(..) => false,
             Ty::Named(n, args) => {
                 let own = self.w.structs.get(n).map(|s| s.copy).or(self.w.enums.get(n).map(|e| e.copy));
                 let by_args = match own {
                     Some(copy) => match can {
-                        Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Default => Runtime::No,
+                        Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Default | Can::Places => Runtime::No,
                         Can::Copy if !copy => Runtime::No,
                         _ => Runtime::Args,
                     },
@@ -3121,8 +3122,9 @@ mod tests {
             }
             if let (Some(t), Some(n)) = (&of, l.trim_start().strip_prefix("pub ").and_then(|_| fn_name(l.trim_start()))) {
                 found += 1;
-                let g = ix.methods.get(t.as_str());
-                if !n.starts_with("__smp") && !g.is_some_and(|g| g.rows.iter().chain(&g.statics).any(|r| r.name() == n)) {
+                let groups = builtins::VECTORS.iter().find(|v| v.name == t).map_or(&[][..], |v| v.groups);
+                let mut of = groups.iter().copied().chain([t.as_str()]).filter_map(|g| ix.methods.get(g));
+                if !n.starts_with("__smp") && !of.any(|g| g.rows.iter().chain(&g.statics).any(|r| r.name() == n)) {
                     missing.push(format!("{}.{}", t, n));
                 }
             }
@@ -3197,6 +3199,9 @@ pub fn h27(m: M32x4, n: M64x2, a: F32x4, b: U32x4, c: F64x2) f32 {
     ret m.select(a, a.neg()).hsum() + (x.hsum() as f32) + (y.hsum() as f32);
 }
 pub fn h28(xs: []i64, v: StridedView2[i64]) i64 { let a: Vec[i64] = copy(xs); let b: Vec[i64] = copy(xs[::2]); let c: Vec[i64] = copy(v); ret a[0] + b[0] + c[0]; }
+pub fn h31(a: []f32, b: []i32, c: []u32, i: I32x4, u: U32x4) {
+    let x: F32x4 = F32x4::gather(a, i); let y: I32x4 = I32x4::gather(b, u); let z: U32x4 = U32x4::gather(c, i);
+}
 fn total(xs: []i64) i64 { ret xs[0]; }
 pub fn h29(xs: Vec[i64]) i64 { let part = xs[1..3]; ret total(part) + total(xs[..2]); }
 pub fn h14(m: DetMap[str, i64], k: str) i64? { ret m.get_ref(k).copied(); }
@@ -3231,7 +3236,7 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
         "gpu_graph", "GpuGraphBuilder.up", "GpuGraphBuilder.alloc", "GpuGraphBuilder.dispatch_1d", "GpuGraphBuilder.down",
         "GpuGraph.node_count", "GpuGraph.to_dag_json", "GpuGraph.join", "Io.spawn", "Io.join", "copy", "[].sort_f64", "view_mut",
         "tile_mma", "vector.store", "mask.select", "lanes2.swizzle", "lanes4.swizzle", "lanes8.swizzle", "lanes16.swizzle",
-        "lanes2.shuffle", "lanes4.shuffle", "lanes8.shuffle", "lanes16.shuffle", "DetMap.get_ref", "str.push_str", "str.contains", "str.starts_with",
+        "lanes2.shuffle", "lanes4.shuffle", "lanes4::gather", "lanes8.shuffle", "lanes16.shuffle", "DetMap.get_ref", "str.push_str", "str.contains", "str.starts_with",
         "str.ends_with", "str::from", "[].first", "[].last", "[].get", "str.trim", "str.as_str", "[].contains",
         "StridedView1.slice", "StridedView2.slice_2d", "Option.expect", "Result.expect",
     ];
@@ -3455,6 +3460,7 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
             (Can::Show, "std::fmt::Debug"),
             (Can::Default, "Default"),
             (Can::Inspect, "SmpInspect"),
+            (Can::Places, "SmpPlaces"),
         ];
         let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
         for (i, (_, bound)) in traits.iter().enumerate() {
