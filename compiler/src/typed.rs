@@ -30,6 +30,11 @@ impl Facts {
         self.types.type_at(function, span).unwrap_or(&Ty::Unknown)
     }
 
+    /// For an expression that a pass of the code generator has made.
+    pub fn set_type(&mut self, function: &str, span: Span, ty: Ty) {
+        self.types.types.entry(function.to_string()).or_default().insert((span.start, span.end), ty);
+    }
+
     /// The type of the name that a match arm binds.
     pub fn binding(&self, function: &str, arm: Span) -> &Ty {
         self.types.bindings.get(function).and_then(|b| b.get(&(arm.start, arm.end))).unwrap_or(&Ty::Unknown)

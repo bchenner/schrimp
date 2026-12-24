@@ -158,6 +158,15 @@ const FILES = {
     ['counted', u32(N, 1000)],
     ['scaled', u32(N, 1000)],
   ],
+  chain_sums: [
+    ['larger', u32(N, 1000), 500],
+    ['product', i32(N, 100), i32(N, 100)],
+    ['by_place', u32(N, 1000), u32(N, 50)],
+    ['bright', u8(N)],
+    ['counted', u32(N, 1000)],
+    ['counted_loop', u32(N, 1000)],
+    ['product_loop', i32(N, 100), i32(N, 100)],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {

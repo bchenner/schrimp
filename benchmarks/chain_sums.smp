@@ -1,0 +1,10 @@
+mod chain_sums;
+// Chains that add up whole numbers. `counted_loop` and `product_loop` are the same sums written as loops.
+
+pub fn larger(xs: []u32, k: u32) u32 { ret xs.iter().filter(|x| x > k).sum(); }
+pub fn product(xs: []i32, ys: []i32) i32 { ret xs.iter().zip(ys.iter()).map(|x, y| x * y).sum(); }
+pub fn by_place(xs: []u32, w: []u32) u32 { ret xs.iter().enumerate().map(|i, x| x * w[i]).sum(); }
+pub fn bright(xs: []u8) u32 { ret xs.iter().map(|x| x as u32).sum(); }
+pub fn counted(xs: []u32) u32 { ret xs.iter().sum(); }
+pub fn counted_loop(xs: []u32) u32 { let mut t: u32 = 0; for x in xs { t += x; } ret t; }
+pub fn product_loop(xs: []i32, ys: []i32) i32 { let mut t: i32 = 0; for i in 0..xs.len { t += xs[i] * ys[i]; } ret t; }

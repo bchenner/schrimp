@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), near: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), near: on(0.5), chains: on(0.4),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -82,7 +82,7 @@ function genStructs(R, cfg) {
 // The compiler gives `usize` 64 bits, because it does not know the target, and wasm gives it 32.
 function runsInCompiler(h) {
   let usize = false;
-  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || ['part', 'struct', 'grow'].includes(v?.k) || (v?.k === 'method' && v.m !== 'swap'); return typeof v === 'bigint' ? null : v; });
+  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || ['part', 'struct', 'grow', 'sum'].includes(v?.k) || (v?.k === 'method' && v.m !== 'swap'); return typeof v === 'bigint' ? null : v; });
   return !usize && !h.params.some((p) => p.mut || p.slice || p.struct);
 }
 
@@ -207,6 +207,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
       if (arrs.length && R.chance(0.4)) { const a = R.pick(arrs); return { k: 'idx', arr: a.name, i: index(sc, a), ty }; }
       return vs.length && R.chance(0.75) ? v(R.pick(vs)) : literal(ty, cfg.edge);
     };
+    if (cfg.chains && d > 0 && isInt(ty) && R.chance(0.08) && vars(sc, isArray).length) return chain(sc, ty, d - 1);
     const c = d <= 0 ? 0 : R.int(100);
     if (c < 30) return leaf();
     if (cfg.shifts && c < 40 && isInt(ty)) {
@@ -246,6 +247,37 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const h = hs.length ? R.pick(hs) : null;
     const args = h && lent(sc, h);
     return args ? { k: 'call', fn: h.name, args: args.map((a, i) => a ?? expr(sc, h.params[i].ty, d - 1)), ty } : leaf();
+  }
+
+  // `xs.iter().zip(ys.iter()).filter(|a, b| ..).map(|a, b| ..).sum()`. A parameter of a closure may hide a name of the
+  // function, and is out of scope in the closures after it.
+  function chain(sc, ty, d) {
+    const all = vars(sc, isArray);
+    const a = R.pick(all);
+    const other = R.chance(0.25) ? R.pick(all) : null;
+    const count = !other && R.chance(0.35);
+    const taken = sc.filter((x) => x.kind !== 'struct' && !isMember(x)).map((x) => x.name);
+    const steps = [];
+    let hand = [...(count ? [{ ty: 'usize', kind: 'loop' }] : []), { ty: a.ty }, ...(other ? [{ ty: other.ty }] : [])];
+    const close = (what, body) => {
+      const params = [];
+      for (const x of hand) {
+        const old = R.pick(['', ...taken]);
+        const hides = cfg.shadow && old && R.chance(0.2) && !params.some((p) => p.name === old);
+        params.push({ kind: 'val', ...x, name: hides ? old : fresh('c') });
+      }
+      taken.push(...params.map((p) => p.name));
+      const e = body([...sc, ...params]);
+      steps.push({ what, params: params.map((p) => p.name), tys: hand.map((x) => x.ty), e });
+      if (what === 'map') hand = [{ ty: e.ty }];
+    };
+    const filter = (p) => { if (R.chance(p)) close('filter', (inner) => cond(inner, d)); };
+    const map = (to) => close('map', (inner) => { const e = expr(inner, to, d); return typed(e) ? e : cast(literal(to, cfg.edge), to); });
+    filter(0.4);
+    if (R.chance(0.2)) map(anyTy());
+    if (hand.length > 1 || hand[0].ty !== ty || R.chance(0.6)) map(ty);
+    filter(0.15);
+    return { k: 'sum', arr: a.name, other: other?.name, count, steps, ty };
   }
 
   // The lists and structs a helper asks for, with null for its numbers. Null if there is nothing to give it, or
@@ -407,7 +439,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const ty = R.pick(['usize', 'usize', ...cfg.ints.filter((t) => !INT[t][0])]);
     const far = R.range(1, 3);
     let from = index(sc, a);
-    if (a.size > far && R.chance(0.7)) from = bin('%', typed(from) ? from : num(from.ty, 0), num(from.ty, a.size - far));
+    if (a.size > far && BigInt(a.size - far) <= hi(from.ty) && R.chance(0.7)) from = bin('%', typed(from) ? from : num(from.ty, 0), num(from.ty, a.size - far));
     const p = { name: fresh('p'), ty, kind: R.chance(0.8) ? 'val' : 'mut' };
     const start = { k: 'let', name: p.name, mut: p.kind === 'mut', ty, e: from.ty === ty ? from : from.k === 'lit' ? num(ty, from.v) : cast(from, ty) };
     sc.push(p);
@@ -667,6 +699,7 @@ export function printProgram(prog) {
       case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'comptime': return `comptime { ${ex(e.x)} }`;
+      case 'sum': return `${e.arr}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.sum()`;
       default: throw new Error(e.k);
     }
   }
@@ -826,6 +859,24 @@ export function interpreter(prog) {
         case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
         case 'call': step(); return run(callee(e.fn), e.args.map(ev));
         case 'comptime': return ev(e.x);
+        case 'sum': {
+          const [a, b] = [e.arr, e.other].map((n) => n && find(n, null, true).data);
+          let total = 0n;
+          for (let i = 0; i < Math.min(a.length, b ? b.length : a.length); i++) {
+            step();
+            let hand = [...(e.count ? [BigInt(i)] : []), a[i], ...(b ? [b[i]] : [])];
+            const stays = e.steps.every((s) => {
+              const outside = env.length;
+              s.params.forEach((name, j) => env.push({ name, ty: s.tys[j], box: { v: hand[j] } }));
+              const r = ev(s.e);
+              env.length = outside;
+              if (s.what === 'map') hand = [r];
+              return s.what === 'map' || r;
+            });
+            if (stays) total = arith('+', total, hand[0], e.ty);
+          }
+          return total;
+        }
         default: throw new Error(e.k);
       }
     };
@@ -978,6 +1029,7 @@ export function* smallerFn(f) {
     for (const n of ['l', 'r', 'x', 'c', 'a', 'b', 'i', 'j', 'd']) visit(e, n);
     e.args?.forEach((_, j) => visit(e.args, j));
     e.arms?.forEach((a) => visit(a, 1));
+    e.steps?.forEach((s) => visit(s, 'e'));
   };
   for (const s of lists.flat()) {
     for (const n of ['e', 'c', 'i', 'j', 'lo', 'hi']) visit(s, n);

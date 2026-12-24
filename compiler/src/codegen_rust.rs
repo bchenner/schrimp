@@ -12,6 +12,7 @@ use crate::ast_walk::{
 use crate::boundary::Boundary;
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
+use crate::chain_loops::sums_to_loops;
 use crate::counted_loops::count_while_loops;
 use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears, OfType, Poly, plan_loop};
@@ -69,8 +70,9 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
     }
     let has_kernels = prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.sig.is_gpu));
     let kernels = if has_kernels { lower_kernels(prog, &check_types(prog)) } else { Kernels::default() };
-    let (mut prog, facts) = with_number_types(prog);
+    let (mut prog, mut facts) = with_number_types(prog);
     if release {
+        sums_to_loops(&mut prog, &mut facts);
         count_while_loops(&mut prog, &facts);
     }
     small_vecs_to_arrays(&mut prog);
