@@ -2,12 +2,13 @@ mod tables;
 // Lists that a loop indexes with small numbers from its data: tables and counts. Release code tests the largest number
 // that an index can be once, and the largest count too. It must stop where a debug build stops.
 
-//= looked_up([0, 2, 1], [5, 6, 7]) -> [5, 7, 6]
-//= looked_up([0, 2, 1], [5, 6]) -> trap
-//= looked_up([0, 255, 1], Array(256).fill(3)) -> [3, 3, 3]
-//= looked_up([0, 255, 1], Array(255).fill(3)) -> trap
-//= looked_up([], []) -> []
-pub fn looked_up(px: []u8, table: []u32) Vec[u32] { let mut out: Vec[u32] = vec_new(); for x in px { out.push(table[x as usize]); } ret out; }
+//= looked_up([0, 2, 1], [5, 6, 7], [9, 9, 9]) -> void; out=[5, 7, 6]
+//= looked_up([0, 2, 1], [5, 6], [9, 9, 9]) -> trap
+//= looked_up([0, 255, 1], Array(256).fill(3), [9, 9, 9, 9]) -> void; out=[3, 3, 3, 9]
+//= looked_up([0, 255, 1], Array(255).fill(3), [9, 9, 9]) -> trap
+//= looked_up([0, 1], [5, 6], [9]) -> trap
+//= looked_up([], [], []) -> void; out=[]
+pub fn looked_up(px: []u8, table: []u32, mut out: []u32) { for i in 0..px.len { out[i] = table[px[i] as usize]; } }
 //= two_ways([1, 260, 4095], Array.from({ length: 256 }, (_, i) => i * i)) -> 65268
 //= two_ways([1, 260, 4095], [0, 1, 4]) -> trap
 //= two_ways([1, 2], [0, 1, 4]) -> 5
@@ -32,14 +33,10 @@ pub fn counted(px: []u8, mut counts: []u32) { for i in 0..px.len { counts[px[i] 
 //= narrow_counts(Array(65535).fill(1), [0, 1]) -> trap
 pub fn narrow_counts(px: []u8, mut counts: []u16) u16 { for x in px { counts[(x & 1) as usize] = counts[(x & 1) as usize] + 1; } ret counts[1]; }
 // Up by two and down by one.
-//= around([1, 1, 2, 0, 0, 0], [10, 10, 10]) -> [14, 13, 12]
+//= around([1, 1, 2, 0, 0, 0], [10, 10, 10]) -> void; h=[14, 13, 12]
 //= around([1, 1, 1, 1, 1, 1], [5, 0, 0]) -> trap
-//= around([1, 1, 1, 1, 1, 1], [6, 0, 0]) -> [0, 12, 0]
-pub fn around(px: []u8, start: []u32) Vec[u32] {
-  let mut h = start.to_vec();
-  for x in px { let k = x as usize; h[k] += 2; if k > 0 { h[k - 1] -= 1; } }
-  ret h;
-}
+//= around([1, 1, 1, 1, 1, 1], [6, 0, 0]) -> void; h=[0, 12, 0]
+pub fn around(px: []u8, mut h: []u32) { for x in px { let k = x as usize; h[k] += 2; if k > 0 { h[k - 1] -= 1; } } }
 //= weighed([0, 1, 0, 1, 0], [100, 200, 300, 4, 5]) -> 405
 pub fn weighed(px: []u8, w: []u16) u32 { let mut h: [u32; 4] = [0; 4]; for i in 0..px.len { h[(px[i] & 3) as usize] += w[i] as u32; } ret h[0]; }
 //= any_place([2, 2, 1, 2, 2, 2, 2], 3) -> 6
