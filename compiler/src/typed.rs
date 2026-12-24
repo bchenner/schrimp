@@ -2,7 +2,8 @@
 //!
 //! rustc looks at a function from top to bottom, and wants the type of `h` before `h.wrapping_mul(3)`
 //! (`E0689`), also if a later line fixes it. The type checker has seen the whole function. The written
-//! types also give the overflow and bounds analysis of the code generator more to go by.
+//! types also give the overflow and bounds analysis of the code generator more to go by, so `Vec`s of
+//! plain values get theirs too.
 
 use std::collections::HashMap;
 
@@ -16,6 +17,7 @@ struct Types<'a> {
     complete: bool,
 }
 
+/// `let` without a type gets the one the type checker found, if that is a number or a `Vec` of plain values.
 pub fn with_number_types(prog: &Program) -> Program {
     let info = check_types(prog);
     let mut prog = prog.clone();
@@ -68,6 +70,18 @@ impl Types<'_> {
         Some(TypeExpr::Named(name.to_string(), Vec::new()))
     }
 
+    fn plain_vec(&self, e: &Expr) -> Option<TypeExpr> {
+        let Some(Ty::Vec(of)) = self.of.get(&(e.span.start, e.span.end)) else { return None };
+        let name = match of.as_ref() {
+            Ty::Int(n) | Ty::Float(n) => n,
+            Ty::Bool => "bool",
+            Ty::Named(n, args) if args.is_empty() => simd_type(n)?,
+            _ => return None,
+        };
+        let of = TypeExpr::Named(name.to_string(), Vec::new());
+        (!matches!(e.kind, ExprKind::ArrayLit(_))).then(|| TypeExpr::Named("Vec".to_string(), vec![of]))
+    }
+
     fn cast(&self, e: &mut Expr) {
         if let Some(ty) = self.number(e) {
             let bare = Expr { kind: ExprKind::Bool(false), span: e.span };
@@ -82,7 +96,7 @@ impl Types<'_> {
                 Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
                 Stmt::Let { ty, value, .. } => {
                     if ty.is_none() {
-                        *ty = self.number(value);
+                        *ty = self.number(value).or_else(|| self.plain_vec(value));
                     }
                     self.expr(value);
                 }

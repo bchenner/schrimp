@@ -289,6 +289,26 @@ impl NumEnv {
         }
     }
 
+    /// How many elements of the slice or `Vec` `name` make a 128-bit vector.
+    pub fn lanes_of(&self, name: &str) -> Option<i64> {
+        let Ty::Known(ty) = &self.var(name)?.ty else { return None };
+        let of = match ty {
+            TypeExpr::Slice(t) => t.as_ref(),
+            TypeExpr::Named(n, args) if n == "Vec" => args.first()?,
+            _ => return None,
+        };
+        match of {
+            TypeExpr::Named(n, args) if args.is_empty() => match n.as_str() {
+                "f64" => Some(2),
+                "f32" | "i32" | "u32" => Some(4),
+                "i16" => Some(8),
+                "u8" => Some(16),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn num_of(&self, ty: &Ty) -> Num {
         match ty {
             Ty::Known(TypeExpr::Named(n, args)) if args.is_empty() => match IntTy::named(n) {

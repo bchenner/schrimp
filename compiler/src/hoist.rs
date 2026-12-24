@@ -2,7 +2,9 @@
 //!
 //! For a loop whose indexes are polynomials in the loop variable with non-negative terms
 //! (`xs[i]`, `xs[off + i]`, `pos[3 * i + 1]`, `src[row * w + i]`, or `let o = 12 * t;` and then
-//! `rows[o + 3]`), the largest index is reached at the last iteration. Codegen computes it once, before the loop, and picks one of two copies:
+//! `rows[o + 3]`), the largest index is reached at the last iteration. The last lane of
+//! `F32x4::load(xs, 4 * i)` counts as an index too. Codegen computes it once, before the loop, and
+//! picks one of two copies:
 //!
 //! ```text
 //! if last_index_of_every_hoisted_access_is_in_bounds { loop without those checks }
@@ -20,7 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{NameEffects, ParamUses, Visit, name_effects, walk_block, walk_expr, walk_stmt};
+use crate::ast_walk::{NameEffects, ParamUses, Visit, name_effects, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
+use crate::span::Span;
 
 /// Largest literal allowed in a hoisted index, so the emitted arithmetic fits its wide type.
 const MAX_LIT: i64 = i32::MAX as i64;
@@ -94,6 +97,11 @@ impl Poly {
         Poly::from_map(m, konst)
     }
 
+    /// `n` is at most `konst`.
+    pub fn minus(&self, n: i64) -> Poly {
+        Poly { terms: self.terms.clone(), konst: self.konst - n }
+    }
+
     pub fn mentions(&self, name: &str) -> bool {
         self.terms.iter().any(|t| t.vars.iter().any(|v| v == name))
     }
@@ -123,7 +131,10 @@ impl Poly {
 pub struct HoistCheck {
     pub slice: String,
     pub loop_var: String,
+    /// The last element the access touches.
     pub index: Poly,
+    /// How many elements it touches: the lanes of a vector, else 1.
+    pub lanes: i64,
 }
 
 #[derive(Debug, Default)]
@@ -148,12 +159,15 @@ pub struct HoistInput<'a> {
     pub done: &'a dyn Fn(&(usize, usize)) -> bool,
     pub lemma_fns: &'a HashSet<String>,
     pub param_uses: ParamUses<'a>,
+    /// How many elements of a slice make a 128-bit vector, if the type of its elements is known.
+    pub lanes_of: &'a dyn Fn(&str) -> Option<i64>,
 }
 
 struct Access {
     slice: String,
     span: (usize, usize),
     index: Poly,
+    lanes: i64,
     /// Arithmetic that fits its type if the index does.
     fits: Vec<(usize, usize)>,
     /// May be skipped in an iteration that starts.
@@ -191,7 +205,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
             // The test can fail in a correct program, which then takes the checked copy.
             // Skip accesses where that is likely, and never risk it around a nested loop.
             let guarded_by_len = len_guards.contains(&a.slice);
-            let offset_under_guard = a.conditional && a.index.konst > 0;
+            let offset_under_guard = a.conditional && a.index.konst >= a.lanes;
             if has_loop || guarded_by_len || offset_under_guard {
                 continue;
             }
@@ -199,11 +213,11 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         let k = tests.entry((a.slice.clone(), a.index.terms.clone())).or_insert(0);
         *k = (*k).max(a.index.konst);
         plan.fits.extend(a.fits);
-        plan.spans.insert(a.span, HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: a.index });
+        plan.spans.insert(a.span, HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: a.index, lanes: a.lanes });
     }
     plan.checks = tests
         .into_iter()
-        .map(|((slice, terms), konst)| HoistCheck { slice, loop_var: inp.loop_var.to_string(), index: Poly { terms, konst } })
+        .map(|((slice, terms), konst)| HoistCheck { slice, loop_var: inp.loop_var.to_string(), index: Poly { terms, konst }, lanes: 1 })
         .collect();
     (!plan.checks.is_empty()).then_some(plan)
 }
@@ -309,17 +323,7 @@ impl<'a> Scanner<'a> {
             ExprKind::Index(base, idx) => {
                 self.expr(base);
                 self.expr(idx);
-                let span = (e.span.start, e.span.end);
-                self.all_spans.push(span);
-                if let ExprKind::Ident(s) = &base.kind {
-                    if self.inp.arrays.contains(s) && !self.fx.bound.contains(s) && !self.fx.resized.contains(s) {
-                        if let Some(index) = self.index_poly(idx) {
-                            let mut fits = Vec::new();
-                            self.parts_that_fit(idx, self.lets.len(), &mut fits);
-                            self.accesses.push(Access { slice: s.clone(), span, index, fits, conditional: self.conditional });
-                        }
-                    }
-                }
+                self.access(base, idx, Some(1), e.span);
             }
             ExprKind::Binary(BinOp::And | BinOp::Or, l, r) => {
                 self.expr(l);
@@ -373,10 +377,20 @@ impl<'a> Scanner<'a> {
             ExprKind::Call { callee, args } => {
                 self.expr(callee);
                 args.iter().for_each(|a| self.expr(&a.expr));
+                if let Some((xs, at, lanes)) = vector_load(callee, args) {
+                    self.access(xs, at, Some(lanes), e.span);
+                }
             }
-            ExprKind::MethodCall { receiver, args, .. } => {
+            ExprKind::MethodCall { receiver, method, args } => {
                 self.expr(receiver);
                 args.iter().for_each(|a| self.expr(&a.expr));
+                if let Some((xs, at)) = vector_store(method, args) {
+                    let lanes = match &xs.kind {
+                        ExprKind::Ident(s) => (self.inp.lanes_of)(s),
+                        _ => None,
+                    };
+                    self.access(xs, at, lanes, e.span);
+                }
             }
             ExprKind::SliceIndex { base, args } => {
                 self.expr(base);
@@ -396,6 +410,21 @@ impl<'a> Scanner<'a> {
                 }
             }
             ExprKind::ArrayLit(xs) => xs.iter().for_each(|x| self.expr(x)),
+        }
+    }
+
+    /// `lanes` elements of `base` from `at` on are read or written.
+    fn access(&mut self, base: &Expr, at: &'a Expr, lanes: Option<i64>, span: Span) {
+        let span = (span.start, span.end);
+        self.all_spans.push(span);
+        let (ExprKind::Ident(s), Some(lanes)) = (&base.kind, lanes) else { return };
+        if !self.inp.arrays.contains(s) || self.fx.bound.contains(s) || self.fx.resized.contains(s) {
+            return;
+        }
+        if let Some(index) = self.index_poly(at).and_then(|p| p.add(&Poly::lit(lanes - 1)?)) {
+            let mut fits = Vec::new();
+            self.parts_that_fit(at, self.lets.len(), &mut fits);
+            self.accesses.push(Access { slice: s.clone(), span, index, lanes, fits, conditional: self.conditional });
         }
     }
 

@@ -184,6 +184,25 @@ pub fn use_of_arg(callee: &str, i: usize, arg: &CallArg, uses: ParamUses) -> Par
     })
 }
 
+/// The slice, the place and the number of lanes in `F32x4::load(xs, at)`.
+pub fn vector_load<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr, i64)> {
+    match (&callee.kind, args) {
+        (ExprKind::Path(p), [xs, at]) if p.len() == 2 && p[1] == "load" => {
+            let (_, lanes) = simd_type(&p[0])?.split_once('x')?;
+            Some((&xs.expr, &at.expr, lanes.parse().ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// The slice and the place in `v.store(mut xs, at)`. Only vectors have a method like that.
+pub fn vector_store<'a>(method: &str, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr)> {
+    match args {
+        [xs, at] if method == "store" && xs.mode == ParamMode::Mut => Some((&xs.expr, &at.expr)),
+        _ => None,
+    }
+}
+
 /// The name of a called function, or `""` for anything else.
 pub fn callee_name(callee: &Expr) -> &str {
     match &callee.kind {
@@ -255,7 +274,10 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                     if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
                         self.fx.resized.insert(n.clone());
                     }
-                    self.args("", args);
+                    match vector_store(method, args) {
+                        Some((xs, _)) => self.fx.written.extend(place_root(xs).map(String::from)),
+                        None => self.args("", args),
+                    }
                 }
                 ExprKind::Closure { params, .. } => self.fx.bound.extend(params.iter().cloned()),
                 ExprKind::Match { arms, .. } => {

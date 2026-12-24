@@ -1429,6 +1429,10 @@ mod __smp_simd {
                 #[inline(always)] pub fn new($($p: $t),+) -> Self { Self::of([$($p),+]) }
                 #[inline(always)] pub fn load(xs: &[$t], at: usize) -> Self { Self::of(*window(xs, at)) }
                 #[inline(always)] pub fn store(self, xs: &mut [$t], at: usize) { *window_mut(xs, at) = self.out().arr(); }
+                /// # Safety: all lanes must be inside `xs`.
+                #[inline(always)] pub unsafe fn load_unchecked(xs: &[$t], at: usize) -> Self { Self::of(unsafe { *xs.as_ptr().add(at).cast() }) }
+                /// # Safety: all lanes must be inside `xs`.
+                #[inline(always)] pub unsafe fn store_unchecked(self, xs: &mut [$t], at: usize) { unsafe { *xs.as_mut_ptr().add(at).cast() = self.out().arr() } }
                 #[inline(always)] pub fn lane(self, i: usize) -> $t { Self::one_nan(self.arr()[i]) }
                 #[inline(always)] pub fn with_lane(self, i: usize, x: $t) -> Self { let mut a = self.arr(); a[i] = x; Self::of(a) }
             }

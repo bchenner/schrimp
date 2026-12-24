@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, place_root, plain_range, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop};
 use crate::loop_sums::{SumPlan, plan_sums};
@@ -1596,6 +1596,7 @@ impl RustGen {
             done: &|sp| self.hoisted.contains_key(sp) || self.proved_index_spans.contains(sp),
             lemma_fns: &self.lemma_fns,
             param_uses: &|callee, i| self.param_use(callee, i),
+            lanes_of: &|name| self.nums.lanes_of(name),
         })
     }
 
@@ -1604,6 +1605,13 @@ impl RustGen {
             return SumPlan::default();
         }
         plan_sums(body, &self.nums, &|callee, i| self.param_use(callee, i))
+    }
+
+    /// The witness of an access that a test before the loop covers.
+    fn hoisted_tag(&self, span: Span) -> Option<String> {
+        let key = (span.start, span.end);
+        let h = self.hoisted.get(&key)?;
+        Some(SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, key).inline_tag())
     }
 
     fn read_name(&self, v: &str) -> String {
@@ -1898,13 +1906,15 @@ impl RustGen {
                     return if first.is_empty() { call } else { format!("({{ {}{} }})", first, call) };
                 }
                 let c = self.expr_str(callee);
-                let mut a: Vec<String> = args.iter().map(|arg| self.emit_call_arg(arg, None, None)).collect();
                 // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
-                if let (ExprKind::Path(p), Some(xs)) = (&callee.kind, args.first()) {
-                    if p.len() == 2 && p[1] == "load" && simd_type(&p[0]).is_some() {
-                        a[0] = format!("&{}[..]", self.expr_str_raw_ident(&xs.expr));
-                    }
+                if let Some((xs, at, _)) = vector_load(callee, args) {
+                    let (xs, at) = (self.expr_str_raw_ident(xs), self.expr_str(at));
+                    return match self.hoisted_tag(expr.span) {
+                        Some(tag) => format!("({} unsafe {{ {}_unchecked(&{}[..], {}) }})", tag, c, xs, at),
+                        None => format!("{}(&{}[..], {})", c, xs, at),
+                    };
                 }
+                let a: Vec<String> = args.iter().map(|arg| self.emit_call_arg(arg, None, None)).collect();
                 format!("{}({})", c, a.join(", "))
             }
             ExprKind::MethodCall {
@@ -1938,11 +1948,15 @@ impl RustGen {
                     let lanes: Vec<String> = lanes.iter().map(|l| self.expr_str(&l.expr)).collect();
                     let other = if method == "shuffle" { a[0].as_str() } else { "" };
                     format!("{}.{}::<{}>({})", r, method, lanes.join(", "), other)
-                } else if method == "store" && args.len() == 2 && args[0].mode == ParamMode::Mut {
+                } else if let Some((xs, _)) = vector_store(method, args) {
                     // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
                     // the index come first: both may read `xs`, as in `xs.len - 4`.
-                    let xs = self.expr_str_raw_ident(&args[0].expr);
-                    format!("{{ let __v = {}; let __at = {}; __v.store(&mut {}[..], __at) }}", r, a[1], xs)
+                    let xs = self.expr_str_raw_ident(xs);
+                    let store = match self.hoisted_tag(expr.span) {
+                        Some(tag) => format!("{} unsafe {{ __v.store_unchecked(&mut {}[..], __at) }}", tag, xs),
+                        None => format!("__v.store(&mut {}[..], __at)", xs),
+                    };
+                    format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
                 } else {

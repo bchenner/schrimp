@@ -243,6 +243,20 @@ gpu fn b(mut out: []i32) { out[tid] = FIRST; }
     assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i']);
   },
 
+  'hoist: loops over vectors have a copy without bounds tests'() {
+    const src = path.join(tmp, 'vloop.smp');
+    fs.writeFileSync(src, `mod vloop;
+fn weights(n: usize) Vec[f32] { ret vec_filled(0.5, n); }
+pub fn scale(mut xs: []f32, n: usize) { for b in 0..n { F32x4::load(xs, 4 * b).add(F32x4::splat(1.0)).store(mut xs, 4 * b); } }
+pub fn total(n: usize) f32 { let v = weights(n); let mut s: f32 = 0.0; for b in 0..n { s += F32x4::load(v, b).hsum(); } ret s; }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'vloop')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'vloop/vloop.rs'), 'utf8');
+    const uses = (name) => text.match(new RegExp(`unsafe \\{ [\\w:.]*${name}\\(`, 'g'))?.length;
+    assert.deepEqual([uses('load_unchecked'), uses('store_unchecked')], [2, 1]);
+  },
+
   'wgsl: shifts and compound assignments, with an amount of any integer type'() {
     const src = path.join(tmp, 'gbits.smp');
     fs.writeFileSync(src, `mod gbits;
