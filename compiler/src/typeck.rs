@@ -41,7 +41,8 @@ pub const MISSING_FIELD: &str = "TYP007";
 pub const MISSING_ARM: &str = "TYP008";
 pub const NO_TYPE: &str = "TYP009";
 pub const NO_ABILITY: &str = "TYP013";
-pub const LOOSE_ITERATOR: &str = "TYP014";
+pub const NO_LOOP: &str = "TYP014";
+pub const LOOSE_ITERATOR: &str = "TYP015";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -268,7 +269,6 @@ struct Index {
     open_record: MethodGroup,
     types: HashMap<String, RuntimeType>,
     names: HashSet<&'static str>,
-    wgsl: HashSet<&'static str>,
 }
 
 fn method_group(m: &builtins::Methods) -> (&'static str, MethodGroup) {
@@ -325,7 +325,6 @@ fn index() -> &'static Index {
             open_record: method_group(&builtins::OPEN_RECORD_METHODS).1,
             types,
             names: builtins::CHECKED_ELSEWHERE.iter().chain(builtins::AUTODIFF).copied().collect(),
-            wgsl: builtins::WGSL_FUNCTIONS.split_whitespace().collect(),
         }
     })
 }
@@ -744,8 +743,10 @@ struct Checker<'w> {
     loose_params: bool,
     /// What `ret` and `?` give, in a closure or a `supervise` block those of its own.
     ret: Option<Ty>,
-    /// Kernels can be built for WGSL only, where numbers have other types: do not compare them.
+    /// A `gpu fn`: a `usize` is a `u32` there, on the GPU and in the CPU version.
     gpu: bool,
+    /// How many loops of the function or closure are around this point.
+    loops: usize,
     /// The code after this point is not reached.
     diverged: bool,
     /// A Rust function that may not return was called: do not say that a value is missing.
@@ -789,6 +790,7 @@ impl<'w> Checker<'w> {
             loose_params: false,
             ret: None,
             gpu: false,
+            loops: 0,
             diverged: false,
             maybe_diverged: false,
             reported: HashSet::new(),
@@ -858,7 +860,9 @@ impl<'w> Checker<'w> {
         if self.gpu {
             for a in f.sig.attrs.iter().filter(|a| a.name == "shared" || a.name == "shared_tile") {
                 if let Some(n) = a.args.first() {
-                    self.bind(&n.value, Ty::Unknown);
+                    let of = a.args.get(1).map_or(Ty::Unknown, |t| self.lower(&TypeExpr::Named(t.value.clone(), vec![])));
+                    let size = a.args.get(2..).and_then(|n| n.iter().map(|n| n.value.parse::<usize>().ok()).product::<Option<usize>>());
+                    self.bind(&n.value, size.map_or(Ty::Unknown, |n| Ty::Array(Box::new(of), n)));
                 }
             }
         }
@@ -900,7 +904,7 @@ impl<'w> Checker<'w> {
         }
         for (span, ty) in std::mem::take(&mut self.negated) {
             if let Ty::Int(n) = self.shallow(&ty) {
-                if n.starts_with('u') && !self.gpu {
+                if n.starts_with('u') {
                     self.report(BAD_OPERAND, format!("cannot use `-` on `{}`", n), span, "an unsigned number has no negative value");
                 }
             }
@@ -926,7 +930,7 @@ impl<'w> Checker<'w> {
 
     /// `let v = vec_new();` where nothing goes into `v`: Rust cannot tell its type either.
     fn types_that_nothing_tells(&mut self) {
-        if self.gpu || !self.diags.is_empty() {
+        if !self.diags.is_empty() {
             return;
         }
         let mut told = HashSet::new();
@@ -950,15 +954,11 @@ impl<'w> Checker<'w> {
 
     /// Remembers that a type must be able to do something, until every type is known.
     fn need(&mut self, span: Span, ty: &Ty, can: Can, what: impl Into<String>) {
-        if !self.gpu {
-            self.needs.push(Need { span, ty: ty.clone(), can, what: what.into(), operator: false });
-        }
+        self.needs.push(Need { span, ty: ty.clone(), can, what: what.into(), operator: false });
     }
 
     fn need_operator(&mut self, span: Span, ty: &Ty, can: Can, sign: &str) {
-        if !self.gpu {
-            self.needs.push(Need { span, ty: ty.clone(), can, what: sign.to_string(), operator: true });
-        }
+        self.needs.push(Need { span, ty: ty.clone(), can, what: sign.to_string(), operator: true });
     }
 
     /// The bounds of the type parameters `map` gives a type to.
@@ -1084,9 +1084,6 @@ impl<'w> Checker<'w> {
 
     /// `complete`: the type of every expression is known, so rustc cannot know more about this number.
     fn literal_fits(&mut self, lit: &Lit, complete: bool) {
-        if self.gpu {
-            return;
-        }
         match (&lit.value, self.seen(&lit.ty)) {
             (LitValue::Int(v), Ty::AnyInt) if complete && i32::try_from(*v).is_err() => {
                 let msg = format!("literal `{}` does not fit in `i32`, the type of a number that nothing else gives one", v);
@@ -1259,9 +1256,8 @@ impl<'w> Checker<'w> {
                     }
                     self.vars[*i].to = Some(other.clone());
                 }
-                ok || self.gpu && is_number(&self.seen(other))
+                ok
             }
-            (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) if self.gpu => true,
             (Ty::Slice(x), Ty::Slice(y)) | (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
             (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.unify(x, y),
             (Ty::Option(x), Ty::Option(y)) => self.unify(x, y),
@@ -1286,7 +1282,21 @@ impl<'w> Checker<'w> {
     }
 
     fn lower(&self, te: &TypeExpr) -> Ty {
-        lower(te, &self.tps, &self.w.names)
+        self.here(lower(te, &self.tps, &self.w.names))
+    }
+
+    /// The type as this function has it.
+    fn here(&self, t: Ty) -> Ty {
+        let go = |t: Box<Ty>| Box::new(self.here(*t));
+        match t {
+            _ if !self.gpu => t,
+            Ty::Int("usize") => Ty::Int("u32"),
+            Ty::Slice(t) => Ty::Slice(go(t)),
+            Ty::Vec(t) => Ty::Vec(go(t)),
+            Ty::Array(t, n) => Ty::Array(go(t), n),
+            Ty::Option(t) => Ty::Option(go(t)),
+            t => t,
+        }
     }
 
     fn type_names(&mut self, te: &TypeExpr, span: Span) {
@@ -1353,11 +1363,17 @@ impl<'w> Checker<'w> {
 
     /// Type of a variable or constant; `None` if there is no such name.
     fn name_type(&mut self, n: &str) -> Option<Ty> {
-        if let Some(t) = self.local(n).or_else(|| self.w.consts.get(n)) {
+        if let Some(t) = self.local(n) {
             return Some(t.clone());
+        }
+        if let Some(t) = self.w.consts.get(n) {
+            return Some(self.here(t.clone()));
         }
         if n == "None" {
             return Some(Ty::Option(Box::new(self.fresh(Kind::Any))));
+        }
+        if self.gpu && builtins::GPU_VARS.contains(&n) {
+            return Some(if matches!(n, "gid" | "lid") { Ty::Named("Vec3u".to_string(), vec![]) } else { Ty::Int("u32") });
         }
         let ix = index();
         if let Some(t) = ix.types.get(n) {
@@ -1365,8 +1381,7 @@ impl<'w> Checker<'w> {
             let unit = t.tps.is_empty() && t.fields.is_empty() && !n.ends_with(|c: char| c.is_ascii_digit());
             return Some(if unit { Ty::Named(n.to_string(), vec![]) } else { Ty::Unknown });
         }
-        let known = (self.gpu && builtins::GPU_VARS.contains(&n))
-            || self.w.fns.contains_key(n)
+        let known = self.w.fns.contains_key(n)
             || self.w.names.types.contains_key(n)
             || self.w.from_outside(n)
             || ix.functions.contains_key(n)
@@ -1686,13 +1701,17 @@ impl<'w> Checker<'w> {
                 self.check(cond, &Ty::Bool, Site::Cond);
                 invariants.iter().for_each(|c| self.contract(c));
                 decreases.iter().for_each(|e| self.proof(e));
+                self.loops += 1;
                 self.loop_body(body);
+                self.loops -= 1;
             }
             Stmt::ForRange { var, start, end, invariants, body, .. } => {
                 let t = self.range(start, end);
                 self.scopes.push(vec![(var.clone(), t)]);
                 invariants.iter().for_each(|c| self.contract(c));
+                self.loops += 1;
                 self.loop_body(body);
+                self.loops -= 1;
                 self.scopes.pop();
             }
             Stmt::Ret { value, span } => {
@@ -1714,7 +1733,13 @@ impl<'w> Checker<'w> {
                 }
                 self.diverged = true;
             }
-            Stmt::Break(_) | Stmt::Cont(_) => self.diverged = true,
+            Stmt::Break(span) | Stmt::Cont(span) => {
+                if self.loops == 0 {
+                    let word = if matches!(st, Stmt::Break(_)) { "break" } else { "cont" };
+                    self.report(NO_LOOP, format!("no loop is around this `{}`", word), *span, "write `ret` to leave a function or a closure");
+                }
+                self.diverged = true;
+            }
             Stmt::Expr(e) => drop(self.infer(e)),
         }
     }
@@ -2049,9 +2074,11 @@ impl<'w> Checker<'w> {
     /// Runs `f` for the body of a closure: `ret` leaves the closure, not the function.
     fn in_closure<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let ret = self.ret.take();
+        let loops = std::mem::take(&mut self.loops);
         let diverged = self.diverged;
         let r = f(self);
         self.ret = ret;
+        self.loops = loops;
         self.diverged = diverged;
         r
     }
@@ -2327,10 +2354,10 @@ impl<'w> Checker<'w> {
         t
     }
 
-    /// The operators of a runtime type. In a `gpu fn` WGSL decides.
+    /// The operators of a runtime type.
     fn operators(&self, t: &Ty) -> Option<&'static Operators> {
         match t {
-            Ty::Named(n, _) if !self.gpu && !self.is_user_type(t) && runtime_type_args(n).is_some() => {
+            Ty::Named(n, _) if !self.is_user_type(t) && runtime_type_args(n).is_some() => {
                 Some(builtins::OPERATORS.iter().find(|o| o.on == n).unwrap_or(&builtins::NO_OPERATORS))
             }
             _ => None,
@@ -2474,7 +2501,7 @@ impl<'w> Checker<'w> {
     fn shift(&mut self, op: BinOp, sign: &str, x: (&Expr, &Ty), k: (&Expr, &Ty), span: Span) -> Option<Ty> {
         let (a, b) = (self.seen(x.1), self.seen(k.1));
         let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::AnyInt);
-        let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_)) || (self.gpu && !is_plain(t));
+        let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_));
         let on_lanes = self.operators(&a).filter(|o| o.has(op.as_str())).map(|o| Ty::Int(o.lane));
         let fine = if on_lanes.is_some() { self.unify(&Ty::Int("u32"), k.1) } else { (int(&a) || open(&a)) && (int(&b) || open(&b)) };
         if !fine || self.is_param(&a) || self.is_param(&b) {
@@ -2568,9 +2595,9 @@ impl<'w> Checker<'w> {
             // A plain enum casts to its number.
             (Ty::Named(n, _), Ty::Int(_)) => match self.w.enums.get(n) {
                 Some(e) => e.variants.iter().all(|(_, p)| p.is_none()),
-                None => (self.gpu || runtime_type_args(n).is_none()) && !self.w.structs.contains_key(n),
+                None => runtime_type_args(n).is_none() && !self.w.structs.contains_key(n),
             },
-            _ => self.gpu || self.unify(&to, &from),
+            _ => self.unify(&to, &from),
         };
         if !ok {
             let msg = format!("cannot cast `{}` to `{}`", self.deep(&seen), to);
@@ -2644,6 +2671,17 @@ impl<'w> Checker<'w> {
                 _ => t,
             };
         }
+        if let (true, "tile_get" | "tile_set", [tile, at @ ..]) = (self.gpu, name, args) {
+            let t = self.infer(&tile.expr);
+            at.iter().take(2).for_each(|i| self.index_value(&i.expr, "u32"));
+            let elem = if let Ty::Array(t, _) = self.seen(&t) { *t } else { Ty::Unknown };
+            at.iter().skip(2).for_each(|v| drop(self.check(&v.expr, &elem, Site::Arg(name, 3, "v"))));
+            let takes = if name == "tile_get" { 3 } else { 4 };
+            if args.len() != takes {
+                self.argument_count(name, &[takes], args.len(), span);
+            }
+            return if name == "tile_get" { elem } else { Ty::Unit };
+        }
         let ix = index();
         if let Some((place, rows)) = ix.functions.get(name) {
             if *place == Place::Comptime {
@@ -2661,10 +2699,13 @@ impl<'w> Checker<'w> {
             };
         }
         self.infer_args(args);
-        if self.name_type(name).is_some() && !w.names.types.contains_key(name) || (self.gpu && ix.wgsl.contains(name)) {
+        if self.name_type(name).is_some() && !w.names.types.contains_key(name) {
             return Ty::Unknown;
         }
-        let hint = if w.structs.contains_key(name) {
+        let of_f32 = format!("{}_f32", name);
+        let hint = if self.gpu && ix.functions.contains_key(of_f32.as_str()) {
+            Some(format!("write `{}`: a kernel calls the functions the CPU has", of_f32))
+        } else if w.structs.contains_key(name) {
             Some(format!("`{}` is a struct: write `{} {{ field: value }}`", name, name))
         } else if ix.methods.values().any(|g| g.rows.iter().any(|r| r.name() == name)) {
             Some(format!("`{}` is a method: write `x.{}(..)`", name, name))
@@ -2695,10 +2736,10 @@ impl<'w> Checker<'w> {
                 self.index_value(&a.expr, "usize");
                 continue;
             }
-            let want = self.runtime_closure(name, args, i).unwrap_or_else(|| subst(pty, &map));
+            let want = self.runtime_closure(name, args, i).unwrap_or_else(|| self.here(subst(pty, &map)));
             self.check(&a.expr, &want, Site::Arg(name, i, pname));
         }
-        let ret = subst(&sig.ret, &map);
+        let ret = self.here(subst(&sig.ret, &map));
         let params = Ty::Named(name.to_string(), map.iter().filter(|(n, _)| *n != "Self").map(|(_, t)| t.clone()).collect());
         let mut open = Vec::new();
         self.open_vars(&params, &mut open);
@@ -2833,27 +2874,25 @@ impl<'w> Checker<'w> {
                     self.need_of_groups(span, &me, &groups);
                     return self.apply_rows(&segs.join("::"), &rows, &map, args, span);
                 }
-                if !self.gpu {
-                    self.infer_args(args);
-                    let others: Vec<&str> = statics.iter().map(|r| r.name()).collect();
-                    let is_method = matches!(self.find_method(&me, &groups, last), Lookup::Rows(_));
-                    let hint = if is_method {
-                        format!("`{}` is a method: write `x.{}({})`", last, last, if args.len() > 1 { ".." } else { "" })
-                    } else if name == "str" {
-                        format!("the functions of `str` are written with `String`: `String::{}(..)`", last)
-                    } else if w.structs.contains_key(name) {
-                        format!("a struct has no functions of its own: write `{} {{ field: value }}`", name)
-                    } else if let Some(hint) = instead(&me, last) {
-                        hint.to_string()
-                    } else {
-                        format!("`{}` has {}", name, others.join(", "))
-                    };
-                    let at = Span::new(path_span.end.saturating_sub(last.len()), path_span.end);
-                    let what = format!("function `{}::{{}}`", name);
-                    let others = if is_method { vec![] } else { others };
-                    self.undefined(UNDEFINED_FUNCTION, &what, last, span, Some(at), others.into_iter(), Some(hint));
-                    return Ty::Unknown;
-                }
+                self.infer_args(args);
+                let others: Vec<&str> = statics.iter().map(|r| r.name()).collect();
+                let is_method = matches!(self.find_method(&me, &groups, last), Lookup::Rows(_));
+                let hint = if is_method {
+                    format!("`{}` is a method: write `x.{}({})`", last, last, if args.len() > 1 { ".." } else { "" })
+                } else if name == "str" {
+                    format!("the functions of `str` are written with `String`: `String::{}(..)`", last)
+                } else if w.structs.contains_key(name) {
+                    format!("a struct has no functions of its own: write `{} {{ field: value }}`", name)
+                } else if let Some(hint) = instead(&me, last) {
+                    hint.to_string()
+                } else {
+                    format!("`{}` has {}", name, others.join(", "))
+                };
+                let at = Span::new(path_span.end.saturating_sub(last.len()), path_span.end);
+                let what = format!("function `{}::{{}}`", name);
+                let others = if is_method { vec![] } else { others };
+                self.undefined(UNDEFINED_FUNCTION, &what, last, span, Some(at), others.into_iter(), Some(hint));
+                return Ty::Unknown;
             }
         }
         self.infer_args(args);
@@ -2929,8 +2968,7 @@ impl<'w> Checker<'w> {
                 return Lookup::Rows(rows);
             }
         }
-        // WGSL has functions on vectors that are not in the table.
-        if self.gpu && !self.is_user_type(t) && matches!(t, Ty::Named(..)) || self.is_outline(t) {
+        if self.is_outline(t) {
             return Lookup::NoIdea;
         }
         Lookup::Missing(groups.iter().flat_map(|(g, _)| g.rows.iter().map(|r| r.name())).collect())
@@ -3036,7 +3074,7 @@ impl<'w> Checker<'w> {
                 self.unify(open, &t);
             }
         }
-        if self.gpu || matches!(t, Ty::Unknown) {
+        if t == Ty::Unknown {
             return;
         }
         if let Lookup::Missing(others) = self.find_method(&t, &self.groups(&t), &l.method) {
@@ -3071,10 +3109,6 @@ impl<'w> Checker<'w> {
                     if let Some(lanes) = swizzle(n, name) {
                         return lanes;
                     }
-                    // WGSL has lane names on every vector.
-                    if self.gpu && n.starts_with("Vec") && name.chars().all(|c| "xyzwrgba".contains(c)) {
-                        return Ty::Unknown;
-                    }
                     let map: Vec<(&str, Ty)> = r.tps.iter().map(|s| s.as_str()).zip(args.iter().cloned()).collect();
                     fields.extend(r.fields.iter().map(|(f, t)| (f.as_str(), subst(t, &map))));
                 } else if !w.enums.contains_key(n) {
@@ -3090,7 +3124,7 @@ impl<'w> Checker<'w> {
         // `x.len` is `x.len()` wherever that exists.
         let method = matches!(self.find_method(&seen, &groups, name), Lookup::Rows(_));
         if name == "len" && method {
-            return Ty::Int("usize");
+            return self.here(Ty::Int("usize"));
         }
         let others: Vec<String> = fields.iter().map(|(f, _)| f.to_string()).collect();
         let what = format!("field `{{}}` on `{}`", self.deep(&t));
@@ -3121,7 +3155,7 @@ impl<'w> Checker<'w> {
             }
             Ty::Vec(t) | Ty::Slice(t) => *t,
             Ty::Named(n, mut args) if n == "StridedView1" && args.len() == 1 => args.remove(0),
-            t if is_number(&t) || is_plain(&t) || matches!(t, Ty::Named(..)) && !self.gpu || self.is_param(&t) => {
+            t if is_number(&t) || is_plain(&t) || matches!(t, Ty::Named(..)) || self.is_param(&t) => {
                 let msg = format!("cannot index into `{}`", self.deep(&t));
                 let label = match &t {
                     Ty::Named(n, _) if simd_type(n).is_some() => "write `v.lane(i)`",
@@ -3140,6 +3174,7 @@ impl<'w> Checker<'w> {
 
     /// Codegen casts an index, so any number works, except a literal that does not fit.
     fn index_value(&mut self, idx: &Expr, as_type: &'static str) {
+        let as_type = if self.gpu { "u32" } else { as_type };
         let literal = match &idx.kind {
             ExprKind::Int(v) => Some(*v),
             ExprKind::Unary(UnOp::Neg, x) => match &x.kind {
@@ -3155,7 +3190,8 @@ impl<'w> Checker<'w> {
         }
         let t = self.infer(idx);
         let seen = self.seen(&t);
-        if (is_plain(&seen) && seen != Ty::Bool) || self.is_param(&seen) || matches!(&seen, Ty::Named(n, _) if self.w.structs.contains_key(n)) {
+        let not_for_gpu = self.gpu && matches!(seen, Ty::Bool | Ty::Float(_) | Ty::AnyFloat);
+        if (is_plain(&seen) && seen != Ty::Bool) || not_for_gpu || self.is_param(&seen) || matches!(&seen, Ty::Named(n, _) if self.w.structs.contains_key(n)) {
             let msg = format!("an index must be an integer, found `{}`", self.deep(&seen));
             self.report(BAD_OPERAND, msg, idx.span, "the index counts elements from 0");
         }

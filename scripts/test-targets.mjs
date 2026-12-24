@@ -675,7 +675,10 @@ gpu fn c(mut out: []f32) { out[tid] = lifted(vec3(1.0, 1.0, 1.0)).z; }
     const text = (f) => fs.readFileSync(path.join(tmp, f), 'utf8');
     const consts = (s) => [...s.matchAll(/^const (.*);$/gm)].map((m) => m[1]);
     assert.deepEqual(consts(text('gconst.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'COUNT: u32 = 8u', 'UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
-    assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
+    // What the other kernels need is not there, nor are the functions that only they call.
+    assert.deepEqual(consts(text('gconst_b.wgsl')), ['FIRST: i32 = -3i']);
+    assert.doesNotMatch(text('gconst_b.wgsl'), /fn (scaled|lifted)/);
+    assert.deepEqual(consts(text('gconst_c.wgsl')), ['UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
   },
 
   'hoist: loops over vectors have a copy without bounds tests'() {
@@ -940,12 +943,13 @@ gpu fn mix(xs: []u32, ks: []i32, mut out: []u32) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'gbits.wgsl'), 'utf8');
     // WGSL takes a u32 amount only, and wants parentheses where it mixes shifts with other operators.
-    assert.match(text, /h ?<< ?13u/);
-    assert.match(text, /h ?>> ?17u/);
-    assert.equal(text.match(/<< ?u32\(ks\[/g)?.length, 1, text);
-    assert.match(text, /<<= ?u32\(ks\[/);
-    assert.match(text, /h &= /);
-    assert.match(text, /h %= /);
+    // Only a number that is known may do without `& 31u`: 32 and more is open on some machines.
+    for (const want of [
+      'h = h ^ (h << 13u);', 'h = h ^ (h >> 17u);', 'h = h | (xs[tid] << (u32(ks[tid]) & 31u));', 'h = h << (u32(ks[tid]) & 31u);',
+      'h = h & 255u;', 'h = h % 7u;', 'out[tid] = h << 3u;',
+    ]) {
+      assert.ok(text.includes(want), `${want}\n${text}`);
+    }
   },
 
   'wgsl: whole numbers have the type they have in the program'() {
@@ -958,6 +962,7 @@ gpu fn blur(xs: []i32, mut out: []i32, mut far: []f32) {
   for k in 0..4 { n += k * 2; }
   if s > -1 { s = max_i32(s, 7) - 1; }
   let least: i32 = -2147483648;
+  if s == least { s = 1; }
   out[tid] = s << 2;
   far[tid] = (n as f32) * 2.0;
 }
@@ -966,13 +971,13 @@ gpu fn blur(xs: []i32, mut out: []i32, mut far: []f32) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'gtypes.wgsl'), 'utf8').replace(/[ ()]/g, '');
     for (const want of [
-      'vars=0i;', 'varn=0u;', 'vark:i32=i32-2i;k<i323i;k=k+1i', ',0i,99i;', '*3i;', 'vark:u32=u320u;k<u324u;k=k+1u', 'n+=k*2u;',
-      'ifs>-1i{', 's=maxs,7i-1i;', '=s<<2u;', '*2.0;',
+      'vars=0i;', 'varn=0u;', 'vark:i32=-2i;k<3i;k=k+1i', ',0i,99i;', '*3i;', 'vark_1:u32=0u;k_1<4u;k_1=k_1+1u', 'n=n+k_1*2u;',
+      'ifs>-1i{', 's=maxs,7i-1i;', '=s<<2u;', '*2.0f;',
     ]) {
       assert.ok(text.includes(want), `${want}\n${text}`);
     }
     // 2147483648i is no number of WGSL, with or without a minus.
-    assert.match(text, /letleast=(-i322147483648u|-2147483647i-1i);/);
+    assert.match(text, /-2147483647i-1i/);
   },
 
   'imports: two kernels that share a file, in one crate with --extern-c'() {

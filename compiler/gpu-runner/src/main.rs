@@ -1,3 +1,5 @@
+mod run;
+
 use std::env;
 use std::fs;
 use std::process::exit;
@@ -32,6 +34,7 @@ fn main() {
              USAGE:\n\
              \x20 schrimp-gpu info\n\
              \x20 schrimp-gpu validate <shader.wgsl> --entry <fn_name>\n\
+             \x20 schrimp-gpu run <jobs>    (the format: src/run.rs)\n\
              \x20 schrimp-gpu bench-blend <shader.wgsl> [--width 1920] [--height 1080] [--iters 50]\n\
              \x20 schrimp-gpu bench-resize <shader.wgsl> [--src-w 1920] [--src-h 1080] [--dst-w 512] [--dst-h 288] [--iters 50]"
         );
@@ -41,6 +44,7 @@ fn main() {
     match args[0].as_str() {
         "info" => pollster::block_on(cmd_info()),
         "validate" => pollster::block_on(cmd_validate(&args[1..])),
+        "run" => pollster::block_on(run::cmd_run(&args[1..])),
         "run-graph" => pollster::block_on(cmd_run_graph(&args[1..])),
         "bench-blend" => pollster::block_on(cmd_bench_blend(&args[1..])),
         "bench-resize" => pollster::block_on(cmd_bench_resize(&args[1..])),

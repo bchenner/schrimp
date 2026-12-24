@@ -19,14 +19,14 @@ pub fn min_of_vectors(xs: []Vec3) Vec3? { ret xs.iter().min(); } //! TYP013 has 
 pub fn list_elements(xs: []Vec[i32]) usize { ret xs.iter().count(); } //! TYP013 go over the indexes
 pub fn struct_elements(xs: []P) usize { ret xs.iter().count(); } //! TYP013 go over the indexes
 
-pub fn kept(xs: []i32) i32 { let it = xs.iter(); ret 0; } //! TYP014 leave `.iter()` out
-pub fn looped(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter() { s += x; } ret s; } //! TYP014 as in `for x in xs { .. }`
-pub fn loops_a_step(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter().rev() { s += x; } ret s; } //! TYP014 end the chain with `collect()`
-pub fn loops_pairs(xs: []i32) usize { let e = xs.iter().enumerate(); ret 0; } //! TYP014 make one value of the two with `map(|a, b| ..)`
-pub fn returned(xs: []i32) Vec[i32] { ret xs.iter().map(|x| x * 2); } //! TYP014 end the chain with `collect()`
-pub fn a_field(s: str) usize { ret s.split(",").len; } //! TYP014 end the chain with
-pub fn back_from_split(s: str) usize { ret s.split(",").rev().count(); } //! TYP014 `rev()` cannot find the end
-pub fn back_after_filter(xs: []i32) usize { ret xs.iter().filter(|x| x > 1).enumerate().rev().count(); } //! TYP014 before the steps that count
+pub fn kept(xs: []i32) i32 { let it = xs.iter(); ret 0; } //! TYP015 leave `.iter()` out
+pub fn looped(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter() { s += x; } ret s; } //! TYP015 as in `for x in xs { .. }`
+pub fn loops_a_step(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter().rev() { s += x; } ret s; } //! TYP015 end the chain with `collect()`
+pub fn loops_pairs(xs: []i32) usize { let e = xs.iter().enumerate(); ret 0; } //! TYP015 make one value of the two with `map(|a, b| ..)`
+pub fn returned(xs: []i32) Vec[i32] { ret xs.iter().map(|x| x * 2); } //! TYP015 end the chain with `collect()`
+pub fn a_field(s: str) usize { ret s.split(",").len; } //! TYP015 end the chain with
+pub fn back_from_split(s: str) usize { ret s.split(",").rev().count(); } //! TYP015 `rev()` cannot find the end
+pub fn back_after_filter(xs: []i32) usize { ret xs.iter().filter(|x| x > 1).enumerate().rev().count(); } //! TYP015 before the steps that count
 
 pub fn pairs_collected(xs: []i32) i32 { let v = xs.iter().enumerate().collect(); ret 0; } //! NAM003 make one of them with `map(|a, b| ..)`
 pub fn each(xs: []i32) i32 { xs.iter().for_each(|x| println(x)); ret 0; } //! NAM003 write a loop `for x in xs { .. }`

@@ -29,15 +29,15 @@ Schrimp keeps the exact same "one writer at a time" rule using **Mutable Value S
 
 ---
 
-## 3. Unified CPU + GPU (With a Built-In CPU Simulator)
+## 3. Unified CPU + GPU (Every Kernel Also Runs on the CPU)
 
 Instead of juggling Python + C++ + CUDA + CMake, Schrimp puts host orchestration and GPU kernels in the **same `.SMP` file** with a **3-tier progressive model**:
 
-1. **Tier 1 (Default — Safe Tiles):** You operate on rectangular tiles/views; the compiler handles thread layout, coalesced memory loads, shared-memory swizzling (preventing bank conflicts), and Tensor Core instructions—while statically proving **no barrier deadlocks** and **no data races** in milliseconds.
+1. **Tier 1 (Default — Safe Tiles):** You operate on rectangular tiles/views; the compiler handles thread layout, coalesced memory loads, shared-memory swizzling (preventing bank conflicts), and Tensor Core instructions. `smp check` refuses a barrier that only some threads reach, and `@verify(drf)` refuses writes that it cannot tell apart.
 2. **Tier 2 (`plane`):** Drop down to explicit warp/subgroup operations for irregular workloads (sparse routing, graph traversal, sorting).
 3. **Tier 3 (`unsafe gpu`):** Direct hardware intrinsics when squeezing out the final 5% of peak silicon speed.
 
-**Game-changer for AI agents:** Running `Schrimp test --gpu-sim` executes your GPU kernel deterministically **on a plain CPU** with full out-of-bounds, data-race, barrier, and `NaN` checking—so agents can write and debug GPU code even on machines without a GPU.
+**Game-changer for AI agents:** `smp test` runs your GPU kernel deterministically **on a plain CPU**, workgroup by workgroup and barrier by barrier—so agents can write and debug GPU code even on machines without a GPU. A kernel without shared memory stops at an index out of range. The CPU version does not look for data races or `NaN`.
 
 ---
 
@@ -56,10 +56,10 @@ In Schrimp, **pure code has zero access to the outside world.** Any function tou
 "It compiles and passed my unit test" is a weak signal for AI agents—agents frequently hardcode shapes, miss edge cases, introduce silent floating-point drift, or weaken tests to turn CI green.
 
 Schrimp fixes this with **human-owned `sealed spec` blocks** (agents compile against them but cannot alter them) paired with a 4-tier automated oracle:
-1. **Static Check (`<50ms`):** Types, ownership, tensor shapes, bounded indices, GPU uniformity & race freedom.
+1. **Static Check (`<50ms`):** Types, ownership, tensor shapes, bounded indices, GPU uniformity.
 2. **Contracts & Shrinking Fuzzing (`1–5s`):** Pure `req`/`ens` contracts + auto-generated adversarial inputs (prime sizes, tile tails, `NaN`/`Inf`).
-3. **GPU Differential & Precision Oracle (`5–30s`):** Compares GPU output against a simple CPU `@ref` function using hardware-accurate ULP / SQNR precision checks and memory/race sanitizers.
-4. **Push-Button Formal Checks (CI):** Optional static GPU race proofs and bounded model checking for `unsafe` code—zero manual proof writing required.
+3. **Shader Against CPU Version (Schrimp's own CI):** Random kernels run on a Vulkan driver and as CPU code, and the results are compared. For your own kernels `smp test` runs the CPU version; `@ref` and `@prec` compare nothing yet.
+4. **Push-Button Formal Checks (CI):** Optional static checks of the indices a GPU kernel writes, and bounded model checking for `unsafe` code—zero manual proof writing required.
 
 ---
 

@@ -1,0 +1,7 @@
+mod gpu_names;
+// A kernel keeps its name in the shader. There `clamp` would hide the `clamp` of WGSL, which this shader calls.
+//! reject GPU014 x1
+//! reject GPU014 at gpu_names.smp:5
+gpu fn clamp(xs: []i32, mut out: []i32) { out[tid] = clamp_i32(xs[tid], 0, 9); }
+// Nothing here calls `cross`, and names inside a kernel are free: WGSL has `filter` and `array` for itself.
+gpu fn cross(xs: []i32, mut array: []i32) { let filter = xs[tid]; array[tid] = filter; }
