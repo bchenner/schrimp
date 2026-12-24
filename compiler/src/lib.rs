@@ -795,6 +795,10 @@ fn cmd_verify(args: &[String]) {
     diags.extend(res_diags);
     evaluate_program(&mut prog, &mut diags);
     diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, &diags));
+    // The report below is only about proofs: say here why the command fails.
+    for d in diags.iter().filter(|d| d.severity == Severity::Error) {
+        eprintln!("{}", d.to_json(file, &src));
+    }
 
     let rep = verify_program_v2(&prog, &src, &mut diags, !no_cache, backend);
     let tv_reports = if run_tv {
