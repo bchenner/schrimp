@@ -407,6 +407,13 @@ pub fn text(s: str) usize { ret s.len; }
 pub fn maybe(x: f32) f32? { ret some(x); }
 pub fn any[T: Copy](x: T) T { ret x; }
 pub fn bump(mut n: u32) { n += 1; }
+pub fn reset(out n: u32) { n = 1; }
+pub struct Open { id: u32, ..rest }
+pub fn open(o: Open) u32 { ret o.id; }
+pub struct Nothing {}
+pub fn nothing(n: Nothing) u32 { ret 1; }
+pub fn empty(xs: [f32; 0]) u32 { ret 1; }
+pub fn failing(x: f32) f32!str { ret ok(x); }
 pub fn fine(x: f32) f32 { ret x; }
 `,
     });
@@ -424,7 +431,12 @@ pub fn fine(x: f32) f32 { ret x; }
       'text: parameter `s` has type `str`; text does not cross the boundary: use its bytes, `[]u8`',
       'maybe: it returns `f32?`; an optional value and a result do not cross the boundary: use a struct with a `bool` that says whether there is a value',
       'any: it is generic',
-      'bump: parameter `n` has type `u32`; a `mut` number does not cross the boundary: return the new value',
+      'bump: parameter `n` has type `u32`; a `mut` or `out` number does not cross the boundary: return the new value',
+      'reset: parameter `n` has type `u32`; a `mut` or `out` number does not cross the boundary: return the new value',
+      'open: parameter `o` has type `Open`; `Open` is an open record, which does not cross the boundary',
+      'nothing: parameter `n` has type `Nothing`; `Nothing` has no fields',
+      'empty: parameter `xs` has type `[f32; 0]`; an empty array does not cross the boundary',
+      'failing: it returns `f32!str`; an optional value and a result do not cross the boundary: use a struct with a `bool` that says whether there is a value',
     ]);
   },
 

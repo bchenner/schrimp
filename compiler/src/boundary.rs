@@ -68,7 +68,7 @@ impl<'a> Boundary<'a> {
         }
         let bad = |p: &Param| match &p.ty {
             t if is_scalar_type(t) && matches!(p.mode, ParamMode::Mut | ParamMode::Out) => {
-                Some(format!("a `{}` number does not cross the boundary: return the new value", p.mode.as_kw()))
+                Some("a `mut` or `out` number does not cross the boundary: return the new value".to_string())
             }
             TypeExpr::Slice(of) if is_scalar_type(of) => None,
             TypeExpr::Slice(_) => Some("a slice crosses only with numbers or bool in it".to_string()),
