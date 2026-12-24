@@ -170,6 +170,12 @@ impl Poly {
         self.konst < 0 || self.terms.iter().any(|t| t.coef < 0)
     }
 
+    /// Whether it is at most `o` for all names that are not negative.
+    fn never_above(&self, o: &Poly) -> bool {
+        let has = |t: &Term| o.terms.iter().any(|u| u.vars == t.vars && u.coef >= t.coef);
+        !o.subtracts() && self.konst <= o.konst && self.terms.iter().all(|t| t.coef < 0 || has(t))
+    }
+
     /// The number it is, if there is no name in it.
     fn number(&self) -> Option<i64> {
         self.terms.is_empty().then_some(self.konst)

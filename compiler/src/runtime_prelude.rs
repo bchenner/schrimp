@@ -850,6 +850,27 @@ fn __smp_slice_axis(
     }
 }
 
+/// `get_unchecked` of Rust also tells LLVM that the index is below the length. A loop that says so of
+/// `xs[at + 1]` needs `at + 1` in all lanes when it is made of vectors, and took up to twice as long.
+pub trait SmpUnchecked {
+    type Item;
+    unsafe fn __smp_get_unchecked(&self, i: usize) -> &Self::Item;
+    unsafe fn __smp_get_unchecked_mut(&mut self, i: usize) -> &mut Self::Item;
+}
+impl<T> SmpUnchecked for [T] {
+    type Item = T;
+    #[inline(always)]
+    unsafe fn __smp_get_unchecked(&self, i: usize) -> &T {
+        debug_assert!(i < self.len());
+        unsafe { &*self.as_ptr().add(i) }
+    }
+    #[inline(always)]
+    unsafe fn __smp_get_unchecked_mut(&mut self, i: usize) -> &mut T {
+        debug_assert!(i < self.len());
+        unsafe { &mut *self.as_mut_ptr().add(i) }
+    }
+}
+
 /// `xs[a..b]` without a step: the elements are next to each other, so it is a slice itself.
 pub trait SmpPart {
     type Item;
@@ -2167,7 +2188,7 @@ fn __smp_no_such_place(at: [i64; 4], len: usize) -> ! {
 fn __smp_gather<T: Copy, I: SmpPlaces>(xs: &[T], at: I) -> [T; 4] {
     let places = at.places();
     if !at.inside(xs.len()) { __smp_no_such_place(places, xs.len()) }
-    places.map(|i| unsafe { *xs.get_unchecked(i as usize) })
+    places.map(|i| unsafe { *xs.as_ptr().add(i as usize) })
 }
 impl F32x4 { #[inline(always)] pub fn gather<I: SmpPlaces>(xs: &[f32], at: I) -> Self { let [a, b, c, d] = __smp_gather(xs, at); Self::new(a, b, c, d) } }
 impl I32x4 { #[inline(always)] pub fn gather<I: SmpPlaces>(xs: &[i32], at: I) -> Self { let [a, b, c, d] = __smp_gather(xs, at); Self::new(a, b, c, d) } }

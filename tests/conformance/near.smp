@@ -204,3 +204,42 @@ pub fn blends(mats: []f32, bones: []u32, weights: []f32) f32 {
 //= lanes_in_rounds([1, 2, 3, 4, 5, 6, 7, 8], 0) -> 36
 //= lanes_in_rounds([1, 2, 3, 4, 5, 6, 7, 8], 1) -> trap
 pub fn lanes_in_rounds(xs: []f32, p: usize) f32 { let mut s: f32 = 0.0; for k in 0..2 { s += F32x4::load(xs, p + 4 * k).hsum(); } ret s; }
+
+// The next row lies further than the neighbours in this one.
+//= corners([1, 2, 3, 4, 5, 6], 3, 0) -> 5421
+//= corners([1, 2, 3, 4, 5, 6], 3, 1) -> 6532
+//= corners([1, 2, 3, 4, 5, 6], 3, 2) -> trap
+//= corners([1, 2, 3, 4, 5, 6], 0, 4) -> 6565
+//= corners([1, 2, 3, 4, 5, 6], 0, 5) -> trap
+//= corners([1, 2, 3, 4, 5, 6], 4294967295, 1) -> trap
+pub fn corners(xs: []u32, w: usize, p: usize) u32 { ret xs[p] + 10 * xs[p + 1] + 100 * xs[p + w] + 1000 * xs[p + w + 1]; }
+//= row_first([1, 2, 3, 4, 5, 6], 3, 1) -> 6532
+//= row_first([1, 2, 3, 4, 5, 6], 3, 2) -> trap
+pub fn row_first(xs: []u32, w: usize, p: usize) u32 { ret 1000 * xs[p + w + 1] + 100 * xs[p + w] + 10 * xs[p + 1] + xs[p]; }
+//= not_the_farthest([1, 2, 3, 4, 5, 6], 2, 0) -> 643
+//= not_the_farthest([1, 2, 3, 4, 5, 6], 2, 1) -> trap
+//= not_the_farthest([1, 2, 3, 4, 5, 6], 5, 0) -> trap
+pub fn not_the_farthest(xs: []u32, w: usize, p: usize) u32 { ret xs[p + 2] + 10 * xs[p + w + 1] + 100 * xs[p + 5]; }
+//= row_if_there([1, 2, 3, 4, 5, 6], 3, 1) -> 57
+//= row_if_there([1, 2, 3, 4, 5, 6], 3, 3) -> 9
+//= row_if_there([1, 2, 3, 4, 5, 6], 3, 5) -> trap
+pub fn row_if_there(xs: []u32, w: usize, p: usize) u32 { let mut s: u32 = xs[p] + xs[p + 1]; if p + w + 1 < xs.len { s = xs[p + w + 1] * 10 - 3; } ret s; }
+//= two_rows([1, 2, 3, 4, 5, 6, 7], 2, 1, 1) -> 18
+//= two_rows([1, 2, 3, 4, 5, 6, 7], 2, 1, 3) -> trap
+pub fn two_rows(xs: []u32, w: usize, h: usize, p: usize) u32 { ret xs[p] + xs[p + h] + xs[p + 2 * w] + xs[p + w + h] + xs[p + w] - 2; }
+//= row_moves([1, 2, 3, 4, 5, 6], 1, 0) -> 12
+//= row_moves([1, 2, 3, 4, 5, 6], 3, 0) -> 18
+//= row_moves([1, 2, 3, 4, 5, 6], 4, 0) -> trap
+pub fn row_moves(xs: []u32, w: usize, p: usize) u32 { let mut v = w; let s = xs[p] + xs[p + 1] + xs[p + v]; v += 1; let t = xs[p + v] + xs[p + v + 1]; ret s + t; }
+//= cube([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4, 0) -> 36
+//= cube([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4, 4) -> 68
+//= cube([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4, 5) -> trap
+pub fn cube(f: []f32, w: usize, a: usize, p: usize) f32 {
+  let low: f32 = f[p] + f[p + 1] + f[p + w] + f[p + w + 1];
+  let up: f32 = f[p + a] + f[p + a + 1] + f[p + a + w] + f[p + a + w + 1];
+  ret low + up;
+}
+//= rows_in_u8(400, 100, 150) -> 4
+//= rows_in_u8(400, 100, 155) -> trap
+//= rows_in_u8(251, 100, 150) -> trap
+pub fn rows_in_u8(len: usize, w: u8, p: u8) f32 { let xs: Vec[f32] = vec_filled(1.0, len); ret xs[p as usize] + xs[(p + 1) as usize] + xs[(p + w) as usize] + xs[(p + w + 1) as usize]; }

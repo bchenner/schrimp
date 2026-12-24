@@ -406,7 +406,17 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const p = { name: fresh('p'), ty, kind: R.chance(0.8) ? 'val' : 'mut' };
     const start = { k: 'let', name: p.name, mut: p.kind === 'mut', ty, e: from.ty === ty ? from : from.k === 'lit' ? num(ty, from.v) : cast(from, ty) };
     sc.push(p);
-    const at = (k) => (k ? bin('+', v(p), num(ty, k)) : v(p));
+    // The next row: `xs[p + r]` and `xs[p + r + 1]`.
+    const starts = [start];
+    let r = null;
+    if (R.chance(0.4)) {
+      const wide = scalars(sc, ty).filter((x) => x.name !== p.name);
+      r = { name: fresh('r'), ty, kind: R.chance(0.8) ? 'val' : 'mut' };
+      starts.push({ k: 'let', name: r.name, mut: r.kind === 'mut', ty, e: wide.length && R.chance(0.6) ? bin('%', v(R.pick(wide)), num(ty, 5)) : num(ty, R.int(5)) });
+      sc.push(r);
+    }
+    const base = () => (r && R.chance(0.5) ? R.chance(0.7) ? bin('+', v(p), v(r)) : bin('+', bin('*', num(ty, 2), v(r)), v(p)) : v(p));
+    const at = (k) => (k ? bin('+', base(), num(ty, k)) : base());
     const inner = sc.slice();
     // `for k in 0..3 { .. xs[p + k] .. }`, mostly with nothing else in it.
     const rounds = () => {
@@ -420,7 +430,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     };
     const one = (k) => {
       const sums = vars(inner, (x) => x.kind === 'mut' && x.ty === a.ty);
-      const i = k ? bin('+', v(p), k) : at(R.range(0, far));
+      const i = k ? bin('+', base(), k) : at(R.range(0, far));
       if (a.kind !== 'slice' && R.chance(0.5)) return { k: 'put', arr: a.name, i, op: accOp(a.ty), e: expr(inner, a.ty, 1) };
       const e = { k: 'idx', arr: a.name, i, ty: a.ty };
       if (sums.length) return { k: 'set', name: R.pick(sums).name, op: isInt(a.ty) ? '^=' : '+=', e };
@@ -434,9 +444,9 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
       body.push(s.k !== 'let' && R.chance(0.2) ? { k: 'if', c: cond(sc, 1), t: [s], e: null } : s);
       if (R.chance(0.3)) body.push(...stmt(inner, Math.min(depth, 1), loops));
     }
-    const fits = { k: 'cmp', op: '<', l: cast(v(p), 'usize'), r: { k: 'limit', what: 'max', args: [len(a), num('usize', far)], ty: 'usize' }, ty: 'bool' };
-    fits.r = bin('-', fits.r, num('usize', far));
-    return [start, { k: 'if', c: R.chance(0.6) ? fits : { k: 'cmp', op: '>=', l: v(p), r: num(ty, 0), ty: 'bool' }, t: body, e: null }];
+    const fits = { k: 'cmp', op: '<', l: cast(v(p), 'usize'), r: { k: 'limit', what: 'max', args: [len(a), num('usize', far + (r ? 4 : 0))], ty: 'usize' }, ty: 'bool' };
+    fits.r = bin('-', fits.r, num('usize', far + (r ? 4 : 0)));
+    return [...starts, { k: 'if', c: R.chance(0.6) ? fits : { k: 'cmp', op: '>=', l: v(p), r: num(ty, 0), ty: 'bool' }, t: body, e: null }];
   }
 
   // A loop over places, with small loops over what lies around each of them: `xs[x + dy * 4 + dx - 1]`.
