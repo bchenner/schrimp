@@ -292,6 +292,29 @@ pub fn told_by_another(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in
     assert.deepEqual(['sum', 'row', 'part', 'told', 'told_by_another'].map(loops), [1, 2, 2, 2, 2], text);
   },
 
+  'supervise: what a block or a closure wrote before its trap is the same in every build'() {
+    const src = path.join(tmp, 'crash.smp');
+    fs.writeFileSync(src, `mod crash;
+fn in_a_block(xs: []u32, n: usize) u32 {
+  let mut c: u32 = 0;
+  let r = supervise { let mut s: u32 = 0; for i in 0..n { c += 1; s += xs[i]; } s };
+  ret c;
+}
+fn in_a_closure(xs: []u32, n: usize) u32 {
+  let mut c: u32 = 0;
+  let mut f = |to| { let mut s: u32 = 0; for i in 0..n { c += to; s += xs[i]; } s };
+  let r = supervise { f(1) };
+  ret c;
+}
+pub fn main() { println(in_a_block([1, 2, 3], 3)); println(in_a_block([1, 2, 3], 5)); println(in_a_closure([1, 2, 3], 5)); }
+`);
+    for (const mode of [[], ['--release']]) {
+      const r = runSmp(['run', src, ...mode]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.deepEqual(r.stdout.trim().split(/\s+/).slice(-3), ['3', '4', '4'], r.stdout);
+    }
+  },
+
   'hoist: loops that look behind, run backwards or count in u32 have a copy without tests'() {
     const src = path.join(tmp, 'behind.smp');
     fs.writeFileSync(src, `mod behind;
