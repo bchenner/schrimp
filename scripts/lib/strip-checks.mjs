@@ -38,8 +38,8 @@ export function stripChecks(text, what) {
   return `${head}pub mod smp_user {
     trait SmpIx { type T; fn ix(&self, i: usize) -> Self::T; fn ixm(&mut self, i: usize) -> &mut Self::T; }
     impl<T: Copy> SmpIx for [T] { type T = T;
-        #[inline(always)] fn ix(&self, i: usize) -> T { unsafe { *self.get_unchecked(i) } }
-        #[inline(always)] fn ixm(&mut self, i: usize) -> &mut T { unsafe { self.get_unchecked_mut(i) } }
+        #[inline(always)] fn ix(&self, i: usize) -> T { unsafe { *self.as_ptr().add(i) } }
+        #[inline(always)] fn ixm(&mut self, i: usize) -> &mut T { unsafe { &mut *self.as_mut_ptr().add(i) } }
     }
 ${strip(tail)}`;
 }

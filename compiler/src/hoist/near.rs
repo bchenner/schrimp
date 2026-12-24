@@ -8,6 +8,7 @@
 //!
 //! `for k in 0..3 { s += xs[p + k]; }` counts as three accesses: a loop between literals, with no other loop in it,
 //! that goes through all its rounds. It then has one copy, where a test before the loop alone leaves two.
+//! With `xs[p]`, `xs[p + w]` and `xs[p + w + 1]`, the test is that `p + w + 1` is an index.
 //!
 //! The test stands before the statement with the first of the accesses. It may stop the program there, because the
 //! access with the largest index is sure to come and to trap: it is not under a condition, and nothing on the way to
@@ -81,16 +82,14 @@ impl<'a> Nears<'a> {
     pub fn plan<'s>(&'s self, k: usize, inp: &'s HoistInput<'s>, harmless: &Harmless, fixed: &dyn Fn(&Expr) -> bool) -> Vec<NearTest> {
         let mut out = Vec::new();
         let usable = |a: &Access| a.exact && a.cover.tests.is_empty() && !(inp.done)(&a.span);
-        let key = |a: &Access| (a.slice.clone(), a.index.terms.clone(), a.ty.clone());
-        let mut seen = BTreeSet::new();
+        let mut tested = HashSet::new();
         let mut scans = BTreeMap::new();
         for first in self.scan(k..k + 1, inp, harmless).0 {
             // A constant index of an array is tested by rustc.
             let of_array = first.index.terms.is_empty() && fixed(first.base);
-            if !usable(&first) || !first.certain || of_array || !seen.insert(key(&first)) {
+            if !usable(&first) || !first.certain || of_array || tested.contains(&first.span) {
                 continue;
             }
-            let Some(at) = first.at.clone() else { continue };
             let end = self.parts.len().min(k + AHEAD);
             let ends = |i: &usize| {
                 let fx = self.effects(*i, inp.param_uses);
@@ -98,15 +97,41 @@ impl<'a> Nears<'a> {
             };
             let until = (k + 1..end).find(ends).unwrap_or(end);
             let (all, twice) = scans.entry(until).or_insert_with(|| self.scan(k..until, inp, harmless));
-            let near = || all.iter().filter(|a| usable(a) && !twice.contains(&a.span) && key(a) == key(&first));
-            let Some(last) = near().filter(|a| a.certain).map(|a| a.index.konst).max() else { continue };
-            let mut spans: BTreeMap<(usize, usize), Vec<&Access>> = BTreeMap::new();
-            near().filter(|a| a.index.konst <= last).for_each(|a| spans.entry(a.span).or_default().push(a));
-            // In every round of a small loop.
-            spans.retain(|_, of| of.len() == of[0].rounds);
+            let near: Vec<&Access> = all
+                .iter()
+                .filter(|a| usable(a) && !twice.contains(&a.span) && !tested.contains(&a.span) && a.slice == first.slice && a.ty == first.ty)
+                .collect();
+            let covered_by = |last: &Poly| {
+                let mut spans: BTreeMap<(usize, usize), Vec<&Access>> = BTreeMap::new();
+                near.iter().filter(|a| a.index.never_above(last)).for_each(|a| spans.entry(a.span).or_default().push(a));
+                // In every round of a small loop.
+                spans.retain(|_, of| of.len() == of[0].rounds);
+                spans
+            };
+            // The farthest access of each group with the same terms.
+            let mut farthest: BTreeMap<&[Term], &Access> = BTreeMap::new();
+            for a in near.iter().filter(|a| a.certain && first.index.never_above(&a.index)) {
+                let last = farthest.entry(&a.index.terms).or_insert(a);
+                if a.index.konst > last.index.konst {
+                    *last = a;
+                }
+            }
+            // The one that covers most accesses; of equals, the one like `first`.
+            let mut best: Option<(&Access, BTreeMap<_, _>)> = None;
+            for last in farthest.into_values() {
+                let spans = covered_by(&last.index);
+                let like_first = last.index.terms == first.index.terms;
+                if best.as_ref().is_none_or(|(_, b)| spans.len() > b.len() || spans.len() == b.len() && like_first) {
+                    best = Some((last, spans));
+                }
+            }
+            let Some((last, spans)) = best else { continue };
             let covered = || spans.values().flatten();
-            let from = first.index.konst - (first.lanes - 1);
-            if covered().map(|a| a.index.konst).collect::<BTreeSet<_>>().len() < 2 || last < from {
+            // The test names one that is made of the same terms, the nearest if there is a choice.
+            let start = |a: &Access| a.index.konst - (a.lanes - 1);
+            let Some(near_last) = covered().filter(|a| a.certain && a.index.terms == last.index.terms).min_by_key(|a| start(a)) else { continue };
+            let (from, Some(at)) = (start(near_last), near_last.at.clone()) else { continue };
+            if covered().map(|a| &a.index).collect::<BTreeSet<_>>().len() < 2 {
                 continue;
             }
             let check = |of: &[&Access]| HoistCheck {
@@ -115,10 +140,11 @@ impl<'a> Nears<'a> {
                 index: of.iter().map(|a| a.index.clone()).collect(),
                 lanes: of[0].lanes,
             };
+            tested.extend(spans.keys().copied());
             out.push(NearTest {
-                at: Some(at).filter(|_| !first.index.terms.is_empty()),
+                at: Some(at).filter(|_| !last.index.terms.is_empty()),
                 from,
-                more: last - from,
+                more: last.index.konst - from,
                 spans: spans.iter().map(|(span, of)| (*span, check(of))).collect(),
                 fits: covered().flat_map(|a| a.cover.fits.iter().copied()).collect(),
                 slice: first.slice,

@@ -3380,9 +3380,13 @@ mod tests {
     /// The test comes before the first access, and only if the farthest one is sure to follow unseen.
     #[test]
     fn neighbours_have_one_test() {
-        let cases: [(&str, &[&str], usize); 9] = [
+        let cases: [(&str, &[&str], usize); 12] = [
             ("let a = xs[p]; ret a + xs[p + 1] + xs[p + 2];", &["(p, 2, xs.len())"], 3),
-            ("let mut s = xs[p + 2]; if s > 9.0 { s += xs[p + 1]; } ret s + xs[p];", &["(__smp_add(p, 2), 0, xs.len())"], 3),
+            ("let mut s = xs[p + 2]; if s > 9.0 { s += xs[p + 1]; } ret s + xs[p];", &["(p, 2, xs.len())"], 3),
+            // `p + w + 1` is at least as large as the others, but `p + 5` can be larger.
+            ("ret xs[p] + xs[p + 1] + xs[p + w] + xs[p + w + 1];", &["(__smp_add(p, w), 1, xs.len())"], 4),
+            ("ret xs[p] + xs[p + 5] + xs[p + w] + xs[p + w + 1];", &["(__smp_add(p, w), 1, xs.len())"], 3),
+            ("let mut v = w; let s = xs[p] + xs[p + 1] + xs[p + v]; v += 1; ret s + xs[p + v];", &["(p, 1, xs.len())"], 2),
             ("let mut s = xs[p] + xs[p + 1]; if s > 9.0 { s += xs[p + 2]; } ret s;", &["(p, 1, xs.len())"], 2),
             ("let a = xs[p]; println(\"now\"); ret a + xs[p + 1];", &[], 0),
             ("let a = xs[p]; if a > 9.0 { ret a; } ret a + xs[p + 1];", &[], 0),
@@ -3392,7 +3396,7 @@ mod tests {
             ("let mut s: f32 = 0.0; for k in 0..4 { if s > 9.0 { break; } s += xs[p]; } ret s;", &[], 1),
         ];
         for (body, tests, unchecked) in cases {
-            let code = release_code(&format!("pub fn f(xs: []f32, p: usize) f32 {{ {body} }}"));
+            let code = release_code(&format!("pub fn f(xs: []f32, p: usize, w: usize) f32 {{ {body} }}"));
             let found: Vec<&str> = code.split("__smp_must_near").skip(1).filter_map(|t| t.split(';').next()).collect();
             assert_eq!(found, tests, "{code}");
             assert_eq!(code.matches("get_unchecked").count(), unchecked, "{code}");
