@@ -60,7 +60,7 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
     for (name, steps) in names {
         // Every write must be one of the steps found, to a name from outside the loop.
         let count = |places: &[String]| places.iter().filter(|p| overlap(p, &name)).count();
-        if count(&writes.assigns) != steps.len() || count(&writes.passed) > 0 || fx.binds(&name) || fx.replaces_around(&name) {
+        if count(&writes.assigns) != steps.len() || count(&writes.passed) > 0 || fx.binds(&name) {
             continue;
         }
         let Some(ty) = env.int_type_of(&name) else { continue };

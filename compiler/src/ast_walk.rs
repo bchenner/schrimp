@@ -354,14 +354,9 @@ impl NameEffects {
         self.resized.iter().any(|r| is_in(place, r))
     }
 
-    /// A struct with `place` in it may be another one afterwards.
-    pub fn replaces_around(&self, place: &str) -> bool {
-        self.resized.iter().any(|r| r != place && is_in(place, r))
-    }
-
     /// `place` names one number, before the block and anywhere in it.
     pub fn keeps(&self, place: &str) -> bool {
-        !self.binds(place) && !self.writes(place) && !self.replaces_around(place)
+        !self.binds(place) && !self.writes(place)
     }
 }
 
