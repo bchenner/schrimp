@@ -152,7 +152,7 @@ Native builds are made for every x86-64 PC, so they use SSE2 and no more. `@targ
 - **Nothing changes but speed.** The same bits (only those of a NaN outside of vectors are not fixed, here or in any other build), and the same traps with the same message. `a * b + c` still rounds twice, a sum of floats is still made in order, and `fma` is still computed in software.
 - It works in `native`, `cdylib`, `py`, `wheel`, `rust` and `rust-module`, with and without `--release`, next to `@verify` and other attributes, on generic functions and on functions that call themselves. On wasm, ARM and 32-bit x86 it does nothing. `avx2` is the only feature: another word is `CPU001`. On a `gpu fn`, a `declare fn` or anything else without a body for the CPU it is `CPU002`.
 - **Only the body gets AVX2**, with what LLVM inlines into it: small functions, closures called in place. A larger helper stays as it is until it has the attribute too. The parts of `cpu_parallel_chunks_mut` and `cpu_parallel_for` run as functions of their own: give the work on one part to a `@target(avx2) fn` and call that.
-- **A call costs 2 to 4 ns more**, for the question to the CPU and a call that is not inlined. So write it on the function with the loop, not on a small one that a loop calls, where it also keeps that loop from becoming vectors.
+- **A call costs 1 to 4 ns more**, for the question to the CPU and a call that is not inlined. So write it on the function with the loop, not on a small one that a loop calls, where it also keeps that loop from becoming vectors.
 - The body is in the machine code twice: a module with the kernels below grows from 35 to 50 KB.
 
 What to expect, in nanoseconds per call on an AMD EPYC 7763 with Rust 1.100 (`node scripts/bench-target.mjs`, best of 60 runs):
@@ -175,6 +175,8 @@ What to expect, in nanoseconds per call on an AMD EPYC 7763 with Rust 1.100 (`no
 | `F32x4`: `fma`, in software | 4096 `f32` | 6358 | 3006 | 2.1x |
 | A loop that calls a small `@target(avx2) fn` for each number | 4096 `f32` | 326 | 7637 | 0.04x |
 | A sum by halves, which calls itself | 4096 `f32` | 2627 | 3302 | 0.8x |
+
+Two newer EPYCs gave the same picture, with single gains between 16 % lower and 40 % higher. No Intel CPU has been measured.
 
 - **It pays** for loops that LLVM turns into vectors, over numbers that are in the cache: most of all where `i32` or `u32` are multiplied (SSE2 has no instruction that multiplies four of them), then for `f32` and `f64`. An older Rust may vectorize fewer of them.
 - **It does nothing** for loops that stay scalar, such as a sum or the largest number of a `[]f32` (the order of the additions and the rule for a NaN are part of the result), and for data that has to come from memory.
