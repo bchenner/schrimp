@@ -23,7 +23,10 @@ const nests = (of) => ['slice', 'opt', 'res'].includes(of.k);
 const opt = (of) => type(nests(of) ? `Option[${of.s}]` : `${of.s}?`, 'opt', { of });
 const res = (of, err) => type(nests(of) ? `Result[${of.s}, ${err.s}]` : `${of.s}!${err.s}`, 'res', { of, err });
 const map = (key, val, fast = false) => type(`${fast ? 'Fast' : ''}DetMap[${key.s}, ${val.s}]`, 'map', { key, val, fast });
-const isList = (t) => t.k === 'vec' || t.k === 'slice' || t.k === 'array';
+/// A list of structs with one list for each field, and such a list: its length cannot change alone.
+const SOA = type('SoaVec[Dot]', 'soa');
+const column = (of) => type(`column of ${of.s}`, 'column', { of });
+const isList = (t) => ['vec', 'slice', 'array', 'column'].includes(t.k);
 /// Lists that fit where a `[]of` is asked for.
 const listOf = (of) => (t) => isList(t) && t.of === of;
 
@@ -145,9 +148,9 @@ class Program {
       { name: 'ROW', t: arr(R.pick([F32, U32, VEC3, LANES]), 3) },
     ];
     // Later types may hold earlier ones.
-    for (const [name, copy, isEnum] of [['Spot', true, false], ['Way', true, true], ['Item', false, false], ['Shape', false, true], ['Bag', false, false], ['Tree', false, false]]) {
+    for (const [name, copy, isEnum] of [['Spot', true, false], ['Way', true, true], ['Dot', false, false], ['Item', false, false], ['Shape', false, true], ['Bag', false, false], ['Tree', false, false]]) {
       const n = 2 + R.int(3);
-      const attr = copy ? '@copy\n' : '';
+      const attr = copy ? '@copy\n' : name === 'Dot' ? '@soa ' : '';
       const field = () => (copy ? this.copyType(1) : this.type(2, false));
       if (isEnum) {
         const variants = Array.from({ length: n + 1 }, (_, i) => ({ name: `V${i}`, t: i === 0 || R.chance(0.25) ? null : field() }));
@@ -181,7 +184,7 @@ class Program {
 
   copies(t) {
     switch (t.k) {
-      case 'str': case 'vec': case 'map': return false;
+      case 'str': case 'vec': case 'map': case 'soa': return false;
       case 'opt': case 'array': return this.copies(t.of);
       case 'res': return this.copies(t.of) && this.copies(t.err);
       case 'struct': case 'enum': return t.args ? t.copy && t.args.every((a) => this.copies(a)) : t.s === 'Spot' || t.s === 'Way';
@@ -228,6 +231,7 @@ class Program {
     }
     if (pick < 90) return map(R.pick([STR, STR, I64, U32, BOOL, vec(U32), opt(I64), vec(STR), arr(I32, 2)]), this.type(0), R.chance(0.3));
     if (pick < 92) return R.pick([LANES, ...SIMD]);
+    if (pick < 94 && this.structs.has('Dot')) return SOA;
     return slices ? slice(this.type(d - 1, false)) : I32;
   }
 
@@ -349,7 +353,8 @@ class Fn {
       add(root, text, t, path, reach);
       if (d <= 0) return;
       if (t.k === 'struct') for (const f of this.p.fields(t)) into(root, `${text}.${f.name}`, f.t, d - 1, `${path}.`, reach);
-      if (isList(t)) into(root, `${text}[?${t.n ?? ''}]`, t.of, d - 1, `${path}[`, reach ?? (t.k === 'vec' ? text : undefined));
+      if (t === SOA) for (const f of this.p.fields(type('Dot', 'struct'))) into(root, `${text}.${f.name}`, column(f.t), d - 1, `${path}.`, reach);
+      if (isList(t)) into(root, `${text}[?${t.n ?? ''}]`, t.of, d - 1, `${path}[`, reach ?? (t.k === 'vec' || t.k === 'column' ? text : undefined));
       if (t.k === 'vec3') add(root, `${text}.${this.R.pick([...t.parts])}`, F32, `${path}.`, reach);
     };
     const deep = this.R.chance(0.3) ? 3 : 2;
@@ -449,6 +454,7 @@ class Fn {
       case 'opt': return R.chance(0.3) ? 'None' : `some(${this.leaf(t.of)})`;
       case 'res': return R.chance(0.3) ? `err(${this.leaf(t.err)})` : `ok(${this.leaf(t.of)})`;
       case 'map': return `${base(t)}::new()`;
+      case 'soa': return R.chance(0.3) ? 'Soa_Dot::new()' : R.pick(['SoaVec::new()', 'SoaVec::with_capacity(4)']);
       case 'struct': return `${base(t)} { ${this.p.fields(t).map((f) => `${f.name}: ${this.leaf(f.t)}`).join(', ')} }`;
       case 'enum': {
         const v = R.pick(this.p.variants(t));
@@ -544,7 +550,14 @@ class Fn {
 
   /// What a closure in a chain gives.
   given(t) {
-    return this.oneOf([() => this.value(t), () => this.expr(t, 1)], () => this.leaf(t));
+    return this.oneOf([() => this.value(t), () => this.told(t)], () => this.told(t, 0));
+  }
+
+  /// A value where nothing else tells its type: `None` and `[1, 2]` could be of several.
+  told(t, d = 1) {
+    const text = this.expr(t, d);
+    const open = (x) => ['opt', 'res', 'vec', 'array', 'map', 'enum', 'soa'].includes(x.k);
+    return this.p.has(t, open) ? `{ let z: ${t.s} = ${text}; z }` : text;
   }
 
   /// A closure that is only an argument: it reads its parameters and what is around it.
@@ -600,7 +613,7 @@ class Fn {
           ...this.constant(t),
         ];
         if (t === USIZE) {
-          ways.push(() => `${this.use(this.placeToRead(long), 'read')}.len`);
+          ways.push(() => `${this.use(this.placeToRead(long), 'read')}.len`, () => `${this.use(this.placeToRead((x) => x === SOA), 'read')}.len()`);
           ways.push(() => `count(${this.borrowed(slice(this.p.type(1, false)))})`);
           ways.push(() => `${this.chain(this.p.copyType(1))}.count()`);
           ways.push(() => { const of = this.p.copyType(1); return `${this.chain(of)}.position(${this.closure([of], () => this.cond(0))}).unwrap_or(${e(t)})`; });
@@ -629,7 +642,7 @@ class Fn {
         if (bounds.includes('Num')) return [() => `(${e(t)} ${R.pick(['+', '-', '*', '/', '%'])} ${e(t)})`, () => `middle(${e(t)}, ${e(t)}, ${e(t)})`];
         return bounds.includes('Ord') ? [() => `larger(${e(t)}, ${e(t)})`] : [];
       }
-      case 'bool': return [() => this.cond(d), () => `!${e(BOOL)}`, () => `${this.chain(BOOL)}.fold(${this.leaf(t)}, ${this.closure([t, t], () => this.given(t))})`];
+      case 'bool': return [() => this.cond(d), () => `!(${e(BOOL)})`, () => `${this.chain(BOOL)}.fold(${this.leaf(t)}, ${this.closure([t, t], () => this.given(t))})`];
       case 'str': return [
         () => `(${this.text()} + ${this.text()})`,
         () => `(${this.value(R.pick(INTS))}).to_string()`,
@@ -666,7 +679,7 @@ class Fn {
         return [
           () => `some(${e(t.of)})`,
           () => `${this.use(this.placeToRead(listOf(t.of)), 'read')}.${R.pick(['first()', 'last()', `get(${this.small()})`])}`,
-          () => `${this.use(this.placeToChange((x) => x.k === 'vec' && x.of === t.of), 'change')}.pop()`,
+          () => `${this.use(this.placeToChange((x) => (x.k === 'vec' && x.of === t.of) || (x === SOA && t.of.s === 'Dot')), 'change')}.pop()`,
           () => { if (!this.copies(t.of)) throw new Stuck(); return `front(${this.borrowed(slice(t.of))})`; },
           () => {
             if (!this.copies(t.of)) throw new Stuck();
@@ -683,7 +696,7 @@ class Fn {
         ];
       }
       case 'res': return [() => `ok(${e(t.of)})`, () => `err(${e(t.err)})`, () => `${this.readable1(opt(t.of))}.ok_or(${e(t.err)})`];
-      case 'struct': return [...this.constant(t), () => `${base(t)} { ${this.p.fields(t).map((f) => `${f.name}: ${e(f.t)}`).join(', ')} }`];
+      case 'struct': return [...this.constant(t), ...(t.s === 'Dot' ? [() => `${this.use(this.placeToRead((x) => x === SOA), 'read')}.get(${this.index(false)})`] : []), () => `${base(t)} { ${this.p.fields(t).map((f) => `${f.name}: ${e(f.t)}`).join(', ')} }`];
       case 'enum': return [() => {
         const v = R.pick(this.p.variants(t));
         return `${base(t)}::${v.name}${v.t ? `(${e(v.t)})` : ''}`;
@@ -738,7 +751,7 @@ class Fn {
     const { R } = this;
     const t = this.oneOf([() => this.placeToRead((x) => this.p.equals(x)).t], () => R.pick(INTS));
     const ordered = this.may(this.p.ordered(t));
-    if (['slice', 'map', 'res', 'opt', 'vec', 'array', 'param'].includes(t.k)) {
+    if (['slice', 'map', 'res', 'opt', 'vec', 'array', 'param', 'soa', 'column'].includes(t.k)) {
       const two = [1, 2].map(() => this.use(this.placeToRead((x) => x === t), 'read'));
       return two.join(` ${R.pick(ordered ? ['==', '<', '>='] : ['==', '!='])} `);
     }
@@ -874,14 +887,14 @@ class Fn {
         let text = this.use(place, 'change');
         if (p.t.k === 'slice' && this.R.chance(0.3)) text += `[${this.R.pick([() => `${this.index()}..`, () => `..${this.index()}`, () => `${this.index()}..${this.index()}`])()}]`;
         args[i] = `${p.mode} ${text}`;
-        this.lent.push(place);
+        this.lent.push({ ...place, isOut: p.mode === 'out' });
       });
       f.params.forEach((p, i) => {
         if (p.mode === 'mut' || p.mode === 'out') return;
         if (this.copies(p.t) && p.t.k !== 'slice' && p.t.k !== 'param' && this.lent.length > outer.length && this.R.chance(0.3)) {
           // A number is computed before the call, so it may come from what is lent.
           const { lent } = this;
-          this.lent = outer;
+          this.lent = [...outer, ...lent.filter((l) => l.isOut)];
           try { args[i] = this.value(p.t); } finally { this.lent = lent; }
         } else if (p.mode === 'move') {
           const text = this.expr(p.t, d - 1);
@@ -927,7 +940,7 @@ class Fn {
     const t = this.type(2);
     if (t.k === 'slice') return this.letPart(t);
     const init = this.expr(t);
-    const typed = !R.chance(0.35) || /vec_new|None|DetMap|\b(ok|err)\(|: \[\]|Either::/.test(init) || this.p.has(t, (x) => x.k === 'array');
+    const typed = !R.chance(0.35) || /vec_new|None|DetMap|SoaVec|\b(ok|err)\(|: \[\]|Either::/.test(init) || this.p.has(t, (x) => x.k === 'array');
     const mut = R.chance(0.5);
     const v = this.bind({ name: this.fresh(), t, mut });
     return line(`let ${mut ? 'mut ' : ''}${v.name}${typed ? `: ${shown(t, R)}` : ''} = ${init};`);
@@ -982,24 +995,25 @@ class Fn {
 
   assign() {
     const { R } = this;
-    const p = this.placeToChange((x) => x.k !== 'slice' && x.k !== 'fn');
-    const { t } = p;
+    const lanes = R.chance(0.08);
+    const p = this.placeToChange(lanes ? (x) => x.k === 'vec3' : (x) => !['slice', 'fn', 'column'].includes(x.k));
+    const [t, part] = lanes ? [VEC2, R.pick(p.t.parts.length > 2 ? ['.xz', '.zy', '.xy'] : ['.xy', '.yx'])] : [p.t, ''];
     const whole = t.k === 'int' || (t.k === 'lanes' && t.lane.k === 'int') || t === BOOL;
     const some = t.k === 'int' || t.k === 'float' || t.k === 'vec3' || (t.k === 'lanes' && !whole) || (t.k === 'param' && t.bounds.includes('Num'));
     const op = R.pick(['=', '=', ...(some ? ['+=', '-=', '*=', '/='] : t === STR ? ['+=', '+='] : []), ...(whole ? ['&=', '|=', '^='] : []), ...(t.k === 'int' ? ['%=', '<<=', '>>='] : [])]);
     const many = t.k === 'vec3' ? F32 : t.lane;
     const value = t === STR && op === '+=' ? this.text() : /<<|>>/.test(op) ? String(R.int(8)) : this.expr(many && op !== '=' ? R.pick([t, many]) : t);
     // The value may have taken all of it.
-    if (p.path !== '' && !this.may(!p.root.moved)) throw new Stuck();
-    const text = this.use(p, 'change');
-    if (p.path === '' && op === '=' && p.root.loop === this.loops) p.root.moved = false;
+    if (p.path + part !== '' && !this.may(!p.root.moved)) throw new Stuck();
+    const text = this.use(p, 'change') + part;
+    if (p.path + part === '' && op === '=' && p.root.loop === this.loops) p.root.moved = false;
     return line(`${text} ${op} ${value};`);
   }
 
   /// A method that changes its receiver.
   change() {
     const { R } = this;
-    const p = this.placeToChange((x) => isList(x) || x.k === 'map' || x === STR || x.k === 'opt');
+    const p = this.placeToChange((x) => isList(x) || x.k === 'map' || x === STR || x.k === 'opt' || x === SOA);
     const e = (t) => this.expr(t, 1);
     const n = () => this.index(false);
     // The receiver cannot be lent to its own method.
@@ -1014,16 +1028,22 @@ class Fn {
         () => `truncate(${n()})`, () => 'clear()', () => `swap(${n()}, ${n()})`, () => 'reverse()', () => `resize(${n()}, ${e(p.t.of)})`,
         () => `extend_from_slice(${beside(() => this.borrowed(slice(p.t.of)))})`,
         () => { if (!this.p.equals(p.t.of)) throw new Stuck(); return 'dedup()'; },
-        () => `retain(${this.closure([p.t.of], () => this.cond(0))})`,
-        () => { const of = R.pick([I32, F32]); return `sort_by_key(${this.closure([p.t.of], () => this.given(of))})`; },
+        () => `retain(${beside(() => this.closure([p.t.of], () => this.cond(0)))})`,
+        () => { const of = R.pick([I32, F32]); return `sort_by_key(${beside(() => this.closure([p.t.of], () => this.given(of)))})`; },
         () => { if (!this.may(this.p.ordered(p.t.of, true))) throw new Stuck(); return 'sort()'; },
       ])(),
       slice: () => R.pick([() => `swap(${n()}, ${n()})`, () => 'reverse()', () => `fill(${e(p.t.of)})`, () => `swap(0, ${p.text.includes('[?') ? 1 : `${p.text}.len - 1`})`])(),
       map: () => R.pick([() => `insert(${e(p.t.key)}, ${e(p.t.val)})`, () => (p.t.fast ? 'len()' : `remove(${this.keyFor(p.t.key)})`)])(),
       str: () => R.pick([() => `push_str(${beside(() => this.text())})`, () => 'clear()', () => `truncate(${n()})`])(),
+      soa: () => {
+        const dot = () => e(type('Dot', 'struct'));
+        return R.pick([() => `push(${dot()})`, () => `push(${dot()})`, () => `set(${n()}, ${dot()})`, () => `swap_remove(${n()})`, () => 'pop()'])();
+      },
       opt: () => R.pick([() => 'take()', () => `replace(${e(p.t.of)})`])(),
     };
-    const call = ways[p.t.k === 'array' ? 'slice' : p.t.k]();
+    const { moved } = p.root;
+    const call = ways[p.t.k === 'array' || p.t.k === 'column' ? 'slice' : p.t.k]();
+    if (!this.may(p.root.moved === moved)) throw new Stuck();
     return line(`${this.use(p, 'change')}.${call};`);
   }
 
@@ -1069,19 +1089,21 @@ class Fn {
     const early = R.chance(0.2);
     const bodies = this.branches([...heads, null].map((head, i) => () => {
       if (!head) return [];
-      const stmts = this.scoped(() => this.stmts(1 + R.int(3), d - 1));
-      if (early && i === 0) stmts.push(line(this.scoped(() => this.ret())));
-      return stmts;
+      return this.scoped(() => {
+        const stmts = this.stmts(1 + R.int(3), d - 1);
+        if (early && i === 0) stmts.push(line(this.ret()));
+        return stmts;
+      });
     }));
     return { parts: heads.map((head, i) => ({ head, body: bodies[i] })) };
   }
 
   loop(d) {
     const { R } = this;
-    const name = this.fresh();
     let after = null;
     const made = this.scoped(() => {
-      const { head, bind, first = [], last = [], kept } = this.loopHead(name);
+      // No other variable has the name of a counter: the end of the loop needs it.
+      const { name = this.fresh(), head, bind, first = [], last = () => [], kept } = this.loopHead();
       if (kept) after = { name, t: kept };
       this.loops++;
       try {
@@ -1089,7 +1111,7 @@ class Fn {
           if (bind) this.bind({ name, ...bind });
           const body = [...first.map(line), ...this.stmts(1 + R.int(3), d - 1)];
           if (R.chance(0.2)) body.push({ parts: [{ head: `if ${this.cond(0)} {`, body: [line(R.pick(['break;', 'cont;']))] }] });
-          body.push(...last.map((s) => line(s)));
+          body.push(...last().map(line));
           return { parts: [{ head: `${head} {`, body }] };
         });
       } finally {
@@ -1101,27 +1123,32 @@ class Fn {
   }
 
   /// The start of a loop, what its variable is, and the lines that belong at the start and the end of its body.
-  loopHead(name) {
+  loopHead() {
     const { R } = this;
+    const count = `i${this.loops}`;
     const [a, b] = [R.int(3), R.int(10)];
     return this.oneOf([
-      () => ({ head: `for ${name} in ${this.R.chance(0.7) ? 0 : this.index(false)}${R.pick(['..', '..', '..='])}${this.index(false)}`, bind: { t: USIZE } }),
       () => {
-        const t = R.pick(INTS);
-        const low = t.s[0] === 'i' && R.chance(0.5) ? `-${b}` : `${a}`;
-        return { head: `for ${name} in ${low}${R.pick(['..', '..='])}${this.oneOf([() => this.value(t)], () => `(${b} as ${t.s})`)}`, bind: { t } };
+        const name = this.fresh();
+        return { name, head: `for ${name} in ${R.chance(0.7) ? 0 : this.index(false)}${R.pick(['..', '..', '..='])}${this.index(false)}`, bind: { t: USIZE } };
       },
-      () => this.eachHead(name),
-      () => this.eachHead(name),
-      () => ({ head: `while ${this.cond(1)}`, last: ['break;'] }),
-      () => ({ head: 'while true', last: [`if ${this.cond(0)} { break; }`] }),
+      () => {
+        const [name, t] = [this.fresh(), R.pick(INTS)];
+        const low = t.s[0] === 'i' && R.chance(0.5) ? `-${b}` : `${a}`;
+        return { name, head: `for ${name} in ${low}${R.pick(['..', '..='])}${this.oneOf([() => this.value(t)], () => `(${b} as ${t.s})`)}`, bind: { t } };
+      },
+      () => this.eachHead(this.fresh()),
+      () => this.eachHead(this.fresh()),
+      () => ({ head: `while ${this.cond(1)}`, last: () => ['break;'] }),
+      () => ({ head: 'while true', last: () => [`if ${this.cond(0)} { break; }`] }),
       () => {
         const [n, step] = [this.index(false), 1 + R.int(4)];
-        const proof = R.chance(0.2) && /^\d+$/.test(n) ? ` inv ${name} <= ${n} decreases ${n} - ${name}` : '';
-        if (proof || step === 1) return { head: `let mut ${name}: usize = 0; while ${name} < ${n}${proof}`, bind: { t: USIZE }, last: [`${name} += 1;`], kept: USIZE };
-        return { head: `let mut ${name}: usize = ${a}; while ${name} + ${step} <= ${n}`, bind: { t: USIZE }, last: [`${name} += ${step};`], kept: USIZE };
+        const proof = R.chance(0.2) && /^\d+$/.test(n) ? ` inv ${count} <= ${n} decreases ${n} - ${count}` : '';
+        const rest = { name: count, bind: { t: USIZE }, kept: USIZE };
+        if (proof || step === 1) return { ...rest, head: `let mut ${count}: usize = 0; while ${count} < ${n}${proof}`, last: () => [`${count} += 1;`] };
+        return { ...rest, head: `let mut ${count}: usize = ${a}; while ${count} + ${step} <= ${n}`, last: () => [`${count} += ${step};`] };
       },
-      () => ({ head: `let mut ${name}: usize = ${this.index(false)}; while ${name} > 0`, bind: { t: USIZE }, first: [`${name} -= 1;`], kept: USIZE }),
+      () => ({ name: count, head: `let mut ${count}: usize = ${this.index(false)}; while ${count} > 0`, bind: { t: USIZE }, first: [`${count} -= 1;`], kept: USIZE }),
     ]);
   }
 
@@ -1134,10 +1161,14 @@ class Fn {
       () => { const p = this.placeToRead(copied); return [this.use(p, 'read'), p.t.of, [p.root, ...p.root.roots]]; },
       () => { const p = this.placeToRead(copied); return [this.use(p, 'read'), p.t.of, [p.root, ...p.root.roots]]; },
       () => { const c = R.pick(this.p.consts.filter((x) => copied(x.t))); return [c.name, c.t.of]; },
-      () => { const of = this.p.copyType(1); return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.expr(vec(of), 1)])(), of, null]; },
+      () => {
+        const of = this.p.copyType(1);
+        if (of.k === 'array') throw new Stuck();
+        return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `${this.chain(of)}.collect()`])(), of, null];
+      },
     ]);
     if (roots && part) this.bind({ name: '', t: slice(of), roots: new Set(roots) });
-    return { head: `for ${name} in ${text}${roots && part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: of.k !== 'slice', roots: new Set(of.k === 'slice' ? roots : []) } };
+    return { name, head: `for ${name} in ${text}${roots && part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: of.k !== 'slice', roots: new Set(of.k === 'slice' ? roots : []) } };
   }
 
   matchStmt(d) {
@@ -1184,6 +1215,7 @@ class Fn {
       if (t.k === 'slice' && mode === 'out') t = t.of;
       params.push({ name: this.freshParam(params), t, mode: ret.k === 'slice' && i > 0 ? 'read' : mode });
     }
+    if (this.param && ret.k === 'slice') ret = slice(this.param);
     // The slice that comes back is a part of the first parameter.
     if (ret.k === 'slice') params[0] = { name: params[0].name, t: R.chance(0.7) ? ret : vec(ret.of), mode: R.pick(['read', 'read', 'mut']) };
     // A call tells the type parameter by its arguments.
@@ -1243,7 +1275,7 @@ class Fn {
       ['NAM003', () => `let zz1 = ${whole((v) => v.t.k !== 'map').name}.zz_none();`],
       ['NAM004', () => `let zz1 = ${whole((v) => v.t.k === 'struct').name}.zz_none;`],
       ['NAM005', () => 'let zz1: ZzNone = 1;'],
-      ['NAM006', () => `let zz1 = ${enumOf().t.s}::ZzNone;`],
+      ['NAM006', () => `let zz1 = ${enumOf().t.s.split('[')[0]}::ZzNone;`],
       ['NAM009', () => 'let zz1 = Duo { left: 1, left: 2, right: 3 };'],
       ['TYP002', () => { const v = whole((x) => x.t.k === 'struct').name; return `let zz1 = ${v} < ${v};`; }],
       ['TYP002', () => `let zz1 = ${ints()}(1);`],
