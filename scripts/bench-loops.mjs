@@ -1,4 +1,4 @@
-// Times the same loops built by several compilers, as wasm in this Node: did a change make release code slower?
+// Times the same loops built by several compilers, as wasm in this Node or as native code: did a change make release code slower?
 // Runs are interleaved, each number is the best of --runs, and all compilers must give the same bytes.
 // The first compiler is the one the others are compared with. A file it cannot build (older syntax) is shown as `-`.
 //
@@ -7,6 +7,8 @@
 //   --max=F     exit code 1 when the last compiler is more than F times slower than the first, over all loops together
 //   --safety=S  what the tests of S cost: its output as it is, without the overflow tests, and without bounds tests too
 //   --only=A,B  only these loops
+//   --native    the Rust modules (`--target=rust-module`) in one native program, instead of wasm
+//   --cpu       with --native: for this processor (`-Ctarget-cpu=native`), not for every one of its kind
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,7 +28,8 @@ const compilers = safety
   : args.filter((a) => !a.startsWith('--')).map((a) => a.split(/=(.*)/).slice(0, 2));
 if (!compilers.length || compilers.some((c) => !c[1])) { console.error('usage: node scripts/bench-loops.mjs [--runs=40] [--max=1.3] <name>=<path to smp> ...'); process.exit(2); }
 if (safety) process.env.SMP = safety;
-const { buildWasmModuleHost } = await import('./lib/smp-wasm.mjs');
+const native = args.includes('--native');
+const { buildWasmModuleHost, parseExports, runRustc } = await import('./lib/smp-wasm.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-loops-'));
 
 let seed = 7;
@@ -168,17 +171,11 @@ function load([name, smp, edit], file, loops) {
   return missing.length ? { name, log: `not exported: ${missing}` } : { name, size: bytes.length, wasm };
 }
 
-let failed = false;
-for (const [file, every] of Object.entries(FILES)) {
-  const loops = every.filter(([fn]) => !only || only.includes(fn));
-  if (!loops.length) continue;
+/// Every compiler that can build `loops` in wasm, and one function that times a loop with all of them.
+function wasmBuilds(file, loops) {
   const all = compilers.map((c) => load(c, file, loops));
-  const last = all.at(-1);
-  if (!last.wasm) { console.error(`${last.name} cannot build ${file}.smp\n${last.log}`); process.exit(1); }
   const built = all.filter((m) => m.wasm);
-  console.log(`\n${file}.smp`.padEnd(20), ...all.map((m) => (m.wasm ? `${m.name} (${m.size} B)` : `${m.name}: -`).padStart(24)));
-  const logs = new Map(built.map((m) => [m, 0]));
-  for (const [fn, ...values] of loops) {
+  return { all, built, time: ([fn, ...values]) => {
     const calls = built.map(({ wasm }) => {
       const views = values.map((a) => (ArrayBuffer.isView(a) ? { a, at: wasm.schrimp_alloc(a.byteLength) } : a));
       const raw = views.flatMap((v) => (v.a ? [v.at, v.a.length] : [v]));
@@ -189,9 +186,7 @@ for (const [file, every] of Object.entries(FILES)) {
         state: () => views.filter((v) => v.a).map((v) => Buffer.from(view(v).buffer, v.at, v.a.byteLength).toString('base64')).join(),
       };
     });
-    const results = calls.map((c) => { c.fill(); const r = c.run(); return `${r} ${c.state()}`; });
-    const same = new Set(results).size === 1;
-    failed ||= !same;
+    const same = new Set(calls.map((c) => { c.fill(); const r = c.run(); return `${r} ${c.state()}`; })).size === 1;
     // The timer is coarse: one sample is as many calls as take about a millisecond.
     let times = 1;
     for (;;) { calls[0].fill(); const t = performance.now(); for (let i = 0; i < times; i++) calls[0].run(); if (performance.now() - t > 1) break; times *= 2; }
@@ -202,16 +197,99 @@ for (const [file, every] of Object.entries(FILES)) {
       for (let k = 0; k < times; k++) c.run();
       best[i] = Math.min(best[i], (performance.now() - t) / times);
     });
+    return { same, best };
+  } };
+}
+
+const NATIVE_HOST = `#![allow(warnings)]
+use std::{hint::black_box, time::Instant};
+fn data<T: Copy>(name: &str) -> Vec<T> {
+    let bytes = std::fs::read(name).unwrap();
+    let mut out = Vec::with_capacity(bytes.len() / size_of::<T>());
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr() as *mut u8, bytes.len());
+        out.set_len(bytes.len() / size_of::<T>());
+    }
+    out
+}
+fn time<const N: usize>(runs: usize, mut fill: impl FnMut(), mut run: impl FnMut(usize), mut state: impl FnMut() -> String) {
+    let mut states = vec![];
+    for i in 0..N { fill(); run(i); states.push(state()); }
+    let mut times = 1;
+    loop { fill(); let t = Instant::now(); for _ in 0..times { run(0); } if t.elapsed().as_micros() > 500 { break; } times *= 2; }
+    let mut best = [f64::MAX; N];
+    for _ in 0..runs { for i in 0..N {
+        fill();
+        let t = Instant::now();
+        for _ in 0..times { run(i); }
+        best[i] = best[i].min(t.elapsed().as_nanos() as f64 / 1e6 / times as f64);
+    } }
+    println!("{{\\"same\\":{},\\"best\\":{best:?}}}", states.iter().all(|s| *s == states[0]));
+}
+`;
+/// One native program with the module of every compiler, and what it printed for each loop.
+function nativeBuilds(file, loops) {
+  const source = path.resolve(import.meta.dirname, `../benchmarks/${file}.smp`);
+  const exported = parseExports(fs.readFileSync(source, 'utf8'));
+  const dir = path.join(tmp, `${file}-native`);
+  const all = compilers.map(([name, smp, edit], i) => {
+    const out = path.join(dir, `m${i}`);
+    const r = spawnSync(smp, ['build', source, '--target=rust-module', '-o', out], { encoding: 'utf8' });
+    if (r.error) throw r.error;
+    if (r.status !== 0) return { name, log: r.stdout + r.stderr };
+    const module = path.join(out, `${file}.rs`);
+    if (edit) fs.writeFileSync(module, edit(fs.readFileSync(module, 'utf8')));
+    return { name, i, size: fs.statSync(module).size };
+  });
+  const built = all.filter((m) => m.size);
+  const timed = loops.map(([fn, ...values]) => {
+    const { params, ret } = exported.get(fn);
+    const slices = values.flatMap((v, k) => (ArrayBuffer.isView(v) ? [k] : []));
+    slices.forEach((k) => fs.writeFileSync(path.join(dir, `${fn}.${k}`), values[k]));
+    const types = params.map(({ mode, slice, ty }) => (slice ? `&${mode === 'mut' ? 'mut ' : ''}[${ty}]` : ty));
+    return `{
+        type F = fn(${types}) -> ${ret === 'void' ? '()' : ret};
+        let fns: [F; ${built.length}] = [${built.map((m) => `m${m.i}::${fn}`)}];
+        ${slices.map((k) => `let g${k} = data::<${params[k].ty}>("${fn}.${k}"); let a${k} = std::cell::RefCell::new(g${k}.clone());`).join('\n        ')}
+        let ret = std::cell::Cell::new(None);
+        time::<${built.length}>(runs, || { ${slices.map((k) => `a${k}.borrow_mut().copy_from_slice(&g${k});`).join(' ')} },
+            |i| ret.set(Some(black_box(fns[i])(${params.map(({ mode, slice, ty }, k) => (slice ? `&${mode === 'mut' ? 'mut a' : 'a'}${k}.borrow${mode === 'mut' ? '_mut' : ''}()[..]` : `${values[k]} as ${ty}`))}))),
+            || format!("{:?}", (ret.get(), ${slices.map((k) => `a${k}.borrow()`).join(', ')})));
+    }`;
+  });
+  const main = path.join(dir, 'main.rs');
+  fs.writeFileSync(main, `${NATIVE_HOST}${built.map((m) => `mod m${m.i} { include!("m${m.i}/${file}.rs"); }\n`).join('')}fn main() {\n    let runs = ${runs};\n    ${timed.join('\n    ')}\n}\n`);
+  const bin = path.join(dir, 'host.exe');
+  const c = runRustc(['--edition=2021', '-Copt-level=3', '-Coverflow-checks=off', ...(args.includes('--cpu') ? ['-Ctarget-cpu=native'] : []), main, '-o', bin]);
+  if (!c.ok) { console.error(c.log); process.exit(1); }
+  const r = spawnSync(bin, { cwd: dir, encoding: 'utf8' });
+  if (r.status !== 0) { console.error(`the native program of ${file}.smp ended with ${r.status ?? r.signal}\n${r.stderr}`); process.exit(1); }
+  const lines = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  return { all, built, time: (loop) => lines[loops.indexOf(loop)] };
+}
+
+let failed = false;
+for (const [file, every] of Object.entries(FILES)) {
+  const loops = every.filter(([fn]) => !only || only.includes(fn));
+  if (!loops.length) continue;
+  const { all, built, time } = (native ? nativeBuilds : wasmBuilds)(file, loops);
+  const last = all.at(-1);
+  if (!last.size) { console.error(`${last.name} cannot build ${file}.smp\n${last.log}`); process.exit(1); }
+  console.log(`\n${file}.smp`.padEnd(20), ...all.map((m) => (m.size ? `${m.name}${native ? '' : ` (${m.size} B)`}` : `${m.name}: -`).padStart(24)));
+  const logs = new Map(built.map((m) => [m, 0]));
+  for (const loop of loops) {
+    const { same, best } = time(loop);
+    failed ||= !same;
     const cells = all.map((m) => {
       const i = built.indexOf(m);
       if (i < 0) return '-';
       logs.set(m, logs.get(m) + Math.log(best[i] / best[0]));
       return `${(best[i] * 1000).toFixed(1)} us${i ? `  x${(best[i] / best[0]).toFixed(2)}` : ''}`;
     });
-    console.log(fn.padEnd(20), ...cells.map((c) => c.padStart(24)), same ? '' : 'RESULTS DIFFER');
+    console.log(loop[0].padEnd(20), ...cells.map((c) => c.padStart(24)), same ? '' : 'RESULTS DIFFER');
   }
   const mean = (m) => Math.exp(logs.get(m) / loops.length);
-  console.log('all (geometric mean)', ...all.map((m) => (m.wasm ? `x${mean(m).toFixed(3)}` : '-').padStart(23)));
+  console.log('all (geometric mean)', ...all.map((m) => (m.size ? `x${mean(m).toFixed(3)}` : '-').padStart(23)));
   if (mean(last) > max) { failed = true; console.error(`${last.name} is more than ${max} times slower than ${built[0].name}`); }
 }
 fs.rmSync(tmp, { recursive: true, force: true });

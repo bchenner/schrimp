@@ -327,9 +327,13 @@ jobs:
         run: node scripts/build-site.mjs
 
   speed:
-    name: Speed of loops against the base branch (ubuntu-latest)
+    name: Speed of loops against the base branch (${{ matrix.os }})
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -356,9 +360,12 @@ jobs:
           smp() { echo "$1=$RUNNER_TEMP/$1/release/schrimp"; }
           base=$(basename "$GITHUB_BASE_REF")
           if [ "$base" = main ]; then base=; else base=$(smp "$base"); fi
-          node scripts/bench-loops.mjs --runs=60 "$(smp main)" $base "$(smp new)" | tee speed.txt
-          printf '\nWhat the tests cost: the output of `new`, then without its overflow tests, then without bounds tests too\n' | tee -a speed.txt
-          node scripts/bench-loops.mjs --runs=60 "--safety=$RUNNER_TEMP/new/release/schrimp" | tee -a speed.txt
+          for how in "" --native; do
+            printf '\n%s\n' "${how:-wasm}" | tee -a speed.txt
+            node scripts/bench-loops.mjs --runs=60 $how "$(smp main)" $base "$(smp new)" | tee -a speed.txt
+            printf '\nWhat the tests cost: the output of `new`, then without its overflow tests, then without bounds tests too\n' | tee -a speed.txt
+            node scripts/bench-loops.mjs --runs=60 $how "--safety=$RUNNER_TEMP/new/release/schrimp" | tee -a speed.txt
+          done
           { echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Kernels with vectors against the same ones without
