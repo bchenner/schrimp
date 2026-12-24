@@ -284,6 +284,15 @@ impl Tests {
     }
 }
 
+/// `4`, or `4 as usize`, which `typed.rs` makes of the end of a range.
+fn literal(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Cast(x, _) => literal(x),
+        _ => None,
+    }
+}
+
 pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let fx = name_effects(inp.body, inp.param_uses);
     if fx.bound.contains(inp.loop_var) || fx.written.contains(inp.loop_var) {
@@ -300,7 +309,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let has_loop = body_has_loop(inp.body);
     let leaves_early = body_leaves_loop(inp.body);
     let len_guards = slices_compared_by_len(inp.body, inp.loop_var, &fx);
-    let few_rounds = matches!((&inp.start.kind, &inp.end.kind), (ExprKind::Int(a), ExprKind::Int(b)) if b - a <= FEW_ROUNDS);
+    let few_rounds = matches!((literal(inp.start), literal(inp.end)), (Some(a), Some(b)) if b.saturating_sub(a) <= FEW_ROUNDS);
 
     let mut plan = HoistPlan::default();
     let mut tests = Tests::default();
