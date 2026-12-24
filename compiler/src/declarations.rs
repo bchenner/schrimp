@@ -37,7 +37,7 @@ fn decl(item: &Item) -> Option<Decl<'_>> {
 
 pub fn check_declarations(prog: &Program, diags: &mut Vec<Diagnostic>) {
     let decls: HashMap<&str, Decl> = prog.items.iter().filter_map(decl).map(|d| (d.name, d)).collect();
-    let (mut types, mut values): (HashSet<&str>, HashSet<&str>) = (HashSet::new(), HashSet::new());
+    let [mut types, mut values, mut tests]: [HashSet<&str>; 3] = Default::default();
     for item in &prog.items {
         let found = &mut *diags;
         let (names, name, span) = match item {
@@ -45,10 +45,11 @@ pub fn check_declarations(prog: &Program, diags: &mut Vec<Diagnostic>) {
             Item::Const(c) => (&mut values, c.name.as_str(), c.span),
             Item::Struct(s) => (&mut types, s.name.as_str(), s.span),
             Item::Enum(e) => (&mut types, e.name.as_str(), e.span),
+            Item::Test(t) => (&mut tests, t.name.as_str(), Span::new(t.span.start, t.body.span.start)),
             _ => continue,
         };
         if !names.insert(name) {
-            found.push(Diagnostic::error(DEFINED_TWICE, format!("`{}` is defined twice", name), span, "rename one of them"));
+            found.push(Diagnostic::error(DEFINED_TWICE, format!("{}`{}` is defined twice", if matches!(item, Item::Test(_)) { "test " } else { "" }, name), span, "rename one of them"));
         }
         twice(item, found);
         let tps: &[TypeParam] = match item {

@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::ast_walk::{
-    ParamUse, ParamUses, Visit, callee_name, changes_number, field_path, name_effects, overlap, place_name, use_of_arg, walk_block,
+    ParamUse, ParamUses, Visit, callee_name, field_path, name_effects, overlap, place_name, use_of_arg, walk_block,
 };
 use crate::num_ranges::{ArithOp, Num, NumEnv, Range};
 use crate::span::Span;
@@ -115,12 +115,7 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
             match &e.kind {
                 ExprKind::Closure { .. } | ExprKind::Supervise { .. } => self.repeats = true,
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
-                ExprKind::MethodCall { receiver, method, args } => {
-                    if changes_number(method) {
-                        self.w.passed.extend(place_name(receiver));
-                    }
-                    self.args("", args);
-                }
+                ExprKind::MethodCall { args, .. } => self.args("", args),
                 _ => {}
             }
             let path = field_path(e);

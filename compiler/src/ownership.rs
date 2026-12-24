@@ -15,6 +15,7 @@ use crate::ast::*;
 use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_gather, vector_load, vector_store};
 use crate::builtins::{self, SelfUse};
 use crate::codegen_rust::{is_copy_value_type, parse_swizzle_lanes, returned_slice_has_owner};
+use crate::parser::EACH_AT;
 use crate::span::{Applicability, Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, closure_block};
 
@@ -267,6 +268,12 @@ struct Body<'a> {
     copied: HashSet<ArmSpan>,
     /// Closures whose second parameter is a `mut` slice from the runtime.
     gets_chunks: HashSet<ArmSpan>,
+    /// Closures that only get a look at an element: `filter(|x| ..)`.
+    lent: HashSet<ArmSpan>,
+    /// Closures that run once for every element.
+    repeated: HashSet<ArmSpan>,
+    /// Closures in a chain that give a number or the like: nothing they borrow is in what the chain gives.
+    chain_only: HashSet<LocalId>,
     reported: HashSet<(String, usize)>,
 }
 
@@ -378,6 +385,9 @@ impl<'a> Body<'a> {
             taken: HashSet::new(),
             may_take: HashSet::new(),
             gets_chunks: HashSet::new(),
+            lent: HashSet::new(),
+            repeated: HashSet::new(),
+            chain_only: HashSet::new(),
             passed_on: HashSet::new(),
             staying: HashSet::new(),
             taking: HashSet::new(),
@@ -395,7 +405,7 @@ impl<'a> Body<'a> {
     /// Whether a use of the value leaves the original usable. `None`: not known.
     fn copies(&self, t: &Ty) -> Option<bool> {
         match t {
-            Ty::Unknown | Ty::Var(_) | Ty::Never | Ty::Fn(..) => None,
+            Ty::Unknown | Ty::Var(_) | Ty::Never | Ty::Fn(..) | Ty::Iter(_) => None,
             Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Slice(_) => Some(true),
             Ty::Str | Ty::Vec(_) => Some(false),
             Ty::Option(t) | Ty::Array(t, _) => self.copies(t),
@@ -416,7 +426,7 @@ impl<'a> Body<'a> {
 
     fn may_borrow(t: &Ty) -> bool {
         match t {
-            Ty::Slice(_) | Ty::Fn(..) => true,
+            Ty::Slice(_) | Ty::Fn(..) | Ty::Iter(_) => true,
             Ty::Vec(t) | Ty::Array(t, _) | Ty::Option(t) => Self::may_borrow(t),
             Ty::Result(t, e) => Self::may_borrow(t) || Self::may_borrow(e),
             Ty::Named(n, args) => n.starts_with("StridedView") || n.starts_with("View") || args.iter().any(Self::may_borrow),
@@ -736,6 +746,12 @@ impl<'a> Body<'a> {
                 }
             }
         }
+        if matches!(&value.kind, ExprKind::Index(_, i) if matches!(&i.kind, ExprKind::Ident(at) if at.starts_with(EACH_AT))) && self.copies(&ty) == Some(false) {
+            self.element_of_loop(value, name, &ty);
+            let id = self.local(name, Holder::Open, Origin::Let, is_mut, name_span);
+            self.bind(name, id);
+            return;
+        }
         if matches!(value.kind, ExprKind::Closure { .. }) && !self.passed_on.contains(name) {
             self.staying.insert((value.span.start, value.span.end));
         }
@@ -767,6 +783,19 @@ impl<'a> Body<'a> {
             self.bind("", t);
         }
         self.bind(name, id);
+    }
+
+    /// `for x in xs` over a list of values that do not copy by themselves.
+    fn element_of_loop(&mut self, element: &Expr, name: &str, ty: &Ty) {
+        let ExprKind::Index(list, _) = &element.kind else { return };
+        let Some(p) = self.place(list) else { return };
+        let shown = if matches!(list.kind, ExprKind::Ident(_) | ExprKind::Field(..)) && !self.show(&p).starts_with("__") { self.show(&p) } else { "xs".to_string() };
+        self.act(Act::Read(p, list.span));
+        if self.nodes[self.at].reached {
+            let msg = format!("cannot take each `{}` out of its list: a `{}` does not copy by itself", name, ty);
+            let label = format!("go over the indexes: `for i in 0..{}.len {{ .. {}[i] .. }}`, with `copy({}[i])` where you need a value", shown, shown, shown);
+            self.report(BORROWED, element.span, msg, label, None);
+        }
     }
 
     fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span) {
@@ -1223,6 +1252,7 @@ impl<'a> Body<'a> {
     fn undo(&mut self, s: Snapshot) {
         self.taken.retain(|l| *l < s.locals.len());
         self.may_take.retain(|l| *l < s.locals.len());
+        self.chain_only.retain(|l| *l < s.locals.len());
         self.nodes = s.nodes;
         self.at = s.at;
         self.locals = s.locals;
@@ -1331,6 +1361,9 @@ impl<'a> Body<'a> {
         if let ("cpu_parallel_chunks_mut", Some(f)) = (name, args.get(2)) {
             self.gets_chunks.insert((f.expr.span.start, f.expr.span.end));
         }
+        if let ("cpu_parallel_chunks_mut" | "cpu_parallel_for", Some(f)) = (name, args.get(2)) {
+            self.repeated.insert((f.expr.span.start, f.expr.span.end));
+        }
         let uses: Vec<ArgUse> = args
             .iter()
             .enumerate()
@@ -1375,14 +1408,22 @@ impl<'a> Body<'a> {
             self.gets_chunks.insert((f.expr.span.start, f.expr.span.end));
         }
         let class = on.class();
-        if matches!(class, "Option" | "Result" | "Vec" | "[]" | "str") {
+        let closures = || args.iter().filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. })).map(|a| (a.expr.span.start, a.expr.span.end));
+        let on_elements = matches!(class, "Vec" | "[]" | "Iter" | "Pairs");
+        if on_elements || matches!(class, "Option" | "Result" | "str") {
             // `o.unwrap_or_else(|| ..)` runs it at once, or never.
-            self.staying.extend(args.iter().map(|a| (a.expr.span.start, a.expr.span.end)));
+            self.staying.extend(closures());
+        }
+        if on_elements {
+            self.repeated.extend(closures());
+        }
+        if builtins::lends_to_closure(class, method) {
+            self.lent.extend(closures());
         }
         let use_of_self = builtins::self_use(class, method);
         // A chain like `f(x).g(y)` runs `f` first; codegen runs arguments that change `v` before `v.g(..)`.
         let is_place = matches!(receiver.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
-        let early = if is_place { None } else { Some(self.value(receiver, "")).map(|s| self.temp(s, receiver.span)) };
+        let early = if is_place { None } else { Some(self.value(receiver, "")).map(|s| (self.temp(s.clone(), receiver.span), s)) };
         let uses: Vec<ArgUse> = args
             .iter()
             .enumerate()
@@ -1392,17 +1433,25 @@ impl<'a> Body<'a> {
             })
             .collect();
         let held = self.args(args, &uses, "the method takes it");
+        for (h, a) in held.iter().zip(args) {
+            if matches!(self.ty(&a.expr), Ty::Fn(_, gives) if !Self::may_borrow(&gives)) {
+                self.chain_only.insert(*h);
+            }
+        }
         let held: Vec<Src> = held.into_iter().map(Src::Of).collect();
-        if let Some(t) = early {
+        let (is_step, on_step) = (matches!(ret, Ty::Iter(_)), matches!(on, Ty::Iter(_)));
+        let given = |c: &Self, srcs: Vec<Src>| -> Vec<Src> {
+            let stays = |s: &Src| is_step || !matches!(s, Src::Of(h) if c.chain_only.contains(h));
+            if Self::may_borrow(&ret) { srcs.into_iter().filter(stays).collect() } else { Vec::new() }
+        };
+        if let Some((t, srcs)) = early {
             self.act(Act::Use(t));
-            return if Self::may_borrow(&ret) {
-                // `f()[..]` borrows from a value that is gone after the statement.
-                let borrows = matches!(method, "as_slice" | "as_mut_slice" | "as_bytes");
-                let own = if borrows { vec![self.loan(Place { local: t, path: Vec::new() }, false, receiver.span)] } else { Vec::new() };
-                own.into_iter().chain([Src::Of(t)]).chain(held).collect()
-            } else {
-                Vec::new()
-            };
+            // `f()[..]` borrows from a value that is gone after the statement, and so does `f().iter()`.
+            let borrows = matches!(method, "as_slice" | "as_mut_slice" | "as_bytes") || (is_step && !on_step);
+            let own = if borrows { vec![self.loan(Place { local: t, path: Vec::new() }, false, receiver.span)] } else { Vec::new() };
+            // Every step of a chain keeps what the steps before it borrow.
+            let before = if on_step { srcs } else { vec![Src::Of(t)] };
+            return given(self, own.into_iter().chain(before).chain(held).collect());
         }
         let (mine, place) = match use_of_self {
             SelfUse::Change => self.borrow_mut(receiver),
@@ -1418,9 +1467,10 @@ impl<'a> Body<'a> {
         }
         if let Some(p) = place.filter(|_| !held.is_empty() && (Self::may_borrow(&on) || on == Ty::Unknown)) {
             // `parts.push(xs[..2])`
-            self.act(Act::Hold { local: p.local, srcs: held.clone(), add: true });
+            let srcs = held.iter().copied().filter(|s| !matches!(s, Src::Of(h) if self.chain_only.contains(h))).collect();
+            self.act(Act::Hold { local: p.local, srcs, add: true });
         }
-        if Self::may_borrow(&ret) { std::iter::once(Src::Of(t)).chain(held).collect() } else { Vec::new() }
+        given(self, std::iter::once(Src::Of(t)).chain(held).collect())
     }
 
     // --- closures ---
@@ -1445,14 +1495,18 @@ impl<'a> Body<'a> {
         };
         for (i, p) in params.iter().enumerate() {
             let chunk = i == 1 && self.gets_chunks.contains(&(e.span.start, e.span.end));
+            let is_slice = matches!(types.get(i), Some(Ty::Slice(_)));
+            let lent = self.lent.contains(&(e.span.start, e.span.end));
             let holder = match types.get(i) {
                 _ if chunk => Holder::MutRef,
-                Some(Ty::Slice(_)) => Holder::Ref,
+                _ if is_slice => Holder::Ref,
+                // Codegen makes a `str` of its own, if it is used for more than a look.
+                Some(t) if lent && *t != Ty::Str && self.copies(t) == Some(false) => Holder::Ref,
                 Some(t) if self.copies(t).is_some() => Holder::Own,
                 _ => Holder::Open,
             };
             let id = inner.local(p, holder, Origin::Pattern, chunk, e.span);
-            inner.locals[id].is_slice = chunk || holder == Holder::Ref;
+            inner.locals[id].is_slice = chunk || is_slice;
             inner.bind(p, id);
         }
         inner.scopes.push(Vec::new());
@@ -1510,6 +1564,11 @@ impl<'a> Body<'a> {
         };
         let changed_in = |p: &Place| changed.iter().any(|(c, _)| c.local == p.local && whole(c).path.starts_with(&p.path));
         for (p, span) in &taken {
+            if self.repeated.contains(&key) {
+                let shown = self.show(p);
+                let msg = format!("cannot take `{}` here: the closure runs once for every element", shown);
+                self.report(BORROWED, *span, msg, format!("write `copy({})`", shown), None);
+            }
             self.act(Act::Move(whole(p), *span, "the closure takes it"));
         }
         let gone: Vec<LocalId> = taken.iter().map(|(p, _)| p.local).collect();
