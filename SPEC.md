@@ -155,32 +155,31 @@ Native builds are made for every x86-64 PC, so they use SSE2 and no more. `@targ
 - **A call costs 1 to 4 ns more**, for the question to the CPU and a call that is not inlined. So write it on the function with the loop, not on a small one that a loop calls, where it also keeps that loop from becoming vectors.
 - The body is in the machine code twice: a module with the kernels below grows from 35 to 50 KB.
 
-What to expect, in nanoseconds per call on an AMD EPYC 7763 with Rust 1.100 (`node scripts/bench-target.mjs`, best of 60 runs):
+What to expect, in nanoseconds per call on an AMD EPYC 7763 and an Intel Xeon Platinum 8573C, with Rust 1.100 (`node scripts/bench-target.mjs`, best of 60 runs):
 
-| Kernel | One call | Without | With | Gain |
-| :--- | :--- | ---: | ---: | ---: |
-| `s = s.wrapping_add(a[i].wrapping_mul(b[i]))` | 4096 `i32` | 816 | 223 | 3.7x |
-| `s += a[i] * b[i]`, which stops at an overflow | 4096 `i32` | 2360 | 587 | 4.0x |
-| Two images of `u8` blended with whole numbers | 4096 RGBA pixels | 11752 | 3108 | 3.8x |
-| `u8` to `f32` | 4096 RGBA pixels | 1987 | 962 | 2.1x |
-| `f32` to `u8`, with `clamp_f32` | 4096 RGBA pixels | 15340 | 16035 | 0.96x |
-| `((x * 0.3 - 1.7) * x + 2.9) / (x * x + 1.1)` | 4096 `f64` | 2854 | 1456 | 2.0x |
-| 3x3 convolution | 128 x 128 `f32` | 11868 | 8416 | 1.4x |
-| `out[i] = xs[i] * k` | 4096 `f32` | 325 | 203 | 1.6x |
-| the same | 32 `f32` | 3.4 | 6.8 | 0.5x |
-| the same | 1048576 `f32` | 137948 | 139181 | 1.0x |
-| `s += xs[i]` | 4096 `f32` | 3741 | 3735 | 1.0x |
-| `F32x4`: `a * k + b` | 4096 `f32` | 516 | 397 | 1.3x |
-| `F32x4`: `sin` | 4096 `f32` | 9746 | 9234 | 1.1x |
-| `F32x4`: `fma`, in software | 4096 `f32` | 6358 | 3006 | 2.1x |
-| A loop that calls a small `@target(avx2) fn` for each number | 4096 `f32` | 326 | 7637 | 0.04x |
-| A sum by halves, which calls itself | 4096 `f32` | 2627 | 3302 | 0.8x |
+| Kernel | One call | EPYC without | with | gain | Xeon without | with | gain |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `s = s.wrapping_add(a[i].wrapping_mul(b[i]))` | 4096 `i32` | 816 | 223 | 3.66x | 770 | 193 | 3.99x |
+| `s += a[i] * b[i]`, which stops at an overflow | 4096 `i32` | 2360 | 587 | 4.02x | 2502 | 653 | 3.83x |
+| Two images of `u8` blended with whole numbers | 4096 RGBA pixels | 11752 | 3108 | 3.78x | 10828 | 3536 | 3.06x |
+| `u8` to `f32` | 4096 RGBA pixels | 1987 | 962 | 2.07x | 1653 | 1466 | 1.13x |
+| `f32` to `u8`, with `clamp_f32` | 4096 RGBA pixels | 15340 | 16035 | 0.96x | 14399 | 15205 | 0.95x |
+| `((x * 0.3 - 1.7) * x + 2.9) / (x * x + 1.1)` | 4096 `f64` | 2854 | 1456 | 1.96x | 2281 | 2281 | 1.00x |
+| 3x3 convolution | 128 x 128 `f32` | 11868 | 8416 | 1.41x | 8534 | 6848 | 1.25x |
+| `out[i] = xs[i] * k` | 4096 `f32` | 325 | 203 | 1.60x | 294 | 240 | 1.22x |
+| the same | 256 `f32` | 19.7 | 14.6 | 1.35x | 11.1 | 14.5 | 0.77x |
+| the same | 32 `f32` | 3.4 | 6.8 | 0.50x | 2.3 | 3.9 | 0.58x |
+| the same | 1048576 `f32` | 137948 | 139181 | 0.99x | 257933 | 255838 | 1.01x |
+| `s += xs[i]` | 4096 `f32` | 3741 | 3735 | 1.00x | 2236 | 2236 | 1.00x |
+| `F32x4`: `a * k + b` | 4096 `f32` | 516 | 397 | 1.30x | 465 | 439 | 1.06x |
+| `F32x4`: `sin` | 4096 `f32` | 9746 | 9234 | 1.06x | 7782 | 7136 | 1.09x |
+| `F32x4`: `fma`, in software | 4096 `f32` | 6358 | 3006 | 2.11x | 6076 | 2903 | 2.09x |
+| A loop that calls a small `@target(avx2) fn` for each number | 4096 `f32` | 326 | 7637 | 0.04x | 295 | 4588 | 0.06x |
+| A sum by halves, which calls itself | 4096 `f32` | 2627 | 3302 | 0.80x | 1887 | 2801 | 0.67x |
 
-Two newer EPYCs gave the same picture, with single gains between 16 % lower and 40 % higher. No Intel CPU has been measured.
-
-- **It pays** for loops that LLVM turns into vectors, over numbers that are in the cache: most of all where `i32` or `u32` are multiplied (SSE2 has no instruction that multiplies four of them), then for `f32` and `f64`. An older Rust may vectorize fewer of them.
+- **It pays** for loops that LLVM turns into vectors, over numbers that are in the cache: most of all where `i32` or `u32` are multiplied (SSE2 has no instruction that multiplies four of them), then for `f32` and `f64`. How much depends on the CPU: on the Xeon the loop with a division gained nothing, and the one over 256 `f32` lost. An older Rust may vectorize fewer loops.
 - **It does nothing** for loops that stay scalar, such as a sum or the largest number of a `[]f32` (the order of the additions and the rule for a NaN are part of the result), and for data that has to come from memory.
-- **It costs** for a few dozen numbers a call, and for functions that call themselves. Measure a loop that turns floats into `u8`: this one got a little slower.
+- **It costs** for a few dozen numbers a call, on some CPUs for a few hundred, and for functions that call themselves. Measure a loop that turns floats into `u8`: this one got a little slower.
 - `F32x4` and the other vectors stay 128 bits wide and gain little. Only a plain loop gets vectors of 256 bits.
 
 ---
