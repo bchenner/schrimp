@@ -9,6 +9,7 @@ use crate::ast_walk::{
     ParamUse, Visit, callee_name, comptime_fns_called, field_path, mentions, place_root, plain_range, root_of, vector_gather, vector_load, vector_store,
     walk_expr,
 };
+use crate::boundary::Boundary;
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::counted_loops::count_while_loops;
@@ -18,7 +19,7 @@ use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, me
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
-use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
+use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
 use crate::span::Span;
@@ -115,40 +116,12 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
     g.out
 }
 
-/// The `pub fn`s that get no C or wasm export, each with the reason, so a build can say so.
-pub fn fns_without_c_export(prog: &Program) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for item in &prog.items {
-        let Item::Fn(f) = item else { continue };
-        let sig = &f.sig;
-        if !sig.is_pub || sig.is_gpu || sig.name == "main" || is_ffi_exportable(sig) || sig.attrs.iter().any(|a| a.name == "lemma") {
-            continue;
-        }
-        let bad = |t: &TypeExpr| !is_scalar_type(t) && !matches!(t, TypeExpr::Slice(i) if is_scalar_type(i));
-        let why = if !sig.type_params.is_empty() {
-            "it is generic".to_string()
-        } else if let Some(p) = sig.params.iter().find(|p| p.mode != ParamMode::Cap && bad(&p.ty)) {
-            format!("parameter `{}` has type `{}`; only numbers, bool and slices of them cross the boundary", p.name, p.ty.format())
-        } else {
-            format!("it returns `{}`; only numbers, bool and nothing cross the boundary", sig.ret.format())
-        };
-        out.push((sig.name.clone(), why));
-    }
-    out
-}
-
 /// Generates the ES module that loads a compiled `.wasm`, in a browser, a worker, Node or Deno.
 pub fn emit_wasm_js_wrapper(prog: &Program, wasm_filename: &str) -> String {
-    let mut s = JS_LOADER.replace("%WASM%", wasm_filename);
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.sig.is_pub && !f.sig.is_gpu && is_ffi_exportable(&f.sig) {
-                s.push_str(&format!("    {}: e.{},\n", f.sig.name, f.sig.name));
-            }
-        }
-    }
-    s.push_str("  };\n}\n");
-    s
+    let (helpers, functions) = Boundary::new(prog).js();
+    let loader = JS_LOADER.replace("%WASM%", wasm_filename);
+    let (before, object) = loader.rsplit_once("  return {\n").expect("the loader returns an object");
+    format!("{}{}  return {{\n{}{}  }};\n}}\n", before, helpers, object, functions)
 }
 
 /// `node:` is imported only when a file has to be read, so a browser never sees that import.
@@ -196,40 +169,7 @@ pub fn emit_python_wrapper(prog: &Program, lib_filename: &str) -> String {
     s.push_str("_lib.schrimp_alloc.restype = ctypes.c_void_p\n");
     s.push_str("_lib.schrimp_free.argtypes = [ctypes.c_void_p, ctypes.c_size_t]\n");
     s.push_str("_lib.schrimp_free.restype = None\n\n");
-    s.push_str(&python_bindings(prog));
-    s
-}
-
-/// One typed ctypes function per exported `pub fn`, for a file that has loaded `_lib`.
-pub fn python_bindings(prog: &Program) -> String {
-    let mut s = String::new();
-    for item in &prog.items {
-        if let Item::Fn(f) = item {
-            if f.sig.is_pub && !f.sig.is_gpu && is_ffi_exportable(&f.sig) {
-                let mut argtypes = Vec::new();
-                for p in &f.sig.params {
-                    if p.mode == ParamMode::Cap {
-                        continue;
-                    }
-                    if let Some((ptr_ty, is_slice)) = py_ctype(&p.ty) {
-                        argtypes.push(ptr_ty);
-                        if is_slice {
-                            argtypes.push("ctypes.c_size_t".to_string());
-                        }
-                    }
-                }
-                let ret_ty = py_ret_ctype(&f.sig.ret);
-                s.push_str(&format!(
-                    "_lib.{}.argtypes = [{}]\n_lib.{}.restype = {}\n",
-                    f.sig.name,
-                    argtypes.join(", "),
-                    f.sig.name,
-                    ret_ty
-                ));
-                s.push_str(&format!("{} = _lib.{}\n\n", f.sig.name, f.sig.name));
-            }
-        }
-    }
+    s.push_str(&Boundary::new(prog).python());
     s
 }
 
@@ -301,7 +241,7 @@ fn unchecked_store(s: &str, apart: bool, i: &str, tag: &str, checked: Option<Che
     }
 }
 
-fn is_scalar_type(ty: &TypeExpr) -> bool {
+pub fn is_scalar_type(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(
         n.as_str(),
         "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" | "f32" | "f64" | "bool"
@@ -351,17 +291,6 @@ pub fn with_debug(files: &Sources, derive: &str, name: &str, tps: &[TypeParam], 
     format!("{} {{ fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ {} }} }} {}", head, body, derive.replace("Debug, ", ""))
 }
 
-fn is_ffi_scalar_sig(sig: &FnSig) -> bool {
-    sig.type_params.is_empty()
-        && !sig.attrs.iter().any(|a| a.name == "lemma")
-        && (sig.ret == TypeExpr::Void || is_scalar_type(&sig.ret))
-        && sig
-            .params
-            .iter()
-            .filter(|p| p.mode != ParamMode::Cap)
-            .all(|p| is_scalar_type(&p.ty) || matches!(p.ty, TypeExpr::Slice(ref inner) if is_scalar_type(inner)))
-}
-
 /// Whether Rust can tell where a returned slice comes from: a slice in the result needs exactly one
 /// borrowed parameter.
 pub fn returned_slice_has_owner(sig: &FnSig) -> bool {
@@ -369,11 +298,8 @@ pub fn returned_slice_has_owner(sig: &FnSig) -> bool {
     borrows(&sig.ret, ParamMode::Move) == 0 || sig.params.iter().map(|p| borrows(&p.ty, p.mode)).sum::<usize>() == 1
 }
 
-pub fn is_ffi_exportable(sig: &FnSig) -> bool {
-    is_ffi_scalar_sig(sig) && sig.name != "main"
-}
-
-fn py_ctype(ty: &TypeExpr) -> Option<(String, bool)> {
+/// The ctypes type, for a slice that of its pointer, and whether a length follows.
+pub fn py_ctype(ty: &TypeExpr) -> Option<(String, bool)> {
     match ty {
         TypeExpr::Slice(inner) => match inner.as_ref() {
             TypeExpr::Named(n, _) => {
@@ -416,13 +342,6 @@ fn py_ctype(ty: &TypeExpr) -> Option<(String, bool)> {
             Some((c.to_string(), false))
         }
         _ => None,
-    }
-}
-
-fn py_ret_ctype(ty: &TypeExpr) -> String {
-    match ty {
-        TypeExpr::Void => "None".to_string(),
-        _ => py_ctype(ty).map(|(c, _)| c).unwrap_or_else(|| "ctypes.c_int64".to_string()),
     }
 }
 
@@ -735,12 +654,10 @@ impl RustGen {
             if !g.kind.has_c_exports() {
                 return;
             }
-            for item in &prog.items {
-                if let Item::Fn(f) = item {
-                    if f.sig.is_pub && !f.sig.is_gpu && is_ffi_exportable(&f.sig) {
-                        g.emit_ffi_export(&f.sig);
-                    }
-                }
+            let boundary = Boundary::new(prog);
+            boundary.raw_structs().iter().for_each(|s| g.line(s));
+            for sig in boundary.exports() {
+                g.emit_ffi_export(sig, &boundary);
             }
         });
 
@@ -1368,58 +1285,116 @@ impl RustGen {
         self.line("");
     }
 
-    fn emit_ffi_export(&mut self, sig: &FnSig) {
+    fn emit_ffi_export(&mut self, sig: &FnSig, boundary: &Boundary<'_>) {
+        /// Memory of the caller that the function gets a pointer to.
+        struct Place<'a> {
+            name: &'a str,
+            len: String,
+            written: bool,
+            slice: bool,
+        }
+        let is_written = |p: &Param| matches!(p.mode, ParamMode::Mut | ParamMode::Out);
+        let mut places: Vec<Place<'_>> = Vec::new();
+        let returns_small = boundary.is_small_value(&sig.ret);
+        if returns_small {
+            places.push(Place { name: "ret", len: "1".to_string(), written: true, slice: false });
+        }
+        for p in sig.params.iter().filter(|p| p.mode != ParamMode::Cap && !is_scalar_type(&p.ty)) {
+            let slice = matches!(p.ty, TypeExpr::Slice(_));
+            places.push(Place { name: &p.name, len: if slice { format!("{}__len", p.name) } else { "1".to_string() }, written: is_written(p), slice });
+        }
+        // `&mut` promises that nothing else points there; the caller has to keep that promise. Each pair is
+        // tested once, but for two slices, which test each other.
+        let tests = |name: &str, ty: &str| -> String {
+            let k = places.iter().position(|p| p.name == name).unwrap_or(0);
+            let p = &places[k];
+            let mut tests = vec![format!("__smp_ffi_slice_ok::<{}>({}__ptr as usize, {})", ty, p.name, p.len)];
+            for (j, o) in places.iter().enumerate().filter(|_| p.written) {
+                if j != k && (o.slice || !o.written || (!p.slice && j > k)) {
+                    tests.push(format!("__smp_ffi_disjoint({}__ptr, {}, {}__ptr, {})", p.name, p.len, o.name, o.len));
+                }
+            }
+            tests.join(" && ")
+        };
+
         let mut c_params = Vec::new();
         let mut prep_lines = Vec::new();
         let mut call_args = Vec::new();
-        let slices: Vec<&Param> = sig.params.iter().filter(|p| matches!(p.ty, TypeExpr::Slice(_))).collect();
-
+        if returns_small {
+            let ty = boundary.rust_type(&sig.ret, false);
+            c_params.push(format!("ret__ptr: *mut {}", ty));
+            prep_lines.push(format!(
+                "let ret__place = {{ assert!({}, \"Schrimp FFI: the place for the result is null, misaligned or overlaps an argument\"); {} unsafe {{ &mut *ret__ptr.cast::<std::mem::MaybeUninit<{}>>() }} }};",
+                tests("ret", &ty), ffi_tag("ret", UnsafeSiteKind::FfiBoundaryValue), ty
+            ));
+        }
         for p in &sig.params {
+            let n = &p.name;
             if p.mode == ParamMode::Cap {
                 call_args.push(format!("{}::default()", p.ty.format()));
                 continue;
             }
+            let written = is_written(p);
+            let (ptr_kw, ref_kw, mut_fn) = if written { ("*mut", "&mut ", "_mut") } else { ("*const", "&", "") };
+            // Whoever fills memory that Rust reads as a `bool` can put any byte there. In a `mut` one it may be
+            // a byte that nobody wrote yet.
+            let bool_ok = |b: &str| {
+                if written { format!("{0} = ({0} != 0) as u8; ", b) } else { format!("assert!({} < 2, \"Schrimp FFI: a bool in `{}` is neither 0 nor 1\"); ", b, n) }
+            };
             if let TypeExpr::Slice(inner) = &p.ty {
                 let elem = rust_type(inner, ParamMode::Move);
-                let ptr_kw = if matches!(p.mode, ParamMode::Mut | ParamMode::Out) {
-                    "*mut"
-                } else {
-                    "*const"
-                };
-                let is_mut = matches!(p.mode, ParamMode::Mut | ParamMode::Out);
-                let n = &p.name;
                 // Two underscores, so that a parameter `xs_len` next to `xs` keeps its name.
                 c_params.push(format!("{}__ptr: {} {}", n, ptr_kw, elem));
                 c_params.push(format!("{}__len: usize", n));
-                let mut tests = vec![format!("__smp_ffi_slice_ok::<{}>({}__ptr as usize, {}__len)", elem, n, n)];
-                if is_mut {
-                    // `&mut` promises that nothing else points here; the caller has to keep that promise.
-                    for o in slices.iter().filter(|o| o.name != p.name) {
-                        tests.push(format!("__smp_ffi_disjoint({}__ptr, {}__len, {}__ptr, {}__len)", n, n, o.name, o.name));
-                    }
-                }
+                let tag = ffi_tag(n, UnsafeSiteKind::FfiBoundarySlice);
+                let bools = match elem.as_str() {
+                    "bool" => format!(
+                        "for b in {} unsafe {{ std::slice::from_raw_parts{}({}__ptr.cast::<u8>(), {}__len) }} {{ {}}} ",
+                        tag, mut_fn, n, n, bool_ok("*b")
+                    ),
+                    _ => String::new(),
+                };
                 prep_lines.push(format!(
-                    "let {} = if {}__len == 0 {{ &{}[] }} else {{ assert!({}, \"Schrimp FFI: `{}` is null, misaligned, too long or overlaps another slice\"); /* @smp-witness id=ffi_{} kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe {{ std::slice::from_raw_parts{}({}__ptr, {}__len) }} }};",
-                    n, n, if is_mut { "mut " } else { "" }, tests.join(" && "), n, n, if is_mut { "_mut" } else { "" }, n, n
+                    "let {} = if {}__len == 0 {{ {}[] }} else {{ assert!({}, \"Schrimp FFI: `{}` is null, misaligned, too long or overlaps another slice\"); {}{} unsafe {{ std::slice::from_raw_parts{}({}__ptr, {}__len) }} }};",
+                    n, n, ref_kw, tests(n, &elem), n, bools, tag, mut_fn, n, n
                 ));
-                call_args.push(p.name.clone());
+                call_args.push(n.clone());
+            } else if boundary.is_small_value(&p.ty) {
+                let ty = boundary.rust_type(&p.ty, false);
+                c_params.push(format!("{}__ptr: {} {}", n, ptr_kw, ty));
+                let tag = ffi_tag(n, UnsafeSiteKind::FfiBoundaryValue);
+                let bools = match boundary.has_bool(&p.ty) {
+                    true => format!(
+                        "let raw = {} unsafe {{ {}*{}__ptr.cast::<{}>() }}; {}",
+                        tag, ref_kw, n, boundary.rust_type(&p.ty, true), boundary.for_each_bool(&p.ty, "raw", &bool_ok)
+                    ),
+                    false => String::new(),
+                };
+                prep_lines.push(format!(
+                    "let {} = {{ assert!({}, \"Schrimp FFI: `{}` is null, misaligned or overlaps another argument\"); {}{} unsafe {{ {}*{}__ptr }} }};",
+                    n, tests(n, &ty), n, bools, tag, ref_kw, n
+                ));
+                let by_ref = written || rust_type(&p.ty, p.mode).starts_with('&');
+                call_args.push(if by_ref { n.clone() } else { format!("{}.clone()", n) });
+            } else if rust_type(&p.ty, ParamMode::Move) == "bool" {
+                c_params.push(format!("{}: u8", n));
+                call_args.push(format!("{} != 0", n));
             } else {
-                let rty = rust_type(&p.ty, ParamMode::Move);
-                c_params.push(format!("{}: {}", p.name, rty));
-                call_args.push(p.name.clone());
+                c_params.push(format!("{}: {}", n, rust_type(&p.ty, ParamMode::Move)));
+                call_args.push(n.clone());
             }
         }
 
-        let ret_str = if sig.ret == TypeExpr::Void {
-            String::new()
-        } else {
-            format!(" -> {}", rust_type(&sig.ret, ParamMode::Move))
+        let ret_str = match &sig.ret {
+            TypeExpr::Void => String::new(),
+            _ if returns_small => String::new(),
+            t => format!(" -> {}", rust_type(t, ParamMode::Move)),
         };
 
         self.line("#[unsafe(no_mangle)]");
         self.line(&format!(
             "pub {}extern \"C\" fn {}({}){} {{",
-            if slices.is_empty() { "" } else { "unsafe " },
+            if places.is_empty() { "" } else { "unsafe " },
             self.files.plain(&sig.name),
             c_params.join(", "),
             ret_str
@@ -1428,11 +1403,8 @@ impl RustGen {
         for pl in prep_lines {
             self.line(&pl);
         }
-        self.line(&format!(
-            "smp_user::{}({})",
-            sig.name,
-            call_args.join(", ")
-        ));
+        let call = format!("smp_user::{}({})", sig.name, call_args.join(", "));
+        self.line(&if returns_small { format!("ret__place.write({});", call) } else { call });
         self.indent -= 1;
         self.line("}");
         self.line("");

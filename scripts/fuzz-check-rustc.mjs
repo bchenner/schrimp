@@ -87,7 +87,7 @@ function rustc(cases, dir, unchecked = false) {
     fs.writeFileSync(file, printProgram({ ...c.prog, name: c.name }, c.keep));
     mods.push(`#[path = "${c.name}.rs"] mod ${c.name};`);
     if (unchecked) continue;
-    const b = smp(['build', file, '--target=rust-module', '-o', dir]);
+    const b = smp(['build', file, '--target=rust-module', '--extern-c', '-o', dir]);
     if (b.status !== 0) throw new Error(`smp build failed after smp check passed (exit ${b.status})\n${printProgram(c.prog, c.keep)}\n${b.stdout}${b.stderr}`);
   }
   if (unchecked) {

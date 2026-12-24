@@ -167,7 +167,12 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
 - Browser/Node Wasm (`+simd128`): `smp build mod.smp --target=wasm --release -o out`
 - Rust module for another crate (safe functions over slices, no allocator, no `main`): `smp build mod.smp --target=rust-module [--extern-c] -o src`, then `mod mod_name;`
 - Python zero-dep native DLL/dylib/so: `smp build mod.smp --target=py --release --native-cpu -o out`
+- C/C++ library with a header (`libmod.*` and `mod.h`): `smp build mod.smp --target=cdylib --release -o out`
 - Zero-copy PyTorch/NumPy DLPack wheel: `smp build mod.smp --target=wheel --release -o out`
+- What a `pub fn` can take and return in all of these: numbers, `bool`, `[T; N]`, `Vec2 Vec3 Vec4`, and non-generic `pub struct`s of them, also nested; slices of numbers or `bool` as parameters only. Return a struct instead of writing into a `mut out: []f32` of 3 elements. `Vec`, `str`, enums, `T?` and SIMD vectors do not cross; the build names each function it leaves out and says what to write instead.
+  - JavaScript: `m.hit({ x: 0, y: 1, z: 0 }, ptr, len)` returns `{ at: { x, y, z }, id: 7, inside: true }`; an array of numbers returns as a typed array. Slices stay pointer and length.
+  - Python: a struct is a class with the fields (`Hit(at=(0, 1, 0), id=7)`); a dict or tuple is fine as an argument, except for `mut`.
+  - C, or `extern "C"` from Rust: `hit(&ret, &p, xs, len)`. A small result is a pointer in front. Null, misaligned and overlapping pointers trap.
 - `--target=llvm|mlir` is unfinished and its output is wrong for most programs; it needs `--experimental`. Do not use it.
 - C99 header FFI import: `smp import-c header.h --json`
 - Reproducible lockfile: `smp lock app.smp` then `smp check app.smp --locked --json`

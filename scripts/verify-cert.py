@@ -84,7 +84,10 @@ def audit_emitted_rust_tcb(rs_path: pathlib.Path, valid_vc_hashes: set[str]) -> 
             kv = dict(tok.split("=", 1) for tok in tag.strip().split() if "=" in tok)
             kind = kv.get("kind", "")
             sha = kv.get("vc_sha256", "")
-            if kind == "FfiBoundarySlice":
+            if kind in ("FfiBoundarySlice", "FfiBoundaryValue"):
+                # It stands for the test of the caller's pointer, which has to be there.
+                if "assert!(__smp_ffi_slice_ok::<" not in cleaned.split("@smp-witness")[0]:
+                    raise RuntimeError(f"TCB001: unguarded pointer of a caller at {rs_path.name}:{lineno}: {trimmed}")
                 witnessed += 1
                 continue
             if kind == "HoistedLoopElision" and len(sha) == 64:

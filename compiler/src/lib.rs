@@ -4,6 +4,7 @@ mod array_lens;
 mod ast;
 mod ast_walk;
 mod autodiff;
+mod boundary;
 mod builtins;
 mod c_header;
 mod check;
@@ -57,6 +58,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::time::Instant;
 
+use crate::boundary::Boundary;
 use crate::c_header::{
     emit_schrimp_bindings_from_c, format_c_header_json, parse_c_header_file,
 };
@@ -67,7 +69,7 @@ use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
 use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
 use crate::sha256::sha256_hex;
 use crate::codegen_rust::{
-    EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper, fns_without_c_export,
+    EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper,
 };
 use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel, kernels_with_and_without_wgsl};
 use crate::codegen_wheel::emit_python_wheel_package;
@@ -1013,7 +1015,6 @@ fn cmd_build(args: &[String]) {
     }
 
     keep_used(&mut prog);
-    let hosts_see = as_hosts_see_it(&prog);
 
     fs::create_dir_all(&out_dir).expect("create output dir");
     let stem = Path::new(file)
@@ -1022,7 +1023,7 @@ fn cmd_build(args: &[String]) {
         .unwrap_or("out");
 
     let exports_c = extern_c || matches!(target.as_str(), "wasm" | "cdylib" | "py" | "wheel");
-    let not_exported = if exports_c { fns_without_c_export(&hosts_see) } else { Vec::new() };
+    let not_exported = if exports_c { Boundary::new(&prog).left_out() } else { Vec::new() };
     for (name, why) in &not_exported {
         eprintln!("warning: `pub fn {}` is not exported: {}", name, why);
     }
@@ -1084,7 +1085,7 @@ fn cmd_build(args: &[String]) {
             );
         }
         "wit" => {
-            let wit = emit_wit(&hosts_see);
+            let wit = emit_wit(&as_hosts_see_it(&prog));
             let p = out_dir.join(format!("{}.wit", stem));
             fs::write(&p, wit).expect("write wit");
             println!("{{\"ok\":true,\"target\":\"wit\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
@@ -1214,7 +1215,7 @@ fn cmd_build(args: &[String]) {
                 exit(1);
             }
             if target == "wheel" {
-                match emit_python_wheel_package(&hosts_see, stem, &lib_name, &lib_p, &out_dir) {
+                match emit_python_wheel_package(&prog, stem, &lib_name, &lib_p, &out_dir) {
                     Ok((pkg_dir, wheel_tag)) => {
                         println!(
                             "{{\"ok\":true,\"target\":\"wheel\",\"pkg_dir\":{},\"wheel_tag\":{},\"lib\":{},\"dlpack\":true,\"abi3\":true,\"ms\":{}}}",
@@ -1230,7 +1231,7 @@ fn cmd_build(args: &[String]) {
                     }
                 }
             } else if target == "py" {
-                let py_code = emit_python_wrapper(&hosts_see, &lib_name);
+                let py_code = emit_python_wrapper(&prog, &lib_name);
                 let py_p = out_dir.join(format!("{}.py", stem));
                 fs::write(&py_p, py_code).expect("write py");
                 println!(
@@ -1240,9 +1241,12 @@ fn cmd_build(args: &[String]) {
                     t0.elapsed().as_millis()
                 );
             } else {
+                let h_p = out_dir.join(format!("{}.h", stem));
+                fs::write(&h_p, Boundary::new(&prog).c_header(stem)).expect("write header");
                 println!(
-                    "{{\"ok\":true,\"target\":\"cdylib\",\"out\":{},\"ms\":{}}}",
+                    "{{\"ok\":true,\"target\":\"cdylib\",\"out\":{},\"header\":{},\"ms\":{}}}",
                     json_str(&lib_p.display().to_string()),
+                    json_str(&h_p.display().to_string()),
                     t0.elapsed().as_millis()
                 );
             }
@@ -1284,7 +1288,7 @@ fn cmd_build(args: &[String]) {
             if !st.success() {
                 exit(1);
             }
-            let js_code = emit_wasm_js_wrapper(&hosts_see, &wasm_name);
+            let js_code = emit_wasm_js_wrapper(&prog, &wasm_name);
             let js_p = out_dir.join(format!("{}.mjs", stem));
             fs::write(&js_p, js_code).expect("write mjs");
             let size = fs::metadata(&wasm_p).map(|m| m.len()).unwrap_or(0);

@@ -108,7 +108,7 @@ class Program {
         const fields = Array.from({ length: n }, (_, i) => ({ name: `f${i}`, t: field() }));
         if (!copy && fields.every((f) => this.copies(f.t))) fields.push({ name: 'list', t: vec(R.pick(INTS)) });
         this.structs.set(name, fields);
-        decls.push(`${attr}struct ${name} { ${fields.map((f) => `${f.name}: ${f.t.s}`).join(', ')} }`);
+        decls.push(`${attr}pub struct ${name} { ${fields.map((f) => `${f.name}: ${f.t.s}`).join(', ')} }`);
       }
       type(name, isEnum ? 'enum' : 'struct');
     }
