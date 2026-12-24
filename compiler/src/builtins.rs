@@ -251,12 +251,22 @@ pub struct Methods {
     /// Functions called on the type itself: `F16::from_f32(x)`, and `String::new()` for `str`.
     pub statics: &'static [&'static str],
     /// More methods that rustc has for the type (or for a borrowed one: `v.get(0).copied()`). The
-    /// type checker knows only that they exist.
+    /// type checker knows only that they exist. Unsafe ones are left out: no program can call them.
     pub also: &'static str,
 }
 
 const fn on(on: &'static str, rows: &'static [&'static str]) -> Methods {
     Methods { on, rows, statics: &[], also: "" }
+}
+
+/// Whether numbers or vectors have this method. Except for `changes_number` they all only read the value.
+pub fn on_a_number(method: &str) -> bool {
+    let number = |on: &str| {
+        let plain = ["int", "signed", "unsigned", "u8", "float", "f32", "f64", "bool", "bits", "mask"];
+        plain.contains(&on) || on.ends_with("[T, M]") || VECTORS.iter().any(|v| v.name == on)
+    };
+    let name = |row: &str| row[3..].split(['(', '[']).next() == Some(method);
+    METHODS.iter().filter(|m| number(m.on)).any(|m| m.rows.iter().any(|r| name(r)) || m.also.split_whitespace().any(|a| a == method))
 }
 
 /// Methods every value has through derived traits and the Rust prelude.
@@ -288,8 +298,8 @@ gt highest_one isolate_highest_one isolate_lowest_one le lowest_one lt midpoint 
 overflowing_div overflowing_div_euclid overflowing_mul overflowing_neg overflowing_pow overflowing_rem \
 overflowing_rem_euclid overflowing_shl overflowing_shr overflowing_sub partial_cmp strict_add strict_div \
 strict_div_euclid strict_mul strict_neg strict_pow strict_rem strict_rem_euclid strict_shl strict_shr \
-strict_sub to_be to_be_bytes to_le to_le_bytes to_ne_bytes unbounded_shl unbounded_shr unchecked_add \
-unchecked_mul unchecked_shl unchecked_shr unchecked_sub wrapping_div_euclid wrapping_rem_euclid",
+strict_sub to_be to_be_bytes to_le to_le_bytes to_ne_bytes unbounded_shl unbounded_shr \
+wrapping_div_euclid wrapping_rem_euclid",
     },
     Methods {
         on: "signed",
@@ -300,7 +310,7 @@ unchecked_mul unchecked_shl unchecked_shr unchecked_sub wrapping_div_euclid wrap
         statics: &[],
         also: "abs_diff cast_unsigned checked_add_unsigned checked_isqrt checked_sub_unsigned overflowing_abs \
 overflowing_add_unsigned overflowing_sub_unsigned saturating_add_unsigned saturating_sub_unsigned strict_abs \
-strict_add_unsigned strict_sub_unsigned unchecked_neg unsigned_abs wrapping_add_unsigned \
+strict_add_unsigned strict_sub_unsigned unsigned_abs wrapping_add_unsigned \
 wrapping_sub_unsigned",
     },
     Methods {
@@ -343,7 +353,7 @@ is_ascii_whitespace make_ascii_lowercase make_ascii_uppercase to_ascii_lowercase
         ],
         statics: &[],
         also: "abs_sub algebraic_add algebraic_div algebraic_mul algebraic_rem algebraic_sub classify ge gt is_subnormal le \
-lt midpoint next_down next_up partial_cmp sin_cos to_be_bytes to_bits to_int_unchecked to_le_bytes \
+lt midpoint next_down next_up partial_cmp sin_cos to_be_bytes to_bits to_le_bytes \
 to_ne_bytes total_cmp",
     },
     Methods { on: "f32", rows: &["fn to_bits() u32"], statics: &["fn from_bits(b: u32) f32"], also: "" },
@@ -358,13 +368,13 @@ to_ne_bytes total_cmp",
             "fn starts_with(s: Any) bool", "fn ends_with(s: Any) bool",
         ],
         statics: &["fn new() str", "fn with_capacity(n: usize) str", "fn from(s: Any) str"],
-        also: "as_bytes_mut as_mut as_mut_ptr as_mut_str as_mut_vec as_ptr as_ref bytes capacity ceil_char_boundary \
+        also: "as_mut as_mut_ptr as_mut_str as_ptr as_ref bytes capacity ceil_char_boundary \
 char_indices chars clamp cmp drain encode_utf16 eq_ignore_ascii_case escape_debug escape_default \
-escape_unicode extend extend_from_within find floor_char_boundary ge get get_mut get_unchecked \
-get_unchecked_mut gt insert insert_str into_boxed_str into_raw_parts is_ascii is_char_boundary le leak lines \
+escape_unicode extend extend_from_within find floor_char_boundary ge get get_mut \
+gt insert insert_str into_boxed_str into_raw_parts is_ascii is_char_boundary le leak lines \
 lines_any lt make_ascii_lowercase make_ascii_uppercase match_indices matches max min parse partial_cmp pop \
 push remove replace replace_range replacen reserve reserve_exact retain rfind rmatch_indices rmatches rsplit \
-rsplit_once rsplit_terminator rsplitn shrink_to shrink_to_fit slice_mut_unchecked slice_unchecked split \
+rsplit_once rsplit_terminator rsplitn shrink_to shrink_to_fit split \
 split_ascii_whitespace split_at split_at_checked split_at_mut split_at_mut_checked split_inclusive split_off \
 split_once split_terminator split_whitespace splitn strip_circumfix strip_prefix strip_suffix substr_range \
 to_ascii_lowercase to_ascii_uppercase trim_ascii trim_ascii_end trim_ascii_start trim_end trim_end_matches \
@@ -382,7 +392,7 @@ trim_start_matches trim_suffix truncate try_reserve try_reserve_exact",
         statics: &["fn new() Vec[T]", "fn with_capacity(n: usize) Vec[T]"],
         also: "allocator append dedup_by dedup_by_key drain drop extend extend_from_within extract_if insert_mut \
 into_boxed_slice into_parts into_parts_with_allocator into_raw_parts into_raw_parts_with_allocator leak \
-pop_if push_mut reserve_exact resize_with retain retain_mut set_len shrink_to shrink_to_fit \
+pop_if push_mut reserve_exact resize_with retain retain_mut shrink_to shrink_to_fit \
 spare_capacity_mut splice try_reserve try_reserve_exact",
     },
     // Also every method of `Vec[T]` that is not above.
@@ -395,17 +405,17 @@ spare_capacity_mut splice try_reserve try_reserve_exact",
             "fn is_sorted() bool", "fn to_vec() Vec[T]", "fn repeat(n: usize) Vec[T]",
         ],
         statics: &[],
-        also: "align_to align_to_mut array_windows as_array as_chunks as_chunks_mut as_chunks_unchecked \
-as_chunks_unchecked_mut as_mut as_mut_array as_mut_ptr as_mut_ptr_range as_ptr as_ptr_range as_rchunks \
+        also: "array_windows as_array as_chunks as_chunks_mut \
+as_mut as_mut_array as_mut_ptr as_mut_ptr_range as_ptr as_ptr_range as_rchunks \
 as_rchunks_mut as_ref binary_search binary_search_by binary_search_by_key chunk_by chunk_by_mut chunks \
 chunks_exact chunks_exact_mut chunks_mut clamp cmp concat connect copy_within element_offset ends_with \
 eq_ignore_ascii_case escape_ascii fill_with first_chunk first_chunk_mut first_mut ge get_disjoint_mut \
-get_disjoint_unchecked_mut get_mut get_unchecked get_unchecked_mut gt into_iter is_ascii is_sorted_by \
+get_mut gt into_iter is_ascii is_sorted_by \
 is_sorted_by_key iter iter_mut join last_chunk last_chunk_mut last_mut le lt make_ascii_lowercase \
 make_ascii_uppercase max min partial_cmp partition_point rchunks rchunks_exact rchunks_exact_mut rchunks_mut \
 rsplit rsplit_mut rsplitn rsplitn_mut select_nth_unstable select_nth_unstable_by select_nth_unstable_by_key \
 sort_by sort_by_cached_key sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key split split_at \
-split_at_checked split_at_mut split_at_mut_checked split_at_mut_unchecked split_at_unchecked split_first \
+split_at_checked split_at_mut split_at_mut_checked split_first \
 split_first_chunk split_first_chunk_mut split_first_mut split_inclusive split_inclusive_mut split_last \
 split_last_chunk split_last_chunk_mut split_last_mut split_mut split_off split_off_first split_off_first_mut \
 split_off_last split_off_last_mut split_off_mut splitn splitn_mut starts_with strip_circumfix strip_prefix \
@@ -423,7 +433,7 @@ trim_ascii_start trim_prefix trim_suffix utf8_chunks windows",
         also: "and and_then as_deref as_deref_mut as_mut as_mut_slice as_ref as_slice clamp cloned cmp copied filter \
 flatten ge get_or_insert get_or_insert_default get_or_insert_with gt insert inspect into_iter is_none_or \
 is_some_and iter iter_mut le lt map map_or map_or_default map_or_else max min ok_or_else or_else partial_cmp \
-take_if transpose unwrap_or_else unwrap_unchecked unzip zip",
+take_if transpose unwrap_or_else unzip zip",
     },
     Methods {
         on: "Result[T, E]",
@@ -434,7 +444,7 @@ take_if transpose unwrap_or_else unwrap_unchecked unzip zip",
         statics: &[],
         also: "and and_then as_deref as_deref_mut as_mut as_ref clamp cloned cmp copied expect_err flatten ge gt inspect \
 inspect_err into_iter is_err_and is_ok_and iter iter_mut le lt map map_err map_or map_or_default map_or_else \
-max min or or_else partial_cmp transpose unwrap_err_unchecked unwrap_or_else unwrap_unchecked",
+max min or or_else partial_cmp transpose unwrap_or_else",
     },
     on("Clock", &["fn now_ms() u64", "fn advance_ms(dt: u64) u64"]),
     on("Rng", &["fn next_u64() u64", "fn range_i64(lo: i64, hi: i64) i64", "fn next_f32() f32"]),

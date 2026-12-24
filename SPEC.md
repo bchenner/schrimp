@@ -56,7 +56,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
   - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
-  - `Index[N]` guarantees `0 <= i < N` statically (zero bounds check in release).
+  - `Index[N]` (`N` is a constant or a parameter) is a `usize`. As a parameter of a function with `@verify` it is a contract: `i < N`. Verified callers prove it, all others are stopped at the entry. In a function without `@verify` it promises nothing, and `xs[i]` keeps its check.
   - `View[T, [M, K], RowMajor]` / `Buf[T, Space, Shape]` carry compile-time dimensions and strides.
 - **Rules enforcing `<50ms` incremental checks & local reasoning:**
   1. Top-level `fn`, `gpu fn`, `struct`, and `enum` signatures **must** declare explicit types.
@@ -165,11 +165,17 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 ## 6. Contracts, Formal Verification Engine, Proof-Carrying Bundles & Oracles
 
 - **Pure Contracts, Loop/Struct Invariants, `decreases` & Ghost Specs (v0.7):**
-  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions). Every build tests `req` at the entry of a function, and a call from a verified function that proved it goes past the test. `ens` is tested in debug builds only.
+  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions). Every build tests `req` at the entry of a function, and a call from a verified function that proved it goes past the test. The test computes with the types of the program: a call is also stopped if the arithmetic in the `req` overflows. `ens` is tested in debug builds only.
   - Zero-cost proof layer: `ghost let x = ...;`, `ghost { ... }` (`GHO001` strictly prevents ghost-to-runtime dataflow), `proof_assert(cond)` (`PAS001`), and pure `@total` `@lemma` functions (`LEM001`), all completely erased from runtime codegen.
+- **What a proof covers.** A function with `@verify` is accepted only when all of this is proved. `--release` then drops the checks that the proof makes needless.
+  - `@verify(bounds)`: every index into a slice or `Vec`, SIMD loads and stores, every integer `/` and `%` and every method that divides (divisor not zero), the `req` of every call, `inv`, `decreases`, `ens` and `proof_assert`.
+  - `@verify(bounds, arith)`: also every integer `+ - *` and unary `-`, the compound forms on every target (`x += 1`, `hist[i] += 1`, `p.count -= 1`), `/` of the lowest value by -1, `as` between integers (the value must fit), shift amounts, and integer methods that stop on some numbers (`abs`, `pow`, `rem_euclid`, `ilog2`, `next_power_of_two`, `strict_add`, a `sum` over an iterator).
+  - The verifier reads code as it runs: `as` to a type that may not hold the value gives an unknown value of that type, an inner `let` is a new variable, and `usize` may have 32 bits (wasm32) or 64.
+  - What it has no model for (a closure, the result of a call without `ens`, the elements of a slice after a call got it as `mut`) counts as an unknown value of its type. It may refuse a function that is right; write a guard, a `req` or an `inv` then.
+  - A part of a slice (`xs[a..b]`) is a slice whose length is known when its ends are. Steps, more than one dimension, `Arena`, textures, library calls and methods of a `Vec` (`v.swap(i, j)`, `v.remove(i)`) keep their own run-time checks.
 - **Embedded Zero-Dep `QF_UFLIA` + Interval + McCormick SMT Engine & `--solver=builtin|z3|both`:**
   - Pure-Rust Dutertre–de Moura sparse Simplex (`ExactInt` `i128` + `BigInt` overflow promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + MVS Passive SSA VCGen (`BND001`, `OVF001`, `DIV001`, `REQ001`, `ENS001`, `INV001–002`, `DEC001–002`, `PAS001`, `VAC001`, `TOT001`).
-  - Parallel declaration verification (`std::thread::scope`) + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`, tracking transitive callee signatures, `struct inv`, `const`, and solver fingerprint).
+  - Parallel declaration verification (`std::thread::scope`) + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`, tracking transitive callee signatures, `struct inv`, `const`, and solver fingerprint). Only `smp verify` reads the cache; `smp check` and `smp build` prove anew. The key leaves out positions, so after an edit of layout or comments a cached report may name old lines.
 - **Witness-Gated Lowering (`TCB001`), Mid-IR Translation Validation (`TV001`) & Proof-Carrying Bundles (`.smp.cert.json`):**
   - Every `--release` `unsafe` / `get_unchecked` site and verified internal fast-path call (`__smp_unchecked_<fn>`) requires a sealed `SiteWitness` referencing a real non-vacuous `.smt2` VC hash, audited after emission across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` targets (`TCB001`); external callers always hit sound entry `req` asserts.
   - Mid-IR Translation Validation (`--tv`, `TV001`) proves `pre_opt_ir ⊑ post_opt_ir` for the Mid-IR optimizer. A function Mid-IR cannot express (`while`, `&&`, methods, …) is reported as `"covered":false` and gets no certificate. It says nothing about the Rust that `smp build` writes.

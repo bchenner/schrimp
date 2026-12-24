@@ -37,13 +37,13 @@ mod stack_vecs;
 mod typeck;
 mod typed;
 mod verify_arith;
-mod verify_bounds;
 mod verify_cert;
 mod verify_engine;
 mod verify_euf;
 mod verify_gpu;
 mod verify_ir;
 mod verify_smt;
+mod verify_vcgen;
 
 use std::collections::BTreeMap;
 use std::env;

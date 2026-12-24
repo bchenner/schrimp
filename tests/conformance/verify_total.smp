@@ -1,0 +1,12 @@
+//! reject TOT001 x1
+//! reject PAS001 x1
+mod verify_total;
+// A `@total` function ends for every input, so it cannot rest on an `assert` that nobody proved.
+
+fn small(n: u32) u32 { assert(n < 10, "too big"); ret n; }
+@total
+pub fn calls(n: u32) u32 { ret small(n); }
+@total
+pub fn asserts(n: u32) u32 { assert(n < 10, "too big"); ret n; }
+@total
+pub fn guarded(n: u32) u32 { if n < 10 { assert(n < 11, "too big"); } ret n; }

@@ -1,0 +1,21 @@
+//! reject BND001 x8
+mod verify_false_arrays;
+// Indexes into `[T; N]` that nothing shows to be below `N`, and lists that only start as one.
+
+@verify(bounds)
+pub fn just_past() u32 { let t: [u32; 4] = [0; 4]; let i: usize = 4; ret t[i]; }
+@verify(bounds)
+pub fn any_index(i: usize) u32 { let t: [u32; 4] = [0; 4]; ret t[i]; }
+@verify(bounds)
+pub fn inclusive() u32 { let mut t: [u32; 4] = [0; 4]; for i in 0..=4 { t[i] = 1; } ret 0; }
+@verify(bounds)
+pub fn parameter(a: [f32; 3], i: usize) f32 req i <= 3 { ret a[i]; }
+@verify(bounds)
+pub fn wrong_axis(r: usize, c: usize) u32 req r < 3 req c < 2 { let t: [[u32; 3]; 2] = [[0; 3]; 2]; ret t[r][c]; }
+@verify(bounds)
+pub fn inner_axis(r: usize, c: usize) u32 req r < 2 req c < 4 { let t: [[u32; 3]; 2] = [[0; 3]; 2]; ret t[r][c]; }
+// A `Vec` made from an array grows and shrinks.
+@verify(bounds)
+pub fn shrinks(n: usize) u32 { let t: [u32; 4] = [0; 4]; let mut v = t.to_vec(); for i in 0..n { v.pop(); } ret v[3]; }
+@verify(bounds)
+pub fn as_written(n: usize) u32 { let mut v = [1, 2, 3, 4]; for i in 0..n { v.pop(); } ret v[3]; }
