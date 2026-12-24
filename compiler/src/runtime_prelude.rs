@@ -1732,6 +1732,16 @@ mod __smp_simd {
     lanes!(I16x8, 8, i16x8_shuffle, A B C D E F G H);
     lanes!(U8x16, 16, i8x16_shuffle, A B C D E F G H I J K L M N O P);
 
+    // Not `vsqrtq_f32`: LLVM knows that a square root is NaN where its number is below 0, takes `out` for a choice between
+    // two NaNs and leaves it out, and then the NaN of the CPU stays.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
+    macro_rules! root { ($lanes:literal, $x:expr) => { {
+        let x = $x;
+        let y;
+        core::arch::asm!(concat!("fsqrt {0:v}.", $lanes, ", {1:v}.", $lanes), out(vreg) y, in(vreg) x, options(pure, nomem, nostack, preserves_flags));
+        y
+    } } }
+
     // Float vectors. `min`, `max` and `clamp` are lane by lane what `min_f32`, `max_f32` and `clamp_f32`
     // are: `if a < b { a } else { b }`, so a NaN in either operand gives the second one.
     macro_rules! float { ($v:ident, $t:ident, $m:ident, $big:literal, $cast:ident,
@@ -1740,7 +1750,7 @@ mod __smp_simd {
         $xset1:ident $xadd:ident $xsub:ident $xmul:ident $xdiv:ident $xxor:ident $xandnot:ident $xsqrt:ident $xmin:ident $xmax:ident
         $xfloor:ident $xceil:ident $xround:ident $xeq:ident $xne:ident $xlt:ident $xle:ident $xbitor:ident $xbitand:ident,
         $nset1:ident $nadd:ident $nsub:ident $nmul:ident $ndiv:ident $nneg:ident $nabs:ident $nsqrt:ident
-        $nfloor:ident $nceil:ident $ntrunc:ident $nnearest:ident $neq:ident $nlt:ident $nle:ident $nsel:ident $nbits:ident $nfrom:ident $nornot:ident) => { impl $v {
+        $lanes:literal $nfloor:ident $nceil:ident $ntrunc:ident $nnearest:ident $neq:ident $nlt:ident $nle:ident $nsel:ident $nbits:ident $nfrom:ident $nornot:ident) => { impl $v {
         // Not `x.is_nan()`: LLVM takes `sqrt(x) is NaN ? this NaN : sqrt(x)` for `sqrt(x)` and keeps the NaN of the CPU.
         #[inline(always)] fn one_nan(x: $t) -> $t { if x.to_bits() & (!0 >> 1) > $t::INFINITY.to_bits() { $t::from_bits(!0) } else { x } }
         #[inline(always)] fn out(self) -> Self { Self(pick!(wasm: v128_or(self.0, $ne(self.0, self.0)), sse: $xbitor(self.0, $xne(self.0, self.0)), neon: $nfrom($nornot($nbits(self.0), $neq(self.0, self.0))), any: map(self.0, Self::one_nan))) }
@@ -1751,7 +1761,7 @@ mod __smp_simd {
         #[inline(always)] pub fn div(self, o: Self) -> Self { Self(pick!(wasm: $div(self.0, o.0), sse: $xdiv(self.0, o.0), neon: $ndiv(self.0, o.0), any: zip(self.0, o.0, |a, b| a / b))) }
         #[inline(always)] pub fn neg(self) -> Self { Self(pick!(wasm: $neg(self.0), sse: $xxor(self.0, $xset1(-0.0)), neon: $nneg(self.0), any: map(self.0, |a| -a))) }
         #[inline(always)] pub fn abs(self) -> Self { Self(pick!(wasm: $abs(self.0), sse: $xandnot($xset1(-0.0), self.0), neon: $nabs(self.0), any: map(self.0, |a| a.abs()))) }
-        #[inline(always)] pub fn sqrt(self) -> Self { Self(pick!(wasm: $sqrt(self.0), sse: $xsqrt(self.0), neon: $nsqrt(self.0), any: map(self.0, |a| a.sqrt()))) }
+        #[inline(always)] pub fn sqrt(self) -> Self { Self(pick!(wasm: $sqrt(self.0), sse: $xsqrt(self.0), neon: $nsqrt!($lanes, self.0), any: map(self.0, |a| a.sqrt()))) }
         #[inline(always)] pub fn min(self, o: Self) -> Self { Self(pick!(wasm: $pmin(o.0, self.0), sse: $xmin(self.0, o.0), neon: $nsel($nlt(self.0, o.0), self.0, o.0), any: zip(self.0, o.0, |a, b| if a < b { a } else { b }))) }
         #[inline(always)] pub fn max(self, o: Self) -> Self { Self(pick!(wasm: $pmax(o.0, self.0), sse: $xmax(self.0, o.0), neon: $nsel($nlt(o.0, self.0), self.0, o.0), any: zip(self.0, o.0, |a, b| if a > b { a } else { b }))) }
         #[inline(always)] pub fn clamp(self, lo: Self, hi: Self) -> Self { hi.min(lo.max(self)) }
@@ -1781,15 +1791,15 @@ mod __smp_simd {
         f32x4_floor f32x4_ceil f32x4_trunc f32x4_nearest f32x4_eq f32x4_ne f32x4_lt f32x4_le,
         _mm_set1_ps _mm_add_ps _mm_sub_ps _mm_mul_ps _mm_div_ps _mm_xor_ps _mm_andnot_ps _mm_sqrt_ps _mm_min_ps _mm_max_ps
         _mm_floor_ps _mm_ceil_ps _mm_round_ps _mm_cmpeq_ps _mm_cmpneq_ps _mm_cmplt_ps _mm_cmple_ps _mm_or_ps _mm_and_ps,
-        vdupq_n_f32 vaddq_f32 vsubq_f32 vmulq_f32 vdivq_f32 vnegq_f32 vabsq_f32 vsqrtq_f32
-        vrndmq_f32 vrndpq_f32 vrndq_f32 vrndnq_f32 vceqq_f32 vcltq_f32 vcleq_f32 vbslq_f32 vreinterpretq_u32_f32 vreinterpretq_f32_u32 vornq_u32);
+        vdupq_n_f32 vaddq_f32 vsubq_f32 vmulq_f32 vdivq_f32 vnegq_f32 vabsq_f32 root
+        "4s" vrndmq_f32 vrndpq_f32 vrndq_f32 vrndnq_f32 vceqq_f32 vcltq_f32 vcleq_f32 vbslq_f32 vreinterpretq_u32_f32 vreinterpretq_f32_u32 vornq_u32);
     float!(F64x2, f64, M64x2, 4503599627370496.0, _mm_castpd_si128,
         f64x2_splat f64x2_add f64x2_sub f64x2_mul f64x2_div f64x2_neg f64x2_abs f64x2_sqrt f64x2_pmin f64x2_pmax
         f64x2_floor f64x2_ceil f64x2_trunc f64x2_nearest f64x2_eq f64x2_ne f64x2_lt f64x2_le,
         _mm_set1_pd _mm_add_pd _mm_sub_pd _mm_mul_pd _mm_div_pd _mm_xor_pd _mm_andnot_pd _mm_sqrt_pd _mm_min_pd _mm_max_pd
         _mm_floor_pd _mm_ceil_pd _mm_round_pd _mm_cmpeq_pd _mm_cmpneq_pd _mm_cmplt_pd _mm_cmple_pd _mm_or_pd _mm_and_pd,
-        vdupq_n_f64 vaddq_f64 vsubq_f64 vmulq_f64 vdivq_f64 vnegq_f64 vabsq_f64 vsqrtq_f64
-        vrndmq_f64 vrndpq_f64 vrndq_f64 vrndnq_f64 vceqq_f64 vcltq_f64 vcleq_f64 vbslq_f64 vreinterpretq_u64_f64 vreinterpretq_f64_u64 vornq_u64);
+        vdupq_n_f64 vaddq_f64 vsubq_f64 vmulq_f64 vdivq_f64 vnegq_f64 vabsq_f64 root
+        "2d" vrndmq_f64 vrndpq_f64 vrndq_f64 vrndnq_f64 vceqq_f64 vcltq_f64 vcleq_f64 vbslq_f64 vreinterpretq_u64_f64 vreinterpretq_f64_u64 vornq_u64);
 
     // One rounding, computed the same way everywhere. The product of two f32 is exact in f64; the sum
     // is then rounded to odd, which makes the last rounding to f32 the only one that counts.
