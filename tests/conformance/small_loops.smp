@@ -1,0 +1,137 @@
+mod small_loops;
+// Loops between literals inside a longer loop. The compiler goes through their rounds and tests all indexes
+// before the longer loop, so `(y + dy - 1) * w + x + dx - 1` costs nothing in it.
+
+//= box3([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 4, 3) -> 117
+//= box3([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 4, 3) -> trap
+//= box3([1, 2, 3, 4, 5, 6, 7, 8, 9], 3, 3) -> 45
+//= box3([], 0, 0) -> trap
+//= box3([1, 2, 3], 1, 3) -> 0
+pub fn box3(img: []u32, w: usize, h: usize) u32 {
+  let mut s: u32 = 0;
+  for y in 1..(h - 1) { for x in 1..(w - 1) { for dy in 0..3 { for dx in 0..3 { s += img[(y + dy - 1) * w + x + dx - 1]; } } } }
+  ret s;
+}
+//= weighted([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [1, 0, 0, 0, 10, 0, 0, 0, 100], 4) -> 1272
+//= weighted([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [1, 0, 0, 0, 10, 0, 0, 0], 4) -> trap
+//= weighted([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [1, 0, 0, 0, 10, 0, 0, 0, 100], 4) -> trap
+pub fn weighted(img: []u32, k: []u32, w: usize) u32 {
+  let mut best: u32 = 0;
+  for x in 1..(w - 1) {
+    let mut s: u32 = 0;
+    for dy in 0..3 { let row = dy * w + x - 1; for dx in 0..3 { s += img[row + dx] * k[3 * dy + dx]; } }
+    if s > best { best = s; }
+  }
+  ret best;
+}
+//= in_one_loop([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 4, 3) -> 117
+//= in_one_loop([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 4, 3) -> trap
+pub fn in_one_loop(img: []u32, w: usize, h: usize) u32 {
+  let mut s: u32 = 0;
+  for y in 1..(h - 1) { for x in 1..(w - 1) { for k in 0..9 { s += img[(y + k / 3 - 1) * w + x + k % 3 - 1]; } } }
+  ret s;
+}
+//= from_the_edge([1, 2, 3, 4, 5, 6], 3, 0) -> trap
+//= from_the_edge([1, 2, 3, 4, 5, 6], 3, 1) -> 5
+pub fn from_the_edge(img: []u32, w: usize, first: usize) u32 { let mut s: u32 = 0; for x in first..(w - 1) { for d in 0..2 { s += img[x + d * w - 1]; } } ret s; }
+//= signed_steps([1, 2, 3, 4, 5], 1, 4) -> 27
+//= signed_steps([1, 2, 3, 4, 5], 0, 4) -> trap
+//= signed_steps([1, 2, 3, 4, 5], 1, 5) -> trap
+//= signed_steps([1, 2, 3, 4, 5], 3, 3) -> 0
+pub fn signed_steps(xs: []u32, from: i32, to: i32) u32 { let mut s: u32 = 0; for x in from..to { for d in -1..=1 { s += xs[(x + d) as usize]; } } ret s; }
+//= signed_rows([1, 2, 3, 4, 5, 6, 7, 8, 9], 3, 3) -> 45
+//= signed_rows([1, 2, 3, 4, 5, 6, 7, 8], 3, 3) -> trap
+pub fn signed_rows(img: []u32, w: i32, h: i32) u32 {
+  let mut s: u32 = 0;
+  for y in 1..(h - 1) { for x in 1..(w - 1) { for dy in -1..=1 { for dx in -1..=1 { s += img[((y + dy) * w + x + dx) as usize]; } } } }
+  ret s;
+}
+//= signed_later([1, 2, 3, 4, 5, 6, 7, 8, 9], 3) -> 45
+//= signed_later([1, 2, 3, 4, 5, 6, 7, 8], 3) -> trap
+pub fn signed_later(img: []u32, w: i32) u32 { let mut s: u32 = 0; for p in 4..5 { for dy in -1..=1 { for dx in -1..=1 { s += img[(p + dy * w + dx) as usize]; } } } ret s; }
+//= times_minus_one([1, 2, 3], 1) -> trap
+//= times_minus_one([1, 2, 3], 0) -> 3
+pub fn times_minus_one(xs: []u32, a: i32) u32 { let mut s: u32 = 0; for x in 0..3 { for d in -1..=-1 { s += xs[(d * a + 0) as usize]; } } ret s; }
+//= minus_a_negative([1, 2, 3, 4], 3) -> 9
+//= minus_a_negative([1, 2, 3, 4], 4) -> trap
+pub fn minus_a_negative(xs: []u32, n: i32) u32 { let mut s: u32 = 0; for x in 0..n { for d in -1..=-1 { s += xs[(x - d) as usize]; } } ret s; }
+
+// Not all rounds, or not all accesses.
+//= guarded([1, 2, 3], 3) -> 14
+pub fn guarded(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..3 { if x + d > 0 && x + d < 4 { s += xs[x + d - 1]; } } } ret s; }
+//= leaves([1, 2, 0], 3) -> 5
+//= leaves([1, 2, 1], 3) -> trap
+pub fn leaves(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..3 { if xs[x + d] == 0 { break; } s += xs[x + d]; } } ret s; }
+//= skips([1, 2, 3], 3) -> 6
+pub fn skips(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..3 { if d > 0 { cont; } s += xs[x + d]; } } ret s; }
+//= one_from_data([1, 2, 3, 4], [0, 1, 3, 9], 2) -> 7
+//= one_from_data([1, 2, 3, 4], [0, 1, 4, 9], 2) -> trap
+//= one_from_data([1, 2, 3, 4], [0, 1], 2) -> trap
+pub fn one_from_data(xs: []u32, at: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..2 { s += xs[at[2 * d] as usize]; } if x == 0 { s = 2; } } ret s; }
+//= half_covered([1, 2, 3, 4, 5, 6], [2, 0, 1], 2) -> 21
+//= half_covered([1, 2, 3, 4, 5, 6], [2, 0, 6], 2) -> trap
+//= half_covered([1, 2, 3, 4, 5], [2, 0, 1], 2) -> 21
+//= half_covered([1, 2, 3], [2, 0, 1], 2) -> trap
+pub fn half_covered(xs: []u32, at: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..3 { s += xs[x + d] + xs[at[d] as usize] - 1; } } ret s; }
+//= nothing([1], 3) -> 0
+pub fn nothing(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..0 { s += xs[x + d]; } } ret s; }
+//= once([1, 2], 2) -> 3
+//= once([1, 2], 3) -> trap
+pub fn once(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..1 { s += xs[x + d]; } } ret s; }
+//= many_rounds(70, 1) -> 70
+//= many_rounds(69, 1) -> trap
+pub fn many_rounds(len: usize, n: usize) f32 { let xs: Vec[f32] = vec_filled(1.0, len); let mut s: f32 = 0.0; for x in 0..n { for a in 0..7 { for b in 0..10 { s += xs[x + 10 * a + b]; } } } ret s; }
+
+// Numbers that do not fit on the way.
+//= zero_round([1, 2, 3], 4294967295, 1) -> trap
+//= zero_round([1, 2, 3], 1, 1) -> 3
+pub fn zero_round(xs: []u32, a: u32, n: u32) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..2 { s += xs[(d * (a + d) + x) as usize]; } } ret s - 1; }
+//= zero_of_a_sum([1, 2, 3], 4294967295, 1) -> trap
+//= zero_of_a_sum([1, 2, 3], 4294967294, 1) -> 1
+pub fn zero_of_a_sum(xs: []u32, a: u32, n: u32) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..1 { s += xs[(d * (a + 1) + x) as usize]; } } ret s; }
+//= in_u8(600, 84) -> 252
+//= in_u8(600, 85) -> 255
+//= in_u8(600, 86) -> trap
+pub fn in_u8(len: usize, n: u8) f32 { let xs: Vec[f32] = vec_filled(1.0, len); let mut s: f32 = 0.0; for x in 0..n { for d in 1..4 { s += xs[(3 * x + d) as usize]; } } ret s; }
+//= below_zero_first([1, 2, 3], 3) -> trap
+pub fn below_zero_first(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..3 { s += xs[x + (d - 1)]; } } ret s; }
+//= below_zero_in_i32([1, 2, 3, 4], 1, 3) -> 15
+//= below_zero_in_i32([1, 2, 3, 4], 0, 3) -> trap
+pub fn below_zero_in_i32(xs: []u32, from: i32, n: i32) u32 { let mut s: u32 = 0; for x in from..n { for d in 0..3 { s += xs[(x + (d - 1)) as usize]; } } ret s; }
+
+// Lists of the loop itself, stores, and a loop variable with the name of another one.
+//= sorted_middle([5, 1, 4, 2, 3, 9, 8], 7) -> 4233
+//= sorted_middle([5, 1, 4, 2, 3, 9, 8], 8) -> trap
+pub fn sorted_middle(xs: []u32, n: usize) u32 {
+  let mut r: u32 = 0;
+  for x in 1..(n - 1) {
+    let mut near: Vec[u32] = vec_filled(0, 3);
+    for k in 0..3 { near[k] = xs[x + k - 1]; }
+    for a in 0..2 { for b in (a + 1)..3 { if near[b] < near[a] { let t = near[a]; near[a] = near[b]; near[b] = t; } } }
+    r = 10 * r + near[1];
+  }
+  ret r / 10;
+}
+//= stores_rows([1, 2, 3], 2, [0, 0, 0, 0, 0, 0]) -> void; out=[1, 2, 3, 1, 2, 3]
+//= stores_rows([1, 2, 3], 3, [0, 0, 0, 0, 0, 0]) -> trap
+pub fn stores_rows(row: []u32, n: usize, mut out: []u32) { for i in 0..n { for c in 0..3 { out[3 * i + c] = row[c]; } } }
+//= same_names([1, 2, 3, 4, 5, 6, 7], 3) -> 36
+//= same_names([1, 2, 3, 4], 3) -> trap
+pub fn same_names(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..2 { let e = x + d; for d in 0..2 { s += xs[e + d]; } } } ret s; }
+//= lanes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 5) -> 180
+//= lanes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 6) -> trap
+pub fn lanes(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for x in 0..n { for k in 0..2 { s += F32x4::load(xs, 4 * k + x).hsum(); } } ret s - 80.0; }
+
+// A cast of the number of the round, which is still the same number, or is not.
+pub fn cast_round(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 0..3 { s += xs[x + d as usize]; } } ret s; }
+//= cast_round([1, 2, 3, 4], 2) -> 15
+//= cast_round([1, 2, 3, 4], 3) -> trap
+pub fn cast_below_zero(xs: []u32, a: usize, n: usize) u32 { let mut s: u32 = 0; for x in a..n { for d in -1..2 { s += xs[x + d as usize]; } } ret s; }
+//= cast_below_zero([1, 2, 3, 4], 1, 3) -> trap
+//= cast_below_zero([1, 2, 3, 4], 1, 1) -> 0
+pub fn cast_to_u8(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 255..258 { s += xs[x + (d as u8) as usize]; } } ret s; }
+//= cast_to_u8([1, 2, 3, 4], 0) -> 0
+//= cast_to_u8([1, 2, 3, 4], 1) -> trap
+pub fn cast_to_u8_low(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for x in 0..n { for d in 256..258 { s += xs[x + (d as u8) as usize]; } } ret s; }
+//= cast_to_u8_low([1, 2, 3, 4], 3) -> 15
+//= cast_to_u8_low([1, 2, 3, 4], 4) -> trap

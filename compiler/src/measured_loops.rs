@@ -64,6 +64,11 @@ impl<'i> MeasuredInput<'i, '_> {
     fn covered(&self, e: &Expr) -> Option<&'i HoistCheck> {
         self.covered.iter().find_map(|c| c.get(&key(e.span)))
     }
+
+    /// The index of an access that is covered, if it is the same in every round of the loops inside of this one.
+    fn index_of(c: &HoistCheck) -> Option<&Poly> {
+        c.index.first().filter(|_| c.index.len() == 1)
+    }
 }
 
 /// The range of a value: known now, or the result of a step.
@@ -548,7 +553,7 @@ impl<'a> Walk<'_, 'a> {
 
     fn load(&mut self, e: &'a Expr) -> Option<Val> {
         let c = self.inp.covered(e).filter(|c| self.is_measurable(e, c))?;
-        let at = (c.slice.clone(), c.index.clone());
+        let at = (c.slice.clone(), MeasuredInput::index_of(c)?.clone());
         let v = self.loads.get(&at).copied().unwrap_or_else(|| self.step(What::Load(e)));
         self.loads.insert(at, v);
         Some(v)
@@ -558,18 +563,16 @@ impl<'a> Walk<'_, 'a> {
     /// write the slice. Yes too if every iteration keeps to an element of its own (`xs[i] = xs[i] * 3`)
     /// and writes it at the very end.
     fn is_measurable(&self, e: &Expr, c: &HoistCheck) -> bool {
-        if c.lanes != 1 || !matches!(&e.kind, ExprKind::Index(..)) {
-            return false;
-        }
+        let Some(index) = MeasuredInput::index_of(c).filter(|_| c.lanes == 1 && matches!(&e.kind, ExprKind::Index(..))) else { return false };
         if !self.fx.writes(&c.slice) {
             return true;
         }
         let body = self.inp.body;
         let Some(Stmt::Assign { target, .. }) = body.stmts.last().filter(|_| body.tail.is_none()) else { return false };
         let writes_last = matches!(&target.kind, ExprKind::Index(xs, _) if field_path(xs).is_some_and(|p| p == c.slice));
-        let moves: Vec<_> = c.index.terms.iter().filter(|t| t.vars.iter().any(|v| v == self.inp.loop_var)).collect();
+        let moves: Vec<_> = index.terms.iter().filter(|t| t.vars.iter().any(|v| v == self.inp.loop_var)).collect();
         let own_element = matches!(moves[..], [t] if t.vars.len() == 1);
-        let mut a = Accesses { inp: self.inp, slice: &c.slice, index: &c.index, same: true, writes: 0 };
+        let mut a = Accesses { inp: self.inp, slice: &c.slice, index, same: true, writes: 0 };
         walk_block(&mut a, body);
         writes_last && own_element && a.same && a.writes == 1
     }
@@ -595,7 +598,7 @@ impl Visit for Accesses<'_, '_> {
     fn expr(&mut self, e: &Expr) -> bool {
         if let ExprKind::Index(xs, at) = &e.kind {
             if field_path(xs).is_some_and(|p| p == self.slice) {
-                self.same &= self.inp.covered(e).is_some_and(|c| c.lanes == 1 && c.index == *self.index);
+                self.same &= self.inp.covered(e).is_some_and(|c| c.lanes == 1 && MeasuredInput::index_of(c) == Some(self.index));
                 walk_expr(self, at);
                 return false;
             }

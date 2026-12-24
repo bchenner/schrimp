@@ -328,6 +328,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
       if (s) return [s];
     }
     if (cfg.near && R.chance(0.12) && vars(sc, isArray).length) return neighbours(sc, depth, loops);
+    if (cfg.near && depth > 0 && (loops === 0 || cfg.nested) && R.chance(0.12) && vars(sc, isArray).length) return [stencil(sc, loops)];
     if (c < 16 || !muts.length) {
       const ty = anyTy();
       const e = expr(sc, ty, 2);
@@ -436,6 +437,56 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const fits = { k: 'cmp', op: '<', l: cast(v(p), 'usize'), r: { k: 'limit', what: 'max', args: [len(a), num('usize', far)], ty: 'usize' }, ty: 'bool' };
     fits.r = bin('-', fits.r, num('usize', far));
     return [start, { k: 'if', c: R.chance(0.6) ? fits : { k: 'cmp', op: '>=', l: v(p), r: num(ty, 0), ty: 'bool' }, t: body, e: null }];
+  }
+
+  // A loop over places, with small loops over what lies around each of them: `xs[x + dy * 4 + dx - 1]`.
+  function stencil(sc, loops) {
+    const a = R.pick(vars(sc, isArray));
+    const ty = R.pick(['usize', 'usize', 'i32', ...cfg.ints]);
+    const x = { name: fresh('i'), ty, kind: 'loop' };
+    const [rows, cols, w] = [R.range(1, 3), R.range(1, 4), R.range(1, 5)];
+    // Signed rounds may start below zero: `for dx in (-1)..2`.
+    const low = INT[ty][0] && R.chance(0.5) ? -R.range(1, 2) : R.int(2);
+    const back = R.int(3);
+    const loopOf = (k, lo, hi, body) => ({ k: 'for', v: k.name, ty, lo: num(ty, lo), hi: num(ty, hi), incl: false, body });
+    const name = () => ({ name: fresh('k'), ty, kind: 'loop' });
+    const t = { name: fresh('t'), ty: a.ty, kind: 'mut' };
+    const inner = [...sc, x, t];
+    const access = (terms, seen) => {
+      const at = R.chance(0.5) ? [v(x), ...terms] : [...terms, v(x)];
+      let i = at.reduce((l, r) => bin('+', l, r));
+      if (back) i = bin('-', i, num(ty, back));
+      const s = { k: 'set', name: t.name, op: isInt(a.ty) ? '^=' : '+=', e: { k: 'idx', arr: a.name, i, ty: a.ty } };
+      const body = [R.chance(0.15) ? { k: 'if', c: cond(seen, 1), t: [s], e: null } : s];
+      if (R.chance(0.2)) body.push(...stmt(seen.slice(), 0, loops + 2));
+      return body;
+    };
+    let far;
+    let small;
+    if (R.chance(0.4)) {
+      const k = name();
+      far = (rows - 1) * w + cols - 1;
+      const row = bin('*', bin('/', v(k), num(ty, cols)), num(ty, w));
+      small = loopOf(k, 0, rows * cols, access([row, bin('%', v(k), num(ty, cols))], [...inner, k]));
+    } else {
+      const [dy, dx] = [name(), name()];
+      far = (rows - 1) * w + low + cols - 1;
+      const terms = rows > 1 ? [bin('*', v(dy), num(ty, w)), v(dx)] : [v(dx)];
+      small = loopOf(dx, low, low + cols, access(terms, rows > 1 ? [...inner, dy, dx] : [...inner, dx]));
+      if (rows > 1) small = loopOf(dy, 0, rows, [small]);
+    }
+    // Mostly the loop that just fits, now and then one that goes too far on either side.
+    const slip = () => R.pick([0, 0, 0, 0, 0, 1, -1]);
+    const lo = Math.max(0, back - Math.min(low, 0) + slip());
+    const rest = num('usize', Math.max(0, far - back + slip()));
+    const end = bin('-', { k: 'limit', what: 'max', args: [len(a), rest], ty: 'usize' }, rest);
+    const body = [{ k: 'let', name: t.name, mut: true, ty: a.ty, e: literal(a.ty, 0) }, small];
+    const outs = vars(sc, (y) => (y.kind === 'mutslice' || y.kind === 'vec') && y.ty === a.ty);
+    const sums = vars(sc, (y) => y.kind === 'mut' && y.ty === a.ty);
+    if (outs.length && R.chance(0.6)) body.push({ k: 'put', arr: R.pick(outs).name, i: v(x), op: '=', e: v(t) });
+    else if (sums.length) body.push({ k: 'set', name: R.pick(sums).name, op: isInt(a.ty) ? '^=' : '+=', e: v(t) });
+    else body.push(...stmt([...sc, x, t], 0, loops + 1));
+    return { k: 'for', v: x.name, ty, lo: num(ty, lo), hi: ty === 'usize' ? end : cast(end, ty), incl: R.chance(0.05), body };
   }
 
   // A list that keeps its length: an array, or a `Vec` that the compiler may turn into one. Or a use of one.

@@ -737,7 +737,7 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
   },
 
-  'hoist: a loop that must get to every access has one copy, unless its few rounds are known'() {
+  'hoist: a loop that must get to every access has one copy'() {
     const src = path.join(tmp, 'sure.smp');
     fs.writeFileSync(src, `mod sure;
 pub fn sum(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { s += xs[i]; } ret s; }
@@ -751,7 +751,25 @@ pub fn told_by_another(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'sure/sure.rs'), 'utf8').split('mod smp_user')[1];
     const loops = (name) => text.split(`fn ${name}(`)[1].split('fn ')[0].match(/for i in /g).length;
-    assert.deepEqual(['sum', 'row', 'part', 'told', 'told_by_another'].map(loops), [1, 2, 2, 2, 2], text);
+    assert.deepEqual(['sum', 'row', 'part', 'told', 'told_by_another'].map(loops), [1, 1, 2, 2, 2], text);
+  },
+
+  'hoist: the small loops of a stencil have no tests, and one copy beside the checked one'() {
+    const src = path.join(tmp, 'stencil.smp');
+    fs.writeFileSync(src, `mod stencil;
+pub fn box(img: []f32, w: usize, h: usize, mut out: []f32) {
+  for y in 1..(h - 1) { for x in 1..(w - 1) {
+    let mut s: f32 = 0.0;
+    for dy in 0..3 { for dx in 0..3 { s += img[(y + dy - 1) * w + x + dx - 1]; } }
+    out[y * w + x] = s;
+  } }
+}
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'stencil')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'stencil/stencil.rs'), 'utf8').split('mod smp_user')[1];
+    const count = (re) => (text.match(re) ?? []).length;
+    assert.deepEqual([count(/for x in /g), count(/for dx in /g), count(/get_unchecked/g)], [2, 2, 2], text);
   },
 
   'supervise: what a block or a closure wrote before its trap is the same in every build'() {

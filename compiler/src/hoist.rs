@@ -20,6 +20,10 @@
 //! index is out of bounds, the last iteration is sure to trap, so the program stops before the loop. See
 //! `Scanner::is_exact` for what "sure" takes. Loops of a few rounds (`FEW_ROUNDS`) keep both copies.
 //!
+//! A small loop between literals inside the loop (`for dx in 0..3 { s += img[y * w + x + dx - 1]; }`) is
+//! followed round by round (`Scanner::each_round`): an access in it has one index per round, all of
+//! them in the test.
+//!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
 //! lose their check, and each was proved from names that nothing in the body can rebind or write. For a path
 //! that also goes for everything around it: `p = q`, `p.xs.push(1)`, `f(mut p)` and `let p = q` all end it, and
@@ -46,6 +50,9 @@ const MAX_LIT: i64 = i32::MAX as i64;
 /// writes out the rounds of a single copy before it looks for vectors, and then finds none: a loop that
 /// adds rows of a matrix took 1.5 times as long.
 const FEW_ROUNDS: i128 = 64;
+
+/// `measured_loops` looks at loops from this many rounds on.
+const MEASURED: usize = 32;
 
 /// `coef * vars[0] * vars[1] * ...`, each a name or a path like `p.w`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -163,17 +170,9 @@ impl Poly {
         self.konst < 0 || self.terms.iter().any(|t| t.coef < 0)
     }
 
-    /// With `value` for `name`.
-    pub fn with(&self, name: &str, value: i64) -> Option<Poly> {
-        let mut m: BTreeMap<Vec<String>, i64> = BTreeMap::new();
-        let mut konst = self.konst;
-        for t in &self.terms {
-            let vars: Vec<String> = t.vars.iter().filter(|v| *v != name).cloned().collect();
-            let coef = (vars.len()..t.vars.len()).try_fold(t.coef, |c, _| c.checked_mul(value))?;
-            let sum = if vars.is_empty() { &mut konst } else { m.entry(vars).or_insert(0) };
-            *sum = sum.checked_add(coef)?;
-        }
-        Poly::from_map(m, konst)
+    /// The number it is, if there is no name in it.
+    fn number(&self) -> Option<i64> {
+        self.terms.is_empty().then_some(self.konst)
     }
 
     fn is_just(&self, name: &str) -> bool {
@@ -198,20 +197,10 @@ impl Poly {
 pub struct HoistCheck {
     pub slice: String,
     pub loop_var: String,
-    /// The last element the access touches.
-    pub index: Poly,
+    /// The last element the access touches, in each round of the small loops around it that the test stands before.
+    pub index: Vec<Poly>,
     /// How many elements it touches: the lanes of a vector, else 1.
     pub lanes: i64,
-    /// The loop around the access, if the test stands before all its rounds and it is not the one of `loop_var`.
-    pub rounds: Option<Rounds>,
-}
-
-/// `for name in 0..4`: a loop variable between two literals, with the values it has in the first and the last round.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Rounds {
-    pub name: String,
-    pub first: i64,
-    pub last: i64,
 }
 
 #[derive(Debug, Default)]
@@ -252,16 +241,12 @@ pub struct HoistInput<'a> {
 struct Access<'a> {
     slice: String,
     base: &'a Expr,
-    /// The index as it is written, in the first round of `rounds` and in names from outside the body.
+    /// The index as it is written, in names from outside the body.
     at: Option<Expr>,
     span: (usize, usize),
-    /// The last element, in the last round of `rounds`.
     index: Poly,
-    /// The first element, in the first round.
-    first: Poly,
-    /// The last element, in any round.
-    any: Poly,
-    rounds: Option<Rounds>,
+    /// How many entries for this access there should be, one for each round of the small loops around it.
+    rounds: usize,
     /// The type of the index, unless it is a constant.
     ty: Option<OfType>,
     lanes: i64,
@@ -328,10 +313,17 @@ impl Tests {
 /// `4`, or `4 as usize`, which `typed.rs` makes of the end of a range.
 fn literal(e: &Expr) -> Option<i128> {
     match &e.kind {
-        ExprKind::Int(n) => Some(*n),
-        ExprKind::Cast(x, _) => literal(x),
+        ExprKind::Int(n) => Some(*n).filter(|n| *n <= MAX_LIT.into()),
+        ExprKind::Unary(UnOp::Neg, x) => literal(x).map(|n| -n),
+        ExprKind::Cast(x, ty) => literal(x).filter(|n| holds(ty, *n)),
         _ => None,
     }
+}
+
+/// Whether `n as ty` is still `n`.
+fn holds(ty: &TypeExpr, n: i128) -> bool {
+    let TypeExpr::Named(name, args) = ty else { return false };
+    args.is_empty() && IntTy::named(name).is_some_and(|t| t.limits().lo <= n && n <= t.limits().hi)
 }
 
 pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
@@ -339,7 +331,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     if fx.bound.contains(inp.loop_var) || fx.written.contains(inp.loop_var) {
         return None;
     }
-    let mut sc = Scanner { inp, fx: &fx, conditional: false, all_rounds: false, rounds: None, lets: Vec::new(), accesses: Vec::new(), all_spans: Vec::new() };
+    let mut sc = Scanner { inp, fx: &fx, conditional: false, small: Small::Nests, rounds: 1, missed: false, lets: Vec::new(), accesses: Vec::new(), all_spans: Vec::new() };
     sc.block(inp.body);
     let Scanner { accesses, all_spans, .. } = sc;
 
@@ -362,7 +354,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         // `for i in 0..xs.len { xs[i] }`: LLVM removes this check by itself. The length of a list in a struct is
         // in memory that the loop may write to, as far as LLVM knows.
         let is_name = !a.slice.contains('.');
-        if is_name && !inp.in_blocks && !inp.inclusive && a.index.is_just(inp.loop_var) && is_len_of(inp.end, &a.slice) {
+        if is_name && a.rounds == 1 && !inp.in_blocks && !inp.inclusive && a.index.is_just(inp.loop_var) && is_len_of(inp.end, &a.slice) {
             continue;
         }
         if a.conditional || leaves_early {
@@ -393,7 +385,8 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         }
         a.cover.tests.into_iter().for_each(|t| tests.add(t));
         plan.fits.extend(a.cover.fits);
-        plan.spans.insert(a.span, HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: a.any, lanes: a.lanes, rounds: a.rounds });
+        let check = HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: Vec::new(), lanes: a.lanes };
+        plan.spans.entry(a.span).or_insert(check).index.push(a.index);
     }
     let implied = |t: &LoopTest| match t {
         LoopTest::Below { index, ty, slice } => {
@@ -410,13 +403,26 @@ struct Scanner<'a, 'f> {
     inp: &'a HoistInput<'a>,
     fx: &'f NameEffects,
     conditional: bool,
-    /// Follow the variable of an inner loop between literals, so that one test covers all rounds.
-    all_rounds: bool,
-    rounds: Option<Rounds>,
+    small: Small,
+    /// How often the code at this place runs in the small loops that are followed.
+    rounds: usize,
+    /// One of them has an access to a list from outside that cannot be covered.
+    missed: bool,
     /// The body's own names in scope, innermost last.
     lets: Vec<Local<'a>>,
     accesses: Vec<Access<'a>>,
     all_spans: Vec<(usize, usize)>,
+}
+
+/// Which inner loops between literals to go through round by round, with a number for the loop variable, so that
+/// one test covers all rounds.
+#[derive(Clone, Copy, PartialEq)]
+enum Small {
+    /// Those without another loop inside.
+    Innermost,
+    /// Those that then have no tests left, with the loops inside. If one is left, LLVM does better with the loops
+    /// as they are: it writes out the rounds of the outer one, and then finds no vectors in the inner one.
+    Nests,
 }
 
 /// `index` is what an immutable `let` stands for, in names from outside the body.
@@ -424,6 +430,8 @@ struct Local<'a> {
     name: &'a str,
     index: Option<Poly>,
     value: Option<&'a Expr>,
+    /// The variable of a small loop; `index` is its number in this round.
+    round: bool,
 }
 
 impl<'a> Scanner<'a, '_> {
@@ -447,7 +455,7 @@ impl<'a> Scanner<'a, '_> {
     /// Runs `f` with `names` bound to values that are not known here.
     fn scoped(&mut self, names: &[&'a str], f: impl FnOnce(&mut Self)) {
         let outer = self.lets.len();
-        self.lets.extend(names.iter().map(|&name| Local { name, index: None, value: None }));
+        self.lets.extend(names.iter().map(|&name| Local { name, index: None, value: None, round: false }));
         f(self);
         self.lets.truncate(outer);
     }
@@ -458,7 +466,7 @@ impl<'a> Scanner<'a, '_> {
             Stmt::Let { is_mut, name, value, .. } => {
                 self.expr(value);
                 let index = if *is_mut { None } else { self.index_poly(value, self.lets.len(), false) };
-                self.lets.push(Local { name, index, value: Some(value) });
+                self.lets.push(Local { name, index, value: Some(value), round: false });
             }
             Stmt::Assign { target, value, .. } => {
                 self.expr(value);
@@ -480,13 +488,7 @@ impl<'a> Scanner<'a, '_> {
             Stmt::ForRange { var, start, end, inclusive, body, .. } => {
                 self.expr(start);
                 self.expr(end);
-                self.rounds = if self.all_rounds { all_rounds(var, start, end, *inclusive, body) } else { None };
-                if self.rounds.is_some() {
-                    self.lets.push(Local { name: var, index: Some(Poly::var(var)), value: None });
-                    self.block(body);
-                    self.lets.pop();
-                    self.rounds = None;
-                } else {
+                if !self.each_round(var, start, end, *inclusive, body) {
                     self.maybe(|s| s.scoped(&[var], |s| s.block(body)));
                 }
             }
@@ -511,6 +513,39 @@ impl<'a> Scanner<'a, '_> {
         if stmt_ends_iteration(st) {
             self.conditional = true;
         }
+    }
+
+    /// Goes through a small loop that is sure to go through all its rounds.
+    fn each_round(&mut self, var: &'a str, start: &Expr, end: &Expr, inclusive: bool, body: &'a Block) -> bool {
+        let (Some(first), Some(end)) = (literal(start), literal(end)) else { return false };
+        let (first, end) = (first as i64, (end + i128::from(inclusive)) as i64);
+        let inner = !body_has_loop(body);
+        let rounds = usize::try_from(end - first).unwrap_or(0).saturating_mul(self.rounds);
+        // Loops of more rounds are measured (`measured_loops`).
+        let few = 0 < rounds && rounds <= if inner { MEASURED - 1 } else { FEW_ROUNDS as usize };
+        let followed = self.small == Small::Nests || inner;
+        if !few || !followed || self.conditional && self.small == Small::Nests || ends_iteration(|v| walk_block(v, body)) {
+            return false;
+        }
+        let (accesses, spans) = (self.accesses.len(), self.all_spans.len());
+        let outer = (std::mem::replace(&mut self.rounds, rounds), std::mem::take(&mut self.missed));
+        for n in first..end {
+            let known = self.all_spans.len();
+            self.lets.push(Local { name: var, index: Some(Poly { terms: Vec::new(), konst: n }), value: None, round: true });
+            self.block(body);
+            self.lets.pop();
+            if n > first {
+                self.all_spans.truncate(known);
+            }
+        }
+        let gives_up = self.missed && self.small == Small::Nests;
+        self.rounds = outer.0;
+        self.missed |= outer.1;
+        if gives_up {
+            self.accesses.truncate(accesses);
+            self.all_spans.truncate(spans);
+        }
+        !gives_up
     }
 
     fn expr(&mut self, e: &'a Expr) {
@@ -608,44 +643,43 @@ impl<'a> Scanner<'a, '_> {
 
     /// `lanes` elements of `base` from `at` on are read or written.
     fn access(&mut self, base: &'a Expr, at: &'a Expr, lanes: Option<i64>, span: Span) {
-        let span = (span.start, span.end);
-        self.all_spans.push(span);
-        let (Some(slice), Some(lanes)) = (field_path(base), lanes) else { return };
-        if self.fx.binds(&slice) || self.fx.resizes(&slice) || !(self.inp.is_list)(&slice) {
-            return;
-        }
-        let scope = self.lets.len();
-        let Some(index) = self.index_poly(at, scope, false).and_then(|p| p.add(&Poly::lit(lanes - 1)?)) else { return };
-        if index.terms.is_empty() && index.konst < lanes - 1 {
-            return;
-        }
-        let any = index;
-        let rounds = self.rounds.clone().filter(|r| any.terms.iter().any(|t| t.vars.contains(&r.name)));
-        let in_round = |of: fn(&Rounds) -> i64| rounds.as_ref().map_or(Some(any.clone()), |r| any.with(&r.name, of(r)));
-        let (Some(index), Some(first)) = (in_round(|r| r.last), in_round(|r| r.first)) else { return };
-        let ty = self.type_of(at, scope);
-        // The index grows from round to round, and numbers up to 127 are in every type.
-        if rounds.is_some() && (any.subtracts() || ty.is_none() && index.konst > i64::from(i8::MAX)) {
-            return;
-        }
-        let mut cover = Cover::default();
-        if (index.terms.is_empty() || ty.is_some()) && self.cover(at, scope, true, &mut cover).is_some() {
-            let (exact, conditional) = (self.is_exact(&cover), self.conditional);
-            let at = if exact { self.in_first_round(at, scope) } else { None };
-            let first = first.minus(lanes - 1);
-            self.accesses.push(Access { slice, base, at, span, index, first, any, rounds, ty, lanes, cover, conditional, exact, certain: exact && !conditional });
-        }
+        self.all_spans.push((span.start, span.end));
+        let slice = field_path(base);
+        let own = slice.as_ref().is_some_and(|s| self.fx.binds(s));
+        let found = slice.zip(lanes).filter(|_| !own).and_then(|(slice, lanes)| self.covered(slice, base, at, lanes, span));
+        // The tests of a list that the body makes are not an obstacle: LLVM sees its length.
+        self.missed |= self.rounds > 1 && !own && found.as_ref().is_none_or(|a| a.conditional);
+        self.accesses.extend(found);
     }
 
-    /// `at` in names from outside the body, with a number for the variable of `rounds`.
-    fn in_first_round(&self, at: &Expr, scope: usize) -> Option<Expr> {
-        let part = |x: &Expr| self.in_first_round(x, scope).map(Box::new);
+    fn covered(&self, slice: String, base: &'a Expr, at: &'a Expr, lanes: i64, span: Span) -> Option<Access<'a>> {
+        if self.fx.resizes(&slice) || !(self.inp.is_list)(&slice) {
+            return None;
+        }
+        let scope = self.lets.len();
+        let index = self.index_poly(at, scope, false)?.add(&Poly::lit(lanes - 1)?)?;
+        if index.number().is_some_and(|n| n < lanes - 1) {
+            return None;
+        }
+        let mut cover = Cover::default();
+        let ty = self.type_of(at, scope);
+        if !index.terms.is_empty() && ty.is_none() {
+            return None;
+        }
+        self.cover(at, scope, true, &mut cover)?;
+        let (exact, conditional) = (self.is_exact(&cover), self.conditional);
+        let at = if exact { self.from_outside(at, scope) } else { None };
+        let span = (span.start, span.end);
+        Some(Access { slice, base, at, span, index, rounds: self.rounds, ty, lanes, cover, conditional, exact, certain: exact && !conditional })
+    }
+
+    /// `at` in names from outside the body, with numbers for the variables of small loops.
+    fn from_outside(&self, at: &Expr, scope: usize) -> Option<Expr> {
+        let part = |x: &Expr| self.from_outside(x, scope).map(Box::new);
         let kind = match &at.kind {
             ExprKind::Ident(n) => match self.let_at(n, scope) {
-                Some(l) => match self.rounds_of(l) {
-                    Some(r) => ExprKind::Int(r.first.into()),
-                    None => return self.in_first_round(self.lets[l].value?, l),
-                },
+                Some(l) if self.lets[l].round => ExprKind::Int(self.lets[l].index.as_ref()?.konst.into()),
+                Some(l) => return self.from_outside(self.lets[l].value?, l),
                 None => return Some(at.clone()),
             },
             ExprKind::Binary(op, l, r) => ExprKind::Binary(*op, part(l)?, part(r)?),
@@ -654,12 +688,6 @@ impl<'a> Scanner<'a, '_> {
             _ => return None,
         };
         Some(Expr { kind, span: at.span })
-    }
-
-    /// What `lets[at]` is, if it is the variable of the loop in `rounds`: a name without a value that is no other name.
-    fn rounds_of(&self, at: usize) -> Option<&Rounds> {
-        let l = &self.lets[at];
-        self.rounds.as_ref().filter(|r| l.value.is_none() && l.index.as_ref().is_some_and(|p| p.is_just(&r.name)))
     }
 
     /// Whether a failed test means that the last iteration traps if it makes an access with this `cover`, there or on the
@@ -689,11 +717,8 @@ impl<'a> Scanner<'a, '_> {
             ExprKind::Int(n) => Poly::lit(i64::try_from(*n).ok()?),
             ExprKind::Ident(n) => {
                 if let Some(at) = self.let_at(n, scope) {
-                    if self.rounds_of(at).is_some() {
-                        return self.lets[at].index.clone();
-                    }
                     // Its own value says whether it is an integer.
-                    return if cast { self.index_poly(self.lets[at].value?, at, true).and(self.lets[at].index.clone()) } else { self.lets[at].index.clone() };
+                    return if cast && !self.lets[at].round { self.index_poly(self.lets[at].value?, at, true).and(self.lets[at].index.clone()) } else { self.lets[at].index.clone() };
                 }
                 if n == self.inp.loop_var {
                     return Some(Poly::var(n));
@@ -703,7 +728,16 @@ impl<'a> Scanner<'a, '_> {
             ExprKind::Field(..) => self.fixed_field(e).map(|p| Poly::var(&p)),
             ExprKind::Binary(BinOp::Add, l, r) => self.index_poly(l, scope, cast)?.add(&self.index_poly(r, scope, cast)?),
             ExprKind::Binary(BinOp::Sub, l, r) => self.index_poly(l, scope, cast)?.sub(&self.index_poly(r, scope, cast)?),
-            ExprKind::Binary(BinOp::Mul, l, r) => self.index_poly(l, scope, cast)?.mul(&self.index_poly(r, scope, cast)?),
+            ExprKind::Binary(BinOp::Mul, l, r) => {
+                let (a, b) = (self.index_poly(l, scope, cast)?, self.index_poly(r, scope, cast)?);
+                // In a round where a loop variable is zero; `cover` looks at the other side.
+                let zero = [(l, &a), (r, &b)].iter().any(|(e, p)| p.number() == Some(0) && !matches!(e.kind, ExprKind::Int(_)));
+                if zero { Poly::lit(0) } else { a.mul(&b) }
+            }
+            ExprKind::Binary(op @ (BinOp::Div | BinOp::Mod), l, r) => {
+                let (a, b) = (self.index_poly(l, scope, cast)?.number()?, self.index_poly(r, scope, cast)?.number()?);
+                if a < 0 || b <= 0 { None } else { Poly::lit(if *op == BinOp::Div { a / b } else { a % b }) }
+            }
             ExprKind::Binary(BinOp::Shl, l, r) => match r.kind {
                 ExprKind::Int(k @ 0..=30) => {
                     let l = self.index_poly(l, scope, cast)?;
@@ -712,8 +746,8 @@ impl<'a> Scanner<'a, '_> {
                 }
                 _ => None,
             },
-            ExprKind::Cast(x, TypeExpr::Named(t, args)) if args.is_empty() && IntTy::named(t).is_some() => {
-                self.index_poly(x, scope, true).filter(|p| !p.terms.is_empty())
+            ExprKind::Cast(x, ty @ TypeExpr::Named(t, args)) if args.is_empty() && IntTy::named(t).is_some() => {
+                self.index_poly(x, scope, true).filter(|p| p.number().is_none_or(|n| holds(ty, n.into())))
             }
             _ => None,
         }
@@ -751,7 +785,7 @@ impl<'a> Scanner<'a, '_> {
         let ExprKind::Binary(op, l, r) = &e.kind else {
             return match &e.kind {
                 ExprKind::Ident(n) => match self.let_at(n, scope) {
-                    Some(at) if self.rounds_of(at).is_some() => Some(()),
+                    Some(at) if self.lets[at].round => Some(()),
                     Some(at) => self.cover(self.lets[at].value?, at, bounded, out),
                     None => {
                         out.names.insert(n.clone());
@@ -767,27 +801,37 @@ impl<'a> Scanner<'a, '_> {
                         out.tests.push(self.fits(e, scope)?);
                     }
                     let (from, to) = (self.int_type(self.type_of(x, scope).as_ref()), self.int_type(self.type_of(e, scope).as_ref()));
-                    out.doubtful |= !matches!((from, to), (Some(from), Some(to)) if from.values().hi <= to.limits().hi);
+                    let is_number = self.index_poly(e, scope, false)?.number().is_some();
+                    out.doubtful |= !is_number && !matches!((from, to), (Some(from), Some(to)) if from.values().hi <= to.limits().hi);
                     self.cover(x, scope, false, out)
                 }
                 _ => Some(()),
             };
         };
-        if self.index_poly(e, scope, false)?.terms.is_empty() && self.type_of(e, scope).is_none() {
-            // Literals only: rustc works them out.
+        let value = self.index_poly(e, scope, false)?;
+        if value.terms.is_empty() && self.type_of(e, scope).is_none() || matches!(op, BinOp::Div | BinOp::Mod) {
+            // Numbers only: rustc works them out, or the operator keeps its test.
             return Some(());
         }
-        if *op == BinOp::Sub {
+        // `y + dy` where `dy` is -1 in this round.
+        let below_zero = |x: &Expr| self.index_poly(x, scope, false).and_then(|p| p.number()).is_some_and(|n| n < 0);
+        let (left, right) = (below_zero(l), below_zero(r));
+        if *op == BinOp::Sub && !right || *op == BinOp::Add && (left || right) {
             // No larger than its left side. What is left of `i + k - k` cannot be below zero.
-            let value = self.index_poly(e, scope, false)?;
             if value.subtracts() {
+                if value.konst <= 0 && value.terms.iter().all(|t| t.coef < 0) {
+                    return None;
+                }
                 out.tests.push(LoopTest::NotNegative(value));
             }
             out.subtracts = true;
             out.doubtful = true;
             out.fits.push(span);
             self.cover(l, scope, false, out)?;
-            return self.cover(r, scope, true, out);
+            return self.cover(r, scope, *op == BinOp::Sub, out);
+        }
+        if left || right {
+            return None;
         }
         if !bounded {
             out.tests.push(self.fits(e, scope)?);
@@ -800,10 +844,10 @@ impl<'a> Scanner<'a, '_> {
         out.fits.push(span);
         for (part, other) in [(l, r), (r, l)] {
             // `(a + b) * c` is smaller than `a + b` when `c` is zero.
-            let part_is_less = *op == BinOp::Add || matches!(other.kind, ExprKind::Int(n) if n > 0);
+            let part_is_less = *op == BinOp::Add || self.index_poly(other, scope, false).and_then(|p| p.number()).is_some_and(|n| n > 0);
             let is_leaf = match &part.kind {
                 ExprKind::Int(_) | ExprKind::Field(..) => true,
-                ExprKind::Ident(n) => self.let_at(n, scope).is_none_or(|at| self.rounds_of(at).is_some()),
+                ExprKind::Ident(n) => self.let_at(n, scope).is_none_or(|at| self.lets[at].round),
                 _ => false,
             };
             out.doubtful |= !part_is_less && !is_leaf;
@@ -815,16 +859,6 @@ impl<'a> Scanner<'a, '_> {
     fn fits(&self, e: &Expr, scope: usize) -> Option<LoopTest> {
         Some(LoopTest::Fits { value: self.index_poly(e, scope, false)?, ty: self.type_of(e, scope)? })
     }
-}
-
-/// `for var in 0..4` that goes through all its rounds. Not around another loop: LLVM writes out the rounds of the
-/// outer one first when it has a single copy, and then finds no vectors in the inner one (`skin` in the benchmarks).
-fn all_rounds(var: &str, start: &Expr, end: &Expr, inclusive: bool, body: &Block) -> Option<Rounds> {
-    let (first, last) = (literal(start)?, literal(end)? - i128::from(!inclusive));
-    let runs = 0 <= first && first <= last && last <= MAX_LIT.into();
-    let exits = Exits::of(body);
-    (runs && !body_has_loop(body) && !exits.breaks && !exits.conts && !exits.returns)
-        .then(|| Rounds { name: var.to_string(), first: first as i64, last: last as i64 })
 }
 
 fn is_len_of(e: &Expr, slice: &str) -> bool {
