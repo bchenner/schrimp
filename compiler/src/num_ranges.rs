@@ -330,6 +330,19 @@ impl NumEnv {
         self.vars.push(Var { name: var.to_string(), ty, range });
     }
 
+    pub fn knows(&self, name: &str) -> bool {
+        self.var(name).is_some()
+    }
+
+    /// A number, a truth value or a small vector, which copying does not take away.
+    pub fn is_plain_number(&self, name: &str) -> bool {
+        self.var(name).is_some_and(|v| match &v.ty {
+            Ty::SomeInt => true,
+            Ty::Known(TypeExpr::Named(n, args)) => args.is_empty() && n != "str" && (IntTy::named(n).is_some() || is_not_int(n)),
+            _ => false,
+        })
+    }
+
     fn var(&self, name: &str) -> Option<&Var> {
         self.vars.iter().rev().find(|v| v.name == name)
     }
@@ -488,7 +501,8 @@ impl NumEnv {
         let named = |n: &str| Ty::Known(TypeExpr::Named(n.to_string(), Vec::new()));
         match &e.kind {
             ExprKind::Int(_) => Ty::SomeInt,
-            ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => Ty::NotInt,
+            ExprKind::Bool(_) => named("bool"),
+            ExprKind::Float(_) | ExprKind::Str(_) => Ty::NotInt,
             ExprKind::Ident(n) => match self.var(n) {
                 Some(v) => v.ty.clone(),
                 None => self.sigs.consts.get(n).map_or(Ty::Unknown, |t| Ty::Known(t.clone())),

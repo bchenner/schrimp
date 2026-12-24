@@ -16,6 +16,7 @@ mod db;
 mod fmt;
 mod grammar;
 mod hoist;
+mod late_checks;
 mod lexer;
 mod lockfile;
 mod loop_sums;

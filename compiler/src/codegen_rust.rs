@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
 use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
-use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
+use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, is_len_of, plan_loop};
+use crate::late_checks::{LateInput, LateLoop, QuietFns, late_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
@@ -78,6 +80,8 @@ pub fn emit_rust_with_source(
         names: Names::default(),
         hoisted: HashMap::new(),
         no_hoist: false,
+        late: None,
+        quiet_fns: Rc::new(quiet_fns(prog)),
         nums: NumEnv::new(prog),
         fits_proved: HashSet::new(),
         plain_arith: false,
@@ -367,12 +371,16 @@ pub extern "C" fn schrimp_free(ptr: *mut u8, len: usize) {
 
 /// How checked arithmetic is written.
 enum Checked {
-    /// Both sides are integers of one type: `__smp_add(a, b)`.
-    Same(&'static str),
+    /// Both sides are integers of one type: `__smp_add(a, b)`. A late check takes one argument more, the
+    /// place where it leaves its mark (`, &mut __smp_over`).
+    Same(&'static str, String),
     /// The types are not known here: a test (`__smp_add_ok`) beside the plain operator, which leaves
     /// rustc's type inference as it was. It is empty for floats and vectors.
     Any(&'static str),
 }
+
+/// What a late check adds to its arguments.
+const LATE_MARK: &str = ", &mut __smp_over";
 
 impl Checked {
     /// `*place op= value`, where `place` is a `&mut` expression. The value is evaluated first, as Rust does.
@@ -380,7 +388,7 @@ impl Checked {
     fn assign(&self, index: &str, place: &str, op: AssignOp, value: &str) -> String {
         let set = |step: String| format!("{{ let __r = {}; {}let __p = {}; {} }}", value, index, place, step);
         match self {
-            Checked::Same(f) => set(format!("*__p = {}(*__p, __r);", f)),
+            Checked::Same(f, mark) => set(format!("*__p = {}(*__p, __r{});", f, mark)),
             Checked::Any(ok) => set(format!("{}(&*__p, &__r); *__p {} __r;", ok, op.as_str())),
         }
     }
@@ -440,6 +448,16 @@ fn overflowing_method(method: &str) -> Option<&'static str> {
     })
 }
 
+/// `for var in start..end`, and the Rust text of both ends.
+struct ForHead<'a> {
+    var: &'a str,
+    start: &'a Expr,
+    end: &'a Expr,
+    inclusive: bool,
+    from: String,
+    to: String,
+}
+
 /// What the names in scope stand for in the emitted Rust.
 #[derive(Clone, Default)]
 struct Names {
@@ -484,6 +502,10 @@ struct RustGen {
     hoisted: HashMap<(usize, usize), HoistCheck>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
+    /// Set in a loop whose overflow checks wait until it is done (`late_checks`). Holds the additions to
+    /// totals that a test after each block covers, with the name that collects their size.
+    late: Option<HashMap<(usize, usize), String>>,
+    quiet_fns: Rc<QuietFns>,
     /// Integer types and value bounds of the names in scope.
     nums: NumEnv,
     /// Arithmetic that a proof or a test before the loop showed to fit its type.
@@ -1443,8 +1465,8 @@ impl RustGen {
                 let t = self.expr_str(target);
                 self.line(&match checked {
                     // Reading a name twice is free; Rust evaluates the right side of `x += f()` first.
-                    Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
-                        format!("{} = {}({}, {});", t, f, t, v)
+                    Some(Checked::Same(f, mark)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
+                        format!("{} = {}({}, {}{});", t, f, t, v, mark)
                     }
                     Some(c) => match &target.kind {
                         ExprKind::Index(base, idx) => c.assign(
@@ -1505,87 +1527,12 @@ impl RustGen {
                 body,
                 ..
             } => {
-                let s = self.expr_str(start);
-                let e = self.expr_str(end);
-                let dots = if *inclusive { "..=" } else { ".." };
-
+                let head = ForHead { var, start, end, inclusive: *inclusive, from: self.expr_str(start), to: self.expr_str(end) };
                 let scope = self.nums.mark();
                 let names = self.names.clone();
                 self.nums.bind_for(var, start, end, *inclusive);
                 self.names.hide(var);
-                let plan = self.plan_hoist(var, start, end, *inclusive, body).unwrap_or_default();
-                let sums = self.plan_loop_sums(body);
-                if plan.tests.is_empty() && sums.sums.is_empty() {
-                    self.line(&format!("for {} in ({}){}({}) {{", var, s, dots, e));
-                    self.indent += 1;
-                    self.emit_block_body(body);
-                    self.indent -= 1;
-                    self.line("}");
-                    self.nums.leave(scope);
-                    self.names = names;
-                    return;
-                }
-
-                // Two copies of the loop: unchecked when the test before it holds, checked otherwise.
-                self.line("{");
-                self.indent += 1;
-                let from = if matches!(start.kind, ExprKind::Int(_)) {
-                    s
-                } else {
-                    self.line(&format!("let __smp_start = ({});", s));
-                    "__smp_start".to_string()
-                };
-                self.line(&format!("let __smp_end = ({});", e));
-                let mut tests: Vec<String> = Vec::new();
-                if !plan.tests.is_empty() {
-                    self.line(&format!(
-                        "let __smp_last = {}(__smp_end);",
-                        if *inclusive { "__smp_wide" } else { "__smp_wide_before" }
-                    ));
-                    let from_name = from == "__smp_start";
-                    if plan.tests.iter().filter_map(LoopTest::poly).any(Poly::subtracts) {
-                        let first = if from_name { "__smp_wide(__smp_start)".to_string() } else { format!("({} as SmpWide)", from) };
-                        self.line(&format!("let __smp_first = {};", first));
-                    }
-                    if from_name {
-                        tests.push("__smp_nonneg(__smp_start)".to_string());
-                    }
-                    tests.extend(plan.tests.iter().map(|t| self.hoist_test(t, var)));
-                }
-                for s in &sums.sums {
-                    tests.push(format!(
-                        "__smp_sum_fits({}, {}, __smp_end, {}, {}, {})",
-                        self.read_name(&s.name), from, inclusive, s.lo, s.hi
-                    ));
-                }
-                self.line(&format!("if {} {{", tests.join(" && ")));
-                self.indent += 1;
-                let outer = self.hoisted.clone();
-                self.hoisted.extend(plan.spans);
-                let outer_fits = self.fits_proved.clone();
-                self.fits_proved.extend(plan.fits);
-                self.fits_proved.extend(sums.spans);
-                self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
-                self.indent += 1;
-                self.emit_block_body(body);
-                self.indent -= 1;
-                self.line("}");
-                self.hoisted = outer;
-                self.fits_proved = outer_fits;
-                self.indent -= 1;
-                self.line("} else {");
-                self.indent += 1;
-                self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
-                self.indent += 1;
-                let was = std::mem::replace(&mut self.no_hoist, true);
-                self.emit_block_body(body);
-                self.no_hoist = was;
-                self.indent -= 1;
-                self.line("}");
-                self.indent -= 1;
-                self.line("}");
-                self.indent -= 1;
-                self.line("}");
+                self.emit_for(&head, body);
                 self.nums.leave(scope);
                 self.names = names;
             }
@@ -1617,21 +1564,197 @@ impl RustGen {
         self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
     }
 
-    fn plan_hoist(&self, var: &str, start: &Expr, end: &Expr, inclusive: bool, body: &Block) -> Option<HoistPlan> {
+    /// `for var in (from)..(to) { body }`
+    fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let dots = if head.inclusive { "..=" } else { ".." };
+        self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
+        self.indent += 1;
+        self.emit_block_body(body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// Writes a loop in up to three copies: without the checks that a test before it or after it makes
+    /// needless, the same with exact overflow checks, and with every check.
+    fn emit_for(&mut self, head: &ForHead, body: &Block) {
+        let plan = self.plan_hoist(head, body, false).unwrap_or_default();
+        let sums = self.plan_loop_sums(body);
+        let late = self.plan_late(head, body, &plan);
+        let is_late = late.is_some();
+        let blocks = match late {
+            Some(LateLoop { repeat: Some(names) }) if !sums.open.is_empty() && !head.inclusive => Some(names),
+            _ => None,
+        };
+        if let Some(names) = blocks {
+            let plan = self.plan_hoist(head, body, true).unwrap_or_default();
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_blocks(head, from, body, &sums, &names));
+        }
+        let once = |g: &mut Self, from: &str, to: &str| match is_late {
+            true => g.emit_late_loop(head, from, to, body),
+            false => g.emit_loop(head, from, to, body),
+        };
+        if plan.tests.is_empty() && sums.sums.is_empty() {
+            once(self, &head.from, &head.to);
+        } else {
+            self.emit_copies(head, body, plan, &sums, |g, from| once(g, from, "__smp_end"));
+        }
+    }
+
+    /// Two copies of a loop: `fast` when the tests before it hold, else one with every check.
+    fn emit_copies(&mut self, head: &ForHead, body: &Block, plan: HoistPlan, sums: &SumPlan, fast: impl FnOnce(&mut Self, &str)) {
+        self.line("{");
+        self.indent += 1;
+        let from = if matches!(head.start.kind, ExprKind::Int(_)) {
+            head.from.clone()
+        } else {
+            self.line(&format!("let __smp_start = ({});", head.from));
+            "__smp_start".to_string()
+        };
+        self.line(&format!("let __smp_end = ({});", head.to));
+        let mut tests: Vec<String> = Vec::new();
+        if !plan.tests.is_empty() {
+            self.line(&format!(
+                "let __smp_last = {}(__smp_end);",
+                if head.inclusive { "__smp_wide" } else { "__smp_wide_before" }
+            ));
+            let from_name = from == "__smp_start";
+            if plan.tests.iter().filter_map(LoopTest::poly).any(Poly::subtracts) {
+                let first = if from_name { "__smp_wide(__smp_start)".to_string() } else { format!("({} as SmpWide)", from) };
+                self.line(&format!("let __smp_first = {};", first));
+            }
+            if from_name {
+                tests.push("__smp_nonneg(__smp_start)".to_string());
+            }
+            tests.extend(plan.tests.iter().map(|t| self.hoist_test(t, head.var)));
+        }
+        for s in &sums.sums {
+            tests.push(format!(
+                "__smp_sum_fits({}, {}, __smp_end, {}, {}, {})",
+                self.read_name(&s.name), from, head.inclusive, s.lo, s.hi
+            ));
+        }
+        if !tests.is_empty() {
+            self.line(&format!("if {} {{", tests.join(" && ")));
+            self.indent += 1;
+        }
+        let outer = self.hoisted.clone();
+        self.hoisted.extend(plan.spans);
+        let outer_fits = self.fits_proved.clone();
+        self.fits_proved.extend(plan.fits);
+        self.fits_proved.extend(sums.spans.iter().copied());
+        fast(self, &from);
+        self.hoisted = outer;
+        self.fits_proved = outer_fits;
+        if !tests.is_empty() {
+            self.indent -= 1;
+            self.line("} else {");
+            self.indent += 1;
+            let was = std::mem::replace(&mut self.no_hoist, true);
+            self.emit_loop(head, &from, "__smp_end", body);
+            self.no_hoist = was;
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// A loop that lets its numbers wrap and stops the program afterwards if one did.
+    fn emit_late_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let at = self.out.len();
+        self.line("{");
+        self.indent += 1;
+        self.line("let mut __smp_over = SmpLate::default();");
+        let loop_at = self.out.len();
+        self.late = Some(HashMap::new());
+        self.emit_loop(head, from, to, body);
+        self.late = None;
+        let marks = self.out[loop_at..].contains(LATE_MARK);
+        self.line("__smp_over.check();");
+        self.indent -= 1;
+        self.line("}");
+        if !marks {
+            self.out.truncate(at);
+            self.emit_loop(head, from, to, body);
+        }
+    }
+
+    /// The same for a loop with totals of unknown size: in blocks, each of which runs again with exact
+    /// checks from the old values of `names` when something in it did overflow or a total may have.
+    fn emit_blocks(&mut self, head: &ForHead, from: &str, body: &Block, sums: &SumPlan, names: &[String]) {
+        self.line(&format!("let mut __smp_from = {};", from));
+        self.line("while __smp_from < __smp_end {");
+        self.indent += 1;
+        self.line("let __smp_to = __smp_block_end(__smp_from, __smp_end);");
+        let old: Vec<String> = names.iter().map(|n| format!("{},", self.read_name(n))).collect();
+        self.line(&format!("let __smp_old = ({});", old.join(" ")));
+        self.line("let mut __smp_over = SmpLate::default();");
+        let mut again = vec!["__smp_over.any()".to_string()];
+        let mut late = HashMap::new();
+        for (i, s) in sums.open.iter().enumerate() {
+            let bits = format!("__smp_bits{}", i);
+            self.line(&format!("let mut {} = 0;", bits));
+            let k = names.iter().position(|n| *n == s.name).expect("a total is written in the loop");
+            again.push(format!("!__smp_total_ok(__smp_old.{}, {}, {})", k, bits, s.steps.len()));
+            late.extend(s.steps.iter().map(|sp| (*sp, bits.clone())));
+        }
+        self.late = Some(late);
+        self.emit_loop(head, "__smp_from", "__smp_to", body);
+        self.late = None;
+        self.line(&format!("if {} {{", again.join(" || ")));
+        self.indent += 1;
+        for (k, n) in names.iter().enumerate() {
+            self.line(&format!("{} = __smp_old.{};", self.read_name(n), k));
+        }
+        self.emit_loop(head, "__smp_from", "__smp_to", body);
+        self.indent -= 1;
+        self.line("}");
+        self.line("__smp_from = __smp_to;");
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn plan_late(&self, head: &ForHead, body: &Block, plan: &HoistPlan) -> Option<LateLoop> {
+        if !self.release || self.no_hoist || self.plain_arith {
+            return None;
+        }
+        let whole_slice = |e: &Expr| match &e.kind {
+            ExprKind::Index(xs, i) => {
+                let is_var = matches!(&i.kind, ExprKind::Ident(n) if n == head.var);
+                !head.inclusive && is_var && matches!(&xs.kind, ExprKind::Ident(xs) if is_len_of(head.end, xs))
+            }
+            _ => false,
+        };
+        late_loop(&LateInput {
+            body,
+            env: &self.nums,
+            param_uses: &|callee, i| self.param_use(callee, i),
+            fns: &self.quiet_fns,
+            erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
+            covered: &|e| {
+                let key = (e.span.start, e.span.end);
+                // A checked index is in order as well, but it leaves the loop.
+                plan.spans.contains_key(&key) || self.hoisted.contains_key(&key) || whole_slice(e)
+            },
+        })
+    }
+
+    fn plan_hoist(&self, head: &ForHead, body: &Block, in_blocks: bool) -> Option<HoistPlan> {
         if !self.release || self.no_hoist {
             return None;
         }
         plan_loop(&HoistInput {
-            loop_var: var,
-            start,
-            end,
-            inclusive,
+            loop_var: head.var,
+            start: head.start,
+            end: head.end,
+            inclusive: head.inclusive,
             body,
             arrays: &self.names.arrays,
             done: &|sp| self.hoisted.contains_key(sp) || self.proved_index_spans.contains(sp),
             lemma_fns: &self.lemma_fns,
             param_uses: &|callee, i| self.param_use(callee, i),
             lanes_of: &|name| self.nums.lanes_of(name),
+            in_blocks,
             int_type_of: &|name| self.nums.int_type_of(name),
         })
     }
@@ -1662,11 +1785,28 @@ impl RustGen {
         match (self.nums.num(l), self.nums.num(r)) {
             (Num::NotInt, _) | (_, Num::NotInt) => None,
             (Num::Int { .. }, Num::Int { .. }) if self.nums.always_fits(op, l, r) => None,
-            (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(match op {
-                ArithOp::Add => "__smp_add",
-                ArithOp::Sub => "__smp_sub",
-                ArithOp::Mul => "__smp_mul",
-            })),
+            (Num::Int { .. }, Num::Int { .. }) => Some(match self.late.as_ref().map(|sums| sums.get(&(span.start, span.end))) {
+                Some(Some(bits)) => {
+                    let f = if op == ArithOp::Sub { "__smp_total_sub" } else { "__smp_total_add" };
+                    Checked::Same(f, format!(", &mut {}", bits))
+                }
+                Some(None) => {
+                    let f = match op {
+                        ArithOp::Add => "__smp_late_add",
+                        ArithOp::Sub => "__smp_late_sub",
+                        ArithOp::Mul => "__smp_late_mul",
+                    };
+                    Checked::Same(f, LATE_MARK.to_string())
+                }
+                None => {
+                    let f = match op {
+                        ArithOp::Add => "__smp_add",
+                        ArithOp::Sub => "__smp_sub",
+                        ArithOp::Mul => "__smp_mul",
+                    };
+                    Checked::Same(f, String::new())
+                }
+            }),
             _ => Some(Checked::Any(match op {
                 ArithOp::Add => "__smp_add_ok",
                 ArithOp::Sub => "__smp_sub_ok",
@@ -1682,7 +1822,7 @@ impl RustGen {
         }
         match (self.nums.num(x), self.nums.num(k)) {
             (Num::Int { ty: Some(t), .. }, Num::Int { range, .. }) if range.lo >= 0 && range.hi < i128::from(t.sure_bits()) => None,
-            (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(if right { "__smp_shr" } else { "__smp_shl" })),
+            (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(if right { "__smp_shr" } else { "__smp_shl" }, String::new())),
             _ => Some(Checked::Any("__smp_shift_ok")),
         }
     }
@@ -1780,7 +1920,7 @@ impl RustGen {
             ExprKind::Unary(UnOp::Neg, inner) if self.neg_check(inner, expr.span).is_some() => {
                 let x = self.expr_str(inner);
                 match self.neg_check(inner, expr.span) {
-                    Some(Checked::Same(f)) => format!("{}({})", f, x),
+                    Some(Checked::Same(f, mark)) => format!("{}({}{})", f, x, mark),
                     _ => format!("({{ let __o = {}; __smp_neg_ok(&__o); -__o }})", x),
                 }
             }
@@ -1795,7 +1935,7 @@ impl RustGen {
             ExprKind::Binary(op, l, r) => {
                 let (a, b) = (self.expr_str(l), self.expr_str(r));
                 match self.check_of(*op, l, r, expr.span) {
-                    Some(Checked::Same(f)) => format!("{}({}, {})", f, a, b),
+                    Some(Checked::Same(f, mark)) => format!("{}({}, {}{})", f, a, b, mark),
                     Some(Checked::Any(ok)) => {
                         format!("({{ let __o = ({}, {}); {}(&__o.0, &__o.1); __o.0 {} __o.1 }})", a, b, ok, op.as_str())
                     }
@@ -2018,6 +2158,8 @@ impl RustGen {
                     format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
+                } else if self.late.is_some() && method == "abs" && matches!(self.nums.num(receiver), Num::Int { .. }) {
+                    format!("__smp_late_abs({}{})", self.expr_str(receiver), LATE_MARK)
                 } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.nums.num(receiver), self.plain_arith) {
                     // These wrap in Rust when the crate around them is built without overflow checks.
                     format!("{}.checked_{}({}).unwrap_or_else(|| __smp_overflow(\"{}\"))", r, method, a.join(", "), what)
@@ -2273,7 +2415,8 @@ impl RustGen {
         match self.nums.num(x) {
             Num::NotInt => None,
             Num::Int { .. } if self.nums.neg_always_fits(x) => None,
-            Num::Int { .. } => Some(Checked::Same("__smp_neg")),
+            Num::Int { .. } if self.late.is_some() => Some(Checked::Same("__smp_late_neg", LATE_MARK.to_string())),
+            Num::Int { .. } => Some(Checked::Same("__smp_neg", String::new())),
             Num::Unknown => Some(Checked::Any("__smp_neg_ok")),
         }
     }
@@ -2294,6 +2437,8 @@ impl RustGen {
             names: self.names.clone(),
             hoisted: self.hoisted.clone(),
             no_hoist: self.no_hoist,
+            late: self.late.clone(),
+            quiet_fns: self.quiet_fns.clone(),
             nums: self.nums.clone(),
             fits_proved: self.fits_proved.clone(),
             plain_arith: self.plain_arith,

@@ -5,6 +5,10 @@
 //! amount with known bounds, one test before the loop is enough: if the total still fits after every
 //! iteration made its largest change, no single step can overflow. Codegen adds that test to the ones
 //! `hoist` makes and keeps the checks in the second copy of the loop.
+//!
+//! The amounts of `s += xs[i]` are only known when the loop runs. If nothing else in the loop reads `s`,
+//! the total is `OpenSum`: codegen runs the loop in blocks, collects how large the amounts of a block
+//! were, and runs a block again with every check when that leaves room for an overflow.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,11 +25,20 @@ pub struct LoopSum {
     pub hi: i128,
 }
 
+/// A total whose changes have no useful bounds before the loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSum {
+    pub name: String,
+    /// The additions, each made at most once in an iteration.
+    pub steps: Vec<(usize, usize)>,
+}
+
 #[derive(Debug, Default)]
 pub struct SumPlan {
     pub sums: Vec<LoopSum>,
     /// The additions that need no check once the test has passed.
     pub spans: HashSet<(usize, usize)>,
+    pub open: Vec<OpenSum>,
 }
 
 /// `env` holds the names in scope just before the loop body, the loop variable included.
@@ -52,7 +65,16 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
         let hi = steps.iter().map(|s| s.change.hi.max(0)).fold(0i128, i128::saturating_add);
         // The test must have a chance to pass for a loop of ordinary length.
         let limit = ty.limits().hi / 1024;
-        if hi > limit || lo < -limit || steps.iter().any(|s| dup.contains(&s.span)) {
+        if steps.iter().any(|s| dup.contains(&s.span)) {
+            continue;
+        }
+        if hi > limit || lo < -limit {
+            let reads: usize = steps.iter().map(|s| s.reads).sum();
+            let only_grows = steps.iter().all(|s| s.op == ArithOp::Add);
+            let is_wide = ty.sure_bits() >= 32;
+            if is_wide && writes.seen.get(&name) == Some(&reads) && steps.iter().all(|s| s.total_first) && (only_grows || ty.is_signed()) {
+                plan.open.push(OpenSum { name, steps: steps.iter().map(|s| s.span).collect() });
+            }
             continue;
         }
         plan.spans.extend(steps.iter().map(|s| s.span));
@@ -65,6 +87,8 @@ struct Writes {
     assigns: HashMap<String, usize>,
     /// Handed to a call that may write them.
     passed: HashSet<String>,
+    /// How often each name occurs.
+    seen: HashMap<String, usize>,
 }
 
 /// `None` when the body has a loop or a closure: how often those run is not known here.
@@ -92,6 +116,7 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
                 ExprKind::Closure { .. } | ExprKind::Supervise { .. } => self.repeats = true,
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { args, .. } => self.args("", args),
+                ExprKind::Ident(n) => *self.w.seen.entry(n.clone()).or_insert(0) += 1,
                 _ => {}
             }
             !self.repeats
@@ -108,7 +133,7 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
             }
         }
     }
-    let mut v = V { w: Writes { assigns: HashMap::new(), passed: HashSet::new() }, repeats: false, uses };
+    let mut v = V { w: Writes { assigns: HashMap::new(), passed: HashSet::new(), seen: HashMap::new() }, repeats: false, uses };
     walk_block(&mut v, body);
     (!v.repeats).then_some(v.w)
 }
@@ -116,6 +141,11 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
 struct Step {
     change: Range,
     span: (usize, usize),
+    op: ArithOp,
+    /// `s + x`, not `x + s`.
+    total_first: bool,
+    /// How often the step names the total.
+    reads: usize,
 }
 
 /// Visits the statements that run at most once in an iteration, with the names in scope at each.
@@ -156,8 +186,8 @@ impl Walk {
 
     fn step(&self, name: &str, op: AssignOp, value: &Expr, span: Span) -> Option<Step> {
         let is_total = |e: &Expr| matches!(&e.kind, ExprKind::Ident(n) if n == name);
-        let (op, amount, span) = match (op, &value.kind) {
-            (AssignOp::Add | AssignOp::Sub, _) => (ArithOp::of_bin(op.bin()?)?, value, span),
+        let (op, amount, span, reads) = match (op, &value.kind) {
+            (AssignOp::Add | AssignOp::Sub, _) => (ArithOp::of_bin(op.bin()?)?, value, span, 1),
             (AssignOp::Set, ExprKind::Binary(b @ (BinOp::Add | BinOp::Sub), l, r)) => {
                 let amount = if is_total(l) {
                     r
@@ -166,12 +196,13 @@ impl Walk {
                 } else {
                     return None;
                 };
-                (ArithOp::of_bin(*b)?, &**amount, value.span)
+                (ArithOp::of_bin(*b)?, &**amount, value.span, 2)
             }
             _ => return None,
         };
         let Num::Int { range, .. } = self.env.num(amount) else { return None };
         let change = if op == ArithOp::Sub { range.negated() } else { range };
-        Some(Step { change, span: (span.start, span.end) })
+        let total_first = reads == 1 || matches!(&value.kind, ExprKind::Binary(_, l, _) if is_total(l));
+        Some(Step { change, span: (span.start, span.end), op, total_first, reads })
     }
 }

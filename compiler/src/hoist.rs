@@ -199,6 +199,9 @@ pub struct HoistInput<'a> {
     pub param_uses: ParamUses<'a>,
     /// How many elements of a slice make a 128-bit vector, if the type of its elements is known.
     pub lanes_of: &'a dyn Fn(&str) -> Option<i64>,
+    /// Cover `xs[i]` in `for i in 0..xs.len` too: LLVM does not see that it is in bounds once codegen has
+    /// cut the loop into blocks.
+    pub in_blocks: bool,
     /// The integer type of a name from outside the body, if it is known to have one.
     pub int_type_of: &'a dyn Fn(&str) -> Option<IntTy>,
 }
@@ -288,7 +291,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
             continue;
         }
         // `for i in 0..xs.len { xs[i] }`: LLVM removes this check by itself.
-        if !inp.inclusive && a.index.is_just(inp.loop_var) && is_len_of(inp.end, &a.slice) {
+        if !inp.in_blocks && !inp.inclusive && a.index.is_just(inp.loop_var) && is_len_of(inp.end, &a.slice) {
             continue;
         }
         if a.conditional || leaves_early {
@@ -646,7 +649,7 @@ impl<'a> Scanner<'a> {
     }
 }
 
-fn is_len_of(e: &Expr, slice: &str) -> bool {
+pub fn is_len_of(e: &Expr, slice: &str) -> bool {
     matches!(&e.kind, ExprKind::Field(b, f) if f == "len" && matches!(&b.kind, ExprKind::Ident(n) if n == slice))
 }
 
