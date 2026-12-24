@@ -136,7 +136,8 @@ fn is_fixed(e: &Expr, fx: &NameEffects) -> bool {
     match &e.kind {
         ExprKind::Int(_) => true,
         ExprKind::Ident(n) => fx.keeps(n),
-        ExprKind::Field(list, f) if f == "len" => field_path(list).is_some_and(|p| !fx.binds(&p) && !fx.resizes(&p) && !fx.writes(&format!("{p}.len"))),
+        // New elements leave the length alone. A struct may have a field with this name.
+        ExprKind::Field(list, f) if f == "len" => field_path(list).is_some_and(|p| !fx.binds(&p) && !fx.resizes(&p) && !fx.written.contains(&format!("{p}.len"))),
         ExprKind::Field(..) => field_path(e).is_some_and(|p| fx.keeps(&p)),
         ExprKind::Cast(x, _) => is_fixed(x, fx),
         ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod, l, r) => is_fixed(l, fx) && is_fixed(r, fx),
@@ -275,11 +276,13 @@ mod tests {
             ("i < m", "m -= 1; i += 1;", false),
             ("i < v.len", "v.push(1); i += 1;", false),
             ("i < v.len", "v[i] = 1; i += 1;", true),
+            ("i < p.len", "p.at = i; i += 1;", true),
+            ("i < p.len", "p.len -= 1; i += 1;", false),
             ("i < n", "let i = 3; out[i] = 1.0; i += 1;", false),
             ("i < n", "i += 0;", false),
             ("i < n", "i += n;", false),
         ] {
-            let source = format!("pub fn f(xs: []f32, mut out: []f32, n: usize) {{ let mut v = [0, 1]; let mut m = n; let mut i: usize = 0; while {cond} {{ {body} }} }}");
+            let source = format!("struct P {{ len: usize, at: usize }} pub fn f(xs: []f32, mut out: []f32, n: usize) {{ let mut v = [0, 1]; let mut m = n; let mut p = P {{ len: 3, at: 0 }}; let mut i: usize = 0; while {cond} {{ {body} }} }}");
             let code = rust(&source, true);
             assert_eq!(!code.contains("while ("), counts, "while {cond} {{ {body} }}\n{code}");
         }

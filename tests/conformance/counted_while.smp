@@ -142,3 +142,19 @@ pub fn odd_sum(xs: []i32) i32 {
 pub fn halves(n: u32) u32 { let mut m = n; let mut i: u32 = 0; while i < m { m -= 1; i += 1; } ret i; }
 //= jumps(10) -> 12
 pub fn jumps(n: u32) u32 { let mut i: u32 = 0; while i < n { if i == 4 { i += 3; } i += 2; } ret i + 1; }
+
+//= doubled([1, 2, 3], [0, 0, 0]) -> 3; out=[2, 4, 6]
+//= doubled([1, 2, 3], [0, 0]) -> 2; out=[2, 4]
+//= doubled([1, 2, 3], [0, 0, 0, 0]) -> trap
+pub fn doubled(xs: []i32, mut out: []i32) usize { let mut i = 0; while i < out.len { out[i] = xs[i] * 2; i += 1; } ret i; }
+
+struct Queue { len: usize, seen: usize }
+//= drained(10) -> 505
+pub fn drained(n: usize) usize {
+  let mut q = Queue { len: n, seen: 0 };
+  let mut i = 0;
+  while i < q.len { q.len -= 1; q.seen += 1; i += 1; }
+  let mut k = 0;
+  while k < q.len { q.seen += 0; k += 1; }
+  ret q.seen + k * 100;
+}
