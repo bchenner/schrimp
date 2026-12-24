@@ -62,7 +62,8 @@ pub struct MeasuredInput<'i, 'a> {
 
 impl<'i> MeasuredInput<'i, '_> {
     fn covered(&self, e: &Expr) -> Option<&'i HoistCheck> {
-        self.covered.iter().find_map(|c| c.get(&key(e.span)))
+        // A look at the elements of a table would take as long as the loop.
+        self.covered.iter().find_map(|c| c.get(&key(e.span))).filter(|c| !c.table)
     }
 
     /// The index of an access that is covered, if it is the same in every round of the loops inside of this one.

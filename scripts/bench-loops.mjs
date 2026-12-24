@@ -176,6 +176,13 @@ const FILES = {
     ['loud', f32(N), 0.4],
     ['short_rows', u8(N), 12],
   ],
+  tables: [
+    ['histogram', u8(N), new Uint32Array(256)],
+    ['histogram_rgb', u8(N), new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)],
+    ['curve', u8(N), u8(256), new Uint8Array(N)],
+    ['digits', u32(N, 2 ** 32), new Uint32Array(2048), new Uint32Array(2048)],
+    ['weights', u8(N), f32(256)],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {

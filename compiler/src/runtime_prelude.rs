@@ -267,6 +267,15 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
     let n = (end.exact() - from.exact() + inclusive as i128).max(0);
     acc.exact() + n * hi <= T::LIMITS.1 && acc.exact() + n * lo >= T::LIMITS.0
 }
+// The same for every number of a list, where each iteration changes one of them. Looking at a list is only worth it
+// before a loop that is longer.
+#[inline(always)] fn __smp_counts_fit<T: SmpInt + Ord, I: SmpInt>(xs: &[T], from: I, end: I, inclusive: bool, lo: i128, hi: i128) -> bool {
+    let n = end.exact() - from.exact() + inclusive as i128;
+    let Some(&first) = xs.first() else { return true };
+    n / 2 >= xs.len() as i128
+        && (hi == 0 || xs.iter().fold(first, |m, x| m.max(*x)).exact() + n * hi <= T::LIMITS.1)
+        && (lo == 0 || xs.iter().fold(first, |m, x| m.min(*x)).exact() + n * lo >= T::LIMITS.0)
+}
 
 // Integer `+ - *` and unary `-` stop the program when the result does not fit its type, in every
 // build and whatever flags the surrounding crate uses. `wrapping_add` and the like ask for wrapping.

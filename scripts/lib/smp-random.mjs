@@ -595,9 +595,17 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const names = R.chance(0.8) ? [R.pick(sums)] : [R.pick(sums), R.pick(sums)];
     // Now and then something else in the loop reads a total, which asks for exact ones.
     const seen = [...vars(sc, (y) => isScalar(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
+    // A place that is small whatever the data is: `(t & 7) as usize`.
+    const small = () => {
+      const t = R.pick(elems);
+      const x = isInt(t.ty) ? v(t) : cast(v(t), 'u8');
+      return cast(bin('&', x, num(x.ty, R.pick([0, 1, 3, 7, 15]))), 'usize');
+    };
     const amount = (ty) => {
+      const tables = arrs.filter((y) => y.ty === ty);
+      if (tables.length && R.chance(0.2)) return { k: 'idx', arr: R.pick(tables).name, i: small(), ty };
       if (R.chance(0.3)) return expr(seen, ty, 2);
-      if (R.chance(0.3)) return num(ty, R.range(1, 20));
+      if (isInt(ty) && R.chance(0.3)) return num(ty, R.range(1, 20));
       const t = R.pick(elems);
       const e = t.ty === ty ? v(t) : { k: 'cast', x: v(t), ty };
       return R.chance(0.6) ? e : bin(R.pick(cfg.minus ? ['*', '+', '-'] : ['*', '+']), e, expr(seen, ty, 1));
@@ -610,6 +618,12 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     });
     const stores = vars(sc, (y) => y.kind === 'mutslice' || (y.kind === 'vec' && isMember(y)));
     if (stores.length && R.chance(0.3)) { const o = R.pick(stores); steps.push({ k: 'put', arr: o.name, i: v(x), op: accOp(o.ty), e: amount(o.ty) }); }
+    for (let n = stores.length && R.chance(0.35) ? R.range(1, 2) : 0; n > 0; n--) {
+      const o = R.pick(stores);
+      const i = small();
+      const [op, e] = [cfg.minus && R.chance(0.2) ? '-' : '+', isInt(o.ty) && R.chance(0.7) ? num(o.ty, R.range(1, 20)) : amount(o.ty)];
+      steps.push({ k: 'put', arr: o.name, i, ...(R.chance(0.6) ? { op: `${op}=`, e } : { op: '=', e: bin(op, { k: 'idx', arr: o.name, i: structuredClone(i), ty: o.ty }, e) }) });
+    }
     const lets = elems.map((e) => ({ k: 'let', name: e.name, mut: false, ty: e.ty, bare: false, e: { k: 'idx', arr: e.from.name, i: v(x), ty: e.ty } }));
     return { k: 'for', v: x.name, ty: 'usize', lo: num('usize', R.chance(0.8) ? 0 : 1), hi: len(a), incl: false, body: [...lets, ...steps] };
   }
