@@ -5,6 +5,8 @@ pub struct Program {
     pub mod_name: Option<String>,
     pub uses: Vec<UseDecl>,
     pub items: Vec<Item>,
+    /// The first `imported` items come from other files: their spans are offsets in those files.
+    pub imported: usize,
 }
 
 #[derive(Debug, Clone)]

@@ -173,6 +173,7 @@ impl Parser {
             mod_name,
             uses,
             items,
+            imported: 0,
         }
     }
 
