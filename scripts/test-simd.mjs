@@ -35,7 +35,7 @@ for (const v of Object.keys(LANES)) {
   const sign = isF ? '' : v[0] === 'U' ? '_u' : '_s';
   const id = v.toLowerCase();
   const both = [v, v];
-  op(`${id}_copy`, [v], v, 'a', 'v128.load v128.store');
+  op(`${id}_copy`, [v], v, 'a', 'v128.load|memory.copy v128.store|memory.copy');
   op(`${id}_splat`, [v], v, `${v}::splat(a.lane(1))`, `${w}.splat|i8x16.shuffle|v128.load32_splat|v128.load64_splat|v128.load16_splat|v128.load8_splat`);
   op(`${id}_with_lane`, both, v, `a.with_lane(1, b.lane(0))`, `${v[0] === 'F' ? w.replace('f', 'i') : w}.replace_lane|${w}.replace_lane|i8x16.shuffle`);
   for (const f of ['add', 'sub', ...(v === 'U8x16' ? [] : ['mul'])]) op(`${id}_${f}`, both, v, `a.${f}(b)`, `${w}.${f}`);

@@ -28,7 +28,7 @@ table(0xba, 'i32x4.dot_i16x8_s');
 ['f32x4', 'f64x2'].forEach((t, i) => table(0xe0 + 12 * i, 'abs neg - sqrt add sub mul div min max pmin pmax'.split(' ').map((o) => (o === '-' ? o : `${t}.${o}`)).join(' ')));
 table(0xf8, 'i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u');
 
-/** For every exported function: the SIMD instructions in it and in the functions it calls, and whether its
+/** For every exported function: the SIMD instructions (and `memory.copy`) in it and in the functions it calls, and whether its
  * own body is `straight`: no branch, no call, no trap. */
 export function simdInstructions(bytes) {
   let at = 8;
@@ -72,7 +72,7 @@ export function simdInstructions(bytes) {
       else if (op === 0x3f || op === 0x40 || op === 0x41 || op === 0x42 || op === 0xd0) leb();
       else if (op === 0x43) at += 4;
       else if (op === 0x44) at += 8;
-      else if (op === 0xfc) { const sub = leb(); for (let k = [8, 10, 12, 14].includes(sub) ? 2 : sub < 8 ? 0 : 1; k > 0; k--) leb(); }
+      else if (op === 0xfc) { const sub = leb(); if (sub === 10) fn.simd.add('memory.copy'); for (let k = [8, 10, 12, 14].includes(sub) ? 2 : sub < 8 ? 0 : 1; k > 0; k--) leb(); }
       else if (op === 0xfd) {
         const sub = leb();
         if (sub <= 0x0b || sub === 0x5c || sub === 0x5d) memarg();
