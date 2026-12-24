@@ -124,6 +124,11 @@ const FILES = {
     ['unpack', packed, new Uint8Array(N)],
     ['hash', u8(N)],
   ],
+  small_lists: [
+    ['median', u8(256 * 256), 256, 256, new Uint8Array(256 * 256)],
+    ['skin', f32(3 * 20000), u32(4 * 20000, 32), f32(4 * 20000), f32(12 * 32), new Float32Array(3 * 20000)],
+    ['digits', u32(8192, 2 ** 32), new Uint8Array(11 * 8192)],
+  ],
   vector_loops: [
     ['gain', f32(N), new Float32Array(N), N, 0.7],
     ['mix', f32(N), f32(N), new Float32Array(N), N, 0.3],

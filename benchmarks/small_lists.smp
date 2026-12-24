@@ -1,0 +1,45 @@
+mod small_lists;
+// Loops that need a few numbers of their own in every round, written with a `Vec` in the usual way.
+
+// The middle one of nine pixels.
+pub fn median(img: []u8, w: usize, h: usize, mut out: []u8) i32 {
+  for y in 1..(h - 1) {
+    for x in 1..(w - 1) {
+      let mut near: Vec[u8] = vec_filled(0, 9);
+      for k in 0..9 { near[k] = img[(y + k / 3 - 1) * w + x + k % 3 - 1]; }
+      for a in 0..5 {
+        for b in (a + 1)..9 {
+          if near[b] < near[a] { let t: u8 = near[a]; near[a] = near[b]; near[b] = t; }
+        }
+      }
+      out[y * w + x] = near[4];
+    }
+  }
+  ret 0;
+}
+// Every point follows four bones. A bone is a matrix of three rows and four columns.
+pub fn skin(pos: []f32, bones: []u32, weights: []f32, mats: []f32, mut out: []f32) i32 {
+  for i in 0..(pos.len / 3) {
+    let mut m: Vec[f32] = vec_filled(0.0, 12);
+    for j in 0..4 {
+      let b: usize = 12 * (bones[4 * i + j] as usize); let w: f32 = weights[4 * i + j];
+      for k in 0..12 { m[k] += w * mats[b + k]; }
+    }
+    for r in 0..3 { out[3 * i + r] = m[4 * r] * pos[3 * i] + m[4 * r + 1] * pos[3 * i + 1] + m[4 * r + 2] * pos[3 * i + 2] + m[4 * r + 3]; }
+  }
+  ret 0;
+}
+// Numbers as text, one per line. The last digit comes first, so they wait in a list.
+pub fn digits(xs: []u32, mut out: []u8) u32 {
+  let mut o: usize = 0;
+  for i in 0..xs.len {
+    let mut last: Vec[u8] = vec_filled(0, 10);
+    let mut n: usize = 1; let mut x: u32 = xs[i] / 10;
+    last[0] = (48 + xs[i] % 10) as u8;
+    while x > 0 { last[n] = (48 + x % 10) as u8; x = x / 10; n += 1; }
+    for k in 0..n { out[o + k] = last[n - 1 - k]; }
+    out[o + n] = 10;
+    o += n + 1;
+  }
+  ret o as u32;
+}
