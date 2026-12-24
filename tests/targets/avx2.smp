@@ -1,0 +1,69 @@
+// Used by scripts/test-targets.mjs and timed by scripts/bench-target.mjs: every function is also built
+// from this text without its `@target(avx2)`, and both builds must do the same.
+mod avx2;
+
+@target(avx2) pub fn gain(xs: []f32, k: f32, mut out: []f32) { for i in 0..xs.len { out[i] = xs[i] * k; } }
+@target(avx2) pub fn sum(xs: []f32) f32 { let mut s: f32 = 0.0; for i in 0..xs.len { s += xs[i]; } ret s; }
+@target(avx2) pub fn largest(xs: []f32) f32 { let mut m: f32 = f32::NEG_INFINITY; for i in 0..xs.len { m = max_f32(m, xs[i]); } ret m; }
+// Products and sums that a fused multiply-add would round once instead of twice.
+@target(avx2) pub fn curve(xs: []f64, mut out: []f64) { for i in 0..xs.len { let x = xs[i]; out[i] = ((x * 0.3 - 1.7) * x + 2.9) / (x * x + 1.1); } }
+
+// RGBA pixels, 8 bits a channel, to numbers from 0 to 1 and back.
+@target(avx2) pub fn to_float(px: []u8, mut out: []f32) { for i in 0..px.len { out[i] = (px[i] as f32) * 0.003921569; } }
+@target(avx2) pub fn to_bytes(xs: []f32, mut px: []u8) { for i in 0..xs.len { px[i] = (clamp_f32(xs[i], 0.0, 1.0) * 255.0 + 0.5) as u8; } }
+@target(avx2) pub fn blend(top: []u8, mut under: []u8, alpha: u32) {
+  for i in 0..top.len { under[i] = (((top[i] as u32) * alpha + (under[i] as u32) * (255 - alpha) + 127) / 255) as u8; }
+}
+@target(avx2) pub fn convolve(src: []f32, w: usize, h: usize, k: []f32, mut out: []f32) {
+  let k0 = k[0]; let k1 = k[1]; let k2 = k[2]; let k3 = k[3]; let k4 = k[4]; let k5 = k[5]; let k6 = k[6]; let k7 = k[7]; let k8 = k[8];
+  for y in 1..(h - 1) {
+    for x in 1..(w - 1) {
+      let p: usize = y * w + x;
+      out[p] = src[p - w - 1] * k0 + src[p - w] * k1 + src[p - w + 1] * k2
+        + src[p - 1] * k3 + src[p] * k4 + src[p + 1] * k5
+        + src[p + w - 1] * k6 + src[p + w] * k7 + src[p + w + 1] * k8;
+    }
+  }
+}
+
+// These stop the program in the middle, at the first product or sum that does not fit.
+@target(avx2) pub fn dot(a: []i32, b: []i32) i32 { let mut s: i32 = 0; for i in 0..a.len { s += a[i] * b[i]; } ret s; }
+@target(avx2) pub fn scale(xs: []i32, k: i32, mut out: []i32) { for i in 0..xs.len { out[i] = xs[i] * k; } }
+@target(avx2) pub fn dot_wrapping(a: []i32, b: []i32) i32 { let mut s: i32 = 0; for i in 0..a.len { s = s.wrapping_add(a[i].wrapping_mul(b[i])); } ret s; }
+
+// Vectors stay 128 bits wide.
+@target(avx2) pub fn saxpy4(xs: []f32, k: f32, mut out: []f32) {
+  let v = F32x4::splat(k);
+  for i in 0..(xs.len / 4) { (F32x4::load(xs, i * 4) * v + F32x4::load(out, i * 4)).store(mut out, i * 4); }
+}
+@target(avx2) pub fn wave4(xs: []f32, mut out: []f32) { for i in 0..(xs.len / 4) { F32x4::load(xs, i * 4).sin().store(mut out, i * 4); } }
+@target(avx2) pub fn fused4(xs: []f32, k: f32, mut out: []f32) {
+  for i in 0..(xs.len / 4) { F32x4::load(xs, i * 4).fma(F32x4::splat(k), F32x4::load(out, i * 4)).store(mut out, i * 4); }
+}
+
+// Helpers: a small one, one with a build of its own that is too small to be worth it, one of any type, one that calls itself.
+fn lifted(x: f32, k: f32) f32 { ret x * k + 0.25; }
+@target(avx2) pub fn lift(xs: []f32, k: f32, mut out: []f32) { for i in 0..xs.len { out[i] = lifted(xs[i], k); } }
+@target(avx2) fn tiny(x: f32, k: f32) f32 { ret x * k + 0.25; }
+pub fn tiny_calls(xs: []f32, k: f32, mut out: []f32) { for i in 0..xs.len { out[i] = tiny(xs[i], k); } }
+@target(avx2) pub fn last_not_below[T: Ord + Copy](xs: []T, low: T) T { let mut m: T = low; for i in 0..xs.len { if xs[i] >= m { m = xs[i]; } } ret m; }
+@target(avx2) pub fn pairwise(xs: []f32) f32 {
+  if xs.len <= 8 { let mut s: f32 = 0.0; for i in 0..xs.len { s += xs[i]; } ret s; }
+  let half: usize = xs.len / 2;
+  ret pairwise(xs[0..half]) + pairwise(xs[half..xs.len]);
+}
+
+// The test of the `req`, the choice of the build and the call that goes past the test of the `req`.
+@target(avx2) @verify(bounds) pub fn dot_proved(a: []f32, b: []f32) f32 req a.len == b.len { let mut s: f32 = 0.0; for i in 0..a.len { s += a[i] * b[i]; } ret s; }
+@target(avx2) @verify(bounds) pub fn length_squared(a: []f32) f32 { ret dot_proved(a, a); }
+
+// The parts of a slice run on other threads: a row with a build of its own is what makes AVX2 reach them.
+@target(avx2) fn double(mut row: []f32) { for i in 0..row.len { row[i] = row[i] * 2.0; } }
+@target(avx2) pub fn double_all(cap cpu: CpuPool, mut xs: []f32) { cpu_parallel_chunks_mut(cpu, xs, |_base, part| { double(mut part); }); }
+test a_kernel_on_several_threads {
+  let mut xs: Vec[f32] = vec_new();
+  for i in 0..300 { xs.push(i as f32); }
+  double_all(dst_cpu(), mut xs);
+  assert(xs[0] == 0.0 && xs[77] == 154.0 && xs[299] == 598.0, "every number is doubled");
+  assert(last_not_below(xs, 1.0) == 598.0, "a function of any type");
+}

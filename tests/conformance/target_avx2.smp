@@ -1,0 +1,44 @@
+mod target_avx2;
+// `@target(avx2)` changes nothing but speed, and nothing at all here: these run as wasm.
+// scripts/test-targets.mjs compares the two builds on a CPU with AVX2.
+@target(avx2) pub fn sum(xs: []f32) f32 { let mut s: f32 = 0.0; for i in 0..xs.len { s += xs[i]; } ret s; }
+//= sum([1, 2, 3.5]) -> 6.5
+//= sum([100000000, 1, -100000000, 1]) -> 1
+@target(avx2) pub fn scale(xs: []i32, k: i32, mut out: []i32) { for i in 0..xs.len { out[i] = xs[i] * k; } }
+//= scale([1, -2, 3], 5, [0, 0, 0]) -> void; out=[5, -10, 15]
+//= scale([1, 2147483647, 3], 2, [0, 0, 0]) -> trap; out=[2, 0, 0]
+//= scale([1, 2, 3], 5, [0, 0]) -> trap; out=[5, 10]
+
+// Next to other attributes, in any order, also behind the signature; twice is once.
+@target(avx2) @verify(bounds) pub fn first(xs: []u8) u8 req xs.len > 0 { ret xs[0]; }
+@verify(bounds) @target(avx2) pub fn first_of_all(xs: []u8) u8 { if xs.len == 0 { ret 7; } ret first(xs); }
+@target(avx2) @target(avx2, avx2) pub fn twice(x: i64) i64 { ret x * 2; }
+//= first([9, 8]) -> 9
+//= first([]) -> trap
+//= first_of_all([]) -> 7
+//= first_of_all([5]) -> 5
+//= twice(21n) -> 42n
+
+// A function of any type, one that calls itself, one that owns what it gets, and one with a `mut` number.
+@target(avx2) fn last[T: Copy](xs: []T, other: T) T { if xs.len == 0 { ret other; } ret xs[xs.len - 1]; }
+@target(avx2) fn same[T](move x: T) T { ret x; }
+@target(avx2) pub fn factorial(n: u32) u32 { if n < 2 { ret 1; } ret n * factorial(n - 1); }
+@target(avx2) fn grown(move v: Vec[i32], x: i32) Vec[i32] { v.push(x); ret v; }
+@target(avx2) fn count(mut n: u32) { n += 1; }
+pub fn all(xs: []i32) i32 {
+  let mut v: Vec[i32] = vec_new();
+  for i in 0..xs.len { v.push(xs[i]); }
+  let more = same(grown(v, 40));
+  let mut n: u32 = 0;
+  count(mut n); count(mut n);
+  ret last(more, 0) + n as i32 + last(xs[0..0], 100);
+}
+//= all([1, 2]) -> 142
+//= factorial(5) -> 120
+//= factorial(13) -> trap
+
+// A function that a constant is made with.
+@target(avx2) comptime fn square(n: u32) u32 { ret n * n; }
+const NINE: u32 = square(3);
+pub fn nine(x: u32) u32 { ret NINE + square(x); }
+//= nine(2) -> 13
