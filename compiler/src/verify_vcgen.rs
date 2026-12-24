@@ -3262,7 +3262,8 @@ impl<'a> VcGen<'a> {
             Stmt::While { cond, invariants, decreases, body, span } => {
                 self.while_loop(cond, invariants, decreases, body, *span, env, m);
             }
-            Stmt::ForRange { var, start, end, inclusive, invariants, body, span } => {
+            // A sum of `@lanes` is any number after the loop, as is everything the loop changes.
+            Stmt::ForRange { lanes: _, var, start, end, inclusive, invariants, body, span } => {
                 self.for_loop(var, (start, end, *inclusive), invariants, body, *span, env, m);
             }
             Stmt::Ret { value, span } => {

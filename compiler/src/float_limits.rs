@@ -19,6 +19,7 @@
 
 use crate::ast::*;
 use crate::ast_walk::{callee_name, field_path, mentions, overlap, reads_place, root_of};
+use crate::span::Span;
 use crate::verify_engine::same_code;
 
 /// `target = largest or smallest of target and value`
@@ -30,6 +31,8 @@ pub struct Limit<'a> {
     pub largest: bool,
     /// The old value comes first in the comparison, so a NaN in `value` replaces it.
     pub takes_nan: bool,
+    /// The statement that changes `target`.
+    pub step: Span,
 }
 
 pub struct LimitLoop<'a> {
@@ -82,11 +85,11 @@ pub fn limit_loop<'a>(body: &'a Block, inp: &LimitInput) -> Option<LimitLoop<'a>
 }
 
 fn limit<'a>(st: &'a Stmt, inp: &LimitInput) -> Option<Limit<'a>> {
-    let (target, (largest, first, second)) = match st {
-        Stmt::Assign { target, op: AssignOp::Set, value, .. } => (target, larger_of(value, inp)?),
+    let (target, step, (largest, first, second)) = match st {
+        Stmt::Assign { target, op: AssignOp::Set, value, span } => (target, *span, larger_of(value, inp)?),
         // `if x > m { m = x; }`
         Stmt::If { cond, then_blk: Block { stmts, tail: None, .. }, else_blk: None, .. } => match &stmts[..] {
-            [Stmt::Assign { target, op: AssignOp::Set, value, .. }] => (target, picked(cond, value, target)?),
+            [Stmt::Assign { target, op: AssignOp::Set, value, span }] => (target, *span, picked(cond, value, target)?),
             _ => return None,
         },
         _ => return None,
@@ -94,7 +97,7 @@ fn limit<'a>(st: &'a Stmt, inp: &LimitInput) -> Option<Limit<'a>> {
     let takes_nan = same_code(first, target);
     let value = if takes_nan { second } else { first };
     (takes_nan || same_code(second, target)).then_some(())?;
-    Some(Limit { target, value, ty: (inp.float_type)(target)?, largest, takes_nan })
+    Some(Limit { target, value, ty: (inp.float_type)(target)?, largest, takes_nan, step })
 }
 
 /// `(true, a, b)` for something that is `if a > b { a } else { b }`, `(false, a, b)` for `if a < b { a } else { b }`.

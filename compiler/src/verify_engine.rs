@@ -1127,8 +1127,8 @@ fn canon_block(blk: &Block, out: &mut String) {
                 out.push(')');
                 canon_block(body, out);
             }
-            Stmt::ForRange { var, start, end, inclusive, invariants, body, .. } => {
-                out.push_str("for(");
+            Stmt::ForRange { lanes, var, start, end, inclusive, invariants, body, .. } => {
+                out.push_str(if lanes.is_some() { "lanes-for(" } else { "for(" });
                 out.push_str(var);
                 out.push(':');
                 canon_expr(start, out);

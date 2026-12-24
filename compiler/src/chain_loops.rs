@@ -169,7 +169,7 @@ impl Chains<'_> {
         let tail = total.clone();
         let mut rounds = Rounds { m, facts: &mut *self.facts, of: self.of, complete: self.complete, total, counts: counts_items, bound: Vec::new(), span: e.span };
         let body = Block { stmts: rounds.of_steps(&steps, values)?, tail: None, span: e.span };
-        stmts.push(Stmt::ForRange { var: at, start, end, inclusive: false, invariants: Vec::new(), body, span: e.span });
+        stmts.push(Stmt::ForRange { lanes: None, var: at, start, end, inclusive: false, invariants: Vec::new(), body, span: e.span });
         self.made += 1;
         Some(Block { stmts, tail: Some(Box::new(tail)), span: e.span })
     }

@@ -369,16 +369,17 @@ impl SmpSpan {
 // A loop that looks at its elements runs in blocks of this many iterations. A shorter one is not worth a look.
 const SMP_BLOCK: u32 = 512;
 const SMP_WORTH: u32 = 32;
-trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self, most: u64) -> Self; fn steps_end(self, end: Self, of: u64, least: u64) -> Self; }
+trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self, most: u64) -> Self; fn rounds(self, end: Self) -> u64; fn steps_end(self, end: Self, of: u64, least: u64) -> Self; }
 // `MOST` is the largest `f64` that is not above the largest number of the type.
 macro_rules! __smp_whole { ($($t:ident $u:ident)*) => { $(impl SmpWhole for $t {
     const LEAST: f64 = $t::MIN as f64; const MOST: f64 = ($t::MAX - (($t::MAX as u128) >> 53) as $t) as f64;
     #[inline(always)] fn whole(self) -> f64 { self as f64 }
     #[inline(always)] fn long_enough(self, end: Self) -> bool { self < end && end.wrapping_sub(self) as $u as u64 >= SMP_WORTH as u64 }
     #[inline(always)] fn block_end(self, end: Self, most: u64) -> Self { if end.wrapping_sub(self) as $u as u64 > most { self.wrapping_add(most as $t) } else { end } }
+    #[inline(always)] fn rounds(self, end: Self) -> u64 { if self < end { end.wrapping_sub(self) as $u as u64 } else { 0 } }
     #[inline(always)] fn steps_end(self, end: Self, of: u64, least: u64) -> Self {
-        let rounds = end.wrapping_sub(self) as $u as u64;
-        if self < end && rounds >= least { end - (rounds % of) as $t } else { self }
+        let rounds = self.rounds(end);
+        if rounds >= least { end - (rounds % of) as $t } else { self }
     }
 })* } }
 __smp_whole! { i8 u8 i16 u16 i32 u32 i64 u64 isize usize u8 u8 u16 u16 u32 u32 u64 u64 usize usize }
@@ -386,6 +387,8 @@ __smp_whole! { i8 u8 i16 u16 i32 u32 i64 u64 isize usize u8 u8 u16 u16 u32 u32 u
 #[inline(always)] fn __smp_block_end<T: SmpWhole>(from: T, end: T) -> T { from.block_end(end, SMP_BLOCK as u64) }
 // The end of a block of at most `most` iterations. `from` is before `end`.
 #[inline(always)] fn __smp_block_of<T: SmpWhole>(from: T, end: T, most: u64) -> T { from.block_end(end, most) }
+// How many iterations a loop has.
+#[inline(always)] fn __smp_rounds<T: SmpWhole>(from: T, end: T) -> u64 { from.rounds(end) }
 // Where the last whole step of `of` iterations ends: at `from` if there are fewer than `least` iterations.
 #[inline(always)] fn __smp_steps_end<T: SmpWhole>(from: T, end: T, of: u64, least: u64) -> T { from.steps_end(end, of, least) }
 // The largest or smallest of the lanes that a loop kept. It is not sure when it is a zero and there are zeros of both
@@ -1667,6 +1670,8 @@ mod __smp_simd {
                 /// # Safety: all lanes must be inside `xs`.
                 #[inline(always)] pub unsafe fn store_unchecked(self, xs: &mut [$t], at: usize) { unsafe { *xs.as_mut_ptr().add(at).cast() = self.out().arr() } }
                 #[inline(always)] pub fn lane(self, i: usize) -> $t { Self::one_nan(self.arr()[i]) }
+                // For generated code that goes on with plain floats, where a NaN may have any bits.
+                #[inline(always)] pub fn __smp_part(self, i: usize) -> $t { self.arr()[i] }
                 #[inline(always)] pub fn with_lane(self, i: usize, x: $t) -> Self { let mut a = self.arr(); a[i] = x; Self::of(a) }
             }
             impl PartialEq for $v { #[inline(always)] fn eq(&self, o: &Self) -> bool { self.arr() == o.arr() } }

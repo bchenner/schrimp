@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::float_limits::{Limit, LimitInput, LimitLoop, limit_loop};
+use crate::lane_sums::LANES;
 use crate::measured_loops::size_without_checks;
 
 /// A loop of fewer rounds is not worth the start and the end of the vectors.
@@ -38,6 +39,32 @@ fn index_in(list: &mut Vec<String>, x: String) -> usize {
     })
 }
 
+/// How far apart the elements of two rounds are.
+fn stride(head: &ForHead, plan: &HoistPlan) -> i64 {
+    let steps = |p: &Poly| p.terms.iter().filter(|t| t.vars == [head.var]).map(|t| t.coef.abs()).max();
+    plan.spans.iter().flat_map(|(_, c)| c.index.iter().filter_map(steps)).max().unwrap_or(1)
+}
+
+/// Where `s += x` goes in a loop with `@lanes`.
+#[derive(Clone)]
+pub(super) enum LanePlace {
+    /// To the part that the round adds to.
+    Part(String),
+    /// To a number of its own, which a vector adds to the part later.
+    Number(String),
+}
+
+impl LanePlace {
+    /// `s += x` or `s -= x`
+    pub(super) fn step(&self, op: AssignOp, x: &str) -> String {
+        match self {
+            LanePlace::Part(t) => format!("{} {} {};", t, op.as_str(), x),
+            LanePlace::Number(n) if op == AssignOp::Sub => format!("{} = -({});", n, x),
+            LanePlace::Number(n) => format!("{} = {};", n, x),
+        }
+    }
+}
+
 /// A loop for the largest and smallest floats (`float_limits`), and how many rounds it does in a step.
 pub(super) struct LimitPlan<'a> {
     of: LimitLoop<'a>,
@@ -66,16 +93,15 @@ impl RustGen {
             is_own: &|f| self.fn_params.contains_key(f),
             erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
         })?;
-        let size = self.measured_input(head, body, plan, sums, size_without_checks)?;
+        let steps: Vec<Span> = of.limits.iter().map(|l| l.step).collect();
+        let size = self.measured_input(head, body, plan, sums, &steps, size_without_checks)?;
         // About four vectors: a CPU has as many operations under way.
         let bytes: usize = of.limits.iter().map(|l| 16 / vector_of(l.ty).1).sum();
         let mut rounds = if bytes <= 4 { 16 } else if bytes <= 8 { 8 } else { 4 };
         while rounds > 4 && rounds * size > MAX_SIZE {
             rounds /= 2;
         }
-        let steps = |p: &Poly| p.terms.iter().filter(|t| t.vars == [head.var]).map(|t| t.coef.abs()).max();
-        let stride = plan.spans.iter().flat_map(|(_, c)| c.index.iter().filter_map(steps)).max().unwrap_or(1);
-        (rounds * size <= MAX_SIZE).then_some(LimitPlan { of, rounds, stride })
+        (rounds * size <= MAX_SIZE).then_some(LimitPlan { of, rounds, stride: stride(head, plan) })
     }
 
     /// First as many steps of `rounds` rounds as there are, with every limit in several lanes. Then the loop as it is
@@ -174,7 +200,7 @@ impl RustGen {
             for (v, (kind, lanes)) in vectors.iter().enumerate() {
                 for (at, _) in lanes.iter().enumerate().filter(|(_, (j, _))| target_of[*j] == k) {
                     largest = kind.1;
-                    found.push(format!("__smp_m{}.lane({})", v, at));
+                    found.push(format!("__smp_m{}.__smp_part({})", v, at));
                 }
             }
             self.line(&format!("let __smp_r{} = __smp_limit(&[{}], {}, &mut __smp_sure);", k, found.join(", "), largest));
@@ -183,6 +209,143 @@ impl RustGen {
         let set = |(k, m): (usize, &String)| format!("if __smp_r{k} == __smp_r{k} {{ {m} = __smp_r{k}; }}");
         let sets: Vec<String> = targets.iter().enumerate().map(set).collect();
         self.line(&format!("if __smp_sure {{ {} }} else {{ __smp_from = {}; }}", sets.join(" "), from));
+    }
+}
+
+/// The sums of a loop with `@lanes` (`lane_sums`).
+impl RustGen {
+    /// `f32` or `f64`, or nothing for a float whose type only rustc knows.
+    pub(super) fn float_type(&self, e: &Expr) -> Option<&'static str> {
+        match self.ty(e) {
+            Ty::AnyFloat if !self.facts.is_complete(&self.current_fn_name) => Some(""),
+            t => t.float(),
+        }
+    }
+
+    /// Runs `code`, which writes the rounds of a loop, with the parts of its sums in arrays, and adds them up after it.
+    pub(super) fn add_in_parts(&mut self, head: &ForHead, code: impl FnOnce(&mut Self)) {
+        if head.sums.is_empty() {
+            return code(self);
+        }
+        let outer = self.lane_steps.clone();
+        for (k, s) in (head.first_sum..).zip(&head.sums) {
+            self.line(&format!("let mut __smp_sum{} = [0.0{}; {}];", k, s.ty, LANES));
+            let part = LanePlace::Part(format!("__smp_sum{}[__smp_lane{}]", k, head.first_sum));
+            self.lane_steps.extend(s.steps.iter().map(|x| ((x.start, x.end), part.clone())));
+        }
+        self.line(&format!("let mut __smp_lane{} = {}usize;", head.first_sum, LANES - 1));
+        code(self);
+        self.lane_steps = outer;
+        for (k, s) in (head.first_sum..).zip(&head.sums) {
+            self.add_up(s, |r| format!("(__smp_sum{}[{}] + __smp_sum{}[{}])", k, r, k, r + LANES / 2));
+        }
+    }
+
+    /// The first line of a round.
+    pub(super) fn next_lane(&mut self, head: &ForHead) {
+        if !head.sums.is_empty() {
+            self.line(&format!("__smp_lane{0} = (__smp_lane{0} + 1) & {1};", head.first_sum, LANES - 1));
+        }
+    }
+
+    /// Adds the parts to the variable. `two(r)` is part `r` and part `r + 4` together.
+    fn add_up(&mut self, sum: &LaneSum, two: impl Fn(usize) -> String) {
+        let s = self.target_str(&sum.target);
+        self.line(&format!("{} = {} + (({} + {}) + ({} + {}));", s, s, two(0), two(2), two(1), two(3)));
+    }
+
+    /// `cont`
+    pub(super) fn next_round(&self) -> &'static str {
+        // A loop that goes by eights has no other loop in it.
+        let by_eights = self.lane_steps.values().any(|p| matches!(p, LanePlace::Number(_)));
+        if by_eights { "break '__smp_round;" } else { "continue;" }
+    }
+
+    /// Whether the loop can go by eights, with the parts in vectors. The result tells if a vector holds numbers of one
+    /// round, not numbers for one sum.
+    pub(super) fn plan_lanes(&self, head: &ForHead, body: &Block, plan: &HoistPlan, sums: &SumPlan) -> Option<bool> {
+        let known = head.sums.iter().all(|s| !s.ty.is_empty());
+        if !self.release || self.no_hoist || self.plain_arith || !known || head.inclusive || self.most_rounds(head) < LANES as i128 {
+            return None;
+        }
+        let steps: Vec<Span> = head.sums.iter().flat_map(|s| s.steps.iter().copied()).collect();
+        let size = self.measured_input(head, body, plan, sums, &steps, size_without_checks)?;
+        let woven = head.sums.len() as i64 == stride(head, plan) || head.sums.iter().all(|s| s.of_fields);
+        (size * (2 * LANES - 1) <= MAX_SIZE).then_some(woven)
+    }
+
+    /// Steps of eight rounds, each of which gives one number for each addition of the body, and vectors that add them to
+    /// the parts. The last rounds do the same with `0.0` for those that are missing: that changes nothing, because a part
+    /// is never `-0.0`.
+    pub(super) fn emit_lanes(&mut self, head: &ForHead, from: &str, body: &Block, woven: bool) {
+        // Which parts, below 4, of which sums a vector holds. Another one has the parts that are 4 higher.
+        let mut vectors: Vec<(&str, Vec<(usize, usize)>)> = Vec::new();
+        for ty in ["f32", "f64"] {
+            let of: Vec<usize> = (0..head.sums.len()).filter(|j| head.sums[*j].ty == ty).collect();
+            let lanes = arrange(of.len(), LANES / 2, woven, vector_of(ty).1);
+            vectors.extend(lanes.into_iter().map(|v| (ty, v.into_iter().map(|(j, r)| (of[j], r)).collect())));
+        }
+        for k in 0..2 * vectors.len() {
+            self.line(&format!("let mut __smp_t{} = {}::splat(0.0);", k, vector_of(vectors[k / 2].0).0));
+        }
+        self.line(&format!("let mut __smp_from = {};", from));
+        self.line(&format!("let __smp_stop = __smp_steps_end(__smp_from, __smp_end, {}, {});", LANES, LANES));
+        self.line("while __smp_from < __smp_stop {");
+        self.indent += 1;
+        (0..LANES).for_each(|r| self.emit_round(head, body, r, ""));
+        self.emit_additions(head, &vectors, LANES);
+        self.line(&format!("__smp_from += {};", LANES));
+        self.indent -= 1;
+        self.line("}");
+        self.line("let __smp_rest = __smp_rounds(__smp_from, __smp_end);");
+        (0..LANES - 1).for_each(|r| self.emit_round(head, body, r, &format!("if __smp_rest > {} ", r)));
+        self.emit_additions(head, &vectors, LANES - 1);
+        for k in 0..vectors.len() {
+            self.line(&format!("let __smp_w{} = __smp_t{}.add(__smp_t{});", k, 2 * k, 2 * k + 1));
+        }
+        for (j, s) in head.sums.iter().enumerate() {
+            let two = |r: usize| {
+                let place = |(k, (_, lanes)): (usize, &(&str, Vec<_>))| Some((k, lanes.iter().position(|l| *l == (j, r))?));
+                let (k, at) = vectors.iter().enumerate().find_map(place).expect("every part is in a vector");
+                format!("__smp_w{}.__smp_part({})", k, at)
+            };
+            self.add_up(s, two);
+        }
+    }
+
+    /// Round `__smp_from + r`, if `cond` holds. What it adds goes to `__smp_x<sum>_<step>_<r>`.
+    fn emit_round(&mut self, head: &ForHead, body: &Block, r: usize, cond: &str) {
+        let outer = self.lane_steps.clone();
+        for (j, s) in head.sums.iter().enumerate() {
+            for (q, step) in s.steps.iter().enumerate() {
+                let x = format!("__smp_x{}_{}_{}", j, q, r);
+                self.line(&format!("let mut {} = 0.0{};", x, s.ty));
+                self.lane_steps.insert((step.start, step.end), LanePlace::Number(x));
+            }
+        }
+        self.line(&format!("{}{{ '__smp_round: {{ let {} = __smp_from + {};", cond, head.var, r));
+        self.indent += 1;
+        self.emit_block_body(body);
+        self.indent -= 1;
+        self.line("} }");
+        self.lane_steps = outer;
+    }
+
+    /// Adds the numbers of the first `rounds` rounds to the parts, in the order of the additions in the body.
+    fn emit_additions(&mut self, head: &ForHead, vectors: &[(&str, Vec<(usize, usize)>)], rounds: usize) {
+        let steps = |j: usize| head.sums[j].steps.len();
+        for q in 0..(0..head.sums.len()).map(steps).max().unwrap_or(0) {
+            for (k, (ty, lanes)) in vectors.iter().enumerate().filter(|(_, (_, lanes))| lanes.iter().any(|(j, _)| q < steps(*j))) {
+                for half in 0..2 {
+                    let number = |(j, r): &(usize, usize)| match r + half * LANES / 2 {
+                        r if r < rounds && q < steps(*j) => format!("__smp_x{}_{}_{}", j, q, r),
+                        _ => "0.0".to_string(),
+                    };
+                    let xs: Vec<String> = lanes.iter().map(number).collect();
+                    self.line(&format!("__smp_t{0} = __smp_t{0}.add({1});", 2 * k + half, vector(vector_of(ty).0, &xs)));
+                }
+            }
+        }
     }
 }
 
@@ -277,5 +440,46 @@ mod tests {
         let both = release("for x in xs { o = max_f32(x, o); m = max_f32(m, x); }");
         assert_eq!(both.matches("__smp_nan_f32.or(").count(), 2, "two vectors, each looked at once");
         assert!(!release("for x in xs { m = max_f32(x, m); }").contains("__smp_nan_f32"));
+    }
+
+    #[test]
+    fn sums_go_by_eights() {
+        let by_eights = |code: &str| release(code).contains("__smp_rounds(");
+        for (body, fast) in [
+            ("m += xs[i];", true),
+            ("m += xs[i] * ys[i]; d -= (xs[i] as f64) * ds[i];", true),
+            ("let x = xs[i]; m += x; o -= x * x; m += 1.0;", true),
+            ("if xs[i] > k { m += xs[i]; } else { o += 1.0; }", true),
+            ("if xs[i] > k { cont; } m += xs[i];", true),
+            ("m += xs[3 * i]; o += xs[3 * i + 1]; p += xs[3 * i + 2];", true),
+            // An index from the data, a loop, and a number from the round before.
+            ("m += xs[us[i] as usize];", false),
+            ("for j in 0..n { m += xs[j]; }", false),
+            ("o = o * k + xs[i]; m += o;", false),
+        ] {
+            assert_eq!(by_eights(&format!("@lanes for i in 0..n {{ {body} }}")), fast, "{body}");
+        }
+        assert!(!by_eights("for i in 0..n { m += xs[i]; }"), "without `@lanes`");
+        assert!(!by_eights("@lanes for i in 0..7 { m += xs[i]; }"), "no eight rounds");
+        assert!(!by_eights("@lanes for i in 0..=n { m += xs[i]; }"), "a range that includes its end");
+    }
+
+    #[test]
+    fn a_sum_is_added_up_in_a_fixed_order() {
+        let code = "@lanes for i in 0..n { for j in us { m += xs[j as usize]; } }";
+        let sum = "m = m + (((__smp_sum0[0] + __smp_sum0[4]) + (__smp_sum0[2] + __smp_sum0[6])) + ((__smp_sum0[1] + __smp_sum0[5]) + (__smp_sum0[3] + __smp_sum0[7])));";
+        assert!(release(code).contains(sum), "{}", release(code));
+        // The vectors hold parts 0 to 3 and 4 to 7.
+        let fast = release("@lanes for x in xs { m += x; }");
+        for part in [
+            "__smp_t0 = __smp_t0.add(F32x4::new(__smp_x0_0_0, __smp_x0_0_1, __smp_x0_0_2, __smp_x0_0_3));",
+            "__smp_t1 = __smp_t1.add(F32x4::new(__smp_x0_0_4, __smp_x0_0_5, __smp_x0_0_6, 0.0));",
+            "let __smp_w0 = __smp_t0.add(__smp_t1);",
+            "m = m + ((__smp_w0.__smp_part(0) + __smp_w0.__smp_part(2)) + (__smp_w0.__smp_part(1) + __smp_w0.__smp_part(3)));",
+        ] {
+            assert!(fast.contains(part), "{part}\n{fast}");
+        }
+        let points = release("@lanes for i in 0..n { m += xs[3 * i]; o += xs[3 * i + 1]; p += xs[3 * i + 2]; }");
+        assert!(points.contains("__smp_t0 = __smp_t0.add(F32x4::new(__smp_x0_0_0, __smp_x1_0_0, __smp_x2_0_0, __smp_x0_0_1));"), "{points}");
     }
 }

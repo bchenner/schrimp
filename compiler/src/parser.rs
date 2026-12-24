@@ -18,6 +18,7 @@ const EACH_IN: &str = "__in_";
 
 /// The parts of a loop that was written as `for x in xs`.
 pub struct ForEach<'a> {
+    pub lanes: Option<Span>,
     pub var: &'a str,
     pub list: &'a Expr,
     pub invariants: &'a [Contract],
@@ -27,8 +28,8 @@ pub struct ForEach<'a> {
 
 pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
     match st {
-        Stmt::ForRange { var, end, invariants, body, .. } => match &end.kind {
-            ExprKind::Field(list, _) => Some(ForEach { var: var.strip_prefix(EACH_AT)?, list, invariants, body }),
+        Stmt::ForRange { lanes, var, end, invariants, body, .. } => match &end.kind {
+            ExprKind::Field(list, _) => Some(ForEach { lanes: *lanes, var: var.strip_prefix(EACH_AT)?, list, invariants, body }),
             _ => None,
         },
         Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) => match &b.stmts[..] {
@@ -949,6 +950,10 @@ impl Parser {
             if self.eat(&TokenKind::Semi) {
                 continue;
             }
+            if self.at(&TokenKind::At) && self.is_loop_attr() {
+                stmts.push(self.parse_loop_attr());
+                continue;
+            }
             if begins_item(&self.peek().kind) && Self::contextual_ident_name(&self.peek().kind).is_none() {
                 let tok = self.peek().clone();
                 let msg = format!("expected `}}` before {}", tok.kind.shown());
@@ -968,7 +973,7 @@ impl Parser {
                     stmts.push(Stmt::GhostBlock { body, span });
                 }
                 TokenKind::While => stmts.push(self.parse_while()),
-                TokenKind::For => stmts.push(self.parse_for()),
+                TokenKind::For => stmts.push(self.parse_for(None)),
                 TokenKind::Ret => stmts.push(self.parse_ret()),
                 TokenKind::Ident(w) if w == "return" => {
                     self.wrong_word("return", "ret");
@@ -1143,7 +1148,28 @@ impl Parser {
         }
     }
 
-    fn parse_for(&mut self) -> Stmt {
+    /// `@lanes`, or something else with an `@` right before a loop.
+    fn is_loop_attr(&self) -> bool {
+        match &self.peek_at(1).kind {
+            TokenKind::Ident(name) => name == "lanes" || matches!(self.peek_at(2).kind, TokenKind::For | TokenKind::While),
+            _ => false,
+        }
+    }
+
+    fn parse_loop_attr(&mut self) -> Stmt {
+        let at = self.advance().span;
+        let (name, name_span) = self.expect_ident();
+        let at = at.merge(name_span);
+        let hint = "write `@lanes for .. { s += x; }`: the float sums of the loop are added up in eight parts";
+        if name != "lanes" {
+            self.fail(Diagnostic::error("SYN001", format!("a loop has no attribute `@{}`", name), at, hint));
+        } else if !self.at(&TokenKind::For) {
+            self.fail(Diagnostic::error("SYN001", format!("expected a `for` loop after `@lanes`, found {}", self.peek().kind.shown()), at, hint));
+        }
+        self.parse_for(Some(at))
+    }
+
+    fn parse_for(&mut self, lanes: Option<Span>) -> Stmt {
         let start = self.expect(&TokenKind::For, "`for`");
         let (var, var_span) = self.expect_ident();
         let in_span = self.expect(&TokenKind::In, "`in`");
@@ -1163,7 +1189,7 @@ impl Parser {
             }
         }
         let mut body = self.parse_block();
-        let span = start.merge(body.span);
+        let span = lanes.unwrap_or(start).merge(body.span);
         let Some(end) = second else {
             // Every part gets a place of its own in the text: later stages find the type of a value by it.
             let whole = first.span;
@@ -1180,6 +1206,7 @@ impl Parser {
             let first_line = Stmt::Let { is_mut: false, is_ghost: false, name: var, name_span: var_span, ty: None, value: item, span: var_span.merge(whole) };
             body.stmts.insert(0, first_line);
             let each = Stmt::ForRange {
+                lanes,
                 var: at,
                 start: Expr { kind: ExprKind::Int(0), span: start },
                 end: Expr { kind: ExprKind::Field(Box::new(list), "len".into()), span: start.merge(whole) },
@@ -1193,7 +1220,7 @@ impl Parser {
                 Some(bind) => Stmt::Expr(Expr { kind: ExprKind::Block(Block { stmts: vec![bind, each], tail: None, span }), span }),
             };
         };
-        Stmt::ForRange { var, start: first, end, inclusive, invariants, body, span }
+        Stmt::ForRange { lanes, var, start: first, end, inclusive, invariants, body, span }
     }
 
     /// A word of other languages. What is meant is clear, so reading goes on.
@@ -1990,7 +2017,18 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_keeps_its_attribute() {
+        let src = "fn f(xs: []f32) {\n  let mut s = 0.0;\n  // all\n  @lanes for x in xs { s += x; } // done\n  @lanes\n  for i in 0..3 { s -= xs[i]; }\n}\n";
+        let want = "fn f(xs: []f32) {\n  let mut s = 0.0;\n  // all\n  @lanes\n  for x in xs {\n    s += x;\n  } // done\n  @lanes\n  for i in 0..3 {\n    s -= xs[i];\n  }\n}\n";
+        let (prog, errors) = parse(lex(src).0);
+        assert!(errors.is_empty());
+        assert_eq!(format_source(&prog, src, FmtMode::Human), want);
+        assert_eq!(format_source(&prog, src, FmtMode::Compact), "fn f(xs:[]f32){let mut s=0.0;@lanes for x in xs{s+=x}@lanes for i in 0..3{s-=xs[i]}}");
+    }
+
+    #[test]
     fn an_error_says_what_to_write() {
+        let lanes = "write `@lanes for .. { s += x; }`: the float sums of the loop are added up in eight parts";
         for (src, code, message, label) in [
             ("fn f(xs: Vec<f32>) {}", "SYN001", "the types of `Vec` stand in square brackets", "write `Vec[T]`"),
             ("fn f(n: u32) u32 { ret (n; }", "SYN001", "expected `)`, found `;`", "expected `)`"),
@@ -1999,6 +2037,9 @@ mod tests {
             ("struct S { pub a: u32, b: u32 }", "SYN004", "a field has no `pub`: who sees the struct sees its fields", "leave it out"),
             ("test \"adds up\" { assert(true, \"\"); }", "SYN004", "the name of a test is a name, not a text", "write `t_adds_up`"),
             ("module a;", "SYN003", "expected a function or another item, found `module`", "the first line of a file is `mod name;`"),
+            ("fn f() { @lanes while g() { } }", "SYN001", "expected a `for` loop after `@lanes`, found `while`", lanes),
+            ("fn f(xs: []f32) { @simd for x in xs { } }", "SYN001", "a loop has no attribute `@simd`", lanes),
+            ("fn f() { g(); @total fn h() { }", "SYN001", "expected `}` before `@`", "this cannot stand in a block"),
         ] {
             let (_, errors) = parse(lex(src).0);
             let e = &errors[0];

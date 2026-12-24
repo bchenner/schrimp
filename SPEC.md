@@ -37,7 +37,7 @@ Param      := [ "cap" | "mut" | "move" | "out" ] Ident ":" Type ;
 Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { "," Expr } ;
 Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
-ForStmt    := "for" Ident "in" Expr [ ( ".." | "..=" ) Expr ] { "inv" [ Ident ":" ] Expr } Block ;
+ForStmt    := [ "@lanes" ] "for" Ident "in" Expr [ ( ".." | "..=" ) Expr ] { "inv" [ Ident ":" ] Expr } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
 Type       := Prim | "[]" Type | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
 Block      := "{" { Stmt } [ Expr ] "}" ;

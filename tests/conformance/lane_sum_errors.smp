@@ -1,0 +1,35 @@
+mod lane_sum_errors;
+// What a loop with `@lanes` cannot do. A `break` that ends a loop inside, and a `ret` that ends a closure, are fine.
+
+pub struct Total { sum: f32 }
+
+pub fn fine(xs: []f32, w: usize) f32 {
+  let mut s: f32 = 0.0;
+  @lanes for i in 0..xs.len / w { for x in 0..w { if x > 9 { break; } s += xs[i * w + x]; } let f = |v| { if v > 1.0 { ret 1.0; } v }; s -= f(xs[i]); }
+  ret s;
+}
+
+pub fn no_sum(xs: []f32, mut out: []f32) { @lanes for i in 0..xs.len { out[i] += xs[i]; } } //! LAN001 no float variable from outside of this `@lanes` loop
+pub fn whole_numbers(xs: []i32) i32 { let mut n: i32 = 0; @lanes for x in xs { n += x; } ret n; } //! LAN001 write `let mut s: f32 = 0.0;` before the loop
+pub fn a_field(xs: []f32, mut t: Total) { @lanes for x in xs { t.sum += x; } } //! LAN001 `s += x;` in it
+pub fn its_own(xs: []f32) { @lanes for x in xs { let mut s: f32 = 0.0; s += x; } } //! LAN001 no float variable
+pub fn a_product(xs: []f32) f32 { let mut p: f32 = 1.0; @lanes for x in xs { p *= x; } ret p; } //! LAN001 no float variable
+
+pub fn read(xs: []f32) f32 { let mut s: f32 = 0.0; let mut m: f32 = 0.0; @lanes for x in xs { s += x; m = max_f32(m, s); } ret m; } //! LAN002 `s` is a sum of a `@lanes` loop, so it has no value before the loop ends
+pub fn read_first(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { if s < 9.0 { s += x; } } ret s; } //! LAN002 read it after the loop
+pub fn in_the_step(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { s += x * s; } ret s; } //! LAN002 no value
+pub fn in_a_proof(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs inv s >= 0.0 { s += x; } ret s; } //! LAN002 no value
+pub fn set(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { s += x; if x < 0.0 { s = 0.0; } } ret s; } //! LAN002 only `+=` and `-=` may change it
+pub fn grown(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { s += x; s *= 0.5; } ret s; } //! LAN002 only `+=` and `-=` may change it
+pub fn spelled_out(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { s -= x; s = s + x; } ret s; } //! LAN002 `s` is a sum
+pub fn from_a_closure(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { let mut add = |v| { s += v; }; add(x); } ret s; } //! LAN002 a closure cannot add to `s`
+pub fn two(xs: []f32, w: usize) f32 { let mut s: f32 = 0.0; @lanes for y in 0..xs.len / w { @lanes for x in 0..w { s += xs[y * w + x]; } } ret s; } //! LAN002 remove one of the two `@lanes`
+
+pub fn stops(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { if x < 0.0 { break; } s += x; } ret s; } //! LAN003 `break` would end a `@lanes` loop before its last round
+pub fn returns(xs: []f32) f32 { let mut s: f32 = 0.0; @lanes for x in xs { if x < 0.0 { ret 0.0; } s += x; } ret s; } //! LAN003 `ret` would end
+fn checked(x: f32) f32!str { if x < 0.0 { ret err("low"); } ret ok(x); }
+pub fn fails(xs: []f32) f32!str { let mut s: f32 = 0.0; @lanes for x in xs { s += checked(x)?; } ret ok(s); } //! LAN003 let the loop run to its end
+
+@lanes fn before_a_function(xs: []f32) f32 { let mut s: f32 = 0.0; for x in xs { s += x; } ret s; } //! LAN004 `@lanes` stands before a `for` loop
+@diff fn in_a_derivative(x: f32) f32 { let mut s: f32 = 0.0; @lanes for i in 0..4 { s += x * 0.5; } ret s; } //! LAN004 cannot stand in a `@diff` function
+gpu fn in_a_kernel(xs: []f32, mut out: []f32) { let mut s: f32 = 0.0; @lanes for i in 0..4 { s += xs[i]; } out[tid] = s; } //! GPU014 `@lanes`
