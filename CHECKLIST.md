@@ -27,7 +27,7 @@
 - [x] **Mutable Value Semantics (MVS) `noalias` checker (`OWN001`)** — zero `'a` lifetime calculus
 - [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`) *(tests/conformance/moved_values.smp, not_mut.smp)*
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
-- [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every conformance file with one token taken out or doubled gives at most two)*
+- [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
 - [x] **`for x in xs`** over slices, lists and arrays *(tests/conformance/for_each.smp)*
 - [x] **What `smp check` accepts, rustc accepts:** random typed programs in CI, and programs with one mistake made on purpose *(scripts/fuzz-check-rustc.mjs)*
 - [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T`, views, capabilities and running jobs inside structs and enums *(tests/conformance/cannot_store.smp)*

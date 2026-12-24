@@ -434,6 +434,7 @@ impl Formatter<'_> {
                 self.write_type_params(&e.type_params);
                 self.sp();
                 self.out.push('{');
+                self.sp();
                 for (i, v) in e.variants.iter().enumerate() {
                     if i > 0 {
                         self.out.push(',');
@@ -446,6 +447,7 @@ impl Formatter<'_> {
                         self.out.push(')');
                     }
                 }
+                self.sp();
                 self.out.push('}');
             }
             Item::Spec(sp) => {
@@ -919,7 +921,12 @@ impl Formatter<'_> {
             ExprKind::StructLit { .. } if self.no_struct => self.in_brackets(true, expr),
             ExprKind::StructLit { name, fields, rest } => {
                 self.out.push_str(name);
+                self.sp();
                 self.out.push('{');
+                let inside = !fields.is_empty() || rest.is_some();
+                if inside {
+                    self.sp();
+                }
                 for (i, (k, v)) in fields.iter().enumerate() {
                     if i > 0 {
                         self.out.push(',');
@@ -937,6 +944,9 @@ impl Formatter<'_> {
                     }
                     self.out.push_str("..");
                     self.write_expr(r);
+                }
+                if inside {
+                    self.sp();
                 }
                 self.out.push('}');
             }

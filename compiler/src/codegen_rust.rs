@@ -1148,7 +1148,7 @@ impl RustGen {
         }
         for p in &f.sig.params {
             self.nums.bind_param(p, &f.sig.type_params);
-            if let Some(rank) = vec_rank_of_type(&p.ty) {
+            if let Some(rank) = self.vec_rank(&p.ty) {
                 self.names.vec_vars.insert(p.name.clone(), rank);
             }
             if let TypeExpr::Named(sn, _) = &p.ty {
