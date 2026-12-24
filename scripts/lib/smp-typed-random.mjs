@@ -424,6 +424,8 @@ class Fn {
           },
           () => `(${this.value(t)}).${R.pick(['wrapping_add', 'wrapping_mul', 'saturating_sub', 'min', 'max'])}(${e(t)})`,
           () => `(${e(t)} << ${R.int(8)})`,
+          () => `${R.pick(['min', 'max'])}_${t.s}(${e(t)}, ${e(t)})`,
+          () => `clamp_${t.s}(${e(t)}, ${e(t)}, ${e(t)})`,
           () => `larger(${e(t)}, ${e(t)})`,
           () => `total(${this.borrowed(slice(t))})`,
           () => `middle(${e(t)}, ${e(t)}, ${e(t)})`,

@@ -227,6 +227,12 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
       const x = anyExpr(sc, 0);
       if (isInt(x.ty)) return { k: 'match', x, arms: [0n, 1n, 2n].slice(0, R.range(1, 3)).map((n) => [n, expr(sc, ty, d - 1)]), d: expr(sc, ty, d - 1), ty };
     }
+    if (c < 88 && R.chance(0.5)) {
+      // The limits are mostly literals: they bound the result, so an overflow check may go.
+      const near = () => (R.chance(0.7) ? literal(ty, cfg.edge && R.chance(0.2)) : expr(sc, ty, 0));
+      const what = R.pick(['min', 'max', 'clamp']);
+      return { k: 'limit', what, args: [expr(sc, ty, d - 1), near(), ...(what === 'clamp' ? [near()] : [])], ty };
+    }
     if (c < 88 && isInt(ty) && cfg.wrapping && vs.length) return { k: 'wrap', op: R.pick(['+', '-', '*']), l: v(R.pick(vs)), r: expr(sc, ty, d - 1), ty };
     if (c < 92 && vs.length && (isFloat(ty) || INT[ty][0])) return { k: 'neg', x: v(R.pick(vs)), ty };
     const as = vars(sc, isArray);
@@ -527,6 +533,7 @@ export function printProgram(prog) {
       case 'ifx': return `(${choice(e)})`;
       case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
+      case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'comptime': return `comptime { ${ex(e.x)} }`;
       default: throw new Error(e.k);
@@ -670,6 +677,11 @@ export function interpreter(prog) {
         case 'bin': return arith(e.op, ev(e.l), ev(e.r), e.ty);
         case 'shift': return shift(e.op, ev(e.l), ev(e.r), e.ty);
         case 'wrap': { const a = ev(e.l); const b = ev(e.r); return wrap(e.ty, e.op === '+' ? a + b : e.op === '-' ? a - b : a * b); }
+        case 'limit': {
+          const [x, lo, hi] = e.args.map(ev);
+          if (e.what === 'clamp') return x < lo ? lo : x > hi ? hi : x;
+          return (e.what === 'min' ? x < lo : x > lo) ? x : lo;
+        }
         case 'cmp': return compare[e.op](ev(e.l), ev(e.r));
         case 'logic': return e.op === '&&' ? ev(e.l) && ev(e.r) : ev(e.l) || ev(e.r);
         case 'not': return !ev(e.x);

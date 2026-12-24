@@ -366,7 +366,10 @@ function genFn(R, cfg, name, helpers) {
     if (k < 74) return to(anyE(d - 1), ty);
     if (k < 80) return guarded(ty, d);
     if (k < 84 && R.chance(0.3)) return stops(ty, d);
-    if (k < 84) return meth(R.pick(['min', 'max', 'wrapping_add', 'wrapping_sub', 'wrapping_mul', 'saturating_add']), expr(ty, d - 1), expr(ty, d - 1));
+    if (k < 84) {
+      const m = R.pick(['min', 'max', 'min', 'max', 'wrapping_add', 'wrapping_sub', 'wrapping_mul', 'saturating_add']);
+      return { ...meth(m, expr(ty, d - 1), expr(ty, d - 1)), word: m.startsWith('m') && R.chance(0.5) };
+    }
     if (k < 87 && ty === 'usize') return meth('saturating_sub', expr(ty, d - 1), expr(ty, d - 1));
     if (k < 90) return shift(R.chance(0.6), expr(ty, d - 1));
     if (k < 93 && INT[ty][0]) { const e = expr(ty, d - 1); if (!strict || e.lo > lowest(ty) || near()) return { k: 'neg', x: e, ty, ...clip(ty, -e.hi, -e.lo) }; }
@@ -827,7 +830,9 @@ export function printVerified(prog, marks = []) {
       // The outermost operator of an index is the one that a proof about the index removes the check of.
       case 'idx': return `${e.arr}[${ex(e.i).replace(/^\((.*)\)$/s, (all, x) => (balanced(x) ? x : all))}]`;
       case 'len': return `${e.arr}.len`;
-      case 'meth': return `${typed(e.x)}.${e.m}(${e.args.map(ex).join(', ')})`;
+      // `min_u32(a, b)` is `a.min(b)`.
+      case 'meth': if (e.word) return `${e.m}_${e.ty}(${[e.x, ...e.args].map((a) => ex(a)).join(', ')})`;
+        return `${typed(e.x)}.${e.m}(${e.args.map(ex).join(', ')})`;
       case 'ifx': return `(if ${ex(e.c)} { ${ex(e.a)} } else { ${ex(e.b)} })`;
       case 'match': return `(match ${ex(e.x)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'call': return `${e.fn}(${e.args.map(ex).join(', ')})`;
