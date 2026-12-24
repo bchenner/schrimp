@@ -869,7 +869,7 @@ class Fn {
       const { bounds } = f.param;
       const fits = bounds.includes('Num') ? [I32, U32, F32, F64] : bounds.includes('Ord') ? [I64, F32, USIZE, BOOL] : bounds.includes('Eq') ? [U8, U32, F32] : [STR, U32, VEC3, vec(U32), type('Item', 'struct')];
       const given = [...fits, ...(this.param && bounds.every((b) => this.param.bounds.includes(b)) ? [this.param, this.param] : [])];
-      const made = given.map((x) => ({ ...f, param: null, ret: put(f.ret, f.param, x), params: f.params.map((p) => ({ ...p, t: put(p.t, f.param, x) })) })).filter((g) => want(g.ret, g));
+      const made = given.map((x) => ({ ...f, param: null, ret: put(f.ret, f.param, x), params: f.params.map((p) => ({ ...p, t: put(p.t, f.param, x), takes: p.t === f.param })) })).filter((g) => want(g.ret, g));
       return made.length ? [R.pick(made)] : [];
     });
   }
@@ -896,11 +896,11 @@ class Fn {
           const { lent } = this;
           this.lent = [...outer, ...lent.filter((l) => l.isOut)];
           try { args[i] = this.value(p.t); } finally { this.lent = lent; }
-        } else if (p.mode === 'move') {
+        } else if (p.mode === 'move' || p.takes) {
           const text = this.expr(p.t, d - 1);
           // `move n` of a number makes `n` unusable as well.
           const v = this.visible().find((x) => x.name === text);
-          const word = this.R.chance(0.4) && (!v || v.moved || this.may(this.takeable(v)));
+          const word = p.mode === 'move' && this.R.chance(0.4) && (!v || v.moved || this.may(this.takeable(v)));
           if (word && v) v.moved = true;
           args[i] = word ? `move ${text}` : text;
         } else if (p.t.k === 'slice') {
@@ -1152,14 +1152,19 @@ class Fn {
     ]);
   }
 
-  /// `for x in xs`. It reads `xs` in every round, but a part of a list is made once and lasts to the end.
+  /// `for x in xs`. It reads `xs` in every round, but a part or a row of a list is found once and lent to the end.
   eachHead(name) {
     const { R } = this;
     const copied = (t) => isList(t) && this.copies(t.of);
-    const part = R.chance(0.3);
+    let part = R.chance(0.3);
+    let row = false;
+    const inPlace = () => {
+      const p = this.placeToRead(copied);
+      row = p.path.includes('[') && p.t.k !== 'array';
+      return [this.use(p, 'read'), p.t.of, [p.root, ...p.root.roots]];
+    };
     const [text, of, roots = []] = this.oneOf([
-      () => { const p = this.placeToRead(copied); return [this.use(p, 'read'), p.t.of, [p.root, ...p.root.roots]]; },
-      () => { const p = this.placeToRead(copied); return [this.use(p, 'read'), p.t.of, [p.root, ...p.root.roots]]; },
+      inPlace, inPlace,
       () => { const c = R.pick(this.p.consts.filter((x) => copied(x.t))); return [c.name, c.t.of]; },
       () => {
         const of = this.p.copyType(1);
@@ -1167,8 +1172,9 @@ class Fn {
         return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `${this.chain(of)}.collect()`])(), of, null];
       },
     ]);
-    if (roots && part) this.bind({ name: '', t: slice(of), roots: new Set(roots) });
-    return { name, head: `for ${name} in ${text}${roots && part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: of.k !== 'slice', roots: new Set(of.k === 'slice' ? roots : []) } };
+    part &&= roots !== null;
+    if (roots && (part || row)) this.bind({ name: '', t: slice(of), roots: new Set(roots) });
+    return { name, head: `for ${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: of.k !== 'slice', roots: new Set(of.k === 'slice' ? roots : []) } };
   }
 
   matchStmt(d) {
@@ -1224,7 +1230,7 @@ class Fn {
     this.sig = { params, ret, param: this.param, calls: this.calls };
     for (const x of params) {
       const lets = x.mode !== 'read' && !(x.mode === 'move' && x.t.k === 'slice');
-      this.bind({ name: x.name, t: x.t, mut: lets, own: x.mode === 'move' || this.copies(x.t), kind: 'param' });
+      this.bind({ name: x.name, t: x.t, mut: lets, own: x.mode === 'move' || x.t === this.param || this.copies(x.t), kind: 'param' });
       if (x.t.k === 'slice') this.vars[this.vars.length - 1].own = false;
     }
     const body = this.stmts(3 + R.int(6), 2);
@@ -1275,7 +1281,7 @@ class Fn {
       ['NAM003', () => `let zz1 = ${whole((v) => v.t.k !== 'map').name}.zz_none();`],
       ['NAM004', () => `let zz1 = ${whole((v) => v.t.k === 'struct').name}.zz_none;`],
       ['NAM005', () => 'let zz1: ZzNone = 1;'],
-      ['NAM006', () => `let zz1 = ${enumOf().t.s.split('[')[0]}::ZzNone;`],
+      ['NAM006', () => `let zz1 = ${base(enumOf().t)}::ZzNone;`],
       ['NAM009', () => 'let zz1 = Duo { left: 1, left: 2, right: 3 };'],
       ['TYP002', () => { const v = whole((x) => x.t.k === 'struct').name; return `let zz1 = ${v} < ${v};`; }],
       ['TYP002', () => `let zz1 = ${ints()}(1);`],
@@ -1293,7 +1299,7 @@ class Fn {
       ['TYP004', () => `if ${ints()} { }`],
       ['TYP006', () => 'let zz1: u8 = 256;'],
       ['TYP007', () => 'let zz1 = Duo { left: 1 };'],
-      ['TYP008', () => { const v = enumOf(); return `match ${v.name} { ${v.t.s}::V0 => {} }`; }],
+      ['TYP008', () => { const v = enumOf(); return `match ${v.name} { ${base(v.t)}::V0 => {} }`; }],
       ['TYP008', () => `let zz1 = match ${ints()} { 0 => 1, 1 => 2 };`],
       ['TYP014', () => R.pick(['break;', 'if true { cont; }'])],
     ];
