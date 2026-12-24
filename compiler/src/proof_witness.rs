@@ -26,6 +26,8 @@ pub enum UnsafeSiteKind {
     HoistedLoopElision,
     FastPathCall,
     FfiBoundarySlice,
+    /// An array or a struct that lies in memory of the caller.
+    FfiBoundaryValue,
 }
 
 impl UnsafeSiteKind {
@@ -36,6 +38,7 @@ impl UnsafeSiteKind {
             Self::HoistedLoopElision => "HoistedLoopElision",
             Self::FastPathCall => "FastPathCall",
             Self::FfiBoundarySlice => "FfiBoundarySlice",
+            Self::FfiBoundaryValue => "FfiBoundaryValue",
         }
     }
 }
@@ -144,6 +147,15 @@ impl SiteWitness {
     }
 }
 
+/// The test an export makes before it follows a pointer of its caller. It is what an FFI witness stands for,
+/// so the auditor looks for it in front of the tag.
+const FFI_GUARD: &str = "assert!(__smp_ffi_slice_ok::<";
+
+/// The tag of the `unsafe` block that makes a reference from the pointer `name` of the caller.
+pub fn ffi_tag(name: &str, kind: UnsafeSiteKind) -> String {
+    format!("/* @smp-witness id=ffi_{} kind={} span=0..0 vc_sha256=ffi req_guard=true */", name, kind.as_str())
+}
+
 #[derive(Debug, Clone)]
 pub struct AuditedSite {
     pub line: usize,
@@ -235,9 +247,11 @@ pub fn audit_emitted_rust(rs_src: &str) -> TcbAuditReport {
         }
 
         // Parse every `@smp-witness ...` tag on this line
+        let guard = stripped_attr.find(FFI_GUARD);
         let mut rest = stripped_attr.as_str();
         while let Some(pos) = rest.find("@smp-witness ") {
             rest = &rest[pos + "@smp-witness ".len()..];
+            let guarded = guard.is_some_and(|g| g < stripped_attr.len() - rest.len());
             let end = rest.find("*/").unwrap_or(rest.len());
             let body = rest[..end].trim();
             let mut id = String::new();
@@ -255,7 +269,7 @@ pub fn audit_emitted_rust(rs_src: &str) -> TcbAuditReport {
                     req_guard = v == "true";
                 }
             }
-            let valid_hash = kind == "FfiBoundarySlice"
+            let valid_hash = (matches!(kind.as_str(), "FfiBoundarySlice" | "FfiBoundaryValue") && guarded)
                 || (vc_sha256.len() == 64 && vc_sha256.bytes().all(|b| b.is_ascii_hexdigit()));
             if id.is_empty() || kind.is_empty() || !valid_hash {
                 untagged_violations.push((
@@ -442,4 +456,24 @@ pub fn write_cert_bundle(
     let cert_path = dir.join(format!("{}.smp.cert.json", stem));
     fs::write(&cert_path, manifest).map_err(|e| e.to_string())?;
     Ok((cert_path.display().to_string(), cert_root_sha256))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The witness of a pointer that a caller gave stands for a test, so without the test it is worth nothing.
+    #[test]
+    fn a_pointer_of_a_caller_needs_its_test() {
+        let audit = |line: String| audit_emitted_rust(&format!("{}\n{}\n", GENERATED_USER_CODE_MARKER, line));
+        let test = "assert!(__smp_ffi_slice_ok::<smp_user::Box>(b__ptr as usize, 1), \"bad\");";
+        for kind in [UnsafeSiteKind::FfiBoundarySlice, UnsafeSiteKind::FfiBoundaryValue] {
+            let site = format!("{} unsafe {{ &*b__ptr }}", ffi_tag("b", kind));
+            let good = audit(format!("let b = {{ {} {} }};", test, site));
+            assert!(good.ok && good.witnessed_sites.len() == 1, "{:?}", good.untagged_violations);
+            assert!(!audit(format!("let b = {{ {} }};", site)).ok);
+            assert!(!audit(format!("let b = {{ {} {} }};", site, test)).ok);
+            assert!(!audit(format!("let b = {{ {} unsafe {{ &*b__ptr }} }};", test)).ok);
+        }
+    }
 }
