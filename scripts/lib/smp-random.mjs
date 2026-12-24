@@ -277,9 +277,11 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const map = (to) => close('map', (inner) => { const e = expr(inner, to, d); return typed(e) ? e : cast(literal(to, cfg.edge), to); });
     filter(0.4);
     if (R.chance(0.2)) map(anyTy());
-    if (hand.length > 1 || hand[0].ty !== ty || R.chance(0.6)) map(ty);
-    filter(0.15);
-    return { k: 'sum', arr: a.name, i, other: other?.name, count, steps, ty };
+    // `filter(..).count()` instead of a sum.
+    const counted = ty === 'usize' && R.chance(0.5);
+    if (!counted && (hand.length > 1 || hand[0].ty !== ty || R.chance(0.6))) map(ty);
+    filter(counted ? 1 : 0.15);
+    return { k: 'sum', arr: a.name, i, other: other?.name, count, steps, counted, ty };
   }
 
   // The lists and structs a helper asks for, with null for its numbers. Null if there is nothing to give it, or
@@ -595,6 +597,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const seen = [...vars(sc, (y) => isScalar(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
     const amount = (ty) => {
       if (R.chance(0.3)) return expr(seen, ty, 2);
+      if (R.chance(0.3)) return num(ty, R.range(1, 20));
       const t = R.pick(elems);
       const e = t.ty === ty ? v(t) : { k: 'cast', x: v(t), ty };
       return R.chance(0.6) ? e : bin(R.pick(cfg.minus ? ['*', '+', '-'] : ['*', '+']), e, expr(seen, ty, 1));
@@ -701,7 +704,7 @@ export function printProgram(prog) {
       case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'comptime': return `comptime { ${ex(e.x)} }`;
-      case 'sum': return `${e.arr}${e.i ? `[${ex(e.i)}]` : ''}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.sum()`;
+      case 'sum': return `${e.arr}${e.i ? `[${ex(e.i)}]` : ''}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.${e.counted ? 'count' : 'sum'}()`;
       default: throw new Error(e.k);
     }
   }
@@ -876,7 +879,7 @@ export function interpreter(prog) {
               if (s.what === 'map') hand = [r];
               return s.what === 'map' || r;
             });
-            if (stays) total = arith('+', total, hand[0], e.ty);
+            if (stays) total = arith('+', total, e.counted ? 1n : hand[0], e.ty);
           }
           return total;
         }

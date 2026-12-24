@@ -136,13 +136,17 @@ mod tests {
             // The smallest number of rounds is for all of them.
             ("s += xs[i] as u64; if ys[i] > 9 { n += 1; }", &["u16", "u32"], Some(65535)),
             ("if xs[i] < 9 { seen.dark += 1; } seen.all += xs[i] as u64;", &["u32", "u16"], Some(65535)),
+            ("let e = (xs[i] as i32) - (ys[i] as i32); s += (e * e) as u64;", &["u32"], Some(u32::MAX as i128 / 65025)),
+            ("s += (((xs[i] as i32) - 9) * ((xs[i] as i32) - 9)) as u64;", &["u32"], Some(u32::MAX as i128 / 60516)),
             // No gain: the elements or the total are as wide, or a block would be short.
             ("if ds[i] < 9.0 { s += 1; }", &[], None),
             ("if ws[i] < 9 { n += 1; }", &[], None),
             ("s += (hs[i] as u64) * (hs[i] as u64);", &[], None),
             ("s += i as u64 % 7;", &[], None),
+            // `s` is read in the loop, `n` is not.
+            ("s += xs[i] as u64; if s > 900 { n += 1; }", &["u16"], Some(65535)),
             // The loop reads the total, or can end in the middle of a block.
-            ("s += xs[i] as u64; if s > 900 { n += 1; }", &[], None),
+            ("s += xs[i] as u64; if s > 900 { s = 0; }", &[], None),
             ("s += xs[i] as u64; if xs[i] == 0 { break; }", &[], None),
             ("s += xs[i] as u64; if xs[i] == 0 { ret 1; }", &[], None),
         ] {
