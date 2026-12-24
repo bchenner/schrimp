@@ -79,7 +79,9 @@ impl SiteWitness {
     }
 
     /// Mints a witness for an access in the unchecked copy of a versioned loop (see `hoist.rs`).
-    /// The VC: if the index at the last iteration is in bounds, the index at every iteration is.
+    /// The VC: if the largest index over the loop is in bounds and the smallest is not below zero, the
+    /// index at every iteration is in bounds. Terms that are added grow with the loop variable, those
+    /// that are taken away shrink the index, so each side is tested at its own end of the loop.
     pub fn mint_hoisted(fn_name: String, check: &HoistCheck, span: (usize, usize)) -> Self {
         let loop_var = check.loop_var.as_str();
         let mut names: Vec<&str> = check.index.terms.iter().flat_map(|t| t.vars.iter().map(|v| v.as_str())).collect();
@@ -90,11 +92,13 @@ impl SiteWitness {
             .iter()
             .map(|v| format!("(declare-const {v} Int)(assert (>= {v} 0))"))
             .collect();
+        let first = check.index.minus(check.lanes - 1);
         let vc_text = format!(
-            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_i) (<= smp_i smp_last)))(assert (< {last} smp_len))(assert (not (and (<= 0 {first}) (< {at} smp_len))))(check-sat)",
-            last = check.index.smt(loop_var, "smp_last"),
-            first = check.index.minus(check.lanes - 1).smt(loop_var, "smp_i"),
-            at = check.index.smt(loop_var, "smp_i"),
+            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_first Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_first) (<= smp_first smp_i) (<= smp_i smp_last)))(assert (< {largest} smp_len))(assert (<= 0 {smallest}))(assert (not (and (<= 0 {low}) (< {high} smp_len))))(check-sat)",
+            largest = check.index.smt(loop_var, "smp_last", "smp_first"),
+            smallest = first.smt(loop_var, "smp_first", "smp_last"),
+            low = first.smt(loop_var, "smp_i", "smp_i"),
+            high = check.index.smt(loop_var, "smp_i", "smp_i"),
         );
         Self {
             witness_id: format!("{}#hoist_{}", fn_name, check.slice),

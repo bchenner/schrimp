@@ -275,6 +275,59 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
   },
 
+  'hoist: loops that look behind, run backwards or count in u32 have a copy without tests'() {
+    const src = path.join(tmp, 'behind.smp');
+    fs.writeFileSync(src, `mod behind;
+pub fn blur(src: []u8, w: usize, h: usize, mut out: []u8) {
+  for y in 1..(h - 1) { for x in 1..(w - 1) {
+    let p: usize = y * w + x;
+    out[p] = (((src[p - 1] as u32) + (src[p + 1] as u32) + (src[p - w] as u32) + (src[p + w] as u32)) / 4) as u8;
+  } }
+}
+pub fn flip(src: []f32, mut out: []f32, n: usize) { for i in 0..n { out[i] = src[n - 1 - i]; } }
+pub fn down(src: []f32, w: u32, h: u32, mut out: []f32) {
+  for y in 1..h { for x in 0..w { out[(y * w + x) as usize] = src[((y - 1) * w + x) as usize]; } }
+}
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'behind')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'behind/behind.rs'), 'utf8').split('mod smp_user')[1];
+    for (const [name, var_, accesses] of [['blur', 'x', 5], ['flip', 'i', 2], ['down', 'x', 2]]) {
+      const loop = text.split(`fn ${name}(`)[1].split(`for ${var_} in `)[1].split('} else {')[0];
+      assert.equal(loop.match(/get_unchecked/g)?.length, accesses, loop);
+      assert.doesNotMatch(loop, /__smp_(add|sub|mul)/);
+    }
+  },
+
+  'loops that only compute are measured, and run without overflow checks where nothing can overflow'() {
+    const src = path.join(tmp, 'measured.smp');
+    fs.writeFileSync(src, `mod measured;
+pub fn total(xs: []i64) i64 { let mut s: i64 = 0; for i in 0..xs.len { s += xs[i]; } ret s; }
+pub fn dot(a: []i32, b: []i32) i32 { let mut s: i32 = 0; for i in 0..a.len { s += a[i] * b[i]; } ret s; }
+pub fn scale(xs: []u32, k: u32, mut out: []u32) { for i in 0..xs.len { out[i] = xs[i] * 3 + k; } }
+pub fn blend(xs: []u8, k: u32, mut out: []u32) { for i in 0..xs.len { out[i] = xs[i] as u32 * k; } }
+pub fn hist(xs: []u8, mut h: []u32) { for i in 0..xs.len { h[xs[i] as usize] += 1; } }
+pub fn halve(xs: []f32, mut out: []f32) { for i in 0..xs.len { out[i] = xs[i] * 0.5; } }
+pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.len { s += xs[i]; out[i] = s; } }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'measured')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'measured/measured.rs'), 'utf8').split('mod smp_user')[1];
+    const code = (name) => text.split(`fn ${name}(`)[1].split('pub fn')[0];
+    // `blend` needs no look at its elements: they are bytes.
+    for (const [name, slices] of [['total', 1], ['dot', 2], ['scale', 1], ['blend', 0]]) {
+      assert.equal(code(name).split('__smp_see(').length - 1, slices, code(name));
+      const lines = code(name).split('\n').map((l) => l.trim()).join('\n');
+      // A loop that only writes numbers is measured while it runs.
+      const sums = name === 'total' || name === 'dot';
+      const [fast, rest] = sums ? lines.split('\nfor i in __smp_from..__smp_to {\n')[1].split('\nif !__smp_fit {\n') : lines.split('\n} {\n')[1].split('\n} else {\n');
+      assert.doesNotMatch(fast, /__smp_(add|sub|mul)\(/);
+      assert.match(rest, /__smp_(add|mul)\(/);
+    }
+    // An index from the data leaves the loop anyway, floats cannot overflow, and `prefix` cannot become vectors.
+    for (const name of ['hist', 'halve', 'prefix']) assert.doesNotMatch(code(name), /__smp_look/);
+  },
+
   'comptime: what only the compiler calls is not in the output'() {
     const src = path.join(tmp, 'tables.smp');
     fs.writeFileSync(src, `mod tables;

@@ -242,6 +242,10 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
 #[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+// The same for an index of `plus - minus`; a side of `SMP_WIDE_MAX` stands for a value that is not known.
+#[inline(always)] fn __smp_index_within<T: SmpInt>(plus: SmpWide, minus: SmpWide, of_type: T, len: usize) -> bool { __smp_value_fits(plus, minus, of_type) && plus < len as SmpWide + minus }
+#[inline(always)] fn __smp_value_fits<T: SmpInt>(plus: SmpWide, minus: SmpWide, _of_type: T) -> bool { plus < SMP_WIDE_MAX && minus < SMP_WIDE_MAX && plus <= T::MAX_WIDE + minus }
+#[inline(always)] fn __smp_not_below(plus: SmpWide, minus: SmpWide) -> bool { plus < SMP_WIDE_MAX && plus >= minus }
 // `x as usize`, with every value a 32-bit `usize` cannot hold sent to one that is out of any bounds.
 #[inline(always)] fn __smp_usize<T: SmpInt>(x: T) -> usize {
     if std::mem::size_of::<T>() > std::mem::size_of::<usize>() { usize::try_from(x.exact()).unwrap_or(usize::MAX) } else { x.exact() as usize }
@@ -301,6 +305,75 @@ __smp_neg_float!(f32 f64);
 #[inline(always)] fn __smp_sub<T: SmpNum + std::ops::Sub<Output = T>>(a: T, b: T) -> T { __smp_sub_ok(&a, &b); a - b }
 #[inline(always)] fn __smp_mul<T: SmpNum + std::ops::Mul<Output = T>>(a: T, b: T) -> T { __smp_mul_ok(&a, &b); a * b }
 #[inline(always)] fn __smp_neg<T: SmpNeg + std::ops::Neg<Output = T>>(a: T) -> T { __smp_neg_ok(&a); -a }
+
+// A look at the numbers of a loop before it runs (`measured_loops.rs`): between which bounds they stay, as
+// `f64`. Whole numbers below 2^53 are exact there and larger ones are rounded outwards, so a span may be
+// too wide but never too narrow. No number of a program is near 1e150, and without anything beyond it no
+// result is infinite or NaN.
+#[derive(Clone, Copy)] struct SmpSpan { lo: f64, hi: f64 }
+impl SmpSpan {
+    #[inline(always)] fn new(lo: f64, hi: f64) -> SmpSpan {
+        let slack = |x: f64| if x.abs() < 9007199254740992.0 { 0.0 } else { x.abs() * f64::EPSILON };
+        SmpSpan { lo: (lo - slack(lo)).max(-1e150), hi: (hi + slack(hi)).min(1e150) }
+    }
+    #[inline(always)] fn add(self, o: SmpSpan) -> SmpSpan { SmpSpan::new(self.lo + o.lo, self.hi + o.hi) }
+    #[inline(always)] fn sub(self, o: SmpSpan) -> SmpSpan { SmpSpan::new(self.lo - o.hi, self.hi - o.lo) }
+    #[inline(always)] fn mul(self, o: SmpSpan) -> SmpSpan {
+        let (a, b, c, d) = (self.lo * o.lo, self.lo * o.hi, self.hi * o.lo, self.hi * o.hi);
+        SmpSpan::new(a.min(b).min(c.min(d)), a.max(b).max(c.max(d)))
+    }
+    #[inline(always)] fn neg(self) -> SmpSpan { SmpSpan { lo: -self.hi, hi: -self.lo } }
+    #[inline(always)] fn abs(self) -> SmpSpan { SmpSpan { lo: self.lo.max(-self.hi).max(0.0), hi: self.hi.max(-self.lo) } }
+    #[inline(always)] fn join(self, o: SmpSpan) -> SmpSpan { SmpSpan { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) } }
+    #[inline(always)] fn clip(self, o: SmpSpan) -> SmpSpan { SmpSpan { lo: self.lo.max(o.lo), hi: self.hi.min(o.hi) } }
+    #[inline(always)] fn cast<T: SmpWhole>(self) -> SmpSpan { if self.fits::<T>() { self } else { SmpSpan::new(T::LEAST, T::MOST) } }
+    // This total after any of the iterations in a block, each of which adds something between zero and `change`.
+    #[inline(always)] fn total(self, change: SmpSpan) -> SmpSpan { self.add(change.mul(SmpSpan::new(0.0, SMP_BLOCK as f64))) }
+    #[inline(always)] fn fits<T: SmpWhole>(self) -> bool { self.lo >= T::LEAST && self.hi <= T::MOST }
+    #[inline(always)] fn above_min<T: SmpWhole>(self) -> bool { self.lo >= T::LEAST }
+    #[inline(always)] fn below_max<T: SmpWhole>(self) -> bool { self.hi <= T::MOST }
+}
+// A loop that looks at its elements runs in blocks of this many iterations. A shorter one is not worth a look.
+const SMP_BLOCK: u32 = 512;
+const SMP_WORTH: u32 = 32;
+trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self) -> Self; }
+// `MOST` is the largest `f64` that is not above the largest number of the type.
+macro_rules! __smp_whole { ($($t:ident $u:ident)*) => { $(impl SmpWhole for $t {
+    const LEAST: f64 = $t::MIN as f64; const MOST: f64 = ($t::MAX - (($t::MAX as u128) >> 53) as $t) as f64;
+    #[inline(always)] fn whole(self) -> f64 { self as f64 }
+    #[inline(always)] fn long_enough(self, end: Self) -> bool { self < end && end.wrapping_sub(self) as $u as u64 >= SMP_WORTH as u64 }
+    #[inline(always)] fn block_end(self, end: Self) -> Self { if end.wrapping_sub(self) as $u as u64 > SMP_BLOCK as u64 { self + SMP_BLOCK as $t } else { end } }
+})* } }
+__smp_whole! { i8 u8 i16 u16 i32 u32 i64 u64 isize usize u8 u8 u16 u16 u32 u32 u64 u64 usize usize }
+#[inline(always)] fn __smp_long_enough<T: SmpWhole>(from: T, end: T) -> bool { from.long_enough(end) }
+#[inline(always)] fn __smp_block_end<T: SmpWhole>(from: T, end: T) -> T { from.block_end(end) }
+#[inline(always)] fn __smp_fixed<T: SmpWhole>(x: T) -> SmpSpan { SmpSpan::new(x.whole(), x.whole()) }
+#[inline(always)] fn __smp_loop_span<T: SmpWhole>(from: T, end: T) -> SmpSpan { SmpSpan::new(from.whole(), end.whole() - 1.0) }
+// The elements a block reads. Vectors of 64-bit numbers have no minimum on most targets, so there `most`
+// collects the bits in use: of the number itself, or of where a signed one changes from sign to value.
+struct SmpSeen<T> { least: T, most: T }
+trait SmpMeasure: Copy { fn unseen() -> SmpSeen<Self>; fn see(self, s: &mut SmpSeen<Self>); fn span(s: &SmpSeen<Self>) -> SmpSpan; }
+macro_rules! __smp_measure { ($($t:ident)*) => { $(impl SmpMeasure for $t {
+    #[inline(always)] fn unseen() -> SmpSeen<Self> { SmpSeen { least: $t::MAX, most: $t::MIN } }
+    #[inline(always)] fn see(self, s: &mut SmpSeen<Self>) { s.least = s.least.min(self); s.most = s.most.max(self); }
+    #[inline(always)] fn span(s: &SmpSeen<Self>) -> SmpSpan { SmpSpan::new(s.least as f64, s.most as f64) }
+})* } }
+macro_rules! __smp_measure_bits { ($($t:ident, $x:ident: $bits:expr, $hi:ident: $lo:expr;)*) => { $(impl SmpMeasure for $t {
+    #[inline(always)] fn unseen() -> SmpSeen<Self> { SmpSeen { least: 0, most: 0 } }
+    #[inline(always)] fn see(self, s: &mut SmpSeen<Self>) { let $x = self; s.most |= $bits; }
+    #[inline(always)] fn span(s: &SmpSeen<Self>) -> SmpSpan {
+        if s.most == 0 { return SmpSpan::new(0.0, 0.0); }
+        let $hi = $t::MAX >> s.most.leading_zeros();
+        SmpSpan::new($lo as f64, $hi as f64)
+    }
+})* } }
+__smp_measure! { i8 i16 i32 u8 u16 u32 }
+__smp_measure_bits! { u64, x: x, hi: 0; i64, x: x ^ (x << 1), hi: !hi; }
+#[cfg(target_pointer_width = "32")] __smp_measure! { isize usize }
+#[cfg(not(target_pointer_width = "32"))] __smp_measure_bits! { usize, x: x, hi: 0; isize, x: x ^ (x << 1), hi: !hi; }
+#[inline(always)] fn __smp_unseen<T: SmpMeasure>() -> SmpSeen<T> { T::unseen() }
+#[inline(always)] fn __smp_see<T: SmpMeasure>(s: &mut SmpSeen<T>, x: T) { x.see(s) }
+impl<T: SmpMeasure> SmpSeen<T> { #[inline(always)] fn span(&self) -> SmpSpan { T::span(self) } }
 
 // What an extern "C" export checks before it builds a slice from a pointer and a length.
 fn __smp_ffi_slice_ok<T>(ptr: usize, len: usize) -> bool {

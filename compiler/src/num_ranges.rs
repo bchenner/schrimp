@@ -4,13 +4,16 @@
 //! `+`, `-`, `*` and unary `-` on integers stop the program when the result does not fit its type.
 //! Codegen leaves the check out where the bounds here show that it can never fire. `Unknown` is
 //! always a correct answer: it costs a check that the optimizer may still remove.
+//!
+//! Bounds come from types (`src[i] as i32` is at most 255 for a slice of `u8`), from conditions
+//! (`if x < 0 { -x }`, or whatever follows `if n > 64 { ret 0; }`) and from the results of functions.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::ast::*;
-use crate::ast_walk::plain_range;
+use crate::ast_walk::{ParamUse, Visit, name_effects, plain_range, walk_block};
 use crate::runtime_prelude::CORE_RUNTIME_PRELUDE;
 
 /// Inclusive bounds. Arithmetic on them saturates, which only makes them wider than needed.
@@ -27,11 +30,11 @@ impl Range {
         Range { lo: a.min(b), hi: a.max(b) }
     }
 
-    fn within(self, o: Range) -> bool {
+    pub fn within(self, o: Range) -> bool {
         o.lo <= self.lo && self.hi <= o.hi
     }
 
-    fn join(self, o: Range) -> Range {
+    pub fn join(self, o: Range) -> Range {
         Range { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) }
     }
 
@@ -39,6 +42,25 @@ impl Range {
     fn clip(self, o: Range) -> Range {
         let r = Range { lo: self.lo.max(o.lo), hi: self.hi.min(o.hi) };
         if r.lo <= r.hi { r } else { o }
+    }
+
+    /// At least and at most: the bounds of `max(x, y)` and `min(x, y)`.
+    fn larger(self, o: Range) -> Range {
+        Range { lo: self.lo.max(o.lo), hi: self.hi.max(o.hi) }
+    }
+
+    fn smaller(self, o: Range) -> Range {
+        Range { lo: self.lo.min(o.lo), hi: self.hi.min(o.hi) }
+    }
+
+    fn magnitude(self) -> Range {
+        if self.lo >= 0 {
+            self
+        } else if self.hi <= 0 {
+            self.negated()
+        } else {
+            Range { lo: 0, hi: self.hi.max(self.lo.saturating_neg()) }
+        }
     }
 
     pub fn negated(self) -> Range {
@@ -69,6 +91,12 @@ impl IntTy {
             _ => return None,
         };
         Some(IntTy { signed, bits, ptr })
+    }
+
+    /// Its name in Rust.
+    pub fn name(self) -> String {
+        let sign = if self.signed { 'i' } else { 'u' };
+        if self.ptr { format!("{}size", sign) } else { format!("{}{}", sign, self.bits) }
     }
 
     fn range_of(signed: bool, bits: u32) -> Range {
@@ -131,7 +159,7 @@ impl ArithOp {
         }
     }
 
-    fn on(self, a: Range, b: Range) -> Range {
+    pub fn on(self, a: Range, b: Range) -> Range {
         match self {
             ArithOp::Add => Range { lo: a.lo.saturating_add(b.lo), hi: a.hi.saturating_add(b.hi) },
             ArithOp::Sub => Range { lo: a.lo.saturating_sub(b.hi), hi: a.hi.saturating_sub(b.lo) },
@@ -156,6 +184,10 @@ enum Ty {
 #[derive(Debug, Default)]
 pub struct NumSigs {
     pub fn_rets: HashMap<String, TypeExpr>,
+    /// Bounds of the results of functions, where they are tighter than the type's.
+    pub fn_ranges: HashMap<String, Range>,
+    /// What each function does with its arguments.
+    pub fn_uses: HashMap<String, Vec<ParamUse>>,
     pub structs: HashMap<String, Vec<(String, TypeExpr)>>,
     pub consts: HashMap<String, TypeExpr>,
 }
@@ -169,6 +201,7 @@ impl NumSigs {
                     // A type parameter in the result means a different type at each call.
                     let generic = !f.sig.type_params.is_empty();
                     s.fn_rets.insert(f.sig.name.clone(), if generic { TypeExpr::Void } else { f.sig.ret.clone() });
+                    s.fn_uses.insert(f.sig.name.clone(), f.sig.params.iter().map(ParamUse::of).collect());
                 }
                 Item::Struct(st) if st.type_params.is_empty() => {
                     s.structs.insert(st.name.clone(), st.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect());
@@ -227,7 +260,33 @@ pub struct NumEnv {
 
 impl NumEnv {
     pub fn new(prog: &Program) -> NumEnv {
-        NumEnv { sigs: Rc::new(NumSigs::collect(prog)), vars: Vec::new() }
+        let mut env = NumEnv { sigs: Rc::new(NumSigs::collect(prog)), vars: Vec::new() };
+        // Each round is right on its own. The second one sees the results of the first in the calls.
+        for _ in 0..2 {
+            let ranges = prog.items.iter().filter_map(|item| match item {
+                Item::Fn(f) if !f.sig.is_gpu && f.sig.type_params.is_empty() => Some((f.sig.name.clone(), env.result_range(f)?)),
+                _ => None,
+            });
+            let fn_ranges = ranges.collect();
+            Rc::get_mut(&mut env.sigs).expect("no other user yet").fn_ranges = fn_ranges;
+        }
+        env
+    }
+
+    /// The bounds of everything `f` returns.
+    fn result_range(&self, f: &FnDecl) -> Option<Range> {
+        let TypeExpr::Named(ret, args) = &f.sig.ret else { return None };
+        let ty = IntTy::named(ret).filter(|_| args.is_empty())?;
+        let mut w = Results { env: self.clone(), returns: 0, all: None };
+        for p in &f.sig.params {
+            w.env.bind_param(p, &f.sig.type_params);
+        }
+        w.env.assume_reqs(f);
+        w.block(&f.body, true)?;
+        // A `ret` inside an expression was not seen.
+        let mut n = CountReturns(0);
+        walk_block(&mut n, &f.body);
+        (n.0 == w.returns).then_some(w.all?.clip(ty.values()))
     }
 
     pub fn clear(&mut self) {
@@ -277,13 +336,135 @@ impl NumEnv {
         self.vars.push(Var { name: var.to_string(), ty, range });
     }
 
+    pub fn knows(&self, name: &str) -> bool {
+        self.var(name).is_some()
+    }
+
+    /// A number, a truth value or a small vector, which copying does not take away.
+    pub fn is_plain_number(&self, name: &str) -> bool {
+        self.var(name).is_some_and(|v| match &v.ty {
+            Ty::SomeInt => true,
+            Ty::Known(TypeExpr::Named(n, args)) => args.is_empty() && n != "str" && (IntTy::named(n).is_some() || is_not_int(n)),
+            _ => false,
+        })
+    }
+
     fn var(&self, name: &str) -> Option<&Var> {
         self.vars.iter().rev().find(|v| v.name == name)
     }
 
-    /// The declared or inferred integer type of a variable.
+    /// Narrows the names in `cond` to what they can be when it is true (`holds`) or false, until the
+    /// next `leave`. `code` is what runs under it: a name it may write is left alone.
+    pub fn assume(&mut self, cond: &Expr, holds: bool, code: &Block) {
+        let mut facts = Vec::new();
+        self.facts(cond, holds, &mut facts);
+        if facts.is_empty() {
+            return;
+        }
+        let uses = |callee: &str, i: usize| self.sigs.fn_uses.get(callee)?.get(i).copied();
+        let effects = name_effects(code, &uses);
+        let while_testing = name_effects(&Block { stmts: Vec::new(), tail: Some(Box::new(cond.clone())), span: cond.span }, &uses);
+        let writes = |n: &String| [&effects, &while_testing].iter().any(|fx| fx.written.contains(n) || fx.resized.contains(n));
+        for (name, r) in facts {
+            if writes(&name) {
+                continue;
+            }
+            let Some(v) = self.var(&name) else { continue };
+            let Num::Int { range: all, .. } = self.num_of(&v.ty) else { continue };
+            let range = Some(v.range.map_or(all, |x| x.clip(all)).clip(r));
+            let narrower = Var { name, ty: v.ty.clone(), range };
+            self.vars.push(narrower);
+        }
+    }
+
+    /// `req` is tested before the body runs, in every build.
+    pub fn assume_reqs(&mut self, f: &FnDecl) {
+        for c in f.sig.contracts.iter().filter(|c| c.kind == ContractKind::Req) {
+            self.assume(&c.expr, true, &f.body);
+        }
+    }
+
+    fn facts(&self, cond: &Expr, holds: bool, out: &mut Vec<(String, Range)>) {
+        match &cond.kind {
+            ExprKind::Unary(UnOp::Not, x) => self.facts(x, !holds, out),
+            ExprKind::Binary(BinOp::And, l, r) if holds => {
+                self.facts(l, true, out);
+                self.facts(r, true, out);
+            }
+            ExprKind::Binary(BinOp::Or, l, r) if !holds => {
+                self.facts(l, false, out);
+                self.facts(r, false, out);
+            }
+            ExprKind::Binary(op, l, r) => {
+                let (Some(a), Some(b)) = (self.range(l), self.range(r)) else { return };
+                use BinOp::*;
+                let op = match (op, holds) {
+                    (Lt | Le | Gt | Ge | Eq | Ne, true) => *op,
+                    (Lt, false) => Ge,
+                    (Le, false) => Gt,
+                    (Gt, false) => Le,
+                    (Ge, false) => Lt,
+                    (Eq, false) => Ne,
+                    (Ne, false) => Eq,
+                    _ => return,
+                };
+                let mirrored = match op {
+                    Lt => Gt,
+                    Le => Ge,
+                    Gt => Lt,
+                    Ge => Le,
+                    same => same,
+                };
+                for (x, x_op, y) in [(l, op, b), (r, mirrored, a)] {
+                    let ExprKind::Ident(n) = &x.kind else { continue };
+                    out.push((n.clone(), match x_op {
+                        Lt => Range { lo: i128::MIN, hi: y.hi.saturating_sub(1) },
+                        Le => Range { lo: i128::MIN, hi: y.hi },
+                        Gt => Range { lo: y.lo.saturating_add(1), hi: i128::MAX },
+                        Ge => Range { lo: y.lo, hi: i128::MAX },
+                        Eq => y,
+                        // Only an end of the range can be cut off.
+                        _ => {
+                            let Some(x) = self.range(x) else { continue };
+                            match (y.lo == y.hi, y.lo == x.lo, y.lo == x.hi) {
+                                (true, true, false) => Range { lo: x.lo + 1, hi: x.hi },
+                                (true, false, true) => Range { lo: x.lo, hi: x.hi - 1 },
+                                _ => continue,
+                            }
+                        }
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// After `st`, when the rest of its block (`rest`) only runs if a condition was false.
+    pub fn assume_after(&mut self, st: &Stmt, rest: &[Stmt], tail: Option<&Expr>) {
+        let Stmt::If { cond, then_blk, else_blk: None, .. } = st else { return };
+        if !leaves(then_blk) || rest.is_empty() && tail.is_none() {
+            return;
+        }
+        let mut code = then_blk.clone();
+        code.stmts = rest.to_vec();
+        code.tail = tail.map(|t| Box::new(t.clone()));
+        self.assume(cond, false, &code);
+    }
+
+    /// The names in scope in a branch of an `if` expression.
+    fn under(&self, cond: &Expr, holds: bool, code: &Block) -> NumEnv {
+        let mut env = self.clone();
+        env.assume(cond, holds, code);
+        env
+    }
+
+    /// The declared or inferred integer type of a variable or a constant.
     pub fn int_type_of(&self, name: &str) -> Option<IntTy> {
-        match self.num_of(&self.var(name)?.ty) {
+        let num = match self.var(name) {
+            Some(v) => self.num_of(&v.ty),
+            None => self.num_of(&Ty::Known(self.sigs.consts.get(name)?.clone())),
+        };
+        match num {
             Num::Int { ty, .. } => ty,
             _ => None,
         }
@@ -326,7 +507,8 @@ impl NumEnv {
         let named = |n: &str| Ty::Known(TypeExpr::Named(n.to_string(), Vec::new()));
         match &e.kind {
             ExprKind::Int(_) => Ty::SomeInt,
-            ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => Ty::NotInt,
+            ExprKind::Bool(_) => named("bool"),
+            ExprKind::Float(_) | ExprKind::Str(_) => Ty::NotInt,
             ExprKind::Ident(n) => match self.var(n) {
                 Some(v) => v.ty.clone(),
                 None => self.sigs.consts.get(n).map_or(Ty::Unknown, |t| Ty::Known(t.clone())),
@@ -423,6 +605,10 @@ impl NumEnv {
         match &e.kind {
             ExprKind::Int(n) => Some(Range { lo: *n, hi: *n }),
             ExprKind::Ident(n) => self.var(n).and_then(|v| v.range),
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Ident(n) if self.var(n).is_none() => self.sigs.fn_ranges.get(n).copied(),
+                _ => None,
+            },
             ExprKind::Unary(UnOp::Neg, x) => Some(self.range(x)?.negated()),
             // A value that does not fit wraps to anywhere in the type.
             ExprKind::Cast(x, t) => {
@@ -468,13 +654,20 @@ impl NumEnv {
                 Ty::Known(TypeExpr::Named(n, _)) if n == "usize" => Some(Range { lo: 0, hi: i64::MAX as i128 }),
                 _ => None,
             },
-            ExprKind::MethodCall { method, .. } => match method.as_str() {
-                "len" => Some(Range { lo: 0, hi: i64::MAX as i128 }),
-                "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" => Some(Range { lo: 0, hi: 64 }),
+            ExprKind::MethodCall { receiver, method, args } => match (method.as_str(), &args[..]) {
+                ("len", _) => Some(Range { lo: 0, hi: i64::MAX as i128 }),
+                ("count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros", _) => Some(Range { lo: 0, hi: 64 }),
+                ("min", [y]) => Some(self.range(receiver)?.smaller(self.range(&y.expr)?)),
+                ("max", [y]) => Some(self.range(receiver)?.larger(self.range(&y.expr)?)),
+                ("clamp", [lo, hi]) => {
+                    Some(self.range(receiver)?.smaller(self.range(&hi.expr)?).larger(self.range(&lo.expr)?))
+                }
+                ("abs", []) => Some(self.range(receiver)?.magnitude()),
                 _ => None,
             },
-            ExprKind::IfExpr { then_blk, else_blk, .. } => {
-                Some(self.range(plain_tail(then_blk)?)?.join(self.range(plain_tail(else_blk)?)?))
+            ExprKind::IfExpr { cond, then_blk, else_blk } => {
+                let branch = |b: &Block, holds| self.under(cond, holds, b).range(plain_tail(b)?);
+                Some(branch(then_blk, true)?.join(branch(else_blk, false)?))
             }
             _ => None,
         }
@@ -522,6 +715,83 @@ fn limits(ty: Option<IntTy>) -> Range {
     ty.map_or(Range { lo: 0, hi: 127 }, IntTy::limits)
 }
 
+/// Whatever follows this block in the block around it does not run.
+fn leaves(b: &Block) -> bool {
+    match b.stmts.last() {
+        Some(Stmt::Ret { .. } | Stmt::Break(_) | Stmt::Cont(_)) => true,
+        Some(Stmt::If { then_blk, else_blk: Some(e), .. }) => leaves(then_blk) && leaves(e),
+        _ => false,
+    }
+}
+
+struct CountReturns(usize);
+
+impl Visit for CountReturns {
+    fn stmt(&mut self, st: &Stmt) -> bool {
+        self.0 += matches!(st, Stmt::Ret { .. }) as usize;
+        true
+    }
+}
+
+/// Collects the bounds of what a function returns.
+struct Results {
+    env: NumEnv,
+    returns: usize,
+    all: Option<Range>,
+}
+
+impl Results {
+    fn add(&mut self, e: &Expr) -> Option<()> {
+        let r = self.env.range(e)?;
+        self.all = Some(self.all.map_or(r, |a| a.join(r)));
+        Some(())
+    }
+
+    /// `last`: the value of the block is the value of the function.
+    fn block(&mut self, b: &Block, last: bool) -> Option<()> {
+        let mark = self.env.mark();
+        for (i, st) in b.stmts.iter().enumerate() {
+            match st {
+                Stmt::Let { is_ghost: true, .. } => {}
+                Stmt::Let { is_mut, name, ty, value, .. } => self.env.bind_let(name, *is_mut, ty.as_ref(), value),
+                Stmt::If { cond, then_blk, else_blk, .. } => {
+                    self.branch(cond, true, then_blk)?;
+                    if let Some(e) = else_blk {
+                        self.branch(cond, false, e)?;
+                    }
+                    self.env.assume_after(st, &b.stmts[i + 1..], b.tail.as_deref());
+                }
+                Stmt::While { body, .. } => self.block(body, false)?,
+                Stmt::ForRange { var, start, end, inclusive, body, .. } => {
+                    let mark = self.env.mark();
+                    self.env.bind_for(var, start, end, *inclusive);
+                    self.block(body, false)?;
+                    self.env.leave(mark);
+                }
+                Stmt::Ret { value, .. } => {
+                    self.returns += 1;
+                    self.add(value.as_ref()?)?;
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = &b.tail {
+            // `if a { 1 } else { 2 }` at the end of a function may be its value.
+            self.add(t).filter(|_| last)?;
+        }
+        self.env.leave(mark);
+        Some(())
+    }
+
+    fn branch(&mut self, cond: &Expr, holds: bool, b: &Block) -> Option<()> {
+        let mark = self.env.mark();
+        self.env.assume(cond, holds, b);
+        self.block(b, false)?;
+        self.env.leave(mark);
+        Some(())
+    }
+}
+
 fn plain_tail(b: &Block) -> Option<&Expr> {
     if b.stmts.is_empty() { b.tail.as_deref() } else { None }
 }
@@ -533,6 +803,6 @@ fn keeps_type(method: &str) -> bool {
         "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" | "wrapping_shl" | "wrapping_shr"
             | "saturating_add" | "saturating_sub" | "saturating_mul"
             | "rotate_left" | "rotate_right" | "swap_bytes" | "reverse_bits"
-            | "min" | "max" | "clamp"
+            | "min" | "max" | "clamp" | "abs"
     )
 }

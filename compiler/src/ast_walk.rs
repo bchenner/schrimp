@@ -207,6 +207,17 @@ pub enum ParamUse {
     Take,
 }
 
+impl ParamUse {
+    pub fn of(p: &Param) -> ParamUse {
+        match p.mode {
+            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_)) => ParamUse::WriteElements,
+            ParamMode::Mut | ParamMode::Out => ParamUse::Write,
+            ParamMode::Move => ParamUse::Take,
+            ParamMode::Read | ParamMode::Cap => ParamUse::Read,
+        }
+    }
+}
+
 /// `(callee, i)` to the use of argument `i`; `None` for a function that is not in the program.
 pub type ParamUses<'a> = &'a dyn Fn(&str, usize) -> Option<ParamUse>;
 
@@ -237,6 +248,19 @@ pub fn vector_store<'a>(method: &str, args: &'a [CallArg]) -> Option<(&'a Expr, 
         [xs, at] if method == "store" && xs.mode == ParamMode::Mut => Some((&xs.expr, &at.expr)),
         _ => None,
     }
+}
+
+pub fn mentions(e: &Expr, name: &str) -> bool {
+    struct V<'a>(&'a str, bool);
+    impl Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.1 |= matches!(&e.kind, ExprKind::Ident(n) if n == self.0);
+            !self.1
+        }
+    }
+    let mut v = V(name, false);
+    walk_expr(&mut v, e);
+    v.1
 }
 
 /// The name of a called function, or `""` for anything else.

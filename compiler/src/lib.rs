@@ -19,6 +19,7 @@ mod hoist;
 mod lexer;
 mod lockfile;
 mod loop_sums;
+mod measured_loops;
 mod manifest;
 mod mid_ir;
 mod mid_tv;

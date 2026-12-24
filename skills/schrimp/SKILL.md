@@ -60,7 +60,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 `+ - *` and unary `-` on integers trap when the result does not fit, in debug, `--release` and `rust-module` alike. Write what you mean:
 - **Hashes, checksums, random numbers:** `h.wrapping_mul(16777619)`, `.wrapping_add`, `.wrapping_sub`.
 - **Pixels and samples that must clamp:** `.saturating_add`, `.saturating_sub`.
-- **Fast integer loops:** widen before you compute. `s += (a[i] as i64) * (b[i] as i64)` on `[]i16` needs no check in the loop and vectorizes. Adding full-range values (`s += xs[i]` on `[]i64`, `out[i] = a[i] + b[i]` on `[]u32`) keeps a check per element and runs about 4x slower than wrapping: widen, use a wrapping method, or prove it with `@verify(bounds, arith)`.
+- **Fast integer loops:** widen before you compute. `s += (a[i] as i64) * (b[i] as i64)` on `[]i16` needs no check in the loop and vectorizes. Arithmetic on full-range values (`s += xs[i]` on `[]i64`, `out[i] = a[i] * 3 + k` on `[]u32`) is checked once per block of 512 iterations and takes 1.4 to 2 times as long as wrapping. To keep it that fast, leave out of the loop: an index that comes from the data, an inner loop, `break`, `ret`, `?`, and a number carried to the next iteration (`h = h * 31 + x`). With any of those every operation is checked, which takes up to 9 times as long. Then use a wrapping method, or prove it with `@verify(bounds, arith)`.
 
 ## 3. Writing Verified Zero-Overhead Functions (`@verify(bounds, arith)` & `@total`)
 Schrimp's zero-lifetime MVS (`noalias`) eliminates prophecy variables and heap framing clauses, letting the embedded `QF_UFLIA` + Interval + McCormick SMT solver verify loops, recursion, struct invariants, and modular contracts in milliseconds:

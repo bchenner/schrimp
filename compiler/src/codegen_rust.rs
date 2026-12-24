@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
-use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop};
+use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
+use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
@@ -78,6 +80,7 @@ pub fn emit_rust_with_source(
         names: Names::default(),
         hoisted: HashMap::new(),
         no_hoist: false,
+        quiet_fns: Rc::new(quiet_fns(prog)),
         nums: NumEnv::new(prog),
         fits_proved: HashSet::new(),
         plain_arith: false,
@@ -394,19 +397,6 @@ fn makes_vec(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if matches!(n.as_str(), "vec_new" | "vec_filled" | "vec_with_cap")))
 }
 
-fn mentions(e: &Expr, name: &str) -> bool {
-    struct V<'a>(&'a str, bool);
-    impl Visit for V<'_> {
-        fn expr(&mut self, e: &Expr) -> bool {
-            self.1 |= matches!(&e.kind, ExprKind::Ident(n) if n == self.0);
-            !self.1
-        }
-    }
-    let mut v = V(name, false);
-    walk_expr(&mut v, e);
-    v.1
-}
-
 fn may_have_effects(e: &Expr) -> bool {
     struct V(bool);
     impl Visit for V {
@@ -428,6 +418,26 @@ fn may_have_effects(e: &Expr) -> bool {
     let mut v = V(false);
     walk_expr(&mut v, e);
     v.0
+}
+
+/// Integer methods whose result may not fit the type, and what they were trying to do.
+fn overflowing_method(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "abs" => "negate",
+        "pow" => "multiply",
+        "next_power_of_two" | "next_multiple_of" => "add",
+        _ => return None,
+    })
+}
+
+/// `for var in start..end`, and the Rust text of both ends.
+struct ForHead<'a> {
+    var: &'a str,
+    start: &'a Expr,
+    end: &'a Expr,
+    inclusive: bool,
+    from: String,
+    to: String,
 }
 
 /// What the names in scope stand for in the emitted Rust.
@@ -474,6 +484,7 @@ struct RustGen {
     hoisted: HashMap<(usize, usize), HoistCheck>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
+    quiet_fns: Rc<QuietFns>,
     /// Integer types and value bounds of the names in scope.
     nums: NumEnv,
     /// Arithmetic that a proof or a test before the loop showed to fit its type.
@@ -1048,6 +1059,7 @@ impl RustGen {
             let cond = self.expr_str(&c.expr);
             self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, f.sig.name));
         }
+        self.nums.assume_reqs(f);
         if has_fast_internal {
             let fwd_args: Vec<String> = f.sig.params.iter().map(|p| p.name.clone()).collect();
             self.line(&format!(
@@ -1327,8 +1339,9 @@ impl RustGen {
     fn emit_block_body(&mut self, blk: &Block) {
         let scope = self.nums.mark();
         let names = self.names.clone();
-        for st in &blk.stmts {
+        for (i, st) in blk.stmts.iter().enumerate() {
             self.emit_stmt(st);
+            self.nums.assume_after(st, &blk.stmts[i + 1..], blk.tail.as_deref());
         }
         if let Some(tail) = &blk.tail {
             let s = self.expr_str(tail);
@@ -1460,14 +1473,19 @@ impl RustGen {
                 ..
             } => {
                 let c = self.expr_str(cond);
+                let scope = self.nums.mark();
                 self.line(&format!("if {} {{", c));
                 self.indent += 1;
+                self.nums.assume(cond, true, then_blk);
                 self.emit_block_body(then_blk);
+                self.nums.leave(scope);
                 self.indent -= 1;
                 if let Some(eb) = else_blk {
                     self.line("} else {");
                     self.indent += 1;
+                    self.nums.assume(cond, false, eb);
                     self.emit_block_body(eb);
+                    self.nums.leave(scope);
                     self.indent -= 1;
                 }
                 self.line("}");
@@ -1488,82 +1506,12 @@ impl RustGen {
                 body,
                 ..
             } => {
-                let s = self.expr_str(start);
-                let e = self.expr_str(end);
-                let dots = if *inclusive { "..=" } else { ".." };
-
+                let head = ForHead { var, start, end, inclusive: *inclusive, from: self.expr_str(start), to: self.expr_str(end) };
                 let scope = self.nums.mark();
                 let names = self.names.clone();
                 self.nums.bind_for(var, start, end, *inclusive);
                 self.names.hide(var);
-                let plan = self.plan_hoist(var, start, end, *inclusive, body).unwrap_or_default();
-                let sums = self.plan_loop_sums(body);
-                if plan.checks.is_empty() && sums.sums.is_empty() {
-                    self.line(&format!("for {} in ({}){}({}) {{", var, s, dots, e));
-                    self.indent += 1;
-                    self.emit_block_body(body);
-                    self.indent -= 1;
-                    self.line("}");
-                    self.nums.leave(scope);
-                    self.names = names;
-                    return;
-                }
-
-                // Two copies of the loop: unchecked when the test before it holds, checked otherwise.
-                self.line("{");
-                self.indent += 1;
-                let from = if matches!(start.kind, ExprKind::Int(_)) {
-                    s
-                } else {
-                    self.line(&format!("let __smp_start = ({});", s));
-                    "__smp_start".to_string()
-                };
-                self.line(&format!("let __smp_end = ({});", e));
-                let mut tests: Vec<String> = Vec::new();
-                if !plan.checks.is_empty() {
-                    self.line(&format!(
-                        "let __smp_last = {}(__smp_end);",
-                        if *inclusive { "__smp_wide" } else { "__smp_wide_before" }
-                    ));
-                    if from == "__smp_start" {
-                        tests.push("__smp_nonneg(__smp_start)".to_string());
-                    }
-                    tests.extend(plan.checks.iter().map(|c| self.hoist_test(c)));
-                }
-                for s in &sums.sums {
-                    tests.push(format!(
-                        "__smp_sum_fits({}, {}, __smp_end, {}, {}, {})",
-                        self.read_name(&s.name), from, inclusive, s.lo, s.hi
-                    ));
-                }
-                self.line(&format!("if {} {{", tests.join(" && ")));
-                self.indent += 1;
-                let outer = self.hoisted.clone();
-                self.hoisted.extend(plan.spans);
-                let outer_fits = self.fits_proved.clone();
-                self.fits_proved.extend(plan.fits);
-                self.fits_proved.extend(sums.spans);
-                self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
-                self.indent += 1;
-                self.emit_block_body(body);
-                self.indent -= 1;
-                self.line("}");
-                self.hoisted = outer;
-                self.fits_proved = outer_fits;
-                self.indent -= 1;
-                self.line("} else {");
-                self.indent += 1;
-                self.line(&format!("for {} in ({}){}(__smp_end) {{", var, from, dots));
-                self.indent += 1;
-                let was = std::mem::replace(&mut self.no_hoist, true);
-                self.emit_block_body(body);
-                self.no_hoist = was;
-                self.indent -= 1;
-                self.line("}");
-                self.indent -= 1;
-                self.line("}");
-                self.indent -= 1;
-                self.line("}");
+                self.emit_for(&head, body);
                 self.nums.leave(scope);
                 self.names = names;
             }
@@ -1592,30 +1540,277 @@ impl RustGen {
     }
 
     fn param_use(&self, callee: &str, idx: usize) -> Option<ParamUse> {
-        let p = self.fn_params.get(callee)?.get(idx)?;
-        Some(match p.mode {
-            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_)) => ParamUse::WriteElements,
-            ParamMode::Mut | ParamMode::Out => ParamUse::Write,
-            ParamMode::Move => ParamUse::Take,
-            ParamMode::Read | ParamMode::Cap => ParamUse::Read,
+        self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
+    }
+
+    /// `for var in (from)..(to) { body }`
+    fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let dots = if head.inclusive { "..=" } else { ".." };
+        self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
+        self.indent += 1;
+        self.emit_block_body(body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// Writes a loop in up to three copies: without the checks that tests before it make needless, the same
+    /// with overflow checks, and with every check.
+    fn emit_for(&mut self, head: &ForHead, body: &Block) {
+        let sums = self.plan_loop_sums(body);
+        let plan = self.plan_hoist(head, body, true).unwrap_or_default();
+        if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_measured(head, from, body, &m));
+        }
+        let plan = self.plan_hoist(head, body, false).unwrap_or_default();
+        if plan.tests.is_empty() && sums.sums.is_empty() {
+            self.emit_loop(head, &head.from, &head.to, body);
+        } else {
+            self.emit_copies(head, body, plan, &sums, |g, from| g.emit_loop(head, from, "__smp_end", body));
+        }
+    }
+
+    /// Two copies of a loop: `fast` when the tests before it hold, else one with every check.
+    fn emit_copies(&mut self, head: &ForHead, body: &Block, plan: HoistPlan, sums: &SumPlan, fast: impl FnOnce(&mut Self, &str)) {
+        self.line("{");
+        self.indent += 1;
+        let from = if matches!(head.start.kind, ExprKind::Int(_)) {
+            head.from.clone()
+        } else {
+            self.line(&format!("let __smp_start = ({});", head.from));
+            "__smp_start".to_string()
+        };
+        self.line(&format!("let __smp_end = ({});", head.to));
+        let mut tests: Vec<String> = Vec::new();
+        if !plan.tests.is_empty() {
+            self.line(&format!(
+                "let __smp_last = {}(__smp_end);",
+                if head.inclusive { "__smp_wide" } else { "__smp_wide_before" }
+            ));
+            let from_name = from == "__smp_start";
+            if plan.tests.iter().filter_map(LoopTest::poly).any(Poly::subtracts) {
+                let first = if from_name { "__smp_wide(__smp_start)".to_string() } else { format!("({} as SmpWide)", from) };
+                self.line(&format!("let __smp_first = {};", first));
+            }
+            if from_name {
+                tests.push("__smp_nonneg(__smp_start)".to_string());
+            }
+            tests.extend(plan.tests.iter().map(|t| self.hoist_test(t, head.var)));
+        }
+        for s in &sums.sums {
+            tests.push(format!(
+                "__smp_sum_fits({}, {}, __smp_end, {}, {}, {})",
+                self.read_name(&s.name), from, head.inclusive, s.lo, s.hi
+            ));
+        }
+        if !tests.is_empty() {
+            self.line(&format!("if {} {{", tests.join(" && ")));
+            self.indent += 1;
+        }
+        let outer = self.hoisted.clone();
+        self.hoisted.extend(plan.spans);
+        let outer_fits = self.fits_proved.clone();
+        self.fits_proved.extend(plan.fits);
+        self.fits_proved.extend(sums.spans.iter().copied());
+        fast(self, &from);
+        self.hoisted = outer;
+        self.fits_proved = outer_fits;
+        if !tests.is_empty() {
+            self.indent -= 1;
+            self.line("} else {");
+            self.indent += 1;
+            let was = std::mem::replace(&mut self.no_hoist, true);
+            self.emit_loop(head, &from, "__smp_end", body);
+            self.no_hoist = was;
+            self.indent -= 1;
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// A loop whose overflow checks a look at its numbers can replace, block by block (`measured_loops`).
+    fn emit_measured(&mut self, head: &ForHead, from: &str, body: &Block, m: &MeasuredLoop) {
+        self.line(&format!("let __smp_look = __smp_long_enough({}, __smp_end);", from));
+        if !m.in_blocks() {
+            self.line("if __smp_look && {");
+            return self.emit_looked(head, from, "__smp_end", body, m);
+        }
+        self.line(&format!("let mut __smp_from = {};", from));
+        self.line("while __smp_from < __smp_end {");
+        self.indent += 1;
+        self.line("let __smp_to = if __smp_look { __smp_block_end(__smp_from, __smp_end) } else { __smp_end };");
+        match &m.only_writes {
+            Some(names) if m.loads().next().is_some() => self.emit_looking(head, body, m, names),
+            _ => {
+                self.line("if __smp_look && {");
+                self.emit_looked(head, "__smp_from", "__smp_to", body, m);
+            }
+        }
+        self.line("__smp_from = __smp_to;");
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// The look at one block (the rest of a condition) and the two loops it picks from.
+    fn emit_looked(&mut self, head: &ForHead, from: &str, to: &str, body: &Block, m: &MeasuredLoop) {
+        self.indent += 1;
+        self.emit_unseen(m);
+        if m.loads().next().is_some() {
+            self.line(&format!("for {} in {}..{} {{", head.var, from, to));
+            self.emit_see(m);
+            self.line("}");
+        }
+        let fits = self.emit_steps(m, from, to, &[]);
+        self.line(&fits);
+        self.indent -= 1;
+        self.line("} {");
+        self.indent += 1;
+        self.emit_fitting(m, |g| g.emit_loop(head, from, to, body));
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        self.emit_loop(head, from, to, body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// One block that is measured while it runs, and once more from the old values of `names` if that was
+    /// not good enough.
+    fn emit_looking(&mut self, head: &ForHead, body: &Block, m: &MeasuredLoop, names: &[String]) {
+        self.line("let mut __smp_fit = false;");
+        self.line("if __smp_look {");
+        self.indent += 1;
+        let old: Vec<String> = names.iter().map(|n| format!("{},", self.read_name(n))).collect();
+        self.line(&format!("let __smp_old = ({});", old.join(" ")));
+        self.emit_unseen(m);
+        self.line(&format!("for {} in __smp_from..__smp_to {{", head.var));
+        self.indent += 1;
+        self.line("{");
+        self.emit_see(m);
+        self.line("}");
+        self.emit_fitting(m, |g| g.emit_block_body(body));
+        self.indent -= 1;
+        self.line("}");
+        let fits = self.emit_steps(m, "__smp_from", "__smp_to", names);
+        self.line(&format!("__smp_fit = {};", fits));
+        let back: Vec<String> = names.iter().enumerate().map(|(k, n)| format!("{} = __smp_old.{};", self.read_name(n), k)).collect();
+        self.line(&format!("if !__smp_fit {{ {} }}", back.join(" ")));
+        self.indent -= 1;
+        self.line("}");
+        self.line("if !__smp_fit {");
+        self.indent += 1;
+        self.emit_loop(head, "__smp_from", "__smp_to", body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// Code in which the arithmetic that `m` is about needs no checks.
+    fn emit_fitting(&mut self, m: &MeasuredLoop, code: impl FnOnce(&mut Self)) {
+        let outer = self.fits_proved.clone();
+        self.fits_proved.extend(m.fits.iter().copied());
+        code(self);
+        self.fits_proved = outer;
+    }
+
+    fn emit_unseen(&mut self, m: &MeasuredLoop) {
+        for (k, _) in m.loads() {
+            self.line(&format!("let mut __smp_seen{} = __smp_unseen();", k));
+        }
+    }
+
+    fn emit_see(&mut self, m: &MeasuredLoop) {
+        self.indent += 1;
+        let (scope, names) = (self.nums.mark(), self.names.clone());
+        m.lets.iter().for_each(|st| self.emit_stmt(st));
+        for (k, e) in m.loads() {
+            let x = self.expr_str(e);
+            self.line(&format!("__smp_see(&mut __smp_seen{}, {});", k, x));
+        }
+        self.nums.leave(scope);
+        self.names = names;
+        self.indent -= 1;
+    }
+
+    /// Follows the arithmetic of a block on ranges. The result tells whether all of it fits. The old values
+    /// of `saved` are in `__smp_old`.
+    fn emit_steps(&mut self, m: &MeasuredLoop, from: &str, to: &str, saved: &[String]) -> String {
+        let val = |v: &Val| match v {
+            Val::Known(r) => format!("SmpSpan::new({:?}, {:?})", r.lo as f64, r.hi as f64),
+            Val::Step(k) => format!("__smp_r{}", k),
+        };
+        let mut fits = Vec::new();
+        for (k, s) in m.steps.iter().enumerate() {
+            let span = match &s.what {
+                What::Load(_) => format!("__smp_seen{}.span()", k),
+                What::LoopVar => format!("__smp_loop_span({}, {})", from, to),
+                What::Fixed(e) => format!("__smp_fixed({})", self.expr_str(e)),
+                What::Arith(op, a, b) => {
+                    let f = match op {
+                        ArithOp::Add => "add",
+                        ArithOp::Sub => "sub",
+                        ArithOp::Mul => "mul",
+                    };
+                    format!("{}.{}({})", val(a), f, val(b))
+                }
+                What::Neg(a) => format!("{}.neg()", val(a)),
+                What::Abs(a) => format!("{}.abs()", val(a)),
+                What::Join(a, b) => format!("{}.join({})", val(a), val(b)),
+                What::Clip(a, r) => format!("{}.clip({})", val(a), val(&Val::Known(*r))),
+                What::Cast(a, t) => format!("{}.cast::<{}>()", val(a), t.name()),
+                What::Total(n, change) => {
+                    let before = saved.iter().position(|s| s == n).map_or(self.read_name(n), |k| format!("__smp_old.{}", k));
+                    format!("__smp_fixed({}).total({})", before, val(change))
+                }
+            };
+            self.line(&format!("let __smp_r{} = {};", k, span));
+            if let (true, Some(t)) = (s.check, s.ty) {
+                // One side is enough where the other cannot be crossed. What nothing asks for is not measured.
+                let f = match s.what {
+                    What::Arith(ArithOp::Sub, ..) if !t.is_signed() => "above_min",
+                    _ if !t.is_signed() => "below_max",
+                    _ => "fits",
+                };
+                fits.push(format!("__smp_r{}.{}::<{}>()", k, f, t.name()));
+            }
+        }
+        fits.join(" && ")
+    }
+
+    fn plan_measured<'a>(&self, head: &ForHead, body: &'a Block, plan: &HoistPlan, sums: &SumPlan) -> Option<MeasuredLoop<'a>> {
+        if !self.release || self.no_hoist || self.plain_arith || head.inclusive {
+            return None;
+        }
+        measured_loop(&MeasuredInput {
+            loop_var: head.var,
+            body,
+            env: &self.nums,
+            param_uses: &|callee, i| self.param_use(callee, i),
+            fns: &self.quiet_fns,
+            totals: &sums.open,
+            fits: &|sp| self.fits_proved.contains(sp) || plan.fits.contains(sp) || sums.spans.contains(sp),
+            covered: [&plan.spans, &self.hoisted],
+            erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
         })
     }
 
-    fn plan_hoist(&self, var: &str, start: &Expr, end: &Expr, inclusive: bool, body: &Block) -> Option<HoistPlan> {
+    fn plan_hoist(&self, head: &ForHead, body: &Block, in_blocks: bool) -> Option<HoistPlan> {
         if !self.release || self.no_hoist {
             return None;
         }
         plan_loop(&HoistInput {
-            loop_var: var,
-            start,
-            end,
-            inclusive,
+            loop_var: head.var,
+            start: head.start,
+            end: head.end,
+            inclusive: head.inclusive,
             body,
             arrays: &self.names.arrays,
-            done: &|sp| self.hoisted.contains_key(sp) || self.proved_index_spans.contains(sp),
+            // In blocks the index of a proved access is needed too.
+            done: &|sp| self.hoisted.contains_key(sp) || !in_blocks && self.proved_index_spans.contains(sp),
             lemma_fns: &self.lemma_fns,
             param_uses: &|callee, i| self.param_use(callee, i),
             lanes_of: &|name| self.nums.lanes_of(name),
+            in_blocks,
+            int_type_of: &|name| self.nums.int_type_of(name),
         })
     }
 
@@ -1691,31 +1886,49 @@ impl RustGen {
         self.expr_str(e)
     }
 
-    /// Rust test that the largest index `c` reaches is in bounds. `__smp_last` is the last loop index.
-    fn hoist_test(&self, c: &HoistCheck) -> String {
-        let loop_var = c.loop_var.as_str();
-        let read = |v: &str| self.read_name(v);
+    /// The part of `p` that is added (`sign` 1) or taken away (`sign` -1), with the loop variable at `at`.
+    fn hoist_side(&self, p: &Poly, sign: i64, loop_var: &str, at: &str) -> String {
         let wide = |v: &String| {
-            if v == loop_var { "__smp_last".to_string() } else { format!("__smp_wide({})", read(v)) }
+            if v == loop_var { at.to_string() } else { format!("__smp_wide({})", self.read_name(v)) }
         };
         let term = |coef: i64, vars: &[String]| {
-            let mut it = vars.iter().map(wide);
-            let first = it.next().expect("terms have a variable");
-            let prod = it.fold(first, |acc, v| format!("__smp_wmul({}, {})", acc, v));
+            let prod = vars.iter().map(wide).reduce(|acc, v| format!("__smp_wmul({}, {})", acc, v)).expect("terms have a variable");
             if coef == 1 { prod } else { format!("__smp_wmul({}, {})", prod, coef) }
         };
-        let Poly { terms, konst } = &c.index;
-        let sum = terms.iter().map(|t| term(t.coef, &t.vars)).reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t));
-        let (Some(mut sum), Some(v)) = (sum, c.index.any_var()) else {
-            // A constant index, which may not fit a 32-bit `usize`.
-            return format!("{}u64 < {}.len() as u64", konst, c.slice);
+        let terms = p.terms.iter().filter(|t| t.coef.signum() == sign).map(|t| term(t.coef.abs(), &t.vars));
+        let konst = (p.konst.signum() == sign).then(|| p.konst.abs().to_string());
+        terms.chain(konst).reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t)).unwrap_or_else(|| "0".to_string())
+    }
+
+    /// Rust text of a test before a loop. `__smp_first` and `__smp_last` are the ends of the loop variable.
+    fn hoist_test(&self, t: &LoopTest, loop_var: &str) -> String {
+        let largest = |p: &Poly| (self.hoist_side(p, 1, loop_var, "__smp_last"), self.hoist_side(p, -1, loop_var, "__smp_first"));
+        let of_type = |ty: &OfType| match ty {
+            OfType::Var(v) if v == loop_var => "__smp_end".to_string(),
+            OfType::Var(v) => self.read_name(v),
+            OfType::Named(n) => format!("(0 as {})", rust_type(&TypeExpr::Named(n.clone(), Vec::new()), ParamMode::Move)),
         };
-        if *konst > 0 {
-            sum = format!("__smp_wadd({}, {})", sum, konst);
+        match t {
+            LoopTest::Below { index, ty, slice } => {
+                let Some(ty) = ty.as_ref().filter(|_| !index.terms.is_empty()) else {
+                    // A constant index, which may not fit a 32-bit `usize`.
+                    return format!("{}u64 < {}.len() as u64", index.konst, slice);
+                };
+                match (largest(index), of_type(ty)) {
+                    ((plus, _), ty) if !index.subtracts() => format!("__smp_index_fits({}, {}, {}.len())", plus, ty, slice),
+                    ((plus, minus), ty) => format!("__smp_index_within({}, {}, {}, {}.len())", plus, minus, ty, slice),
+                }
+            }
+            LoopTest::Fits { value, ty } => {
+                let (plus, minus) = largest(value);
+                format!("__smp_value_fits({}, {}, {})", plus, minus, of_type(ty))
+            }
+            LoopTest::NotNegative(p) => {
+                let (plus, minus) = (self.hoist_side(p, 1, loop_var, "__smp_first"), self.hoist_side(p, -1, loop_var, "__smp_last"));
+                format!("__smp_not_below({}, {})", plus, minus)
+            }
+            LoopTest::NameNotNegative(v) => format!("__smp_nonneg({})", self.read_name(v)),
         }
-        // The index arithmetic itself must not overflow its own type (`i8` index 100 + 100).
-        let v = if v == loop_var { "__smp_end".to_string() } else { read(v) };
-        format!("__smp_index_fits({}, {}, {}.len())", sum, v, c.slice)
     }
 
     fn expr_str(&self, expr: &Expr) -> String {
@@ -1983,6 +2196,9 @@ impl RustGen {
                     format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
+                } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.nums.num(receiver), self.plain_arith || self.fits_proved.contains(&(expr.span.start, expr.span.end))) {
+                    // These wrap in Rust when the crate around them is built without overflow checks.
+                    format!("{}.checked_{}({}).unwrap_or_else(|| __smp_overflow(\"{}\"))", r, method, a.join(", "), what)
                 } else {
                     format!("{}.{}({})", r, method, a.join(", "))
                 }
@@ -2098,8 +2314,10 @@ impl RustGen {
                 else_blk,
             } => {
                 let mut g1 = self.sub_gen();
+                g1.nums.assume(cond, true, then_blk);
                 g1.emit_block_body(then_blk);
                 let mut g2 = self.sub_gen();
+                g2.nums.assume(cond, false, else_blk);
                 g2.emit_block_body(else_blk);
                 format!("(if {} {{ {} }} else {{ {} }})", self.expr_str(cond), g1.out.trim(), g2.out.trim())
             }
@@ -2254,6 +2472,7 @@ impl RustGen {
             names: self.names.clone(),
             hoisted: self.hoisted.clone(),
             no_hoist: self.no_hoist,
+            quiet_fns: self.quiet_fns.clone(),
             nums: self.nums.clone(),
             fits_proved: self.fits_proved.clone(),
             plain_arith: self.plain_arith,

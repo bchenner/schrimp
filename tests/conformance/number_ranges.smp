@@ -1,0 +1,80 @@
+mod number_ranges;
+// Codegen leaves out overflow checks where a condition, a `req` or the result of a function bounds the
+// numbers. A wrong bound shows here: the result wraps where it has to stop the program.
+
+//= distance(3, 250) -> 247
+//= distance(250, 3) -> 247
+//= distance(7, 7) -> 0
+pub fn distance(a: u8, b: u8) u8 { let x: i32 = (a as i32) - (b as i32); ret (if x < 0 { -x } else { x }) as u8; }
+
+//= negated(-2147483648) -> trap
+//= negated(-2147483647) -> 2147483647
+//= negated(5) -> 5
+pub fn negated(x: i32) i32 { ret if x < 0 { -x } else { x }; }
+//= negated_small(-2147483648) -> 0
+//= negated_small(-2147483647) -> 2147483647
+pub fn negated_small(x: i32) i32 { ret if x > -2147483648 { -x } else { 0 }; }
+
+// A guard holds until the name changes.
+//= after_guard(100) -> 200
+//= after_guard(101) -> 0
+pub fn after_guard(x: u8) u8 { if x > 100 { ret 0; } ret x * 2; }
+//= guard_then_write(100, 100) -> trap
+//= guard_then_write(100, 20) -> 240
+pub fn guard_then_write(x: u8, more: u8) u8 { let mut y: u8 = x; if y > 100 { ret 0; } y += more; ret y * 2; }
+fn grow(mut y: u8) { y = 200; }
+//= guard_then_call(100) -> trap
+pub fn guard_then_call(x: u8) u8 { let mut y: u8 = x; if y > 100 { ret 0; } grow(mut y); ret y * 2; }
+//= guard_in_loop([1, 2, 3, 250]) -> trap
+//= guard_in_loop([1, 2, 3, 100]) -> 212
+pub fn guard_in_loop(xs: []u8) u8 {
+  let mut y: u8 = 0; let mut s: u8 = 0;
+  for i in 0..xs.len { if y < 10 { s += y * 2; } y = xs[i]; }
+  s = 0;
+  for i in 0..xs.len { y = xs[i]; if y == 0 { cont; } s += y; if i + 1 == xs.len { s += y + 6 - 0; } }
+  ret s;
+}
+//= not_both(200, 1) -> trap
+//= not_both(10, 1) -> 40
+pub fn not_both(x: u8, k: u8) u8 { if !(x < 20 || k == 1) { ret 0; } ret x * 4; }
+//= both(200, 1) -> 0
+//= both(19, 1) -> 76
+pub fn both(x: u8, k: u8) u8 { if x < 20 && k == 1 { ret x * 4; } ret 0; }
+//= shadow_in_branch(5) -> trap
+pub fn shadow_in_branch(x: u8) u8 { if x < 10 { let x: u8 = 200; ret x * 2; } ret 1; }
+//= mirrored(60) -> 240
+//= mirrored(64) -> 0
+pub fn mirrored(x: u8) u8 { if 63 >= x { ret x * 4; } ret 0; }
+//= not_equal(0) -> 9
+//= not_equal(1) -> 0
+pub fn not_equal(x: u8) u8 { if x != 0 { ret x - 1; } ret 9; }
+
+//= needs([1, 2], 200) -> trap
+//= needs([1, 2], 40) -> 161
+pub fn needs(xs: []u8, n: u8) u8 req n <= 50 { ret n * 4 + xs[0]; }
+
+fn clamp8(x: i32) i32 { if x < 0 { ret 0; } if x > 255 { ret 255; } ret x; }
+//= scaled(-7, 8421504) -> 0
+//= scaled(300, 8421504) -> 2147483520
+//= scaled(300, 8421505) -> trap
+pub fn scaled(x: i32, k: i32) i32 { ret clamp8(x) * k; }
+fn never_small(x: i32) i32 { if x < 0 { ret if x < -5 { x } else { 1 }; } ret 2; }
+//= hidden_result(-2147483648) -> trap
+pub fn hidden_result(x: i32) i32 { ret never_small(x) - 1; }
+fn deep(n: i32) i32 { if n <= 0 { ret 2147483647; } ret deep(n - 1); }
+//= deep_result(3) -> trap
+pub fn deep_result(n: i32) i32 { ret deep(n) + 1; }
+fn returns_in_value(x: i32) i32 { let y: i32 = if x > 5 { ret 2147483647; } else { 1 }; ret y; }
+//= value_result(3) -> 2
+//= value_result(6) -> trap
+pub fn value_result(x: i32) i32 { ret returns_in_value(x) + 1; }
+
+//= limited(1000) -> 255
+//= limited(-1000) -> 0
+//= limited(77) -> 77
+pub fn limited(x: i32) u8 { ret (x.max(0).min(255) * 8421504 / 8421504) as u8; }
+//= clamped(3, 5, 100) -> 250
+//= clamped(120, 5, 100) -> trap
+pub fn clamped(x: u8, lo: u8, hi: u8) u8 { ret x.clamp(lo, hi) * 50; }
+//= size(-128) -> 256
+pub fn size(x: i8) i32 { ret ((x as i32).abs()) * 2; }
