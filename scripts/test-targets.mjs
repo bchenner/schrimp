@@ -56,7 +56,7 @@ pub struct Box3 { low: [f32; 3], high: [f32; 3] }
 pub struct Mixed { ok: bool, big: u64, half: f32, cells: [Cell; 2], tiny: i8, at: usize }
 pub fn bounds(xs: []f32) Box3 {
   let mut b = Box3 { low: [0.0; 3], high: [0.0; 3] };
-  for i in 0..xs.len { b.low[i % 3] = min_f32(b.low[i % 3], xs[i]); b.high[i % 3] = max_f32(b.high[i % 3], xs[i]); }
+  for i in 0..xs.len { b.low[i % 3] = min_f32(xs[i], b.low[i % 3]); b.high[i % 3] = max_f32(xs[i], b.high[i % 3]); }
   ret b;
 }
 pub fn same(m: Mixed) Mixed { ret copy(m); }
@@ -406,6 +406,7 @@ pub fn lanes(v: F32x4) f32 { ret v.lane(0); }
 pub fn text(s: str) usize { ret s.len; }
 pub fn maybe(x: f32) f32? { ret some(x); }
 pub fn any[T: Copy](x: T) T { ret x; }
+pub fn bump(mut n: u32) { n += 1; }
 pub fn fine(x: f32) f32 { ret x; }
 `,
     });
@@ -423,6 +424,7 @@ pub fn fine(x: f32) f32 { ret x; }
       'text: parameter `s` has type `str`; text does not cross the boundary: use its bytes, `[]u8`',
       'maybe: it returns `f32?`; an optional value and a result do not cross the boundary: use a struct with a `bool` that says whether there is a value',
       'any: it is generic',
+      'bump: parameter `n` has type `u32`; a `mut` number does not cross the boundary: return the new value',
     ]);
   },
 

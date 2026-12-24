@@ -66,12 +66,15 @@ impl<'a> Boundary<'a> {
         if !sig.type_params.is_empty() {
             return Some("it is generic".to_string());
         }
-        let bad = |t: &TypeExpr| match t {
+        let bad = |p: &Param| match &p.ty {
+            t if is_scalar_type(t) && matches!(p.mode, ParamMode::Mut | ParamMode::Out) => {
+                Some(format!("a `{}` number does not cross the boundary: return the new value", p.mode.as_kw()))
+            }
             TypeExpr::Slice(of) if is_scalar_type(of) => None,
             TypeExpr::Slice(_) => Some("a slice crosses only with numbers or bool in it".to_string()),
             t => self.crosses(t).err(),
         };
-        if let Some((p, why)) = sig.params.iter().filter(|p| p.mode != ParamMode::Cap).find_map(|p| Some((p, bad(&p.ty)?))) {
+        if let Some((p, why)) = sig.params.iter().filter(|p| p.mode != ParamMode::Cap).find_map(|p| Some((p, bad(p)?))) {
             return Some(format!("parameter `{}` has type `{}`; {}", p.name, p.ty.format(), why));
         }
         let why = match &sig.ret {
