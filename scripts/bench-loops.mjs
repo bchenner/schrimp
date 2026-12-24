@@ -3,19 +3,30 @@
 // The first compiler is the one the others are compared with. A file it cannot build (older syntax) is shown as `-`.
 //
 // usage: node scripts/bench-loops.mjs [--runs=40] [--max=1.3] <name>=<path to smp> [<name>=<path to smp> ...]
-//   --max=F  exit code 1 when the last compiler is more than F times slower than the first, over all loops together
+//        node scripts/bench-loops.mjs --safety=<path to smp>
+//   --max=F     exit code 1 when the last compiler is more than F times slower than the first, over all loops together
+//   --safety=S  what the tests of S cost: its output as it is, without the overflow tests, and without bounds tests too
+//   --only=A,B  only these loops
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { stripChecks } from './lib/strip-checks.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, or) => Number(args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? or);
 const runs = Math.max(25, option('runs', 40));
 const max = option('max', Infinity);
-const compilers = args.filter((a) => !a.startsWith('--')).map((a) => a.split(/=(.*)/).slice(0, 2));
+const text = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const only = text('only')?.split(',');
+const safety = text('safety');
+const compilers = safety
+  ? [['tested', safety, (rust) => rust], ['no overflow tests', safety, (rust) => stripChecks(rust, 'overflow')], ['no tests', safety, (rust) => stripChecks(rust, 'all')]]
+  : args.filter((a) => !a.startsWith('--')).map((a) => a.split(/=(.*)/).slice(0, 2));
 if (!compilers.length || compilers.some((c) => !c[1])) { console.error('usage: node scripts/bench-loops.mjs [--runs=40] [--max=1.3] <name>=<path to smp> ...'); process.exit(2); }
+if (safety) process.env.SMP = safety;
+const { buildWasmModuleHost } = await import('./lib/smp-wasm.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-loops-'));
 
 let seed = 7;
@@ -25,6 +36,59 @@ const i32 = (n, below) => Int32Array.from({ length: n }, () => (rnd() - 0.5) * 2
 const u32 = (n, below) => Uint32Array.from({ length: n }, () => rnd() * below);
 const u8 = (n) => Uint8Array.from({ length: n }, () => rnd() * 256);
 const N = 1 << 16;
+
+// A bumpy sheet of 100 by 100 points: triangles in a random order, its edges, and the neighbours of each point.
+const mesh = (() => {
+  const S = 100;
+  const pos = new Float32Array(3 * S * S);
+  for (let i = 0; i < S * S; i++) pos.set([i % S, Math.floor(i / S), rnd()], 3 * i);
+  const tris = [];
+  const links = [];
+  const near = Array.from({ length: S * S }, () => []);
+  const link = (a, b) => { links.push([a, b]); near[a].push(b); near[b].push(a); };
+  for (let i = 0; i < S * S; i++) {
+    const right = i % S < S - 1;
+    const down = i < S * (S - 1);
+    if (right && down) tris.push([i, i + 1, i + S], [i + 1, i + S + 1, i + S]);
+    if (right) link(i, i + 1);
+    if (down) link(i, i + S);
+  }
+  const mixed = (list) => { for (let i = list.length - 1; i > 0; i--) { const k = Math.floor(rnd() * (i + 1)); [list[i], list[k]] = [list[k], list[i]]; } return Uint32Array.from(list.flat()); };
+  const starts = [0];
+  for (const n of near) starts.push(starts.at(-1) + n.length);
+  return { pos, idx: mixed(tris), links: mixed(links), rest: new Float32Array(links.length).fill(0.9), starts: Uint32Array.from(starts), near: Uint32Array.from(near.flat()) };
+})();
+// Boxes around small random boxes, halved along the longest side until one is left.
+const tree = (() => {
+  const boxes = [];
+  const links = [];
+  const add = (leaves) => {
+    const n = links.length / 2;
+    const box = [0, 1, 2, 3, 4, 5].map((k) => leaves.reduce((m, l) => (k < 3 ? Math.min : Math.max)(m, l[k]), k < 3 ? Infinity : -Infinity));
+    boxes.push(...box);
+    links.push(0, 0);
+    if (leaves.length > 1) {
+      const axis = [0, 1, 2].reduce((a, k) => (box[k + 3] - box[k] > box[a + 3] - box[a] ? k : a), 0);
+      const sorted = leaves.toSorted((a, b) => a[axis] - b[axis]);
+      links[2 * n] = add(sorted.slice(0, sorted.length >> 1));
+      links[2 * n + 1] = add(sorted.slice(sorted.length >> 1));
+    }
+    return n;
+  };
+  add(Array.from({ length: 3000 }, () => { const c = [rnd(), rnd(), rnd()]; return [...c, ...c.map((x) => x + rnd() * 0.1)]; }));
+  return { boxes: Float32Array.from(boxes), links: Uint32Array.from(links) };
+})();
+// What `unpack` reads: equal bytes and different ones in turn, for less than N bytes.
+const packed = (() => {
+  const list = [];
+  for (let left = N - 256; left > 0;) {
+    const same = 1 + Math.floor(rnd() * 100);
+    const other = 1 + Math.floor(rnd() * 100);
+    list.push(same, rnd() * 256, 128 + other, ...Array.from({ length: other }, () => rnd() * 256));
+    left -= same + other;
+  }
+  return Uint8Array.from(list);
+})();
 
 // A typed array is a slice, anything else a number.
 const FILES = {
@@ -48,6 +112,18 @@ const FILES = {
     ['dot_i32', i32(N, 100), i32(N, 100)],
     ['gather', f32(3 * 4096), u32(N, 4096), new Float32Array(N)],
   ],
+  mesh_loops: [
+    ['smooth_normals', mesh.pos, mesh.idx, new Float32Array(mesh.pos.length)],
+    ['springs', mesh.pos, mesh.links, mesh.rest, 0.4],
+    ['relax', mesh.pos, mesh.starts, mesh.near, new Float32Array(mesh.pos.length)],
+    ['bilinear', f32(256 * 256), 256, 256, f32(2 * 20000).map((x) => (x + 0.5) * 258), new Float32Array(20000)],
+    ['tree_points', tree.boxes, tree.links, f32(3 * 2000).map((x) => x + 0.5), new Uint32Array(64), new Uint32Array(2000)],
+    ['radix', u32(N, 2 ** 32), new Uint32Array(256), new Uint32Array(N)],
+    ['heap_sort', f32(8192)],
+    ['parts', mesh.idx, new Uint32Array(mesh.pos.length / 3)],
+    ['unpack', packed, new Uint8Array(N)],
+    ['hash', u8(N)],
+  ],
   vector_loops: [
     ['gain', f32(N), new Float32Array(N), N, 0.7],
     ['mix', f32(N), f32(N), new Float32Array(N), N, 0.3],
@@ -56,11 +132,17 @@ const FILES = {
   ],
 };
 
-function load([name, smp], file, loops) {
+function load([name, smp, edit], file, loops) {
   const out = path.join(tmp, name);
-  const r = spawnSync(smp, ['build', path.resolve(import.meta.dirname, `../benchmarks/${file}.smp`), '--target=wasm', '--release', '-o', out], { encoding: 'utf8' });
-  if (r.error) throw r.error;
-  if (r.status !== 0) return { name, log: r.stdout + r.stderr };
+  const source = path.resolve(import.meta.dirname, `../benchmarks/${file}.smp`);
+  if (edit) {
+    const r = buildWasmModuleHost(source, out, edit);
+    if (!r.ok) return { name, log: r.log };
+  } else {
+    const r = spawnSync(smp, ['build', source, '--target=wasm', '--release', '-o', out], { encoding: 'utf8' });
+    if (r.error) throw r.error;
+    if (r.status !== 0) return { name, log: r.stdout + r.stderr };
+  }
   const bytes = fs.readFileSync(path.join(out, `${file}.wasm`));
   const wasm = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
   const missing = loops.filter(([fn]) => !wasm[fn]).map(([fn]) => fn);
@@ -68,7 +150,9 @@ function load([name, smp], file, loops) {
 }
 
 let failed = false;
-for (const [file, loops] of Object.entries(FILES)) {
+for (const [file, every] of Object.entries(FILES)) {
+  const loops = every.filter(([fn]) => !only || only.includes(fn));
+  if (!loops.length) continue;
   const all = compilers.map((c) => load(c, file, loops));
   const last = all.at(-1);
   if (!last.wasm) { console.error(`${last.name} cannot build ${file}.smp\n${last.log}`); process.exit(1); }

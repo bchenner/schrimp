@@ -1,0 +1,121 @@
+mod mesh_loops;
+// Loops whose indexes come from the data: meshes, links, trees, sorting, bytes. For scripts/bench-loops.mjs.
+// No test before such a loop can cover its indexes, so each access and each index is tested where it is used.
+// They use only what every compiler since 0.7.0 can build, so that two versions can be compared.
+
+pub fn smooth_normals(pos: []f32, idx: []u32, mut out: []f32) i32 {
+  for t in 0..(idx.len / 3) {
+    let a: usize = 3 * (idx[3 * t] as usize); let b: usize = 3 * (idx[3 * t + 1] as usize); let c: usize = 3 * (idx[3 * t + 2] as usize);
+    let ux: f32 = pos[b] - pos[a]; let uy: f32 = pos[b + 1] - pos[a + 1]; let uz: f32 = pos[b + 2] - pos[a + 2];
+    let vx: f32 = pos[c] - pos[a]; let vy: f32 = pos[c + 1] - pos[a + 1]; let vz: f32 = pos[c + 2] - pos[a + 2];
+    let nx: f32 = uy * vz - uz * vy; let ny: f32 = uz * vx - ux * vz; let nz: f32 = ux * vy - uy * vx;
+    out[a] += nx; out[a + 1] += ny; out[a + 2] += nz;
+    out[b] += nx; out[b + 1] += ny; out[b + 2] += nz;
+    out[c] += nx; out[c + 1] += ny; out[c + 2] += nz;
+  }
+  ret 0;
+}
+pub fn springs(mut pos: []f32, links: []u32, rest: []f32, stiff: f32) i32 {
+  for k in 0..rest.len {
+    let a: usize = 3 * (links[2 * k] as usize); let b: usize = 3 * (links[2 * k + 1] as usize);
+    let dx: f32 = pos[b] - pos[a]; let dy: f32 = pos[b + 1] - pos[a + 1]; let dz: f32 = pos[b + 2] - pos[a + 2];
+    let len: f32 = (dx * dx + dy * dy + dz * dz).sqrt();
+    if len > 0.000001 {
+      let m: f32 = stiff * (len - rest[k]) / len;
+      pos[a] += m * dx; pos[a + 1] += m * dy; pos[a + 2] += m * dz;
+      pos[b] -= m * dx; pos[b + 1] -= m * dy; pos[b + 2] -= m * dz;
+    }
+  }
+  ret 0;
+}
+// The neighbours of point `v` are near[starts[v]..starts[v + 1]].
+pub fn relax(pos: []f32, starts: []u32, near: []u32, mut out: []f32) i32 {
+  for v in 0..(starts.len - 1) {
+    let mut x: f32 = 0.0; let mut y: f32 = 0.0; let mut z: f32 = 0.0;
+    let from: usize = starts[v] as usize; let to: usize = starts[v + 1] as usize;
+    for k in from..to { let n: usize = 3 * (near[k] as usize); x += pos[n]; y += pos[n + 1]; z += pos[n + 2]; }
+    let w: f32 = 1.0 / ((to - from) as f32);
+    out[3 * v] = x * w; out[3 * v + 1] = y * w; out[3 * v + 2] = z * w;
+  }
+  ret 0;
+}
+// A picture read between its pixels.
+pub fn bilinear(src: []f32, w: usize, h: usize, at: []f32, mut out: []f32) i32 {
+  for i in 0..out.len {
+    let x: f32 = at[2 * i]; let y: f32 = at[2 * i + 1];
+    let cx: usize = x as usize; let cy: usize = y as usize;
+    if cx + 1 < w && cy + 1 < h {
+      let p: usize = cy * w + cx; let fx: f32 = x - (cx as f32); let fy: f32 = y - (cy as f32);
+      let up: f32 = src[p] + (src[p + 1] - src[p]) * fx; let low: f32 = src[p + w] + (src[p + w + 1] - src[p + w]) * fx;
+      out[i] = up + (low - up) * fy;
+    }
+  }
+  ret 0;
+}
+// Boxes (6 numbers) in a tree: links[2 * n] is 0 at a leaf, else both children. How many leaves does each point lie in?
+pub fn tree_points(boxes: []f32, links: []u32, points: []f32, mut stack: []u32, mut out: []u32) i32 {
+  for i in 0..out.len {
+    let x: f32 = points[3 * i]; let y: f32 = points[3 * i + 1]; let z: f32 = points[3 * i + 2];
+    let mut top: usize = 1; let mut found: u32 = 0;
+    stack[0] = 0;
+    while top > 0 {
+      top -= 1;
+      let n: usize = stack[top] as usize; let b: usize = 6 * n;
+      if x >= boxes[b] && y >= boxes[b + 1] && z >= boxes[b + 2] && x <= boxes[b + 3] && y <= boxes[b + 4] && z <= boxes[b + 5] {
+        let l: u32 = links[2 * n];
+        if l == 0 { found += 1; } else { stack[top] = l; stack[top + 1] = links[2 * n + 1]; top += 2; }
+      }
+    }
+    out[i] = found;
+  }
+  ret 0;
+}
+pub fn radix(keys: []u32, mut counts: []u32, mut out: []u32) i32 {
+  for i in 0..counts.len { counts[i] = 0; }
+  for i in 0..keys.len { counts[(keys[i] % 256) as usize] += 1; }
+  let mut sum: u32 = 0;
+  for i in 0..counts.len { let c: u32 = counts[i]; counts[i] = sum; sum += c; }
+  for i in 0..keys.len { let d: usize = (keys[i] % 256) as usize; out[counts[d] as usize] = keys[i]; counts[d] += 1; }
+  ret 0;
+}
+fn sift(mut a: []f32, from: usize, n: usize) {
+  let mut i: usize = from;
+  while 2 * i + 1 < n {
+    let mut c: usize = 2 * i + 1;
+    if c + 1 < n { if a[c + 1] > a[c] { c += 1; } }
+    if a[i] >= a[c] { ret; }
+    let t: f32 = a[i]; a[i] = a[c]; a[c] = t;
+    i = c;
+  }
+}
+pub fn heap_sort(mut a: []f32) i32 {
+  let n: usize = a.len;
+  for k in 0..(n / 2) { sift(mut a, n / 2 - 1 - k, n); }
+  for k in 1..n { let t: f32 = a[0]; a[0] = a[n - k]; a[n - k] = t; sift(mut a, 0, n - k); }
+  ret 0;
+}
+// Which triangles hang together? The number of parts.
+pub fn parts(idx: []u32, mut parent: []u32) u32 {
+  for i in 0..parent.len { parent[i] = i as u32; }
+  let mut left: u32 = parent.len as u32;
+  for k in 1..idx.len {
+    if k % 3 != 0 {
+      let mut a: u32 = idx[k - 1]; let mut b: u32 = idx[k];
+      while parent[a as usize] != a { parent[a as usize] = parent[parent[a as usize] as usize]; a = parent[a as usize]; }
+      while parent[b as usize] != b { parent[b as usize] = parent[parent[b as usize] as usize]; b = parent[b as usize]; }
+      if a != b { parent[a as usize] = b; left -= 1; }
+    }
+  }
+  ret left;
+}
+// A count and a byte, or a count above 128 and the bytes themselves.
+pub fn unpack(src: []u8, mut out: []u8) u32 {
+  let mut p: usize = 0; let mut o: usize = 0;
+  while p + 1 < src.len {
+    let c: usize = src[p] as usize;
+    if c > 128 { for k in 0..(c - 128) { out[o + k] = src[p + 1 + k]; } o += c - 128; p += c - 127; }
+    else { for k in 0..c { out[o + k] = src[p + 1]; } o += c; p += 2; }
+  }
+  ret o as u32;
+}
+pub fn hash(bytes: []u8) u32 { let mut h: u32 = 2166136261; for i in 0..bytes.len { h = (h ^ (bytes[i] as u32)).wrapping_mul(16777619); } ret h; }
