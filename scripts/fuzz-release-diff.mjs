@@ -92,6 +92,7 @@ function check(prog, calls, modes, stats) {
         loops.hoisted += count(/let __smp_last = /g);
         loops.fields += count(/\w\.\w+\.__smp_get_unchecked/g);
         loops.near += count(/__smp_must_near\(/g);
+        loops.limits += count(/__smp_steps_end\(/g);
       }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };
       const mod = new WasmModule(b.wasm, sigs);
@@ -146,8 +147,8 @@ function shrink(prog, fail, inputs) {
 const calls = { returned: 0, trapped: 0, skipped: 0 };
 // How many `while` loops of the modules became `for` loops, how many loops have indexes tested before them,
 // have their numbers measured, and are measured in blocks, how many accesses to lists in structs have no test of their own,
-// and how many tests stand for several neighbours.
-const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0 };
+// how many tests stand for several neighbours, and how many loops keep the largest and smallest floats in lanes.
+const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, limits: 0 };
 // Calls made in a native build with `@target(avx2)` and in one without, and programs that took too long or too much memory there.
 const avx2 = { calls: 0, given_up: 0 };
 let programs = 0;
