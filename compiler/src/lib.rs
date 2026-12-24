@@ -7,6 +7,7 @@ mod autodiff;
 mod boundary;
 mod builtins;
 mod c_header;
+mod chain_loops;
 mod check;
 mod codegen_gpu_native;
 mod codegen_llvm_mlir;

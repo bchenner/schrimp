@@ -147,18 +147,23 @@ fn is_fixed(e: &Expr, fx: &NameEffects) -> bool {
 
 /// Makes expressions. What the code generator knows about an expression goes by its place, so each gets one
 /// that no code of the program has: it ends before it starts.
-struct Maker {
+pub struct Maker {
     body: Span,
     places: usize,
 }
 
 impl Maker {
-    fn new(&mut self, kind: ExprKind) -> Expr {
+    /// `body` is the place in the text of what the expressions stand for.
+    pub fn at(body: Span) -> Maker {
+        Maker { body, places: 0 }
+    }
+
+    pub fn new(&mut self, kind: ExprKind) -> Expr {
         self.places += 1;
         Expr { kind, span: Span::new(self.body.end + self.places, self.body.start) }
     }
 
-    fn name(&mut self, n: &str) -> Expr {
+    pub fn name(&mut self, n: &str) -> Expr {
         self.new(ExprKind::Ident(n.to_string()))
     }
 
@@ -180,7 +185,7 @@ impl Maker {
 fn as_for(c: &Counted, from: Option<i128>, st: &Stmt) -> Option<Stmt> {
     let Stmt::While { cond, body, span, .. } = st else { return None };
     let (Stmt::Assign { target, .. }, rounds) = body.stmts.split_last()? else { return None };
-    let mut m = Maker { body: body.span, places: 0 };
+    let mut m = Maker::at(body.span);
     let ty = TypeExpr::Named(c.ty.name(), Vec::new());
     let bind = |name: &str, value: Expr| Stmt::Let {
         is_mut: false,

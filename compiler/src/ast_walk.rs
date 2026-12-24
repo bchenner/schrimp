@@ -604,7 +604,7 @@ pub fn walk_type_mut(v: &mut impl VisitMut, t: &mut TypeExpr, at: Span) {
     }
 }
 
-fn walk_block_mut(v: &mut impl VisitMut, b: &mut Block) {
+pub fn walk_block_mut(v: &mut impl VisitMut, b: &mut Block) {
     b.stmts.iter_mut().for_each(|st| walk_stmt_mut(v, st));
     if let Some(e) = &mut b.tail {
         v.expr(e);
