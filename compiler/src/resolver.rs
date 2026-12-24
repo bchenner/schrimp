@@ -30,6 +30,7 @@ pub fn resolve_program(entry_file: &str, entry_prog: Program) -> (Program, Vec<D
     );
     visiting.remove(&entry_path);
 
+    let own_items = entry_prog.items.len();
     merged_items.extend(entry_prog.items);
 
     // Resolve any `extern "c" "header.h";` items via bundled zero-libclang C header parser
@@ -82,6 +83,7 @@ pub fn resolve_program(entry_file: &str, entry_prog: Program) -> (Program, Vec<D
         Program {
             mod_name: entry_prog.mod_name,
             uses: entry_prog.uses,
+            imported: merged_items.len() - own_items,
             items: merged_items,
         },
         diags,

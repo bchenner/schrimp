@@ -1,0 +1,15 @@
+//! reject NAM003 x7
+mod undefined_method;
+
+struct Point { x: i32 }
+
+pub fn on_int(x: u32) u32 { ret x.foo(); }
+pub fn on_signed_only(x: u32) u32 { ret x.abs(); }
+pub fn on_float(x: f64) f64 { ret x.squareroot(); }
+pub fn on_vec(v: Vec[i32]) i32 { ret v.summ(); }
+pub fn on_slice(xs: []i32) i32 { ret xs.push_all(); }
+pub fn on_struct(p: Point) i32 { ret p.length(); }
+pub fn on_map() i32 { let mut m: DetMap[str, i32] = det_map_new(); m.put("a", 1); ret 0; }
+
+// Rust methods that work without a Schrimp signature.
+pub fn from_rust(v: Vec[u32]) u32 { let n: u32 = v.iter().map(|x| x.reverse_bits()).sum(); ret n.swap_bytes(); }

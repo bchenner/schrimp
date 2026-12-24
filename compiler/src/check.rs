@@ -6,6 +6,7 @@ use crate::codegen_rust::is_copy_value_type;
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::typeck::check_types;
 use crate::verify_gpu::verify_gpu_program;
 
 use crate::fmt::{FmtMode, format_program};
@@ -672,6 +673,9 @@ pub fn check_program_with_options(
     check_autodiff(prog, &mut diags);
     let _ = verify_gpu_program(prog, &mut diags);
 
+    // 5. Undefined names and type errors (NAM001-006, TYP001-007)
+    diags.extend(check_types(prog).diags);
+
     diags
 }
 
@@ -688,6 +692,7 @@ fn canonical_contracts(contracts: &[Contract]) -> HashSet<String> {
                 value: c.expr.clone(),
                 span: c.span,
             })],
+            imported: 0,
         };
         let compact = format_program(&dummy, FmtMode::Compact);
         set.insert(format!("{}:{}", c.kind.as_kw(), compact));

@@ -1,0 +1,5 @@
+//! reject SYN002
+// `smp check` used to report the bad token forever and fill the memory.
+mod parser_spec_name;
+sealed spec -1 { pub fn solve(n: i64) i64 req n >= 0; }
+pub fn solve(n: i64) i64 req n >= 0 { ret n; }

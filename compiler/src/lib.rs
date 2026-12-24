@@ -2,6 +2,7 @@
 mod ast;
 mod ast_walk;
 mod autodiff;
+mod builtins;
 mod c_header;
 mod check;
 mod codegen_gpu_native;
@@ -29,6 +30,7 @@ mod resolver;
 mod runtime_prelude;
 mod sha256;
 mod span;
+mod typeck;
 mod verify_arith;
 mod verify_bounds;
 mod verify_cert;
@@ -174,12 +176,22 @@ fn parse_and_check_mode(
     let (mut prog, res_diags) = resolve_program(file, raw_prog);
     diags.extend(res_diags);
     evaluate_program(&mut prog, &mut diags);
-    let sem_diags = check_program_with_options(&prog, manifest, mode);
+    let sem_diags = check_resolved(&prog, manifest, mode, &diags);
     diags.extend(sem_diags);
     if mode == CheckMode::Strict {
         check_cpu_verification_v2(&prog, src, &mut diags);
     }
     (prog, diags)
+}
+
+/// `check_program_with_options`, without type errors if the program could not be read or merged:
+/// they would come from the missing part.
+fn check_resolved(prog: &ast::Program, manifest: &SchrimpManifest, mode: CheckMode, earlier: &[Diagnostic]) -> Vec<Diagnostic> {
+    let mut diags = check_program_with_options(prog, manifest, mode);
+    if has_errors(earlier) {
+        diags.retain(|d| !typeck::is_typeck_code(&d.code));
+    }
+    diags
 }
 
 fn has_errors(diags: &[Diagnostic]) -> bool {
@@ -789,7 +801,11 @@ fn cmd_verify(args: &[String]) {
     let (mut prog, res_diags) = resolve_program(file, raw_prog);
     diags.extend(res_diags);
     evaluate_program(&mut prog, &mut diags);
-    diags.extend(check_program_with_options(&prog, &manifest, CheckMode::Strict));
+    diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, &diags));
+    // The report below is only about proofs: say here why the command fails.
+    for d in diags.iter().filter(|d| d.severity == Severity::Error) {
+        eprintln!("{}", d.to_json(file, &src));
+    }
 
     let rep = verify_program_v2(&prog, &src, &mut diags, !no_cache, backend);
     let tv_reports = if run_tv {

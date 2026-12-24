@@ -23,6 +23,9 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 ## 2. Diagnostic Playbook (Exact Fixes)
 | Code | Meaning | Exact Fix |
 | :--- | :--- | :--- |
+| `NAM001–006` | Undefined variable / function / method / field / type / enum variant | Use the suggested name, declare it, or import it with `use mod::{name};` |
+| `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
+| `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
 | `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut` |
