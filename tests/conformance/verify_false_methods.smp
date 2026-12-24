@@ -1,4 +1,4 @@
-//! reject BND001 x10
+//! reject BND001 x11
 //! reject DIV001 x7
 //! reject OVF001 x15
 mod verify_false_methods;
@@ -55,6 +55,8 @@ pub fn replaced(xs: []u32) u32 req xs.len > 5 {
 }
 @verify(bounds)
 pub fn taken(xs: []u32) u32 req xs.len > 5 { let mut a = xs[0..5]; let old = std::mem::take(mut a); ret a[4]; }
+@verify(bounds)
+pub fn filled_part(xs: []u32, mut ys: []usize) u32 req xs.len > 5 && ys.len > 1 && ys[0] < 5 { ys[0..1].fill(9); ret xs[ys[0]]; }
 
 // A divisor of zero stops the program, also in a method that wraps.
 @verify(bounds)

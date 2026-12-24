@@ -3048,6 +3048,10 @@ impl<'a> VcGen<'a> {
             let new = self.forget(recv.clone(), &[], Reach::of_method(method), &s.name, s.ghost);
             self.write(p, new, env);
         }
+        if matches!(receiver.kind, ExprKind::SliceIndex { .. }) && !only_reads(method) {
+            let ws = self.writes(|w| w.add(receiver, Reach::Elements, false));
+            self.havoc(&ws, env);
+        }
         let out = match (method, &ty) {
             ("len", _) => named("usize"),
             ("is_some" | "is_none" | "is_ok" | "is_err" | "is_empty" | "contains", _) => named("bool"),
