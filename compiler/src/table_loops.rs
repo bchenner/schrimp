@@ -144,8 +144,8 @@ mod tests {
         for (body, test) in [
             ("out[i] = lut[px[i] as usize];", "if 255u64 < lut.len() as u64 {"),
             ("let k = wide[i]; out[i] = lut[(k & 1023) as usize] + lut[shr_u32(k, 28) as usize];", "if 1023u64 < lut.len() as u64 {"),
-            ("if px[i] < 9 { out[i] = lut[px[i] as usize + 1]; }", "if 256u64 < lut.len() as u64 {"),
-            ("let p = px[i]; if p < 9 { out[i] = lut[p as usize + 1]; }", "if 9u64 < lut.len() as u64 {"),
+            ("out[i] = if px[i] < 9 { lut[px[i] as usize + 1] } else { 0.0 };", "if 256u64 < lut.len() as u64 {"),
+            ("let p = px[i]; out[i] = if p < 9 { lut[p as usize + 1] } else { 0.0 };", "if 9u64 < lut.len() as u64 {"),
             ("counts[px[i] as usize] += 1;", "if 255u64 < counts.len() as u64 && __smp_counts_fit(&counts[..], 0, __smp_end, false, 0, 1) {"),
             ("counts[wide[i] as usize] += px[i] as u32;", "if __smp_counts_fit(&counts[..], 0, __smp_end, false, 0, 255) {"),
             ("let k = px[i] as usize; seen.of[k] = seen.of[k] + 2; if k > 0 { seen.of[k - 1] -= 1; }", "if 255u64 < seen.of.len() as u64 && __smp_counts_fit(&seen.of[..], 0, __smp_end, false, -1, 2) {"),
@@ -155,6 +155,8 @@ mod tests {
             assert!(!code.contains("__smp_add") && !code.contains("lut[") && !code.contains("__smp_sub"), "{body}\n{code}");
         }
         for body in [
+            // `out` has a test already, which would be lost for a short table.
+            "if px[i] < 9 { out[i] = lut[px[i] as usize]; }",
             // No table: any number, a number that may be negative, and a list that is too short or made in the loop.
             "out[i] = lut[wide[i] as usize];",
             "out[i] = lut[((px[i] as i32) - 9) as usize];",

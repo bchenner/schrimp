@@ -113,7 +113,7 @@ pub fn binary_search(xs: []i64, target: i64) i64
 What the verifier takes into account, so that you write the right guard the first time:
 - `as` to a narrower or differently signed type may change the value. `if (big as u8) < 4 { xs[big] }` proves nothing about `big`: guard the value you index with.
 - `usize` may have 32 bits (wasm32). `n as usize` keeps a `u64` or `i64` only when it is known to be below 2^32.
-- `hist[i] += 1` and `p.count += 1` can overflow like `x += 1`. Guard with `if hist[i] < 4294967295`, or use `.wrapping_add` / `.saturating_add`.
+- `hist[i] += 1` and `p.count += 1` can overflow like `x += 1`. Guard with `if hist[i] < 4294967295`, or use `.wrapping_add` / `.saturating_add`. For speed neither is needed: `hist[px[i] as usize] += 1` has its tests before the loop, if `hist` has room for every index the type allows (256 for `u8`) and the loop changes it in no other way.
 - Of the variables a loop writes, only its `inv` is known after it, plus the negated condition, or what held at the `break`. The result of a closure or of a call without `ens` is unknown.
 - A `req` protects only the proof of the callee. A caller without `@verify` is stopped at the entry when it breaks it.
 
