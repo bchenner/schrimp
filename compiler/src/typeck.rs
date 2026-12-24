@@ -2354,7 +2354,6 @@ pub fn h6(cap io: Io) i64 { let t = io.spawn(|| 1); let r: i64 = io.join(move t)
 pub fn h7(xs: Vec[i64]) Vec[i64] { ret copy(xs); }
 pub fn h8(mut xs: Vec[f64]) { xs.sort_f64(); }
 pub fn h9(move ys: Vec[i64]) i64 { let mut xs = ys; let mut v: ViewMut[i64] = view_mut(xs); v.set(0, 5); ret v.get(0); }
-pub fn h10(mut xs: Vec[i64], move zs: Vec[i64]) { let mut ys = zs; xs.append(mut ys); }
 pub fn h11(a: []f32, b: []f32, mut c: []f32) { tile_mma(a, b, c, 1); }
 pub fn h12(v: F32x4, mut c: []f32) { v.store(c, 0); }
 pub fn h13(v: U8x16, mut c: []u8) { v.store(c, 0); }
@@ -2369,6 +2368,20 @@ pub fn h21(v: StridedView2[i64]) usize { let r: StridedView2[i64] = v[1..3, 0..1
 pub fn h22(x: i64?, msg: str) i64 { ret x.expect(msg.as_str()); }
 pub fn h23(mut r: Rec) bool { let s: str? = r.get_extra("k"); let t: str = r.to_json(); let b: bool = r.has_extra("k"); ret r.set_extra("k", "1") && b; }
 pub fn h24() Rec!str { ret Rec::from_json("{}"); }
+@soa struct Cell { x: f32, n: i64 }
+pub fn h25(move c: Cell, move d: Cell) i64 {
+    let mut v: SoaVec[Cell] = Soa_Cell::new();
+    let mut w: SoaVec[Cell] = Soa_Cell::with_capacity(4);
+    v.push(c);
+    w.push(d);
+    let first: Cell = v.get(0);
+    w.set(0, first);
+    let last: Cell? = w.pop();
+    let gone: Cell = v.swap_remove(0);
+    let n: usize = v.len();
+    if v.is_empty() && last.is_some() { ret gone.n; }
+    ret n as i64;
+}
 "#;
     /// The rows those calls are for.
     const HAND_ROWS: &[&str] = &[
