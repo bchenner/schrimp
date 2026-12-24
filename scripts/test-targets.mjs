@@ -43,6 +43,18 @@ function rustc(...args) {
   const r = runRustc(args);
   assert.ok(r.ok, r.log);
 }
+// tests/targets/avx2.smp as two Rust modules: as it is, and without the attribute.
+function withAndWithoutAvx2(dir) {
+  const text = fs.readFileSync(path.join(ROOT, 'tests/targets/avx2.smp'), 'utf8');
+  const { out, src } = program(dir, { 'with.smp': text, 'without.smp': text.replaceAll('@target(avx2) ', '') });
+  for (const f of [src, path.join(out, 'without.smp')]) {
+    const r = runSmp(['build', f, '--target=rust-module', '-o', out]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  }
+  return { out, src, module: (f) => fs.readFileSync(path.join(out, `${f}.rs`), 'utf8') };
+}
+// Edition 2024 came with Rust 1.85.
+const editions = () => (Number(runRustc(['--version']).log.match(/1\.(\d+)/)[1]) < 85 ? ['2021'] : ['2021', '2024']);
 const wasmExports = (f) => WebAssembly.Module.exports(new WebAssembly.Module(fs.readFileSync(f))).filter((e) => e.kind === 'function').map((e) => e.name).sort();
 const python = ['python3', 'python'].find((p) => spawnSync(p, ['--version']).status === 0);
 
@@ -816,6 +828,67 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     }
     // An index from the data leaves the loop anyway, floats cannot overflow, and `prefix` cannot become vectors.
     for (const name of ['hist', 'halve', 'prefix']) assert.doesNotMatch(code(name), /__smp_look/);
+  },
+
+  '@target(avx2): the same bits and the same traps as without it, in both editions'() {
+    const { out } = withAndWithoutAvx2('avx2');
+    fs.copyFileSync(path.join(ROOT, 'tests/targets/avx2_host.rs'), path.join(out, 'main.rs'));
+    for (const edition of editions()) {
+      const bin = path.join(out, `host${edition}${exe}`);
+      rustc(`--edition=${edition}`, '-O', path.join(out, 'main.rs'), '-o', bin);
+      const r = spawnSync(bin, { encoding: 'utf8', timeout: 120000 });
+      assert.equal(r.status, 0, r.stdout + r.stderr.slice(0, 4000));
+      const { calls, traps } = JSON.parse(r.stdout);
+      assert.ok(calls > 5000 && traps > 500 && traps < calls / 2, r.stdout);
+    }
+    // Parameters of every kind, and the same text in a crate for a system without AVX2.
+    assert.equal(runSmp(['build', path.join(ROOT, 'tests/conformance/target_avx2.smp'), '--target=rust-module', '-o', out]).status, 0);
+    fs.writeFileSync(path.join(out, 'lib.rs'), '#![deny(warnings)]\npub mod with;\npub mod target_avx2;\n');
+    for (const more of [...editions().map((e) => [`--edition=${e}`]), ['--edition=2021', '--target=wasm32-unknown-unknown']]) {
+      rustc(...more, '--crate-type=lib', path.join(out, 'lib.rs'), '-o', path.join(out, 'libboth.rlib'));
+    }
+  },
+
+  '@target(avx2): the second build has AVX2 instructions, nothing else has, and no product is fused'() {
+    const { out } = withAndWithoutAvx2('avx2-asm');
+    if (process.arch !== 'x64') return 'skipped: no x86-64';
+    fs.writeFileSync(path.join(out, 'lib.rs'), 'pub mod with;\npub mod without;\n');
+    rustc('--edition=2021', '--crate-type=lib', '-O', '-Ccodegen-units=1', '--emit=asm', path.join(out, 'lib.rs'), '-o', path.join(out, 'lib.s'));
+    const asm = fs.readFileSync(path.join(out, 'lib.s'), 'utf8');
+    assert.doesNotMatch(asm, /vfn?m(add|sub)/);
+    // A function starts at the label with its name, which rustc never makes a local one.
+    const wide = asm.split(/^(?=_[ZR]\w+:)/m).filter((f) => /\bymm\d/.test(f)).map((f) => f.slice(0, f.indexOf(':')));
+    // Rust 1.82 leaves `blend` without wide vectors.
+    for (const f of ['gain', 'curve', 'to_float', 'convolve', 'dot', 'dot_wrapping', 'scale', 'lift']) {
+      assert.ok(wide.some((n) => n.includes(`__smp_avx2_${f}17h`) || new RegExp(`__smp_avx2_${f}(?![a-z_0-9])`).test(n)), `${f}: only in ${wide.join(' ')}`);
+    }
+    assert.deepEqual(wide.filter((n) => !n.includes('__smp_avx2_')), []);
+  },
+
+  '@target(avx2): the text, on every target'() {
+    const { out, src, module } = withAndWithoutAvx2('avx2-text');
+    const text = module('with').split('mod smp_user')[1];
+    const gain = text.slice(text.indexOf('    pub fn gain('), text.indexOf('    pub fn sum(')).split('\n').map((l) => l.trim());
+    assert.deepEqual(gain.slice(0, 5).map((l) => l.replace(/span=\d+\.\.\d+/, 'span=S')), [
+      'pub fn gain(xs: &[f32], k: f32, out: &mut [f32]) {',
+      '#[cfg(target_arch = "x86_64")]',
+      'if std::arch::is_x86_feature_detected!("avx2") { /* @smp-witness id=gain#avx2 kind=CpuFeatureCall span=S vc_sha256=none req_guard=true */ return unsafe { __smp_avx2_gain(xs, k, out) }; }',
+      '__smp_any_gain(xs, k, out)',
+      '}',
+    ]);
+    assert.ok(gain.includes('#[cfg(target_arch = "x86_64")] #[target_feature(enable = "avx2")] unsafe fn __smp_avx2_gain(xs: &[f32], k: f32, out: &mut [f32]) { __smp_any_gain(xs, k, out) }'), gain.join('\n'));
+    assert.match(text, /return unsafe \{ __smp_avx2_last_not_below::<T>\(xs, low\) \}/);
+    // The `req` is tested once, and a caller that proved it chooses the build as well.
+    assert.match(text, /__smp_unchecked_dot_proved\(a: &\[f32\], b: &\[f32\]\) -> f32 \{\s*#\[cfg/);
+    assert.equal(text.match(/fn __smp_avx2_/g).length, text.match(/is_x86_feature_detected/g).length);
+    assert.doesNotMatch(module('without'), /avx2/);
+    const rust = (target, file) => {
+      const r = runSmp(['build', src, '-o', path.join(out, target), `--target=${target}`]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return fs.readFileSync(path.join(out, target, file), 'utf8');
+    };
+    assert.match(rust('rust', 'with.rs'), /__smp_avx2_gain/);
+    assert.doesNotMatch(rust('wasm', 'with_wasm.rs'), /avx2/);
   },
 
   'comptime: what only the compiler calls is not in the output'() {

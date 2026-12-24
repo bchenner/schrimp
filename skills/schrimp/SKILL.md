@@ -67,6 +67,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TOT001` | Non-total construct under `@total` | Supply `while ... decreases ...` or recursive `decreases ...` (or bounded `for`) |
 | `TV001` / `TCB001` | Mid-IR optimization refinement or unwitnessed `unsafe` | Compiler-enforced soundness gate; never bypass witness tags |
 | `SIMD001` | A lane of `swizzle`/`shuffle` is not a literal, not a lane, or the count is wrong | Write one integer literal below the lane count (twice that for `shuffle`) per lane |
+| `CPU001–002` | `@target` with another word than `avx2`; on a `gpu fn`, a `declare fn` or something that is no `fn` | `@target(avx2)` on the `fn` with the body |
 | `DST002` | Heap allocation leaked in `--dst` | Ensure every allocation drops cleanly before test exit |
 
 ### Integer overflow
@@ -143,6 +144,7 @@ pub fn peak(xs: []f32) f32 {
 - A table: `F32x4::gather(xs, at)` with `at` a `U32x4` or `I32x4`. Keep some lanes: `v.pack(m).store(mut out, n); n += m.count() as usize;`. A sound that fades out: `y = (y * k).flush();`, also on a scalar.
 - `v.store(mut out, i)` needs the `mut`. Compare gives a mask: `v.lt(w).select(a, b)`. Lanes of `swizzle(2, 1, 0, 3)` are literals.
 - Use `a * b + c`; `fma` rounds once on every target and is slow software without FMA hardware.
+- `@target(avx2) pub fn blur(..)` also builds the body with AVX2 and takes that build where the CPU has it (native targets; nothing happens on wasm and ARM). Same bits, same traps. Write it on functions with a loop over a thousand and more `u8`, `i32` or `f32` that LLVM can vectorize, not on small functions called in a loop. Numbers: `SPEC.md`, *AVX2 Where the CPU Has It*.
 - A plain loop over slices with no branch and no `f32` sum is often vectorized by LLVM already: measure with `node scripts/bench-simd.mjs` before you write it by hand.
 
 ## 5. Several Files

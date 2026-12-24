@@ -1,6 +1,7 @@
 // Every operation of the SIMD types gives the same bits in all builds: wasm --release (SIMD128
 // instructions), wasm debug (scalar bodies), native (SSE2 on x86-64, NEON on ARM), native with --native-cpu
-// (SSE4.1 and FMA where the CPU has them) and native x86-64 with the scalar bodies. Then the code section of the
+// (SSE4.1 and FMA where the CPU has them), native x86-64 with `@target(avx2)` on every function and native
+// x86-64 with the scalar bodies. Then the code section of the
 // release .wasm must hold the instruction expected for each operation.
 //
 // Inputs are all pairs of edge values (NaN, infinities, denormals, -0.0, integer extremes) and random bits.
@@ -138,6 +139,9 @@ for (const o of picked) {
 }
 const smp = path.join(tmp, 'simd_ops.smp');
 fs.writeFileSync(smp, src);
+const withAvx2 = path.join(tmp, 'avx2/simd_ops.smp');
+fs.mkdirSync(path.dirname(withAvx2));
+fs.writeFileSync(withAvx2, src.replaceAll('pub fn ', '@target(avx2) pub fn '));
 
 // --- inputs: edge values against each other first, then random bits ---
 let state = BigInt(seed) * 0x9e3779b97f4a7c15n;
@@ -195,7 +199,8 @@ for (const [at, bytes] of image) memory.set(bytes, at);
 
 // --- the builds ---
 function must(r, what) { if (r.status !== 0) { console.error(`${what} failed\n${r.stdout}\n${r.stderr}`); process.exit(1); } }
-function build(dir, ...args) { const out = path.join(tmp, dir); must(runSmp(['build', smp, '-o', out, ...args]), args.join(' ')); return out; }
+function build(dir, ...args) { return buildFile(smp, dir, ...args); }
+function buildFile(file, dir, ...args) { const out = path.join(tmp, dir); must(runSmp(['build', file, '-o', out, ...args]), args.join(' ')); return out; }
 function runWasm(file) {
   const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(file)), {}).exports;
   const base = Math.ceil(e.schrimp_alloc(memory.length + 16) / 16) * 16;
@@ -248,6 +253,7 @@ if (python) {
   // Not on ARM, where only NEON is used: LLVM makes `a >= c || b >= c` one `fmaxnm` and one comparison there, and that is
   // false for a signaling NaN beside a large number.
   if (process.arch === 'x64') results['native scalar'] = runNative(buildScalar(native));
+  if (process.arch === 'x64') results['native @target(avx2)'] = runNative(buildFile(withAvx2, 'native-avx2', '--target=cdylib', '--release'));
 } else console.log('no python 3: only the wasm builds are compared');
 
 // --- compare ---

@@ -122,6 +122,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-targets.mjs
 
+      # The oldest Rust that a rust-module promises to compile with.
+      - name: A module with `@target(avx2)` in a crate built by Rust 1.82
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          rustup toolchain install 1.82 --profile minimal --target wasm32-unknown-unknown
+          RUSTC="$(rustup which --toolchain 1.82 rustc)" node scripts/test-targets.mjs '@target(avx2)'
+
       - name: Every shader is valid WGSL (naga)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: |
@@ -299,7 +306,8 @@ jobs:
             stdlib/verified/search_sort.smp \
             stdlib/verified/checked_math.smp \
             stdlib/verified/ring_buffer.smp \
-            stdlib/verified/gpu_verified.smp
+            stdlib/verified/gpu_verified.smp \
+            tests/targets/avx2.smp
           do
             stem=$(basename "$f" .smp)
             "$SCHRIMP" check "$f" --json > /dev/null
@@ -314,6 +322,15 @@ jobs:
             echo "ERROR: verify-cert.py failed to reject tampered Rust!"
             exit 1
           fi
+          # Nor AVX2 code that is called without asking the CPU, or behind another question.
+          for swap in 's/is_x86_feature_detected!("avx2")/is_x86_feature_detected!("sse2")/' 's/if std::arch::is_x86_feature_detected!("avx2")/if true/' 's/enable = "avx2"/enable = "avx2,fma"/'; do
+            sed "$swap" out/ci_v07/avx2/avx2_release.rs > out/ci_v07/avx2/swapped.rs
+            if "$PY" -c 'import sys, pathlib, runpy; runpy.run_path("scripts/verify-cert.py")["audit_emitted_rust_tcb"](pathlib.Path(sys.argv[1]), set())' out/ci_v07/avx2/swapped.rs 2> out/ci_v07/avx2/swapped.log; then
+              echo "ERROR: verify-cert.py let $swap pass!"
+              exit 1
+            fi
+            grep -q 'AVX2 code without the test' out/ci_v07/avx2/swapped.log
+          done
           rm -rf out/ci_v07
           node scripts/verify-oracle.mjs
           node benchmarks/evla/run-evla-verify.mjs
@@ -371,6 +388,10 @@ jobs:
       - name: Kernels with vectors against the same ones without
         shell: bash
         run: SMP="$RUNNER_TEMP/new/release/schrimp" node scripts/bench-simd.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Kernels with `@target(avx2)` against the same ones without
+        shell: bash
+        run: SMP="$RUNNER_TEMP/new/release/schrimp" node scripts/bench-target.mjs --runs=60 | tee -a "$GITHUB_STEP_SUMMARY"
 
   verify-lean4:
     name: Independent Zero-Mathlib Lean 4 Kernel Audit (ubuntu-latest)
