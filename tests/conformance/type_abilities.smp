@@ -36,6 +36,11 @@ pub fn bounds(k: i32) i32 {
     let none: i32? = None;
     ret n + or_default(none) + width(Bin { low: 1, high: 1 });
 }
+//= default_vector() -> 8
+pub fn default_vector() f32 {
+    let none: F32x4? = None;
+    ret or_default(some(F32x4::splat(2.0))).hsum() + or_default(none).hsum();
+}
 //= keys(5) -> 11
 pub fn keys(k: u32) u32 {
     let mut lists: DetMap[Vec[u8], u32] = DetMap::new();

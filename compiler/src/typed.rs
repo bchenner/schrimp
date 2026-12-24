@@ -241,8 +241,13 @@ impl Types<'_> {
     fn expr(&self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Ident(_) | ExprKind::Path(_) => {}
-            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Closure { body: x, .. } => {
-                self.expr(x)
+            ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Closure { body: x, .. } => self.expr(x),
+            ExprKind::Cast(x, _) => {
+                self.expr(x);
+                // rustc gives the `-8` in `{ ..; -8 } as u32` the type `u32`.
+                if matches!(x.kind, ExprKind::Block(_)) && matches!(self.of.get(&(x.span.start, x.span.end)), Some(Ty::AnyInt)) {
+                    self.cast(x);
+                }
             }
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
                 self.expr(l);

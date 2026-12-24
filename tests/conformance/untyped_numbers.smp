@@ -33,3 +33,10 @@ pub fn in_a_field(k: u32) u32 {
     let low = match d.right { 0 => 0, n => n.wrapping_add(1) };
     ret if d.right.wrapping_add(1) < 0 && low < 0 { k } else { 0 };
 }
+//= cast_from_a_block(5) -> 4294967295
+pub fn cast_from_a_block(k: u32) u32 {
+    let a = { let x = k; -8 } as u32;
+    let b = (if k > 3 { -8 } else { 1 }) as u32;
+    let c = { let x = k; 300 } as u8;
+    ret if a == b && c == 44 { (match k { 5 => -1, _ => 1 }) as u32 } else { 0 };
+}

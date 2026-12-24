@@ -126,12 +126,13 @@ pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
     const JOBS: &[&str] = &["Task", "SmpScopeHandle", "SmpCpuScope", "ViewMut", "ViewPair", "GpuGraph", "GpuGraphBuilder"];
     const WITH_DEFAULT: &[&str] = &["DetMap", "Sampler", "F16", "Bf16", "F8E4", "F8E5", "SoaVec"];
     let capability = CAPABILITIES.contains(&name);
+    let is_vector = builtins::VECTORS.iter().any(|v| v.name == name);
     if JOBS.contains(&name) {
         return Runtime::No;
     }
     match can {
         Can::Order | Can::Sort | Can::Hash | Can::Num => Runtime::No,
-        Can::Default if !capability && !WITH_DEFAULT.contains(&name) => Runtime::No,
+        Can::Default if !capability && !WITH_DEFAULT.contains(&name) && !is_vector => Runtime::No,
         Can::Copy if builtins::copies(name) == Some(false) => Runtime::No,
         Can::Eq | Can::Inspect if capability => Runtime::No,
         Can::Eq if name.starts_with("StridedView") => Runtime::No,
