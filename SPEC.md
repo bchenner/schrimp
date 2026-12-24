@@ -153,7 +153,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 ## 6. Contracts, Formal Verification Engine, Proof-Carrying Bundles & Oracles
 
 - **Pure Contracts, Loop/Struct Invariants, `decreases` & Ghost Specs (v0.7):**
-  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions). Every build tests `req` at the entry of a function, and a call from a verified function that proved it goes past the test. `ens` is tested in debug builds only.
+  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions). Every build tests `req` at the entry of a function, and a call from a verified function that proved it goes past the test. The test computes with the types of the program: a call is also stopped if the arithmetic in the `req` overflows. `ens` is tested in debug builds only.
   - Zero-cost proof layer: `ghost let x = ...;`, `ghost { ... }` (`GHO001` strictly prevents ghost-to-runtime dataflow), `proof_assert(cond)` (`PAS001`), and pure `@total` `@lemma` functions (`LEM001`), all completely erased from runtime codegen.
 - **What a proof covers.** A function with `@verify` is accepted only when all of this is proved. `--release` then drops the checks that the proof makes needless.
   - `@verify(bounds)`: every index into a slice or `Vec`, SIMD loads and stores, every integer `/` and `%` (divisor not zero), the `req` of every call, `inv`, `decreases`, `ens` and `proof_assert`.
