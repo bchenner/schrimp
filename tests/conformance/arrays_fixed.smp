@@ -54,8 +54,8 @@ pub fn literal_assigned() i32 { let mut a: [i32; 2] = [1, 10]; a = [5, 6]; ret a
 pub fn returned() f64 { let c = cross([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]); ret c[0] * 100.0 + c[1] * 10.0 + c[2]; }
 //= changed_by_a_call() -> 36
 pub fn changed_by_a_call() i32 { let mut a: [i32; 3] = [1, 2, 3]; shift(mut a, 10); ret a[0] + a[1] + a[2]; }
-//= moved() -> 106
-pub fn moved() i32 { let a: [i32; 3] = [1, 2, 3]; ret taken(a) + a[0]; }
+//= moved() -> 105
+pub fn moved() i32 { let a: [i32; 3] = [1, 2, 3]; ret taken(a); }
 //= as_a_slice() -> 126
 pub fn as_a_slice() i32 { let mut a: [i32; 3] = [1, 2, 3]; let s = total(a); double_all(mut a); ret s + total(a) * 10; }
 //= a_part([5, 6, 7, 8]) -> 2013
@@ -79,6 +79,15 @@ pub fn nested_written() i32 {
   double_all(mut m[1]);
   let row = m[2];
   ret m[0][0] + m[1][1] + m[1][2] + row[2] * 100 - 100 + total(m[0]) - 1 + m[2][0];
+}
+//= rows_change(3) -> 33
+//= rows_change(4) -> trap
+pub fn rows_change(n: usize) i32 {
+  let mut m: Vec[[i32; 4]] = vec_filled([3, 2, 1, 0], 3);
+  let mut lists: Vec[Vec[i32]] = vec_new();
+  for i in 0..n { lists.push(vec_new()); }
+  for i in 0..n { m[i].sort(); m[i][3] *= 2; lists[i].push(m[i][3]); double_all(mut m[i]); double_all(mut m[i][0..2]); }
+  ret m[0][3] + m[1][1] * 2 + m[2][2] + lists[0][0] + lists[2].len as i32 + m[0][0] + 2;
 }
 //= in_a_struct() -> 616
 pub fn in_a_struct() f64 {

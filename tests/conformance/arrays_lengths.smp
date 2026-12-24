@@ -1,0 +1,26 @@
+//! reject TYP010 x8
+//! reject OWN004 x1
+//! reject GPU013 x3
+mod arrays_lengths;
+// The length is part of the type, so it must be known before anything runs.
+
+const N: usize = 3;
+const REAL: f32 = 3.0;
+const LATER: usize = comptime { 2 + 1 };
+const BELOW: i32 = 1 - 2;
+
+pub fn from_a_variable(n: usize) i32 { let t = [0; n]; ret t[0]; }
+pub fn from_a_float() i32 { let t: [i32; REAL] = [0; 3]; ret t[0]; }
+pub fn from_comptime() i32 { let t: [i32; LATER] = [0; 3]; ret t[0]; }
+pub fn negative() i32 { let t: [i32; BELOW] = [0; 3]; ret t[0]; }
+pub fn unknown(a: [i32; M]) i32 { ret a[0]; }
+pub fn large() u8 { let t: [u8; 300000] = [0; 300000]; ret t[0]; }
+pub fn large_rows(a: [[f64; 1000]; 100]) f64 { ret a[0][0]; }
+
+struct Holds { parts: [[]f32; 2] }
+
+gpu fn kernel(mut out: []f32) { let t: [f32; 2] = [1.0, 2.0]; let u = [0.0; 2]; out[tid] = 1.0; }
+@gpu_helper
+fn helper(a: [f32; 3]) f32 { ret 1.0; }
+
+pub fn fine(i: usize) i32 { let t: [i32; N] = [0; N]; ret t[i]; }

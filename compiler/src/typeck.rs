@@ -1350,6 +1350,14 @@ impl<'w> Checker<'w> {
                 self.check(x, &of, Site::Elem);
                 true
             }
+            (ExprKind::Call { callee, args }, Ty::Vec(of)) => match (&callee.kind, &args[..]) {
+                (ExprKind::Ident(f), [x, n]) if f == "vec_filled" && matches!(self.shallow(&of), Ty::Array(..)) => {
+                    self.check(&x.expr, &of, Site::Elem);
+                    self.infer(&n.expr);
+                    true
+                }
+                _ => false,
+            },
             // `ret some([x, y])`
             (ExprKind::Call { callee, args }, Ty::Option(of) | Ty::Result(of, _)) => match (&callee.kind, &args[..]) {
                 (ExprKind::Ident(f), [a]) if matches!(f.as_str(), "some" | "Some" | "ok" | "Ok") => {

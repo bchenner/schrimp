@@ -32,6 +32,7 @@ mod resolver;
 mod runtime_prelude;
 mod sha256;
 mod span;
+mod stack_vecs;
 mod typeck;
 mod typed;
 mod verify_arith;
