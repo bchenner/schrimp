@@ -70,7 +70,7 @@
 - [x] **Zero Ambient Authority (`CAP001`)** — ban global `fs_read`, `net_fetch`, `env_get`, `sys_exec`
 - [x] **Sealed Specs (`sealed spec S { ... }`)** enforcing signature, return type, capability ceiling (`CAP002`), and non-weakening contracts (`SPEC001–SPEC006`)
 - [x] **Package Capability Manifest (`Schrimp.toml` `[caps] allow = [...]`)** enforcing `CAP003` + edition validation (`MAN001`)
-- [x] **Sub-50ms structured JSON diagnostics (`schrimp check --json` — currently ~1 ms!)** with byte spans & `Applicability` tags
+- [x] **Sub-50ms structured JSON diagnostics (`schrimp check --json` — 5 ms for a file of 22 lines, 14 ms for a kernel of 245 lines)** with byte spans & `Applicability` tags
 - [x] **Deterministic zero-LLM auto-fix (`schrimp fix --apply-safe --json`)** repairing `OWN003` + Go 1.26-inspired `@fix_inline` API migrations (`DEP001`)
 - [x] **Compiler-as-Oracle introspection (`schrimp query layout | graph | tokens`)** with C-ABI byte offsets and 16-byte GPU alignment flags
 - [x] **True incremental Salsa / `InternPool` query database (`db.rs`)** with span-free `sig_sha256` interface firewall *(verified on 110,200-LOC 200-module DAG: `6.5 ms` p50 / `12.1 ms` p95 warm body edit with 199/199 downstream modules cut off in v0.5 Wave 3)*

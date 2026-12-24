@@ -12,7 +12,7 @@ Universal operating manual for AI coding agents (Claude, Codex, Gemini, OpenCode
 
 ## Mandatory Inner Loop (Every Edit)
 1. **Plan / Outline:** Use `declare fn ...;` skeletons + `smp check <file.smp> --outline --json` for multi-file changes.
-2. **Type, Cap & SMT Proof Check (~1–3 ms):** `smp check <file.smp> --json` (runs embedded zero-dep `QF_UFLIA`+Interval SMT solver automatically on `@verify`, `@total`, `@lemma`, `req`/`ens`/`inv`/`decreases`).
+2. **Type, Cap & SMT Proof Check (a few ms):** `smp check <file.smp> --json` (runs embedded zero-dep `QF_UFLIA`+Interval SMT solver automatically on `@verify`, `@total`, `@lemma`, `req`/`ens`/`inv`/`decreases`).
 3. **Zero-Token Auto-Repair:** `smp fix <file.smp> --apply-safe --json` (fixes `OWN003` missing `mut` and `@fix_inline` migrations).
 4. **Inspect Remaining Proof Goals:** `smp query goals <file.smp> [--fn=<name>] [--solver=builtin|z3|both]` (returns structured JSON obligations, exact counterexamples, and unsat cores).
 5. **Deterministic Tests + Leak Check:** `smp test <file.smp>` and `smp test <file.smp> --dst --seed=42 --runs=5`
