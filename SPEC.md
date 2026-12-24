@@ -141,6 +141,46 @@ A `Vec` of numbers that keeps its length needs no allocation either. The compile
 - For the same bits in a scalar, take a lane: `F32x4::splat(x).sin().lane(0)`.
 - `node scripts/bench-simd.mjs` times most of them against a loop over the scalar ones. In wasm they are about 2 to 4 times as fast, but `sin` of an `F64x2` gains little or nothing. On native x86-64 Linux `exp_f64` and `pow_f32` of the system are the faster ones, 1.2 to 1.7 times.
 
+### AVX2 Where the CPU Has It (`@target(avx2)`)
+
+Native builds are made for every x86-64 PC, so they use SSE2 and no more. `@target(avx2)` in front of a `fn` compiles its body a second time, with AVX2, and the function picks one of the two each time it is called. Callers and hosts change nothing:
+
+```schrimp
+@target(avx2) pub fn gain(xs: []f32, k: f32, mut out: []f32) { for i in 0..xs.len { out[i] = xs[i] * k; } }
+```
+
+- **Nothing changes but speed.** The same bits (only those of a NaN outside of vectors are not fixed, here or in any other build), and the same traps with the same message. `a * b + c` still rounds twice, a sum of floats is still made in order, and `fma` is still computed in software.
+- It works in `native`, `cdylib`, `py`, `wheel`, `rust` and `rust-module`, with and without `--release`, next to `@verify` and other attributes, on generic functions and on functions that call themselves. On wasm, ARM and 32-bit x86 it does nothing. `avx2` is the only feature: another word is `CPU001`. On a `gpu fn`, a `declare fn` or anything else without a body for the CPU it is `CPU002`.
+- **Only the body gets AVX2**, with what LLVM inlines into it: small functions, closures called in place. A larger helper stays as it is until it has the attribute too. The parts of `cpu_parallel_chunks_mut` and `cpu_parallel_for` run as functions of their own: give the work on one part to a `@target(avx2) fn` and call that.
+- **A call costs 2 to 4 ns more**, for the question to the CPU and a call that is not inlined. So write it on the function with the loop, not on a small one that a loop calls, where it also keeps that loop from becoming vectors.
+- The body is in the machine code twice: a module with the kernels below grows from 35 to 50 KB.
+
+What to expect, in nanoseconds per call on an AMD EPYC 7763 with Rust 1.100 (`node scripts/bench-target.mjs`, best of 60 runs):
+
+| Kernel | One call | Without | With | Gain |
+| :--- | :--- | ---: | ---: | ---: |
+| `s = s.wrapping_add(a[i].wrapping_mul(b[i]))` | 4096 `i32` | 816 | 223 | 3.7x |
+| `s += a[i] * b[i]`, which stops at an overflow | 4096 `i32` | 2360 | 587 | 4.0x |
+| Two images of `u8` blended with whole numbers | 4096 RGBA pixels | 11752 | 3108 | 3.8x |
+| `u8` to `f32` | 4096 RGBA pixels | 1987 | 962 | 2.1x |
+| `f32` to `u8`, with `clamp_f32` | 4096 RGBA pixels | 15340 | 16035 | 0.96x |
+| `((x * 0.3 - 1.7) * x + 2.9) / (x * x + 1.1)` | 4096 `f64` | 2854 | 1456 | 2.0x |
+| 3x3 convolution | 128 x 128 `f32` | 11868 | 8416 | 1.4x |
+| `out[i] = xs[i] * k` | 4096 `f32` | 325 | 203 | 1.6x |
+| the same | 32 `f32` | 3.4 | 6.8 | 0.5x |
+| the same | 1048576 `f32` | 137948 | 139181 | 1.0x |
+| `s += xs[i]` | 4096 `f32` | 3741 | 3735 | 1.0x |
+| `F32x4`: `a * k + b` | 4096 `f32` | 516 | 397 | 1.3x |
+| `F32x4`: `sin` | 4096 `f32` | 9746 | 9234 | 1.1x |
+| `F32x4`: `fma`, in software | 4096 `f32` | 6358 | 3006 | 2.1x |
+| A loop that calls a small `@target(avx2) fn` for each number | 4096 `f32` | 326 | 7637 | 0.04x |
+| A sum by halves, which calls itself | 4096 `f32` | 2627 | 3302 | 0.8x |
+
+- **It pays** for loops that LLVM turns into vectors, over numbers that are in the cache: most of all where `i32` or `u32` are multiplied (SSE2 has no instruction that multiplies four of them), then for `f32` and `f64`. An older Rust may vectorize fewer of them.
+- **It does nothing** for loops that stay scalar, such as a sum or the largest number of a `[]f32` (the order of the additions and the rule for a NaN are part of the result), and for data that has to come from memory.
+- **It costs** for a few dozen numbers a call, and for functions that call themselves. Measure a loop that turns floats into `u8`: this one got a little slower.
+- `F32x4` and the other vectors stay 128 bits wide and gain little. Only a plain loop gets vectors of 256 bits.
+
 ---
 
 ## 3. Memory Safety & Ownership (Zero Lifetimes, Full `noalias`)
@@ -207,6 +247,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - Parallel declaration verification (`std::thread::scope`) + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`, tracking transitive callee signatures, `struct inv`, `const`, and solver fingerprint). Only `smp verify` reads the cache; `smp check` and `smp build` prove anew. The key leaves out positions, so after an edit of layout or comments a cached report may name old lines.
 - **Witness-Gated Lowering (`TCB001`), Mid-IR Translation Validation (`TV001`) & Proof-Carrying Bundles (`.smp.cert.json`):**
   - Every `--release` `unsafe` / `get_unchecked` site and verified internal fast-path call (`__smp_unchecked_<fn>`) requires a sealed `SiteWitness` referencing a real non-vacuous `.smt2` VC hash, audited after emission across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` targets (`TCB001`); external callers always hit sound entry `req` asserts.
+  - Two kinds of `unsafe` code rest on a test at run time instead of a proof, and their witness says so: a slice that comes in through the C ABI (`FfiBoundarySlice`), and the call of an AVX2 build (`CpuFeatureCall`). The audit lets the second one pass only with `is_x86_feature_detected!("avx2")` on the line of the call, for a function that has this one feature and does nothing but call the safe body. `scripts/verify-cert.py` checks the same in a bundle.
   - Mid-IR Translation Validation (`--tv`, `TV001`) proves `pre_opt_ir ⊑ post_opt_ir` for the Mid-IR optimizer. A function Mid-IR cannot express (`while`, `&&`, methods, …) is reported as `"covered":false` and gets no certificate. It says nothing about the Rust that `smp build` writes.
   - `smp verify --tv --emit-bundle=DIR` emits cryptographic `.smp.cert.json` bundles (SHA-256 chain over source, witnessed Rust, non-vacuous CPU/GPU/TV `.smt2`, and zero-Mathlib Lean 4 `Int`+`omega` `.lean` files), independently checkable by zero-Schrimp `scripts/verify-cert.py` with Microsoft Z3 and Lean 4.
 - **Sealed specs:** `sealed spec S { ... }` locks interfaces, contracts, and capability ceilings in a human-owned file; CI/compiler reject agent edits that weaken a `sealed` spec (`SPEC001–006`).
@@ -241,7 +282,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - `smp lock <file.smp>` & `smp cache status|clean` — Cryptographic FIPS 180-4 SHA-256 `Schrimp.lock` (`LOCK001–004`) + hermetic `.schrimp-cache/v1/` CAS build & proof cache.
   - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c]` — Full multi-target compiler from one `.smp` source. An unknown option is an error. `llvm` and `mlir` are unfinished: they need `--experimental`, and their output does not do what the program says.
   - **Library targets** (`wasm`, `cdylib`, `py`, `wheel`) export every `pub fn` of the file that is built whose parameters are numbers, `bool` and slices of them, with such a result or none. Any other `pub fn` is named in a warning. A slice is passed as pointer and length. The export traps when a pointer is null or misaligned, or when a `mut` slice overlaps another argument.
-  - **`rust-module`** writes one Rust module to include in another crate with `mod` or `include!`: `[]T` becomes `&[T]`, `mut []T` becomes `&mut [T]`. It has no crate-level attributes, no allocator and no `main`, and holds only the runtime items the program uses. It compiles in edition 2021 and 2024 (Rust 1.82 or later). `--extern-c` adds an `extern "C"` export under the same name for each function a library target would export. What the program imports is in the module as far as it is used, and private to it, except for structs and enums that a `pub fn`, a `pub const` or a `pub` type of the built file names. So several kernels can import one file and live in one crate; each module then has its own type for a shared struct. The first line names every `.smp` file the module was made from, with the start of its SHA-256.
+  - **`rust-module`** writes one Rust module to include in another crate with `mod` or `include!`: `[]T` becomes `&[T]`, `mut []T` becomes `&mut [T]`. It has no crate-level attributes, no allocator and no `main`, and holds only the runtime items the program uses. It compiles in edition 2021 (Rust 1.82 or later) and 2024 (Rust 1.85). `--extern-c` adds an `extern "C"` export under the same name for each function a library target would export. What the program imports is in the module as far as it is used, and private to it, except for structs and enums that a `pub fn`, a `pub const` or a `pub` type of the built file names. So several kernels can import one file and live in one crate; each module then has its own type for a shared struct. The first line names every `.smp` file the module was made from, with the start of its SHA-256.
   - **`--release` keeps the meaning of a debug build** for slice accesses and integer overflow: the same result, and a trap in the same cases. After a trap, whatever a `mut` parameter names may miss writes that came before it. A loop over a slice is emitted twice, unchecked behind one test that covers every index and every running total whose step has known bounds (`count += 1`, `sum += xs[i] as i64`), and checked otherwise. One copy is enough if every round makes the access and the loop does nothing that anyone outside can see: a largest index out of bounds then means that the loop is going to trap, so the program stops before it (`index out of bounds: the loop goes up to xs[17] but the length is 12`). Loops of at most 64 rounds, known in advance, keep both copies: LLVM makes better code of them. That covers slices, local `Vec`s and lists in a struct (`g.at[y * g.w + x]`), indexed by the loop variable or by immutable `let`s made from it. A list in a struct keeps its tests if the loop can replace, resize or lend as `mut` the list or anything it is in; what the loop does to other fields does not matter. No overflow check is emitted where the types rule an overflow out (`(px as u32) * 77`) or `@verify(arith)` proved there is none. A `for` loop over `start..end` that only computes and stores numbers is measured in blocks of 512 iterations: the smallest and the largest element that a block reads decide whether it can run without overflow checks. A block that might overflow runs with every check. A loop is not measured if an index comes from the data (`h[xs[i]]`), if it holds another loop, if it can leave early, or if one iteration needs a number that the one before it computed (`h = h * 31 + x`); totals such as `s += xs[i]` are fine.
   - `smp run <file.smp> [--release]` & `smp fmt <file.smp> [--compact|--human] [-w]`.
 
