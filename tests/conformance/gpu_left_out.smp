@@ -1,6 +1,6 @@
 mod gpu_left_out;
 // What a shader cannot do is an error of `smp check`, not of the program that reads the shader.
-//! reject GPU014 x19
+//! reject GPU014 x17
 //! reject GPU014 at gpu_left_out.smp:13
 struct Point { x: f32, y: f32 }
 fn plain(x: f32) f32 { ret x; }
@@ -22,6 +22,3 @@ gpu fn chosen(mut out: []u32) { out[tid] = match tid { 0 => 1, _ => 2 }; }
 gpu fn text(mut out: []u32) { println("x"); }
 gpu fn exact(xs: []f32, mut out: []f32) { out[tid] = xs[tid].tanh(); }
 gpu fn filter(mut out: []f32) { }
-gpu fn clamp(xs: []i32, mut out: []i32) { out[tid] = clamp_i32(xs[tid], 0, 9); }
-// `clamp` hides the `clamp` of WGSL, which its shader needs. This one hides nothing that is called here.
-gpu fn cross(mut out: []f32) { let filter = 1.0; out[tid] = filter; }

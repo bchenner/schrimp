@@ -656,7 +656,8 @@ impl<'a> Wgsl<'a> {
             "plane_shuffle" => format!("subgroupShuffle({})", self.list(args.iter())),
             "plane_shuffle_xor" => format!("subgroupShuffleXor({})", self.list(args.iter())),
             "plane_broadcast" => format!("subgroupBroadcast({})", self.list(args.iter())),
-            _ => "subgroupElect()".to_string(),
+            // naga does not know `subgroupElect`.
+            _ => format!("subgroupMin({0}) == {0}", self.e(&args[0])),
         }
     }
 }

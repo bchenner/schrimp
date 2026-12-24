@@ -1520,7 +1520,7 @@ impl<'a> Lower<'a> {
     }
 
     /// A call of a function of the runtime with these values.
-    fn runtime(&mut self, e: &Expr, name: &str, vs: Vec<KExpr>, from: &[&Expr]) -> R<KExpr> {
+    fn runtime(&mut self, e: &Expr, name: &str, mut vs: Vec<KExpr>, from: &[&Expr]) -> R<KExpr> {
         let (params, ret) = runtime_sig(name).unwrap_or_default();
         for ((v, p), arg) in vs.iter().zip(&params).zip(from) {
             match (KTy::named(p), &v.kind) {
@@ -1542,6 +1542,9 @@ impl<'a> Lower<'a> {
             }
             if name == "plane_broadcast" && value(&self.w.consts, &vs[1]).is_none() {
                 return self.no(e.span, "a `plane_broadcast` from a lane that is worked out", "write the number of the lane, or use `plane_shuffle`");
+            }
+            if name == "plane_elect" {
+                vs.push(Kind::Var(Var::Lane).of(KTy::U32));
             }
             return Ok(self.spill(Kind::Plane(name.to_string(), vs, e.span).of(KTy::named(ret).unwrap_or(KTy::F32))));
         }

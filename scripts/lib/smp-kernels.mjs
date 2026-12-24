@@ -47,7 +47,8 @@ class Kernel {
       case 0: case 1: case 2: return `(${a()} ${R.pick(['+', '-', '*'])} ${a()})`;
       case 3: return `(${a()} ${R.pick(['/', '%'])} ${a()})`;
       case 4: return `(${a()} ${R.pick(['&', '|', '^'])} ${a()})`;
-      case 5: return `(${a()} ${R.pick(['<<', '>>'])} ${R.chance(0.5) ? R.range(0, 31) : `(${this.int('u32', d - 1)} % 40)`})`;
+      case 5: if (R.chance(0.2)) return `${R.pick(['shl', 'shr'])}_${ty}(${a()}, ${this.int('u32', d - 1)})`;
+        return `(${a()} ${R.pick(['<<', '>>'])} ${R.chance(0.5) ? R.range(0, 31) : `(${this.int('u32', d - 1)} % 40)`})`;
       case 6: return ty === 'i32' ? `(-${a()})` : `(!${a()})`;
       case 7: return `(${this.int(other, d - 1)} as ${ty})`;
       case 8: return `${R.pick(['min', 'max'])}_${ty}(${a()}, ${a()})`;
@@ -192,7 +193,7 @@ class Kernel {
       case 2: return again(`scale_v3(${this.vec(d - 1)}, ${R.range(1, 5)}.0)`);
       case 3: return `${this.paren(this.vec(d - 1))}.${R.pick(['zyx', 'xxy', 'yzx'])}`;
       case 4: return `(if ${this.bool(d - 1)} { ${this.vec(d - 1)} } else { ${this.vec(d - 1)} })`;
-      case 5: return `(-${this.vec(d - 1)})`;
+      case 5: return this.load('Vec3', d) ?? `(-${this.vec(d - 1)})`;
       default: return `vec3(${lane()}, ${lane()}, ${lane()})`;
     }
   }
@@ -354,7 +355,7 @@ function kernel(R, name, consts, helpers) {
   const attrs = [];
   if (R.chance(0.8) || plane || size[0] === 8) attrs.push(`@workgroup(${size.join(', ')})`);
   if (shared) {
-    const ty = R.pick(['i32', 'u32', 'f32']);
+    const ty = R.pick(['i32', 'u32', 'f32', 'Vec3']);
     attrs.unshift(shared === 'line' ? `@shared(pool, ${ty}, 8)` : `@shared_tile(pool, ${ty}, 4, 4)`);
     const place = shared === 'line' ? (x) => `pool[${x}]` : (x, y) => `tile_get(pool, ${y}, ${x})`;
     const put = () => {

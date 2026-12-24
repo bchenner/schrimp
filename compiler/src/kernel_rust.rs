@@ -505,7 +505,7 @@ impl Cpu<'_> {
                 if c.wide { format!("({} as u32)", c.name) } else { c.name.clone() }
             }
             Kind::Local(l) => self.var(*l),
-            Kind::Var(Var::Lane) => format!("(__l % {}) as u32", self.lanes()),
+            Kind::Var(Var::Lane) => format!("((__l % {}) as u32)", self.lanes()),
             Kind::Var(Var::PlaneSize) => format!("{}u32", self.lanes()),
             Kind::Var(v) => v.name().to_string(),
             Kind::Neg(a) if a.ty == KTy::I32 => format!("{}.wrapping_neg()", self.e(a)),
