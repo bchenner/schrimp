@@ -93,6 +93,9 @@ impl Visit for Walk<'_> {
     }
 }
 
+/// Types whose methods reach outside the program, wait for something, or run code that is handed to them.
+const OUTSIDE: [&str; 8] = ["Clock", "Rng", "Io", "Task[T]", "SmpScopeHandle[T]", "SmpCpuScope", "GpuGraphBuilder", "GpuGraph"];
+
 /// The names of runtime functions and methods that only compute.
 fn known() -> &'static (HashSet<&'static str>, HashSet<&'static str>) {
     static KNOWN: OnceLock<(HashSet<&str>, HashSet<&str>)> = OnceLock::new();
@@ -101,14 +104,10 @@ fn known() -> &'static (HashSet<&'static str>, HashSet<&'static str>) {
         let groups = FUNCTIONS.iter().filter(|g| matches!(g.title, "Values" | "Integer" | "Float" | "Vectors"));
         let mut fns: HashSet<&str> = groups.flat_map(|g| g.rows.iter().map(|r| name(r))).collect();
         fns.extend(["assert", "proof_assert"]);
-        let computes = |on: &str| {
-            let plain = ["int", "signed", "unsigned", "u8", "float", "f32", "f64", "bool", "str", "Vec[T]", "[]T", "Option[T]", "Result[T, E]", "bits", "mask"];
-            plain.contains(&on) || simd_type(on).is_some() || on.contains("vector[") || on.contains(" vector") || on.starts_with("lanes")
-        };
-        let of = |yes: bool| METHODS.iter().filter(move |m| computes(m.on) == yes).flat_map(move |m| m.rows.iter().map(move |r| name(r)));
-        // The type of a receiver is not known here, so a name that means something else elsewhere is out.
-        let elsewhere: HashSet<&str> = of(false).collect();
-        (fns, of(true).filter(|n| !elsewhere.contains(n)).collect())
+        let of = |outside: bool| METHODS.iter().filter(move |m| OUTSIDE.contains(&m.on) == outside).flat_map(move |m| m.rows.iter().map(move |r| name(r)));
+        // The type of a receiver is not known here, so a name that reaches outside on any type is out.
+        let outside: HashSet<&str> = of(true).collect();
+        (fns, of(false).filter(|n| !outside.contains(n)).collect())
     })
 }
 
@@ -128,10 +127,9 @@ mod tests {
         for m in ["wrapping_add", "sqrt", "push", "mul", "select", "store", "sort"] {
             assert!(methods.contains(m), "{m}");
         }
-        let effects = METHODS.iter().filter(|m| matches!(m.on, "Clock" | "Rng" | "Io" | "Task[T]" | "SmpCpuScope" | "GpuGraph"));
-        for row in effects.flat_map(|m| m.rows) {
-            let name = row[3..].split(['(', '[']).next().unwrap();
-            assert!(!methods.contains(name), "{name}");
+        for m in ["now_ms", "next_u64", "join", "spawn"] {
+            assert!(!methods.contains(m), "{m}");
         }
+        assert!(OUTSIDE.iter().all(|on| METHODS.iter().any(|m| m.on == *on)));
     }
 }
