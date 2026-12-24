@@ -34,6 +34,8 @@ use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification
 use crate::verify_smt::SolverBackend;
 use crate::verify_vcgen::implied_reqs;
 
+mod lanes;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitKind {
     NativeExe,
@@ -1790,6 +1792,9 @@ impl RustGen {
         if let Some(n) = self.plan_narrow(head, body, &sums) {
             return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_narrow(head, from, body, &n));
         }
+        if let Some(l) = self.plan_limits(head, body, &plan, &sums) {
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_limits(head, from, body, &l));
+        }
         let plan = self.plan_hoist(head, body, false).unwrap_or_default();
         if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() {
             self.emit_loop(head, &head.from, &head.to, body);
@@ -1870,13 +1875,8 @@ impl RustGen {
 
     fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
         // Code that runs after a trap would see a total without the last block.
-        if head.inclusive || self.seen_after_trap {
+        if head.inclusive || self.seen_after_trap || self.most_rounds(head) <= SHORT {
             return None;
-        }
-        if let (Num::Int { range: from, .. }, Num::Int { range: to, .. }) = (self.nums.num(head.start), self.nums.num(head.end)) {
-            if to.hi.saturating_sub(from.lo) <= SHORT {
-                return None;
-            }
         }
         plan_narrow(&sums.sums, body, &|e| match self.ty(e) {
             Ty::Int(n) => IntTy::named(n).map_or(64, IntTy::most_bits),
@@ -2078,7 +2078,13 @@ impl RustGen {
         if !self.release || self.no_hoist || self.plain_arith || head.inclusive {
             return None;
         }
-        measured_loop(&MeasuredInput {
+        self.measured_input(head, body, plan, sums, measured_loop)
+    }
+
+    fn measured_input<'a, R>(
+        &self, head: &ForHead, body: &'a Block, plan: &HoistPlan, sums: &SumPlan, look: impl FnOnce(&MeasuredInput<'_, 'a>) -> R,
+    ) -> R {
+        look(&MeasuredInput {
             loop_var: head.var,
             body,
             env: &self.nums,

@@ -135,7 +135,8 @@ impl<'a> MeasuredLoop<'a> {
     }
 }
 
-pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>> {
+/// The ranges after one iteration, and how large the body is.
+fn walked<'i, 'a>(inp: &'i MeasuredInput<'i, 'a>) -> Option<(Walk<'i, 'a>, usize)> {
     let mut q = Quiet { inp: Some(inp), fns: inp.fns, ok: true, size: 0 };
     walk_block(&mut q, inp.body);
     if !q.ok || q.size > MAX_SIZE {
@@ -154,11 +155,22 @@ pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>
         failed: false,
     };
     w.block(inp.body);
+    (!w.failed).then_some((w, q.size))
+}
+
+/// The number of expressions in a body that only computes, without a check that is left to make in the loop.
+pub fn size_without_checks(inp: &MeasuredInput) -> Option<usize> {
+    let (w, size) = walked(inp)?;
+    w.fits.is_empty().then_some(size)
+}
+
+pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>> {
+    let (mut w, _) = walked(inp)?;
     for (name, change) in std::mem::take(&mut w.changes) {
         let ty = inp.env.int_type_of(&name)?;
         w.steps.push(Step { what: What::Total(name, change), ty: Some(ty), check: true });
     }
-    if w.failed || w.fits.is_empty() {
+    if w.fits.is_empty() {
         return None;
     }
     let outside = w.fx.written.iter().filter(|n| inp.env.knows(n) || !w.fx.binds(n));

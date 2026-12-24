@@ -1165,6 +1165,16 @@ fn canon_block(blk: &Block, out: &mut String) {
     out.push('}');
 }
 
+/// Do both mean the same, if all their names do? Where they stand does not matter.
+pub fn same_code(a: &Expr, b: &Expr) -> bool {
+    let text = |e| {
+        let mut s = String::new();
+        canon_expr(e, &mut s);
+        s
+    };
+    text(a) == text(b)
+}
+
 /// Two expressions with the same text here have the same meaning: no kind may be left out.
 fn canon_expr(e: &Expr, out: &mut String) {
     match &e.kind {

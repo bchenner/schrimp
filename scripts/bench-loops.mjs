@@ -176,6 +176,16 @@ const FILES = {
     ['loud', f32(N), 0.4],
     ['short_rows', u8(N), 12],
   ],
+  float_limits: [
+    ['peak', f32(N)],
+    ['top', f32(N)],
+    ['span', f32(N)],
+    ['far', f32(N), 0.1, 0.2, 0.3],
+    ['bounds', f32(N), new Float32Array(6)],
+    ['rows_of_3', f32(N), 3, new Float32Array(N)],
+    ['rows_of_10', f32(N), 10, new Float32Array(N)],
+    ['rows_of_40', f32(N), 40, new Float32Array(N)],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {
