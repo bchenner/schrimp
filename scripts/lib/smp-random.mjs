@@ -84,7 +84,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const isArray = (x) => ['slice', 'mutslice', 'vec'].includes(x.kind);
   const vars = (sc, f) => [...new Map(sc.map((x) => [x.name, x])).values()].filter(f);
   const scalars = (sc, ty) => vars(sc, (x) => !isArray(x) && x.ty === ty);
-  // `loose`: a loop variable between two literals. Only its use gives it a type, so rustc cannot find its methods.
+  // `loose`: a loop variable between two literals. Only its use gives it a type.
   const v = (x) => ({ k: 'var', name: x.name, ty: x.ty, loose: x.loose });
   const lit = (ty, x) => ({ k: 'lit', ty, v: x });
   const num = (ty, n) => lit(ty, BigInt(n));
@@ -92,7 +92,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const bin = (op, l, r) => ({ k: 'bin', op, l, r, ty: l.ty });
   const len = (a) => ({ k: 'len', arr: a.name, ty: 'usize' });
   // Its type follows from its parts, without a hint from the place it stands in.
-  const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), shift: () => typed(e.l), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
+  const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), shift: () => typed(e.l), wrap: () => typed(e.l) || typed(e.r), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
 
   // Usually in bounds: affine in the loop variables, or taken from data.
   function index(sc, arr) {
@@ -164,8 +164,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
       const x = anyExpr(sc, 0);
       if (isInt(x.ty)) return { k: 'match', x, arms: [0n, 1n, 2n].slice(0, R.range(1, 3)).map((n) => [n, expr(sc, ty, d - 1)]), d: expr(sc, ty, d - 1), ty };
     }
-    const known = vs.filter((x) => !x.loose);
-    if (c < 88 && isInt(ty) && cfg.wrapping && known.length) return { k: 'wrap', op: R.pick(['+', '-', '*']), l: v(R.pick(known)), r: expr(sc, ty, d - 1), ty };
+    if (c < 88 && isInt(ty) && cfg.wrapping && vs.length) return { k: 'wrap', op: R.pick(['+', '-', '*']), l: v(R.pick(vs)), r: expr(sc, ty, d - 1), ty };
     if (c < 92 && vs.length && (isFloat(ty) || INT[ty][0])) return { k: 'neg', x: v(R.pick(vs)), ty };
     const as = vars(sc, isArray);
     if (c < 95 && ty === 'usize' && as.length) return len(R.pick(as));

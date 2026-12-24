@@ -31,6 +31,7 @@ mod runtime_prelude;
 mod sha256;
 mod span;
 mod typeck;
+mod typed;
 mod verify_arith;
 mod verify_bounds;
 mod verify_cert;

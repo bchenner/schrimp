@@ -11,6 +11,7 @@ use crate::prelude_parts::{idents, prelude_for};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::span::Span;
+use crate::typed::with_number_types;
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
 
@@ -61,6 +62,7 @@ pub fn emit_rust_with_source(
             }
         }
     }
+    let prog = &with_number_types(prog);
     let mut g = RustGen {
         out: String::new(),
         indent: 0,

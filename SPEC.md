@@ -75,7 +75,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 - **Order, from loose to tight:** `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in C, `a & 1 == 0` means `a & (1 == 0)`, which is a type error: write `(a & 1) == 0`.
 - **Methods of every integer type:** `rotate_left(k)`, `rotate_right(k)` (modulo the width, never trap), `leading_zeros()`, `trailing_zeros()`, `count_ones()` (result `u32`; both zero counts of `0` are the width), `swap_bytes()`, `wrapping_add(y)`, `wrapping_sub(y)`, `wrapping_mul(y)`, `wrapping_neg()`, `saturating_add(y)`, `saturating_sub(y)`.
 - **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
-- A method needs a receiver of a known type: write `let h: u32 = 5;`, not `let h = 5;`, before `h.wrapping_mul(3)`.
+- `let h = 5;` and `for i in 0..5` have the type their use gives them anywhere in the function, also after `h.wrapping_mul(3)`. A number that nothing fixes is an `i32` or an `f64`.
 - `@verify` knows the result of `>>` by a constant amount and the range of the other results. A shift amount that may reach the width is `OVF001` under `@verify(arith)`.
 
 ### SIMD Vectors (CPU)
