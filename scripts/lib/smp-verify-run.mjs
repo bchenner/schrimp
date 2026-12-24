@@ -240,6 +240,8 @@ export function verifier(prog, word) {
         case 'while': {
           let last = null;
           for (;;) {
+            // The body may be empty.
+            step();
             for (const c of s.invs) must(c, '`inv`');
             if (!ev(s.c)) return undefined;
             if (s.dec) last = measure(s, last);
