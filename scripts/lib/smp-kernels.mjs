@@ -331,12 +331,12 @@ function helper(R, name, consts, helpers) {
 
 const SCALARS = ['i32', 'u32', 'f32', 'bool', 'usize', 'Vec3'];
 
-function kernel(R, name, consts, helpers) {
+function kernel(R, name, consts, helpers, lanes) {
   const g = new Kernel(R, helpers, consts);
   const shared = R.chance(0.35) ? R.pick(['line', 'tile']) : null;
-  // The CPU version makes a subgroup of a workgroup, and so does a driver whose subgroups have 8 lanes.
+  // The CPU version makes a subgroup of a workgroup, and so does a driver if the workgroup has as many `lanes` as its subgroups.
   const planes = shared !== 'tile' && R.chance(0.2);
-  const size = shared === 'tile' ? [4, 4] : shared || planes ? [8] : R.pick([[64], [4], [8, 8], [3, 5]]);
+  const size = shared === 'tile' ? [4, 4] : planes ? [lanes] : shared ? [8] : R.pick([[64], [4], [8, 8], [3, 5]]);
   const plane = size.length === 2;
   const params = [
     { name: 'us', slice: true, ty: 'u32' }, { name: 'si', slice: true, ty: 'i32' }, { name: 'fs', slice: true, ty: 'f32' },
@@ -353,7 +353,7 @@ function kernel(R, name, consts, helpers) {
   g.outs = params.filter((p) => p.mut);
 
   const attrs = [];
-  if (R.chance(0.8) || plane || size[0] === 8) attrs.push(`@workgroup(${size.join(', ')})`);
+  if (R.chance(0.8) || plane || planes || shared) attrs.push(`@workgroup(${size.join(', ')})`);
   if (shared) {
     const ty = R.pick(['i32', 'u32', 'f32', 'Vec3']);
     attrs.unshift(shared === 'line' ? `@shared(pool, ${ty}, 8)` : `@shared_tile(pool, ${ty}, 4, 4)`);
@@ -392,8 +392,8 @@ function kernel(R, name, consts, helpers) {
       const v = g.fit(g.f32(2), 7, 4).s;
       const [ty, value] = R.pick([
         ['f32', `${R.pick(['plane_reduce_sum', 'plane_reduce_min', 'plane_reduce_max', 'plane_prefix_sum'])}(${v})`],
-        ['f32', `plane_shuffle${R.pick(['', '_xor'])}(${v}, ${g.int('u32', 1)} % 8)`],
-        ['f32', `plane_broadcast(${v}, ${R.int(8)})`],
+        ['f32', `plane_shuffle${R.pick(['', '_xor'])}(${v}, ${g.int('u32', 1)} % ${lanes})`],
+        ['f32', `plane_broadcast(${v}, ${R.int(lanes)})`],
         ['bool', `${R.pick(['plane_any', 'plane_all'])}(${g.bool(1)})`],
         ['bool', 'plane_elect()'],
         ['u32', `plane_lane_id() + ${R.pick(['plane_size()', 'lane_id', 'sg_size'])}`],
@@ -423,8 +423,8 @@ function kernel(R, name, consts, helpers) {
   return { name, params, size, planes, text };
 }
 
-/// A program with `n` kernels.
-export function genKernels(R, name, n) {
+/// A program with `n` kernels, for a driver with subgroups of so many lanes.
+export function genKernels(R, name, n, lanes = 8) {
   const consts = [
     { name: 'KI', ty: 'i32', text: `const KI: i32 = ${R.pick(['-7', '3', '2147483647', '-2147483648'])};` },
     { name: 'KU', ty: 'u32', text: `const KU: u32 = ${R.pick(['5', '0', '4294967290'])};` },
@@ -434,7 +434,7 @@ export function genKernels(R, name, n) {
   ].filter(() => R.chance(0.6));
   const helpers = [];
   for (let i = 0; i < 4; i++) helpers.push(helper(R, `${R.pick(['h', 'mix', 'select'])}${i}`, consts, [...helpers]));
-  const kernels = Array.from({ length: n }, (_, i) => kernel(R, `k${i}`, consts, helpers));
+  const kernels = Array.from({ length: n }, (_, i) => kernel(R, `k${i}`, consts, helpers, lanes));
   const text = [`mod ${name};`, ...consts.map((c) => c.text), ...helpers.map((h) => h.text), ...kernels.map((k) => k.text)].join('\n');
   return { kernels, text };
 }

@@ -147,13 +147,26 @@ function wrapper({ name, params }) {
 
 // ---- 1. random kernels ----
 
+// The driver chooses the size of a subgroup: lavapipe takes 8 lanes on a CPU with AVX2, and 4 on ARM.
+function subgroupSize() {
+  const shader = path.join(tmp, 'size.wgsl');
+  fs.writeFileSync(shader, `@group(0) @binding(0) var<storage, read_write> size: array<u32>;
+@compute @workgroup_size(64) fn main(@builtin(subgroup_size) lanes: u32) { size[0] = lanes; }
+`);
+  const [line] = runShaders(tmp, [`shader ${shader}\nentry main\ngroups 1 1\nmut 0\nend`]);
+  const lanes = parseInt(/^ok (\w+)$/.exec(line)?.[1], 16);
+  if (!(lanes >= 4)) throw new Error(`the driver does not tell the size of its subgroups: ${line}`);
+  return lanes;
+}
+const LANES = subgroupSize();
+
 let ran = 0;
 for (let p = 0; p < programs; p++) {
   const R = rng(seed + p);
   const name = `kern${seed + p}`;
   const dir = path.join(tmp, name);
   fs.mkdirSync(dir);
-  const made = genKernels(R, name, perProgram);
+  const made = genKernels(R, name, perProgram, LANES);
   const { kernels } = made;
   const text = made.text + kernels.map(wrapper).join('');
   const file = path.join(dir, `${name}.smp`);
@@ -290,5 +303,5 @@ console.log(`  stopped on all data: ${notes.stopped.join(' ') || 'none'}\n  left
 fs.rmSync(tmp, { recursive: true, force: true });
 for (const f of failures.slice(0, shown)) console.error(`FAIL ${f}\n`);
 for (const f of failures.slice(shown)) console.error(`FAIL ${f.split('\n', 1)[0]}`);
-console.log(`${adapter}: ${failures.length} failures`);
+console.log(`${adapter}, subgroups of ${LANES}: ${failures.length} failures`);
 process.exit(failures.length || !numbers ? 1 : 0);
