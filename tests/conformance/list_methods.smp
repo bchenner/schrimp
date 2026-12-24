@@ -1,0 +1,71 @@
+mod list_methods;
+// Methods of lists and of text that give more than one kind of value, or stop the program.
+
+//= where_is([1, 3, 5], 3) -> 1
+//= where_is([1, 3, 5], 4) -> -2
+pub fn where_is(xs: []i32, x: i32) i32 { ret match xs.binary_search(x) { Ok(i) => i as i32, Err(i) => 0 - (i as i32) }; }
+//= where_or_none([1, 3, 5], 5) -> 2
+//= where_or_none([1, 3, 5], 6) -> 99
+pub fn where_or_none(xs: []i32, x: i32) usize { ret xs.binary_search(x).ok().unwrap_or(99); }
+//= below([1, 3, 5], 4) -> 2
+//= below([], 4) -> 0
+pub fn below(xs: []i32, y: i32) usize { ret xs.partition_point(|x| x < y); }
+//= moved([1, 2, 3, 4, 5], 0, 3, 2) -> void; xs=[1, 2, 1, 2, 3]
+//= moved([1, 2, 3], 1, 3, 2) -> trap
+//= moved([1, 2, 3], 2, 1, 0) -> trap
+pub fn moved(mut xs: []i32, from: usize, to: usize, at: usize) { xs.copy_within(from, to, at); }
+//= in_part([5, 4, 3, 2, 1]) -> void; xs=[5, 2, 3, 4, 9]
+//= in_part([5, 4, 3]) -> void; xs=[5, 3, 9]
+pub fn in_part(mut xs: []i32) { xs[1..4].sort(); xs[1..4].swap(0, 0); xs[xs.len - 1..].fill(9); }
+//= part_of_a_part([1, 2, 3, 4], 0) -> void; xs=[1, 2, 2, 4]
+pub fn part_of_a_part(mut xs: []i32, i: usize) { xs[1..4][1..2].fill(xs[1..][i]); }
+//= part_of_a_vec([3, 2, 1]) -> 312
+pub fn part_of_a_vec(xs: []i32) i32 { let mut v: Vec[i32] = copy(xs); v[1..].sort(); ret v[0] * 100 + v[1] * 10 + v[2]; }
+//= by_size([3, -1, -2]) -> void; xs=[-1, -2, 3]
+pub fn by_size(mut xs: []i32) { xs.sort_by_key(|x| x.abs()); }
+//= falling([1.5, 3.5, 2.5]) -> void; xs=[3.5, 2.5, 1.5]
+pub fn falling(mut xs: []f32) { xs.sort_by_key(|x| -x); }
+//= by_length() -> 123
+pub fn by_length() usize { let mut v: Vec[str] = ["abc", "a", "ab"]; v.sort_by_key(|s| s.len); ret v[0].len * 100 + v[1].len * 10 + v[2].len; }
+//= rising([2, NaN, 1]) -> void; xs=[1, 2, NaN]
+pub fn rising(mut xs: []f64) { xs.sort_f64(); }
+//= without_negatives([1, -2, 3]) -> 4
+pub fn without_negatives(xs: []i32) i32 { let mut v = copy(xs); v.retain(|x| x >= 0); ret v.iter().sum(); }
+//= begins([1, 2, 3], [1, 2]) -> true
+//= begins([1, 2, 3], [2]) -> false
+pub fn begins(xs: []i32, ys: []i32) bool { ret xs.starts_with(ys); }
+//= ends([1, 2, 3], [2, 3]) -> true
+pub fn ends(xs: []i32, ys: []i32) bool { ret xs.ends_with(ys); }
+
+// A view that changes a list the function was lent, or a part of one.
+//= through_view([1, 2]) -> 9; xs=[7, 2]
+pub fn through_view(mut xs: []i32) i32 { let mut v = view_mut(xs); v.set(0, 7); ret v.get(0) + v.len() as i32; }
+//= view_of_part([1, 2, 3, 4]) -> 2; xs=[1, 9, 3, 4]
+pub fn view_of_part(mut xs: []i32) usize { let mut v = view_mut(xs[1..3]); v.set(0, 9); ret v.len(); }
+
+// The first index with this text, in bytes.
+//= found() -> 3
+pub fn found() usize { ret "ab=cd".find("cd").unwrap_or(99); }
+//= not_found() -> 99
+pub fn not_found() usize { ret "ab=cd".rfind("x").unwrap_or(99); }
+//= fields_of_a_line() -> 12
+pub fn fields_of_a_line() i32 { let line = " 3, 4 ,x, 5 "; ret line.split(",").map(|p| p.trim().parse().unwrap_or(0)).sum(); }
+//= float_field() -> 2.5
+pub fn float_field() f32 { let n: f32? = " 2.5".trim().parse(); ret n.unwrap_or(0.0); }
+//= too_large() -> -1
+pub fn too_large() i32 { let n: u8? = "256".parse(); ret if n.is_none() { -1 } else { 1 }; }
+//= after_prefix() -> 42
+pub fn after_prefix() u32 { ret match "n=42".strip_prefix("n=") { Some(s) => s.parse().unwrap_or(0), None => 1 }; }
+//= lines_of_text() -> 312
+pub fn lines_of_text() usize { let t = "one two\nthree\n\nfour"; ret t.lines().filter(|l| !l.is_empty()).count() * 100 + t.split_whitespace().rev().count() * 3; }
+//= letters() -> 304
+pub fn letters() u32 { ret "hé".chars().max().unwrap_or(0) + "ab".bytes().map(|b| b as u32).nth(0).unwrap_or(0) - 26; }
+//= only_ascii() -> true
+pub fn only_ascii() bool { ret "abc".bytes().all(|b| b.is_ascii()); }
+//= joined() -> 7
+pub fn joined() usize { let v: Vec[str] = "a b c".split(" ").collect(); ret v.join(", ").len; }
+//= replaced() -> 5
+pub fn replaced() usize { ret "a-b-c".replace("-", "+").rfind("c").unwrap_or(0) + 1; }
+//= text_from_bytes([104, 105]) -> 2
+//= text_from_bytes([255]) -> 99
+pub fn text_from_bytes(b: []u8) usize { ret match String::from_utf8(copy(b)) { Some(s) => s.len, None => 99 }; }

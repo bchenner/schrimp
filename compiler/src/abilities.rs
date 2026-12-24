@@ -27,6 +27,10 @@ pub enum Can {
     Inspect,
     /// `F32x4::gather(xs, x)`
     Places,
+    /// The largest and smallest can be found: `Sort`, and floats by their total order.
+    Key,
+    /// A chain of iterators can hand it on as a value without a copy that costs something.
+    Item,
 }
 
 pub const BOUNDS: &str = "Ord, Eq, Num, Copy, Clone, Debug, Default";
@@ -54,6 +58,8 @@ impl Can {
             "Hash" => Some(&[Can::Hash]),
             "Inspect" => Some(&[Can::Inspect]),
             "Places" => Some(&[Can::Places]),
+            "Key" => Some(&[Can::Key]),
+            "Item" => Some(&[Can::Item]),
             _ => Can::of_bound(bound),
         }
     }
@@ -68,7 +74,8 @@ impl Can {
             Can::Clone => "Clone",
             Can::Show => "Debug",
             Can::Default => "Default",
-            Can::Sort | Can::Hash | Can::Inspect | Can::Places => return None,
+            Can::Item => "Copy",
+            Can::Sort | Can::Hash | Can::Inspect | Can::Places | Can::Key => return None,
         })
     }
 
@@ -76,9 +83,9 @@ impl Can {
     pub fn gives(self, other: Can) -> bool {
         self == other
             || match self {
-                Can::Num => matches!(other, Can::Copy | Can::Clone | Can::Order | Can::Eq | Can::Show),
+                Can::Num => matches!(other, Can::Copy | Can::Clone | Can::Order | Can::Eq | Can::Show | Can::Item),
                 Can::Order => other == Can::Eq,
-                Can::Copy => other == Can::Clone,
+                Can::Copy => matches!(other, Can::Clone | Can::Item),
                 _ => false,
             }
     }
@@ -97,6 +104,8 @@ impl Can {
             Can::Default => "has no default value",
             Can::Inspect => "cannot be inspected",
             Can::Places => "does not have an index in each lane",
+            Can::Key => "has no largest and smallest value",
+            Can::Item => "does not copy by itself",
         }
     }
 
@@ -104,7 +113,7 @@ impl Can {
         match self {
             Can::Eq => "compare the parts that matter",
             Can::Order => "numbers, `bool`, `str` and lists of them have one: compare a field",
-            Can::Sort => "integers, `bool`, `str` and lists of them have one; a list of `f64` has `sort_f64()`",
+            Can::Sort => "integers, `bool`, `str` and lists of them have one; a list of floats has `sort_f32()` or `sort_f64()`",
             Can::Hash => "integers, `bool`, `str` and lists of them have one",
             Can::Num => "only the integer and float types are",
             Can::Copy => "numbers, `bool` and types marked `@copy` do",
@@ -113,6 +122,8 @@ impl Can {
             Can::Default => "numbers, `bool`, `str`, lists and options have one: use `unwrap_or(x)`",
             Can::Inspect => "inspect its parts",
             Can::Places => "use a `U32x4` or an `I32x4`: `U32x4::splat(i)` is the same index four times",
+            Can::Key => "numbers, `bool`, `str` and lists of integers have one: take a field that is one of them",
+            Can::Item => "go over the indexes: `for i in 0..xs.len { .. xs[i] .. }`",
         }
     }
 }
@@ -137,12 +148,12 @@ pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
     }
     match can {
         Can::Places if matches!(name, "I32x4" | "U32x4") => Runtime::Yes,
-        Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Places => Runtime::No,
+        Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Places | Can::Key => Runtime::No,
         Can::Default if !capability && !WITH_DEFAULT.contains(&name) && !is_vector => Runtime::No,
-        Can::Copy if builtins::copies(name) == Some(false) => Runtime::No,
+        Can::Copy | Can::Item if builtins::copies(name) == Some(false) => Runtime::No,
         Can::Eq | Can::Inspect if capability => Runtime::No,
         Can::Eq if name.starts_with("StridedView") => Runtime::No,
         _ if name == "Id" => Runtime::Yes,
-        Can::Default | Can::Copy | Can::Eq | Can::Clone | Can::Show | Can::Inspect => Runtime::Args,
+        Can::Default | Can::Copy | Can::Eq | Can::Clone | Can::Show | Can::Inspect | Can::Item => Runtime::Args,
     }
 }

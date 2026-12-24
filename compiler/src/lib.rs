@@ -29,6 +29,7 @@ mod lockfile;
 mod loop_sums;
 mod measured_loops;
 mod manifest;
+mod method_list;
 mod mid_ir;
 mod mid_tv;
 mod num_ranges;
@@ -140,7 +141,7 @@ fn print_help() {
          \x20 schrimp check <file.smp> [--outline] [--locked] [--lockfile=<path>] [--json]\n\
          \x20 schrimp fix <file.smp> [--apply-safe] [--json]\n\
          \x20 schrimp fmt <file.smp> [--compact|--human] [-w]\n\
-         \x20 schrimp query <layout|graph|tokens|grammar|goals> [file.smp] [--fn=<name>] [--solver=builtin|z3|both] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
+         \x20 schrimp query <layout|graph|tokens|grammar|goals|methods> [file.smp] [--fn=<name>] [--solver=builtin|z3|both] [--ebnf|--llguidance] [--tag-dispatch] [--cursor=N] [--json]\n\
          \x20 schrimp test <file.smp> [--update|-u] [--json] [--gpu] [--fuzz] [--dst] [--seed=N] [--runs=K]\n\
          \x20 schrimp verify [--gpu|--cpu] <file.smp> [--emit-dir=<dir>] [--emit-bundle=<dir>] [--solver=builtin|z3|both] [--tv] [--fuzz] [--no-cache]\n\
          \x20 schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]\n\
@@ -410,10 +411,15 @@ fn cmd_fmt(args: &[String]) {
 
 fn cmd_query(args: &[String]) {
     if args.is_empty() {
-        eprintln!("usage: schrimp query <layout|graph|tokens|grammar> [file.smp]");
+        eprintln!("usage: schrimp query <layout|graph|tokens|grammar|goals|methods> [file.smp]");
         exit(2);
     }
     let sub = args[0].as_str();
+    if sub == "methods" {
+        let list = if args[1..].iter().any(|a| a == "--json") { method_list::method_json() + "\n" } else { method_list::method_list() };
+        print!("{}", list);
+        return;
+    }
     if sub == "grammar" {
         let rest = &args[1..];
         let file = rest.iter().find(|a| !a.starts_with('-'));
@@ -494,7 +500,7 @@ fn cmd_query(args: &[String]) {
             );
         }
         other => {
-            eprintln!("unknown query `{}` (expected layout|graph|tokens|grammar)", other);
+            eprintln!("unknown query `{}` (expected layout|graph|tokens|grammar|goals|methods)", other);
             exit(2);
         }
     }

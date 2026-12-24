@@ -855,8 +855,8 @@ export function printVerified(prog, marks = []) {
       case 'cut': out += s.view ? `let mut ${s.name} = ${ex(s.e)};` : `let mut ${s.name}: Vec[${s.ty}] = copy(${ex(s.e)});`; break;
       case 'slet': out += `let mut ${s.name}: ${s.struct} = ${s.struct} { ${Object.keys(STRUCTS[s.struct]).map((f, i) => `${f}: ${ex(s.args[i])}`).join(', ')} };`; break;
       case 'swap': out += `${s.fn}(mut ${s.a.name}, mut ${s.b.name});`; break;
-      case 'letter': out += `${s.name}.make_ascii_${s.up ? 'upper' : 'lower'}case();`; break;
-      case 'set': out += s.into ? `${typed(s.e)}.clone_into(mut ${s.name});` : `${s.name} ${s.op} ${ex(s.e)};`; break;
+      case 'letter': out += `${s.name} = ${s.name}.to_ascii_${s.up ? 'upper' : 'lower'}case();`; break;
+      case 'set': out += s.into ? `let old = std::mem::replace(mut ${s.name}, ${typed(s.e)});` : `${s.name} ${s.op} ${ex(s.e)};`; break;
       case 'put': out += `${ex({ k: 'idx', arr: s.arr, i: s.i })} ${s.op} ${ex(s.e)};`; break;
       case 'push': out += `${s.arr}.push(${ex(s.e)});`; break;
       case 'pop': case 'clear': out += `${s.arr}.${s.k}();`; break;

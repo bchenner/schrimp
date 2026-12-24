@@ -3,16 +3,19 @@
 //!
 //! Every row is a Schrimp signature, so adding a builtin is one line:
 //! - two rows with the same name and another number of parameters are two ways to call it;
-//! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver;
+//! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver. The comment on
+//!   `METHODS` has the other names that only stand here;
 //! - `[T: Clone]` says what a type argument must be able to do, also one of the receiver: `fn sort[T: Sort]()`.
-//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect` and `Places`, see `abilities.rs`;
-//! - `Any` is a value the type checker does not look at (closures, borrowed Rust types, values that
-//!   codegen casts to the right type).
+//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect`, `Places`, `Key` and `Item`, see
+//!   `abilities.rs`;
+//! - `Any` is a value the type checker does not look at (closures of the functions for threads and the GPU,
+//!   values that codegen casts to the right type).
 //!
 //! Everything reachable from user code in `runtime_prelude.rs` must have a row: a method that is
 //! missing here is reported as undefined. The tests in `typeck.rs` check that, and that rustc
 //! accepts a call of every row. A row with a parameter that only takes a closure, a `mut` slice or a
-//! Rust string needs a call written by hand there.
+//! Rust string needs a call written by hand there. `scripts/fuzz-check-rustc.mjs --methods` calls every
+//! method on every kind of receiver, and `smp query methods` prints the list that SPEC.md has.
 
 /// Where a function may be called.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,12 +120,12 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn dst_seed() u64",
     ]),
     group("CPU threads", &[
-        "fn cpu_scope(cpu: CpuPool, body: Any) Any",
+        "fn cpu_scope[R](cpu: CpuPool, body: Fn[SmpCpuScope, R]) R",
         "fn cpu_parallel_for(cpu: CpuPool, n: usize, body: Any)",
         "fn cpu_parallel_chunks_mut(cpu: CpuPool, data: Any, body: Any)",
     ]),
     group("GPU", &[
-        "fn gpu_graph(dev: Gpu, build: Any) GpuGraph",
+        "fn gpu_graph(dev: Gpu, build: Fn[GpuGraphBuilder, void]) GpuGraph",
         "fn sync_block()",
         "fn tex_sample_2d(t: Tex2D, s: Sampler, uv: Vec2, lod: f32) Vec4",
         "fn tex_sample_3d(t: Tex3D, s: Sampler, uvw: Vec3, lod: f32) Vec4",
@@ -281,35 +284,40 @@ pub const OPERATORS: &[Operators] = &[
 ];
 
 pub struct Methods {
-    /// Receiver: a type, one of the classes `int`, `signed`, `unsigned`, `float`, or one of the
-    /// `groups` in `VECTORS`.
+    /// Receiver: a type, one of the classes `int`, `signed`, `unsigned`, `float`, one of the `groups` in
+    /// `VECTORS`, or `*` for every type.
     pub on: &'static str,
     pub rows: &'static [&'static str],
     /// Functions called on the type itself: `F16::from_f32(x)`, and `String::new()` for `str`.
     pub statics: &'static [&'static str],
-    /// More methods that rustc has for the type (or for a borrowed one: `v.get(0).copied()`). The
-    /// type checker knows only that they exist. Unsafe ones are left out: no program can call them.
-    pub also: &'static str,
 }
 
 const fn on(on: &'static str, rows: &'static [&'static str]) -> Methods {
-    Methods { on, rows, statics: &[], also: "" }
+    Methods { on, rows, statics: &[] }
 }
 
-/// Whether numbers or vectors have this method. Except for `changes_number` they all only read the value.
+/// Whether numbers or vectors have this method. They all only read the value.
 pub fn on_a_number(method: &str) -> bool {
     let number = |on: &str| {
-        let plain = ["int", "signed", "unsigned", "u8", "float", "f32", "f64", "bool", "bits", "mask"];
+        let plain = ["*", "int", "sized", "signed", "unsigned", "u8", "float", "f32", "f64", "bool", "bits", "mask"];
         plain.contains(&on) || on.ends_with("[T, M]") || VECTORS.iter().any(|v| v.name == on)
     };
-    let name = |row: &str| row[3..].split(['(', '[']).next() == Some(method);
-    METHODS.iter().filter(|m| number(m.on)).any(|m| m.rows.iter().any(|r| name(r)) || m.also.split_whitespace().any(|a| a == method))
+    METHODS.iter().filter(|m| number(m.on)).any(|m| m.rows.iter().any(|r| row_name(r) == method))
 }
 
-/// Methods every value has through derived traits and the Rust prelude.
-pub const ON_EVERY_TYPE: &str = "clone clone_from clone_into eq ne into try_into to_owned borrow borrow_mut type_id fmt smp_inspect";
+/// The name in a row.
+pub fn row_name(row: &str) -> &str {
+    let row = row.strip_prefix("fn ").unwrap_or(row);
+    row.split(['(', '[']).next().unwrap_or(row)
+}
 
+/// Besides types that a program can write, the rows here have:
+/// - `Iter[T]`, an iterator, and `Pairs[K, V]`, one that gives two values at a time. They exist only inside a
+///   chain of methods;
+/// - `Fn[A, B, R]`, a closure `|a, b| ..` that gives an `R`. It is written where it is used;
+/// - `Bytes`, a `[u8; N]` with the size of the number, and `Unsigned`, the unsigned type of that size.
 pub const METHODS: &[Methods] = &[
+    Methods { on: "*", rows: &["fn clone[Self: Clone]() Self"], statics: &["fn default[Self: Default]() Self"] },
     Methods {
         on: "int",
         rows: &[
@@ -325,189 +333,136 @@ pub const METHODS: &[Methods] = &[
             "fn count_ones() u32", "fn count_zeros() u32", "fn leading_zeros() u32", "fn leading_ones() u32",
             "fn trailing_zeros() u32", "fn trailing_ones() u32",
             "fn pow(e: u32) Self", "fn div_euclid(o: Self) Self", "fn rem_euclid(o: Self) Self", "fn isqrt() Self",
-            "fn ilog2() u32", "fn ilog10() u32", "fn ilog(base: Self) u32",
-            "fn min(o: Self) Self", "fn max(o: Self) Self", "fn clamp(lo: Self, hi: Self) Self",
-            "fn to_string() str", "fn clone() Self",
+            "fn ilog2() u32", "fn ilog10() u32", "fn ilog(base: Self) u32", "fn abs_diff(o: Self) Unsigned",
+            "fn min(o: Self) Self", "fn max(o: Self) Self", "fn clamp(lo: Self, hi: Self) Self", "fn to_string() str",
         ],
-        statics: &["fn from_str_radix(s: Any, radix: u32) Any"],
-        also: "checked_div_euclid checked_ilog checked_ilog10 checked_ilog2 checked_rem_euclid cmp format_into ge \
-gt highest_one isolate_highest_one isolate_lowest_one le lowest_one lt midpoint overflowing_add \
-overflowing_div overflowing_div_euclid overflowing_mul overflowing_neg overflowing_pow overflowing_rem \
-overflowing_rem_euclid overflowing_shl overflowing_shr overflowing_sub partial_cmp strict_add strict_div \
-strict_div_euclid strict_mul strict_neg strict_pow strict_rem strict_rem_euclid strict_shl strict_shr \
-strict_sub to_be to_be_bytes to_le to_le_bytes to_ne_bytes unbounded_shl unbounded_shr \
-wrapping_div_euclid wrapping_rem_euclid",
+        statics: &["fn from_str_radix(s: str, radix: u32) Self?"],
     },
+    // Every number but `usize` and `isize`, which are not as large on every system.
     Methods {
-        on: "signed",
-        rows: &[
-            "fn abs() Self", "fn signum() Self", "fn wrapping_abs() Self", "fn saturating_abs() Self", "fn saturating_neg() Self",
-            "fn checked_abs() Self?", "fn is_negative() bool", "fn is_positive() bool",
-        ],
-        statics: &[],
-        also: "abs_diff cast_unsigned checked_add_unsigned checked_isqrt checked_sub_unsigned overflowing_abs \
-overflowing_add_unsigned overflowing_sub_unsigned saturating_add_unsigned saturating_sub_unsigned strict_abs \
-strict_add_unsigned strict_sub_unsigned unsigned_abs wrapping_add_unsigned \
-wrapping_sub_unsigned",
+        on: "sized",
+        rows: &["fn to_le_bytes() Bytes", "fn to_be_bytes() Bytes"],
+        statics: &["fn from_le_bytes(b: []u8) Self", "fn from_be_bytes(b: []u8) Self"],
     },
-    Methods {
-        on: "unsigned",
-        rows: &[
-            "fn is_power_of_two() bool", "fn next_power_of_two() Self", "fn checked_next_power_of_two() Self?",
-            "fn div_ceil(o: Self) Self", "fn next_multiple_of(o: Self) Self", "fn abs_diff(o: Self) Self",
-        ],
-        statics: &[],
-        also: "bit_width borrowing_sub carrying_add carrying_mul carrying_mul_add cast_signed checked_add_signed \
-checked_next_multiple_of checked_signed_diff checked_sub_signed is_multiple_of overflowing_add_signed \
-overflowing_sub_signed saturating_add_signed saturating_sub_signed strict_add_signed strict_sub_signed \
-wrapping_add_signed wrapping_sub_signed",
-    },
-    Methods {
-        on: "u8",
-        rows: &[],
-        statics: &[],
-        also: "eq_ignore_ascii_case escape_ascii is_ascii is_ascii_alphabetic is_ascii_alphanumeric is_ascii_control \
-is_ascii_digit is_ascii_graphic is_ascii_hexdigit is_ascii_lowercase is_ascii_punctuation is_ascii_uppercase \
-is_ascii_whitespace make_ascii_lowercase make_ascii_uppercase to_ascii_lowercase to_ascii_uppercase",
-    },
-    Methods {
-        on: "float",
-        rows: &[
-            "fn floor() Self", "fn ceil() Self", "fn round() Self", "fn trunc() Self", "fn fract() Self", "fn abs() Self",
-            "fn round_ties_even() Self", "fn signum() Self", "fn sqrt() Self", "fn cbrt() Self", "fn recip() Self",
-            "fn exp() Self", "fn exp2() Self", "fn exp_m1() Self", "fn ln() Self", "fn ln_1p() Self", "fn log2() Self",
-            "fn log10() Self", "fn log(base: Self) Self",
-            "fn sin() Self", "fn cos() Self", "fn tan() Self", "fn asin() Self", "fn acos() Self", "fn atan() Self",
-            "fn sinh() Self", "fn cosh() Self", "fn tanh() Self", "fn asinh() Self", "fn acosh() Self", "fn atanh() Self",
-            "fn atan2(o: Self) Self", "fn hypot(o: Self) Self", "fn copysign(o: Self) Self",
-            "fn to_degrees() Self", "fn to_radians() Self",
-            "fn powi(n: i32) Self", "fn powf(n: Self) Self", "fn mul_add(a: Self, b: Self) Self",
-            "fn min(o: Self) Self", "fn max(o: Self) Self", "fn clamp(lo: Self, hi: Self) Self",
-            "fn div_euclid(o: Self) Self", "fn rem_euclid(o: Self) Self",
-            "fn is_nan() bool", "fn is_finite() bool", "fn is_infinite() bool", "fn is_normal() bool",
-            "fn is_sign_negative() bool", "fn is_sign_positive() bool", "fn flush() Self",
-            "fn to_string() str", "fn clone() Self",
-        ],
-        statics: &[],
-        also: "abs_sub algebraic_add algebraic_div algebraic_mul algebraic_rem algebraic_sub classify ge gt is_subnormal le \
-lt midpoint next_down next_up partial_cmp sin_cos to_be_bytes to_bits to_le_bytes \
-to_ne_bytes total_cmp",
-    },
-    Methods { on: "f32", rows: &["fn to_bits() u32"], statics: &["fn from_bits(b: u32) f32"], also: "" },
-    Methods { on: "f64", rows: &["fn to_bits() u64"], statics: &["fn from_bits(b: u64) f64"], also: "" },
-    Methods { on: "bool", rows: &["fn to_string() str", "fn clone() Self"], statics: &[], also: "clamp cmp ge gt le lt max min ok_or ok_or_else partial_cmp then then_some toggle" },
+    on("signed", &[
+        "fn abs() Self", "fn signum() Self", "fn wrapping_abs() Self", "fn saturating_abs() Self", "fn saturating_neg() Self",
+        "fn checked_abs() Self?", "fn unsigned_abs() Unsigned", "fn is_negative() bool", "fn is_positive() bool",
+    ]),
+    on("unsigned", &[
+        "fn is_power_of_two() bool", "fn next_power_of_two() Self", "fn checked_next_power_of_two() Self?",
+        "fn div_ceil(o: Self) Self", "fn next_multiple_of(o: Self) Self",
+    ]),
+    on("u8", &[
+        "fn is_ascii() bool", "fn is_ascii_alphabetic() bool", "fn is_ascii_alphanumeric() bool", "fn is_ascii_control() bool",
+        "fn is_ascii_digit() bool", "fn is_ascii_graphic() bool", "fn is_ascii_hexdigit() bool", "fn is_ascii_lowercase() bool",
+        "fn is_ascii_punctuation() bool", "fn is_ascii_uppercase() bool", "fn is_ascii_whitespace() bool",
+        "fn to_ascii_lowercase() Self", "fn to_ascii_uppercase() Self",
+    ]),
+    on("float", &[
+        "fn floor() Self", "fn ceil() Self", "fn round() Self", "fn trunc() Self", "fn fract() Self", "fn abs() Self",
+        "fn round_ties_even() Self", "fn signum() Self", "fn sqrt() Self", "fn cbrt() Self", "fn recip() Self",
+        "fn exp() Self", "fn exp2() Self", "fn exp_m1() Self", "fn ln() Self", "fn ln_1p() Self", "fn log2() Self",
+        "fn log10() Self", "fn log(base: Self) Self",
+        "fn sin() Self", "fn cos() Self", "fn tan() Self", "fn asin() Self", "fn acos() Self", "fn atan() Self",
+        "fn sinh() Self", "fn cosh() Self", "fn tanh() Self", "fn asinh() Self", "fn acosh() Self", "fn atanh() Self",
+        "fn atan2(o: Self) Self", "fn hypot(o: Self) Self", "fn copysign(o: Self) Self",
+        "fn to_degrees() Self", "fn to_radians() Self",
+        "fn powi(n: i32) Self", "fn powf(n: Self) Self", "fn mul_add(a: Self, b: Self) Self",
+        "fn min(o: Self) Self", "fn max(o: Self) Self", "fn clamp(lo: Self, hi: Self) Self",
+        "fn div_euclid(o: Self) Self", "fn rem_euclid(o: Self) Self",
+        "fn is_nan() bool", "fn is_finite() bool", "fn is_infinite() bool", "fn is_normal() bool",
+        "fn is_sign_negative() bool", "fn is_sign_positive() bool", "fn flush() Self", "fn to_string() str",
+    ]),
+    Methods { on: "f32", rows: &["fn to_bits() u32"], statics: &["fn from_bits(b: u32) f32"] },
+    Methods { on: "f64", rows: &["fn to_bits() u64"], statics: &["fn from_bits(b: u64) f64"] },
+    on("bool", &["fn to_string() str"]),
     Methods {
         on: "str",
         rows: &[
-            "fn len() usize", "fn is_empty() bool", "fn clone() Self", "fn to_string() str", "fn as_str() str",
-            "fn to_uppercase() str", "fn to_lowercase() str", "fn repeat(n: usize) str", "fn trim() str",
-            "fn as_bytes() []u8", "fn into_bytes() Vec[u8]", "fn clear()", "fn truncate(n: usize)", "fn push_str(s: Any)", "fn contains(s: Any) bool",
-            "fn starts_with(s: Any) bool", "fn ends_with(s: Any) bool",
+            "fn len() usize", "fn is_empty() bool", "fn to_string() str", "fn as_str() str", "fn to_uppercase() str", "fn to_lowercase() str",
+            "fn repeat(n: usize) str", "fn trim() str", "fn trim_start() str", "fn trim_end() str", "fn replace(from: str, to: str) str",
+            "fn contains(s: str) bool", "fn starts_with(s: str) bool", "fn ends_with(s: str) bool",
+            "fn find(s: str) usize?", "fn rfind(s: str) usize?", "fn strip_prefix(s: str) str?", "fn strip_suffix(s: str) str?",
+            "fn parse[N: Num]() N?", "fn as_bytes() []u8", "fn into_bytes() Vec[u8]",
+            "fn bytes() Iter[u8]", "fn chars() Iter[u32]", "fn lines() Iter[str]", "fn split(sep: str) Iter[str]", "fn split_whitespace() Iter[str]",
+            "fn clear()", "fn truncate(n: usize)", "fn push_str(s: str)",
         ],
-        statics: &["fn new() str", "fn with_capacity(n: usize) str", "fn from(s: Any) str"],
-        also: "as_mut as_mut_ptr as_mut_str as_ptr as_ref bytes capacity ceil_char_boundary \
-char_indices chars clamp cmp drain encode_utf16 eq_ignore_ascii_case escape_debug escape_default \
-escape_unicode extend extend_from_within find floor_char_boundary ge get get_mut \
-gt insert insert_str into_boxed_str into_raw_parts is_ascii is_char_boundary le leak lines \
-lines_any lt make_ascii_lowercase make_ascii_uppercase match_indices matches max min parse partial_cmp pop \
-push remove replace replace_range replacen reserve reserve_exact retain rfind rmatch_indices rmatches rsplit \
-rsplit_once rsplit_terminator rsplitn shrink_to shrink_to_fit split \
-split_ascii_whitespace split_at split_at_checked split_at_mut split_at_mut_checked split_inclusive split_off \
-split_once split_terminator split_whitespace splitn strip_circumfix strip_prefix strip_suffix substr_range \
-to_ascii_lowercase to_ascii_uppercase trim_ascii trim_ascii_end trim_ascii_start trim_end trim_end_matches \
-trim_left trim_left_matches trim_matches trim_prefix trim_right trim_right_matches trim_start \
-trim_start_matches trim_suffix try_reserve try_reserve_exact",
+        statics: &["fn new() str", "fn with_capacity(n: usize) str", "fn from(s: str) str", "fn from_utf8(b: Vec[u8]) str?"],
     },
     Methods {
         on: "Vec[T]",
         rows: &[
             "fn push(x: T)", "fn pop() T?", "fn insert(i: usize, x: T)", "fn remove(i: usize) T", "fn swap_remove(i: usize) T",
             "fn truncate(n: usize)", "fn clear()", "fn reserve(n: usize)", "fn capacity() usize", "fn resize[T: Clone](n: usize, x: T)",
-            "fn extend_from_slice[T: Clone](o: []T)", "fn split_off(n: usize) Self", "fn dedup[T: Eq]()",
-            "fn as_slice() []T", "fn as_mut_slice() []T", "fn clone[T: Clone]() Self",
+            "fn extend_from_slice[T: Clone](o: []T)", "fn split_off(n: usize) Self", "fn dedup[T: Eq]()", "fn retain(f: Fn[T, bool])",
+            "fn as_slice() []T", "fn as_mut_slice() []T",
         ],
         statics: &["fn new() Vec[T]", "fn with_capacity(n: usize) Vec[T]"],
-        also: "allocator append dedup_by dedup_by_key drain drop extend extend_from_within extract_if insert_mut \
-into_boxed_slice into_parts into_parts_with_allocator into_raw_parts into_raw_parts_with_allocator leak \
-pop_if push_mut reserve_exact resize_with retain retain_mut shrink_to shrink_to_fit \
-spare_capacity_mut splice try_reserve try_reserve_exact",
     },
     // Also every method of `Vec[T]` that is not above.
-    Methods {
-        on: "[]T",
-        rows: &[
-            "fn len() usize", "fn is_empty() bool", "fn sort[T: Sort]()", "fn sort_f64()", "fn reverse()", "fn swap(i: usize, j: usize)",
-            "fn first[T: Clone]() T?", "fn last[T: Clone]() T?", "fn get[T: Clone](i: usize) T?", "fn contains[T: Eq](x: T) bool",
-            "fn fill[T: Clone](x: T)", "fn copy_from_slice[T: Copy](o: []T)", "fn clone_from_slice[T: Clone](o: []T)", "fn rotate_left(k: usize)", "fn rotate_right(k: usize)",
-            "fn is_sorted[T: Ord]() bool", "fn to_vec[T: Clone]() Vec[T]", "fn repeat[T: Copy](n: usize) Vec[T]",
-        ],
-        statics: &[],
-        also: "array_windows as_array as_chunks as_chunks_mut \
-as_mut as_mut_array as_mut_ptr as_mut_ptr_range as_ptr as_ptr_range as_rchunks \
-as_rchunks_mut as_ref binary_search binary_search_by binary_search_by_key chunk_by chunk_by_mut chunks \
-chunks_exact chunks_exact_mut chunks_mut clamp cmp concat connect copy_within element_offset ends_with \
-eq_ignore_ascii_case escape_ascii fill_with first_chunk first_chunk_mut first_mut ge get_disjoint_mut \
-get_mut gt into_iter is_ascii is_sorted_by \
-is_sorted_by_key iter iter_mut join last_chunk last_chunk_mut last_mut le lt make_ascii_lowercase \
-make_ascii_uppercase max min partial_cmp partition_point rchunks rchunks_exact rchunks_exact_mut rchunks_mut \
-rsplit rsplit_mut rsplitn rsplitn_mut select_nth_unstable select_nth_unstable_by select_nth_unstable_by_key \
-sort_by sort_by_cached_key sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key split split_at \
-split_at_checked split_at_mut split_at_mut_checked split_first \
-split_first_chunk split_first_chunk_mut split_first_mut split_inclusive split_inclusive_mut split_last \
-split_last_chunk split_last_chunk_mut split_last_mut split_mut split_off split_off_first split_off_first_mut \
-split_off_last split_off_last_mut split_off_mut splitn splitn_mut starts_with strip_circumfix strip_prefix \
-strip_suffix subslice_range swap_with_slice to_ascii_lowercase to_ascii_uppercase trim_ascii trim_ascii_end \
-trim_ascii_start trim_prefix trim_suffix utf8_chunks windows",
-    },
-    Methods {
-        on: "Option[T]",
-        rows: &[
-            "fn is_some() bool", "fn is_none() bool", "fn unwrap() T", "fn unwrap_or(x: T) T", "fn unwrap_or_default[T: Default]() T",
-            "fn expect(msg: Any) T", "fn ok_or[E](e: E) T!E", "fn or(o: Self) Self", "fn xor(o: Self) Self", "fn take() Self",
-            "fn replace(x: T) Self", "fn clone[T: Clone]() Self",
-        ],
-        statics: &[],
-        also: "and and_then as_deref as_deref_mut as_mut as_mut_slice as_ref as_slice clamp cloned cmp copied filter \
-flatten ge get_or_insert get_or_insert_default get_or_insert_with gt insert inspect into_iter is_none_or \
-is_some_and iter iter_mut le lt map map_or map_or_default map_or_else max min ok_or_else or_else partial_cmp \
-take_if transpose unwrap_or_else unzip zip",
-    },
-    Methods {
-        on: "Result[T, E]",
-        rows: &[
-            "fn is_ok() bool", "fn is_err() bool", "fn unwrap[E: Debug]() T", "fn unwrap_err[T: Debug]() E", "fn unwrap_or(x: T) T",
-            "fn unwrap_or_default[T: Default]() T", "fn expect[E: Debug](msg: Any) T", "fn ok() T?", "fn err() E?",
-            "fn clone[T: Clone, E: Clone]() Self",
-        ],
-        statics: &[],
-        also: "and and_then as_deref as_deref_mut as_mut as_ref clamp cloned cmp copied expect_err flatten ge gt inspect \
-inspect_err into_iter is_err_and is_ok_and iter iter_mut le lt map map_err map_or map_or_default map_or_else \
-max min or or_else partial_cmp transpose unwrap_or_else",
-    },
+    on("[]T", &[
+        "fn len() usize", "fn is_empty() bool", "fn sort[T: Sort]()", "fn sort_by_key[K: Key](f: Fn[T, K])", "fn reverse()",
+        "fn swap(i: usize, j: usize)",
+        "fn first[T: Clone]() T?", "fn last[T: Clone]() T?", "fn get[T: Clone](i: usize) T?", "fn contains[T: Eq](x: T) bool",
+        "fn starts_with[T: Eq](o: []T) bool", "fn ends_with[T: Eq](o: []T) bool",
+        "fn binary_search[T: Sort](x: T) usize!usize", "fn partition_point(f: Fn[T, bool]) usize",
+        "fn fill[T: Clone](x: T)", "fn copy_from_slice[T: Copy](o: []T)", "fn clone_from_slice[T: Clone](o: []T)",
+        // From `xs[from..to]` to the place `at`.
+        "fn copy_within[T: Copy](from: usize, to: usize, at: usize)",
+        "fn rotate_left(k: usize)", "fn rotate_right(k: usize)",
+        "fn is_sorted[T: Ord]() bool", "fn to_vec[T: Clone]() Vec[T]", "fn repeat[T: Copy](n: usize) Vec[T]",
+        "fn iter[T: Item]() Iter[T]", "fn chunks(n: usize) Iter[[]T]", "fn chunks_exact(n: usize) Iter[[]T]", "fn windows(n: usize) Iter[[]T]",
+    ]),
+    on("[]f32", &["fn sort_f32()"]),
+    on("[]f64", &["fn sort_f64()"]),
+    on("[]str", &["fn join(sep: str) str"]),
+    on("Iter[T]", &[
+        "fn map[U](f: Fn[T, U]) Iter[U]", "fn filter(f: Fn[T, bool]) Iter[T]", "fn enumerate() Pairs[usize, T]",
+        "fn zip[U](o: Iter[U]) Pairs[T, U]", "fn rev() Iter[T]", "fn take(n: usize) Iter[T]", "fn skip(n: usize) Iter[T]",
+        "fn step_by(n: usize) Iter[T]",
+        "fn sum[T: Num]() T", "fn product[T: Num]() T", "fn min[T: Key]() T?", "fn max[T: Key]() T?", "fn count() usize",
+        "fn any(f: Fn[T, bool]) bool", "fn all(f: Fn[T, bool]) bool", "fn fold[A](init: A, f: Fn[A, T, A]) A",
+        "fn position(f: Fn[T, bool]) usize?", "fn find(f: Fn[T, bool]) T?", "fn nth(n: usize) T?", "fn collect() Vec[T]",
+    ]),
+    on("Pairs[K, V]", &[
+        "fn map[U](f: Fn[K, V, U]) Iter[U]", "fn filter(f: Fn[K, V, bool]) Pairs[K, V]", "fn rev() Pairs[K, V]",
+        "fn take(n: usize) Pairs[K, V]", "fn skip(n: usize) Pairs[K, V]", "fn step_by(n: usize) Pairs[K, V]", "fn count() usize",
+        "fn any(f: Fn[K, V, bool]) bool", "fn all(f: Fn[K, V, bool]) bool", "fn fold[A](init: A, f: Fn[A, K, V, A]) A",
+    ]),
+    on("Option[T]", &[
+        "fn is_some() bool", "fn is_none() bool", "fn is_some_and(f: Fn[T, bool]) bool", "fn unwrap() T", "fn unwrap_or(x: T) T",
+        "fn unwrap_or_default[T: Default]() T", "fn unwrap_or_else(f: Fn[T]) T", "fn expect(msg: str) T", "fn ok_or[E](e: E) T!E",
+        "fn or(o: Self) Self", "fn xor(o: Self) Self", "fn map[U](f: Fn[T, U]) U?", "fn and_then[U](f: Fn[T, Option[U]]) U?",
+        "fn take() Self", "fn replace(x: T) Self",
+    ]),
+    on("Result[T, E]", &[
+        "fn is_ok() bool", "fn is_err() bool", "fn unwrap[E: Debug]() T", "fn unwrap_err[T: Debug]() E", "fn unwrap_or(x: T) T",
+        "fn unwrap_or_default[T: Default]() T", "fn unwrap_or_else(f: Fn[E, T]) T", "fn expect[E: Debug](msg: str) T",
+        "fn ok() T?", "fn err() E?", "fn map[U](f: Fn[T, U]) U!E", "fn map_err[F](f: Fn[E, F]) T!F",
+        "fn and_then[U](f: Fn[T, Result[U, E]]) U!E",
+    ]),
     on("Clock", &["fn now_ms() u64", "fn advance_ms(dt: u64) u64"]),
     on("Rng", &["fn next_u64() u64", "fn range_i64(lo: i64, hi: i64) i64", "fn next_f32() f32"]),
     on("Io", &[
         "fn sleep_ms(dt: u64)", "fn send(chan: str, msg: str) bool", "fn recv(chan: str, timeout_ms: u64) str!str",
-        "fn spawn(body: Any) Task[Any]", "fn join[T](t: Task[T]) T",
+        "fn spawn[T](body: Fn[T]) Task[T]", "fn join[T](t: Task[T]) T",
     ]),
     on("Task[T]", &["fn join() T"]),
     on("SmpScopeHandle[T]", &["fn join() T"]),
-    on("SmpCpuScope", &["fn spawn(body: Any) SmpScopeHandle[Any]"]),
+    on("SmpCpuScope", &["fn spawn[T](body: Fn[T]) SmpScopeHandle[T]"]),
     Methods {
         on: "Signal[T: Eq + Clone]",
         rows: &["fn get() T", "fn set(next: T) bool", "fn version() u64"],
         statics: &["fn new(v: T) Signal[T]"],
-        also: "",
     },
     Methods {
         on: "DetMap[K: Sort + Clone, V: Clone]",
         rows: &[
-            "fn insert(k: K, v: V) V?", "fn get(k: K) V?", "fn get_ref(k: Any) V?", "fn get_or(k: K, default: V) V",
+            "fn insert(k: K, v: V) V?", "fn get(k: K) V?", "fn get_or(k: K, default: V) V",
             "fn remove(k: K) V?", "fn contains_key(k: K) bool", "fn len() usize", "fn is_empty() bool", "fn keys() Vec[K]",
-            "fn iter() Any",
+            "fn iter() Pairs[K, V]",
         ],
         statics: &["fn new() DetMap[K, V]"],
-        also: "",
     },
     Methods {
         on: "FastDetMap[K: Hash + Clone, V: Clone]",
@@ -516,7 +471,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn len() usize",
         ],
         statics: &["fn new() FastDetMap[K, V]"],
-        also: "",
     },
     Methods {
         on: "Arena[T: Clone]",
@@ -525,7 +479,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn remove(id: Id[T]) T?", "fn contains(id: Id[T]) bool", "fn live_len() usize", "fn clear()",
         ],
         statics: &["fn new() Arena[T]"],
-        also: "",
     },
     Methods {
         on: "DenseArena[T: Clone]",
@@ -535,23 +488,22 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn is_empty() bool", "fn as_slice() []T",
         ],
         statics: &["fn new() DenseArena[T]"],
-        also: "",
     },
     on("StridedView1[T: Copy]", &[
-        "fn at(i: usize) T", "fn slice(s: Any, e: Any, step: isize, inclusive: bool) Self", "fn is_c_contiguous() bool",
+        "fn at(i: usize) T", "fn slice(s: isize?, e: isize?, step: isize, inclusive: bool) Self", "fn is_c_contiguous() bool",
         "fn to_vec() Vec[T]", "fn to_owned() Vec[T]",
     ]),
     on("StridedView2[T: Copy]", &[
         "fn at(r: usize, c: usize) T", "fn row(r: usize) StridedView1[T]", "fn is_c_contiguous() bool", "fn to_vec() Vec[T]",
         "fn to_owned() Vec[T]",
-        "fn slice_2d(rs: Any, re: Any, rstep: isize, rinc: bool, cs: Any, ce: Any, cstep: isize, cinc: bool) Self",
+        "fn slice_2d(rs: isize?, re: isize?, rstep: isize, rinc: bool, cs: isize?, ce: isize?, cstep: isize, cinc: bool) Self",
     ]),
     on("ViewMut[T]", &[
         "fn len() usize", "fn split_at(mid: usize) ViewPair[T]", "fn get[T: Copy](i: usize) T", "fn set(i: usize, v: T)",
     ]),
     on("ViewPair[T]", &[]),
     on("JsonVal", &["fn to_json() str", "fn as_str() str"]),
-    Methods { on: "Sampler", rows: &[], statics: &["fn linear() Sampler", "fn nearest() Sampler"], also: "" },
+    Methods { on: "Sampler", rows: &[], statics: &["fn linear() Sampler", "fn nearest() Sampler"] },
     Methods {
         on: "Tex2D",
         rows: &[
@@ -559,7 +511,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn sample_level(s: Sampler, uv: Vec2, lod: f32) Vec4",
         ],
         statics: &["fn new(width: u32, height: u32) Tex2D", "fn from_rgba(width: u32, height: u32, data: Vec[Vec4]) Tex2D"],
-        also: "",
     },
     Methods {
         on: "Tex3D",
@@ -568,62 +519,54 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn sample_level(s: Sampler, uvw: Vec3, lod: f32) Vec4",
         ],
         statics: &["fn new(width: u32, height: u32, depth: u32) Tex3D"],
-        also: "",
     },
     Methods {
         on: "StorageTex2D",
         rows: &["fn store(xy: Vec2u, val: Vec4)", "fn load(xy: Vec2u) Vec4"],
         statics: &["fn new(width: u32, height: u32) StorageTex2D"],
-        also: "",
     },
     Methods {
         on: "PlaneSim",
         rows: &[
             "fn reduce_sum(lanes: []f32) f32", "fn prefix_sum(lanes: []f32) Vec[f32]",
-            "fn shuffle(lanes: []f32, src_lane: usize) f32", "fn ballot(preds: []bool) Any",
+            "fn shuffle(lanes: []f32, src_lane: usize) f32", "fn ballot(preds: []bool) [u32; 4]",
         ],
-        statics: &["fn new(width: usize) PlaneSim", "fn with_active(width: usize, active_mask: Any) PlaneSim"],
-        also: "",
+        statics: &["fn new(width: usize) PlaneSim", "fn with_active(width: usize, active_mask: u64) PlaneSim"],
     },
     Methods {
         on: "GpuGraphBuilder",
         rows: &[
             "fn up(data: Vec[f32]) DevBuf", "fn alloc(len: usize) DevBuf",
-            "fn dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Any)", "fn down(buf: DevBuf) DevBuf",
+            "fn dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Fn[[]f32, []f32, void])", "fn down(buf: DevBuf) DevBuf",
         ],
         statics: &["fn new() GpuGraphBuilder"],
-        also: "",
     },
     on("GpuGraph", &["fn node_count() usize", "fn to_dag_json() str", "fn join() Vec[f32]"]),
     Methods {
         on: "F16",
         rows: &["fn to_f32() f32", "fn to_bits() u16"],
         statics: &["fn from_f32(v: f32) F16", "fn from_bits(b: u16) F16"],
-        also: "",
     },
-    Methods { on: "Bf16", rows: &["fn to_f32() f32", "fn to_bits() u16"], statics: &["fn from_f32(v: f32) Bf16"], also: "" },
+    Methods { on: "Bf16", rows: &["fn to_f32() f32", "fn to_bits() u16"], statics: &["fn from_f32(v: f32) Bf16"] },
     Methods {
         on: "F8E4",
         rows: &["fn to_f32() f32", "fn to_bits() u8"],
         statics: &["fn from_f32(v: f32) F8E4", "fn from_f32_ovf(v: f32) F8E4", "fn from_f32_sat(v: f32, saturate: bool) F8E4"],
-        also: "",
     },
     Methods {
         on: "F8E5",
         rows: &["fn to_f32() f32", "fn to_bits() u8"],
         statics: &["fn from_f32(v: f32) F8E5", "fn from_f32_sat(v: f32, saturate: bool) F8E5"],
-        also: "",
     },
     Methods {
         on: "vector[T, M]",
         rows: &[
-            "fn store(xs: []T, at: usize)", "fn lane(i: usize) T", "fn with_lane(i: usize, x: T) Self",
+            "fn store(mut xs: []T, at: usize)", "fn lane(i: usize) T", "fn with_lane(i: usize, x: T) Self",
             "fn add(o: Self) Self", "fn sub(o: Self) Self", "fn min(o: Self) Self", "fn max(o: Self) Self",
             "fn hmin() T", "fn hmax() T",
             "fn eq(o: Self) M", "fn ne(o: Self) M", "fn lt(o: Self) M", "fn le(o: Self) M", "fn gt(o: Self) M", "fn ge(o: Self) M",
         ],
         statics: &["fn splat(x: T) Self", "fn load(xs: []T, at: usize) Self"],
-        also: "",
     },
     Methods {
         on: "lanes2[T, M]",
@@ -632,7 +575,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn shuffle(w: Self, a: usize, b: usize) Self",
         ],
         statics: &["fn new(a: T, b: T) Self"],
-        also: "",
     },
     Methods {
         on: "lanes4[T, M]",
@@ -642,7 +584,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn pack(m: M) Self",
         ],
         statics: &["fn new(a: T, b: T, c: T, d: T) Self", "fn gather[I: Places](xs: []T, at: I) Self"],
-        also: "",
     },
     Methods {
         on: "lanes8[T, M]",
@@ -651,7 +592,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn shuffle(w: Self, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) Self",
         ],
         statics: &["fn new(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) Self"],
-        also: "",
     },
     Methods {
         on: "lanes16[T, M]",
@@ -660,7 +600,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn shuffle(w: Self, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize, a8: usize, a9: usize, a10: usize, a11: usize, a12: usize, a13: usize, a14: usize, a15: usize) Self",
         ],
         statics: &["fn new(a0: T, a1: T, a2: T, a3: T, a4: T, a5: T, a6: T, a7: T, a8: T, a9: T, a10: T, a11: T, a12: T, a13: T, a14: T, a15: T) Self"],
-        also: "",
     },
     on("float vector[T, M]", &[
         "fn mul(o: Self) Self", "fn div(o: Self) Self", "fn neg() Self", "fn abs() Self", "fn sqrt() Self",
@@ -678,7 +617,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn count() u32",
         ],
         statics: &["fn splat(b: bool) Self"],
-        also: "",
     },
     Methods {
         on: "F32x4",
@@ -687,7 +625,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn to_u32() U32x4", "fn pow(y: Self) Self", "fn atan2(x: Self) Self", "fn asin() Self", "fn acos() Self",
         ],
         statics: &["fn from_bits(b: U32x4) Self", "fn narrow(lo: F64x2, hi: F64x2) Self"],
-        also: "",
     },
     on("F64x2", &["fn to_i32() I32x4"]),
     on("I32x4", &[
@@ -697,7 +634,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         on: "U32x4",
         rows: &["fn rotate_left(k: u32) Self", "fn to_i32() I32x4", "fn to_f32() F32x4", "fn to_bytes() U8x16"],
         statics: &["fn from_bytes(b: U8x16) Self"],
-        also: "",
     },
     Methods {
         on: "I16x8",
@@ -707,7 +643,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn widen_lo() I32x4", "fn widen_hi() I32x4", "fn hsum() i32",
         ],
         statics: &["fn narrow(lo: I32x4, hi: I32x4) Self"],
-        also: "",
     },
     Methods {
         on: "U8x16",
@@ -716,7 +651,6 @@ max min or or_else partial_cmp transpose unwrap_or_else",
             "fn widen_lo() I16x8", "fn widen_hi() I16x8", "fn hsum() u32",
         ],
         statics: &["fn narrow(lo: I16x8, hi: I16x8) Self"],
-        also: "",
     },
 ];
 
@@ -728,18 +662,112 @@ pub const SOA_METHODS: Methods = Methods {
         "fn swap_remove(i: usize) T",
     ],
     statics: &["fn new() SoaVec[T]", "fn with_capacity(n: usize) SoaVec[T]"],
-    also: "",
 };
 
 /// Methods of a struct with a `..rest` field.
 pub const OPEN_RECORD_METHODS: Methods = Methods {
     on: "Self",
     rows: &[
-        "fn set_extra(k: Any, v: Any) bool", "fn get_extra(k: Any) str?", "fn has_extra(k: Any) bool", "fn to_json() str",
+        "fn set_extra(k: str, v: str) bool", "fn get_extra(k: str) str?", "fn has_extra(k: str) bool", "fn to_json() str",
     ],
-    statics: &["fn from_json(s: Any) Self!str"],
-    also: "",
+    statics: &["fn from_json(s: str) Self!str"],
 };
+
+/// What to write instead of a method that only Rust has: the classes of receivers (`*` is any), the names
+/// (`x_*` and `*_x` stand for all that start or end so), and the way to do it here.
+const INSTEAD: &[(&str, &str, &str)] = &[
+    ("*", "*_ptr *_ptr_range leak into_raw_parts* into_parts* spare_capacity_mut set_len allocator",
+     "a program has no pointers, and memory is freed by itself: pass the list, or a part as `xs[a..b]`"),
+    ("*", "copied cloned as_ref as_mut as_deref as_deref_mut as_mut_str borrow borrow_mut into_boxed_*",
+     "the value is no reference: leave the call out"),
+    ("*", "to_owned clone_into clone_from", "write `copy(x)`"),
+    ("*", "into try_into", "`x as i64` converts a number, `x.to_string()` makes text of one"),
+    ("*", "eq ne lt le gt ge cmp partial_cmp", "write `a == b` or `a < b`"),
+    ("*", "fmt smp_inspect type_id format_into", "`println(x)` prints a value, `x.to_string()` makes text of a number"),
+    ("int float", "to_le_bytes to_be_bytes", "write `(x as u64).to_le_bytes()`: not every number has the same size on every system"),
+    ("int float", "from_le_bytes from_be_bytes", "write `u64::from_le_bytes(b) as usize`: not every number has the same size on every system"),
+    ("int float", "to_ne_bytes to_le to_be", "`to_le_bytes()` and `to_be_bytes()` say the order of the bytes"),
+    ("int float", "midpoint", "write `a + (b - a) / 2`"),
+    ("int", "overflowing_*", "`checked_add` and its like give `None` when the result does not fit, `wrapping_add` drops the bits that do not"),
+    ("int", "strict_*", "`a + b`, `x.pow(k)` and the like stop the program on overflow themselves"),
+    ("int", "unbounded_*", "`checked_shl(k)` and `checked_shr(k)` give `None` for a `k` that is too large"),
+    ("int", "*_signed *_unsigned checked_signed_diff", "convert one of the numbers with `as` first"),
+    ("int", "carrying_* borrowing_*", "compute in a larger type: `(a as u64) * (b as u64)`"),
+    ("int", "is_multiple_of", "write `x % y == 0`"),
+    ("int", "checked_* wrapping_*", "test the numbers first, as in `if y != 0 { x.rem_euclid(y) }`"),
+    ("int", "bit_width highest_one lowest_one isolate_*", "`leading_zeros()` and `trailing_zeros()` tell where the bits are"),
+    ("int str []", "make_ascii_*", "`to_ascii_lowercase()` of a `u8` and `to_lowercase()` of a `str` give the new value"),
+    ("int str []", "eq_ignore_ascii_case", "make both lower case, and compare with `==`"),
+    ("int str []", "escape_*", "go through the bytes, and build the text with `push_str`"),
+    ("float", "algebraic_*", "write `a + b`, `a * b` and so on"),
+    ("float", "abs_sub", "write `(a - b).max(0.0)`"),
+    ("float", "classify is_subnormal", "`is_nan()`, `is_infinite()` and `is_normal()` tell the kinds apart"),
+    ("float", "next_up next_down", "change the bits: `f32::from_bits(x.to_bits() + 1)`"),
+    ("float", "sin_cos", "call `sin()` and `cos()`"),
+    ("float", "total_cmp", "`sort_f32()`, `sort_f64()` and `sort_by_key(..)` sort by the total order, and `a < b` compares two numbers"),
+    ("bool", "then then_some ok_or ok_or_else", "write `if b { some(x) } else { None }`"),
+    ("bool", "toggle", "write `b = !b`"),
+    ("bool str", "min max clamp", "compare in an `if`"),
+    ("str", "push", "`push_str(\"a\")` adds text, also a single character"),
+    ("str", "is_ascii", "write `s.bytes().all(|b| b.is_ascii())`"),
+    ("str", "to_ascii_*", "use `to_lowercase()` or `to_uppercase()`"),
+    ("str", "replacen", "use `replace(from, to)`"),
+    ("str", "trim_* strip_circumfix", "use `trim()`, `trim_start()`, `trim_end()`, `strip_prefix(s)` or `strip_suffix(s)`"),
+    ("str", "char_indices encode_utf16 is_char_boundary ceil_char_boundary floor_char_boundary",
+     "`chars()` gives the characters as numbers, and `bytes()` the bytes"),
+    ("str", "split_* rsplit* splitn lines_any matches rmatches match_indices rmatch_indices substr_range get get_mut drain retain",
+     "`split(sep)`, `lines()` and `find(s)` take a text apart"),
+    ("str", "pop remove insert insert_str replace_range extend extend_from_within", "build a new text with `push_str`"),
+    ("str []", "capacity reserve* try_reserve* shrink_to*", "leave the call out: the memory grows by itself"),
+    ("[]", "clone to_owned", "write `copy(xs)`"),
+    ("[]", "into_iter", "use `iter()`, or a loop `for x in xs { .. }`"),
+    ("[]", "*_mut", "change the elements in a loop `for i in 0..xs.len { xs[i] = ..; }`, and pass a part as `f(mut xs[a..b])`"),
+    ("[]", "extend extend_from_within concat", "use `extend_from_slice(ys)`"),
+    ("[]", "append", "write `a.extend_from_slice(b); b.clear();`"),
+    ("[]", "join connect", "only a list of `str` has `join(sep)`"),
+    ("[]", "sort_f32 sort_f64", "it is for a list of that type: use `sort()`"),
+    ("[]", "sort_*", "use `sort()`, `sort_f32()`, `sort_f64()` or `sort_by_key(|x| ..)`"),
+    ("[]", "select_nth_unstable*", "sort the list, and take `xs[n]`"),
+    ("[]", "binary_search_*", "use `partition_point(|x| ..)`"),
+    ("[]", "is_sorted_*", "write `xs.windows(2).all(|w| w[0] <= w[1])`"),
+    ("[]", "dedup_*", "use `dedup()`, or push what stays into a new list"),
+    ("[]", "drain splice extract_if pop_if", "copy the part `copy(xs[a..b])`, and take it out with `truncate(n)`, `remove(i)` or `retain(|x| ..)`"),
+    ("[]", "fill_with resize_with", "use `fill(x)`, `resize(n, x)` or a loop"),
+    ("[]", "swap_with_slice", "swap the elements in a loop"),
+    ("[]", "drop", "write `consume(xs)`"),
+    ("[]", "array_windows", "use `windows(n)`"),
+    ("[]", "rchunks*", "use `chunks(n)`, with `rev()` to begin at the end"),
+    ("[]", "is_ascii to_ascii_* utf8_chunks", "go through the bytes: `xs.iter().map(|b| b.to_ascii_lowercase()).collect()`"),
+    ("[]", "min max clamp", "write `xs.iter().min()` or `xs.iter().max()`"),
+    ("[]",
+     "split* rsplit* chunk_by trim_* strip_* first_chunk last_chunk as_chunks as_rchunks as_array as_mut_array subslice_range element_offset",
+     "write the parts as `xs[..i]` and `xs[i..]`; `xs.iter().position(|x| ..)` finds a place"),
+    ("Pairs", "enumerate zip find position nth collect sum product min max", "an element is two values here: make one of them with `map(|a, b| ..)`"),
+    ("Iter Pairs", "for_each inspect", "write a loop `for x in xs { .. }`"),
+    ("Iter Pairs", "iter into_iter by_ref", "it is an iterator already: go on with `map(..)`, `sum()` and so on"),
+    ("Iter Pairs", "last", "write `rev().nth(0)`"),
+    ("Iter Pairs", "flat_map flatten chain cycle take_while skip_while map_while scan reduce try_* partition unzip peekable min_by* max_by* is_sorted* filter_map find_map \
+      rfind rfold rposition",
+     "use `filter`, `map` and `fold`, or a loop"),
+    ("Option Result", "map_or map_or_else map_or_default", "write `o.map(|x| ..).unwrap_or(y)`"),
+    ("Option Result", "ok_or_else or_else", "use `ok_or(e)`, `or(o)` or a `match`"),
+    ("Option Result", "iter iter_mut into_iter as_slice as_mut_slice", "it is no list: use `is_some()`, `is_ok()` or a `match`"),
+    ("Option", "insert get_or_insert get_or_insert_default get_or_insert_with take_if", "write `if o.is_none() { o = some(x); }`"),
+    ("Option Result",
+     "and clamp filter flatten inspect inspect_err is_none_or is_ok_and is_err_and max min transpose zip unzip or expect_err",
+     "use a `match`: `match o { Some(x) => .., None => .. }`"),
+];
+
+/// What to write instead of `method`, which Rust has for values of the class `on` and Schrimp has not.
+pub fn instead(on: &str, method: &str) -> Option<&'static str> {
+    let on = if on == "Vec" { "[]" } else { on };
+    let is = |name: &str| match (name.strip_suffix('*'), name.strip_prefix('*')) {
+        (Some(start), _) => method.starts_with(start),
+        (_, Some(end)) => method.ends_with(end),
+        _ => name == method,
+    };
+    INSTEAD.iter().find(|(of, names, _)| of.split(' ').any(|c| c == "*" || c == on) && names.split(' ').any(is)).map(|(.., hint)| *hint)
+}
 
 /// What a call of a method does with its receiver.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -752,30 +780,17 @@ pub enum SelfUse {
 
 /// Receiver, the methods that change it, the methods that use it up. All others only read, and so does
 /// everything on a type that is not here. A test in `typeck.rs` asks rustc about the rows above.
-const SELF_USES: &[(&str, &str, &str)] = &[
-    ("Vec",
-     "push pop insert remove swap_remove truncate clear reserve resize extend_from_slice split_off dedup as_mut_slice append \
-dedup_by dedup_by_key drain extend extend_from_within retain retain_mut reserve_exact resize_with set_len shrink_to \
-shrink_to_fit splice extract_if pop_if",
-     "into_iter into_boxed_slice leak"),
+pub const SELF_USES: &[(&str, &str, &str)] = &[
+    ("Vec", "push pop insert remove swap_remove truncate clear reserve resize extend_from_slice split_off dedup retain as_mut_slice", ""),
     // Also those of `Vec`, which is a slice too.
     ("[]",
-     "sort sort_f64 reverse swap fill copy_from_slice clone_from_slice rotate_left rotate_right copy_within fill_with sort_by \
-sort_by_key sort_by_cached_key sort_unstable sort_unstable_by sort_unstable_by_key iter_mut get_mut first_mut last_mut \
-chunks_mut chunks_exact_mut split_at_mut split_first_mut split_last_mut select_nth_unstable swap_with_slice as_mut_ptr",
+     "sort sort_f32 sort_f64 sort_by_key reverse swap fill copy_from_slice clone_from_slice copy_within rotate_left rotate_right",
      ""),
-    ("str",
-     "clear push push_str insert insert_str pop remove truncate retain drain extend replace_range make_ascii_lowercase \
-make_ascii_uppercase as_mut_str reserve shrink_to_fit",
-     "into_bytes into_boxed_str leak"),
+    ("str", "clear push_str truncate", "into_bytes"),
     ("Option",
-     "take replace insert get_or_insert get_or_insert_with get_or_insert_default as_mut iter_mut take_if",
-     "unwrap unwrap_or unwrap_or_default unwrap_or_else expect ok_or ok_or_else or or_else xor and and_then filter flatten map \
-map_or map_or_else map_or_default into_iter zip unzip transpose is_some_and is_none_or inspect max min clamp"),
-    ("Result",
-     "as_mut iter_mut",
-     "unwrap unwrap_err unwrap_or unwrap_or_default unwrap_or_else expect expect_err ok err or or_else and and_then flatten \
-map map_err map_or map_or_else map_or_default into_iter transpose is_ok_and is_err_and inspect inspect_err max min clamp"),
+     "take replace",
+     "unwrap unwrap_or unwrap_or_default unwrap_or_else expect ok_or or xor map and_then is_some_and"),
+    ("Result", "", "unwrap unwrap_err unwrap_or unwrap_or_default unwrap_or_else expect ok err map map_err and_then"),
     ("DetMap", "insert remove", ""),
     ("FastDetMap", "insert", ""),
     ("Arena", "insert set remove clear", ""),
@@ -813,16 +828,19 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
     match on {
         "str" => matches!(
             method,
-            "contains" | "starts_with" | "ends_with" | "push_str" | "find" | "rfind" | "split" | "rsplit" | "split_once" | "rsplit_once"
-                | "matches" | "trim_start_matches" | "trim_end_matches" | "strip_prefix" | "strip_suffix" | "replace" | "replacen"
-                | "eq_ignore_ascii_case"
-        ) || (method == "insert_str" && i == 1),
-        "Option" | "Result" => method == "expect" || method == "expect_err",
+            "contains" | "starts_with" | "ends_with" | "push_str" | "find" | "rfind" | "split" | "strip_prefix" | "strip_suffix" | "replace"
+        ),
+        "Option" | "Result" => method == "expect",
         "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
-        "Vec" | "[]" => i == 0 && method == "contains",
+        "Vec" | "[]" => matches!(method, "contains" | "binary_search" | "join"),
         "Io" => method == "send" || (method == "recv" && i == 0),
         _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
     }
+}
+
+/// The closure gets a look at each value and not the value: it cannot keep one that does not copy.
+pub fn lends_to_closure(on: &str, method: &str) -> bool {
+    matches!(on, "Vec" | "[]" | "Iter" | "Pairs") && matches!(method, "retain" | "sort_by_key" | "partition_point" | "filter" | "find")
 }
 
 /// Functions that only look at their arguments.

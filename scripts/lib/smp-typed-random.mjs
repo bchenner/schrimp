@@ -400,8 +400,35 @@ class Fn {
       () => `same(${e(t)})`,
       ...this.waysFor(t, d, e),
     ];
-    if (this.copies(t)) ways.push(() => `choose(${this.cond(d - 1)}, ${e(t)}, ${e(t)})`);
+    if (this.copies(t)) {
+      ways.push(() => `choose(${this.cond(d - 1)}, ${e(t)}, ${e(t)})`);
+      ways.push(() => `${this.chain(t)}.fold(${this.leaf(t)}, ${this.closure([t, t], () => this.value(t))})`);
+    }
     return this.oneOf(ways, () => this.leaf(t));
+  }
+
+  /// `xs.iter()` over values of type `t`, and up to two more steps.
+  chain(t) {
+    const steps = [
+      () => `.filter(${this.closure([t], () => this.cond(0))})`,
+      () => `.map(${this.closure([t], () => this.oneOf([() => this.value(t)], () => this.leaf(t)))})`,
+      () => this.R.pick(['.rev()', `.skip(${this.small()})`, `.take(${this.small()})`]),
+    ];
+    return `${this.part(slice(t))}.iter()${Array.from({ length: this.R.int(3) }, () => this.R.pick(steps)()).join('')}`;
+  }
+
+  /// A closure that is only an argument: it reads its parameters and what is around it.
+  closure(params, body) {
+    this.closures++;
+    try {
+      return this.scoped(() => {
+        const names = params.map((t) => this.bind({ name: this.fresh(), t }).name);
+        if (new Set(names).size < names.length) throw new Stuck();
+        return `|${names.join(', ')}| ${body()}`;
+      });
+    } finally {
+      this.closures--;
+    }
   }
 
   /// An option that can be used up: one that copies, or a copy.
@@ -431,6 +458,7 @@ class Fn {
           () => `middle(${e(t)}, ${e(t)}, ${e(t)})`,
           () => `or_empty(${this.use(this.placeToRead((x) => x === opt(t)), 'read')})`,
           () => this.mapRead(t, e),
+          () => `${this.chain(t)}.${R.pick(['min', 'max'])}().unwrap_or(${e(t)})`,
         ];
         const c = this.p.consts.find((x) => x.t === t);
         if (c) ways.push(() => c.name);
@@ -438,6 +466,7 @@ class Fn {
           const long = (x) => x.k === 'vec' || x.k === 'slice' || x.k === 'str';
           ways.push(() => `${this.use(this.placeToRead(long), 'read')}.len`);
           ways.push(() => `count(${this.borrowed(slice(this.p.type(1, false)))})`);
+          ways.push(() => `${this.chain(this.p.copyType(1))}.count()`);
         }
         return ways;
       }
@@ -468,6 +497,7 @@ class Fn {
         () => `vec_filled(${e(t.of)}, ${this.small()})`,
         () => `copy(${this.part(slice(t.of))})`,
         () => `${this.part(slice(t.of))}.to_vec()`,
+        () => { if (!this.copies(t.of)) throw new Stuck(); return `${this.chain(t.of)}.collect()`; },
       ];
       case 'opt': {
         const list = (x) => (x.k === 'vec' || x.k === 'slice') && x.of === t.of;
@@ -513,6 +543,10 @@ class Fn {
     const list = (x) => x.k === 'vec' || x.k === 'slice';
     return this.oneOf([
       () => this.compare(d), () => this.compare(d), () => this.compare(d),
+      () => {
+        const t = this.p.copyType(1);
+        return `${this.chain(t)}.${R.pick(['any', 'all'])}(${this.closure([t], () => this.cond(0))})`;
+      },
       () => `(${this.cond(d - 1)} ${R.pick(['&&', '||'])} ${this.cond(d - 1)})`,
       () => `${this.use(this.placeToRead((x) => x.k === 'opt'), 'read')}.${R.pick(['is_some', 'is_none'])}()`,
       () => `${this.use(this.placeToRead((x) => list(x) || x === STR), 'read')}.is_empty()`,
@@ -916,7 +950,7 @@ class Fn {
     const makes = [
       ['OWN002', () => { const v = owned().name; return `let zz1 = ${v}; let zz2 = ${v};`; }],
       ['OWN002', () => { const v = whole((x) => x.own && x.t.k === 'vec' && !this.borrowers(x).length).name; return `let zz1 = || ${v}; let zz2 = zz1(); let zz3 = zz1();`; }],
-      ['OWN002', () => { const v = owned().name; return `let mut zz1: Vec[${this.vars.find((x) => x.name === v && x.own).t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v}); }`; }],
+      ['OWN002', () => { const v = owned(); return `let mut zz1: Vec[${v.t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v.name}); }`; }],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'int').name} += 1;`],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'vec').name}.clear();`],
       ['OWN007', () => `let zz1 = same(${whole((v) => v.kind === 'param' && !v.own && !this.copies(v.t)).name});`],

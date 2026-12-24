@@ -74,7 +74,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded; `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants or parameters with one name) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`. Only certain errors are reported: types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, and an iterator outside of a chain is `TYP015`. Only certain errors are reported: types in proof code are not checked here.
   8. **Bounds of a type parameter:** `Ord` gives `<`, `Eq` gives `==`, `Num` gives `+ - * / %` between two values of the type, and `Copy`, `Clone`, `Debug` and `Default` are as in Rust. Without a bound such an operator on a `T` is `TYP002`. A type that cannot do what a call, a map key, `sort` or `println` asks of it is `TYP013`: a float is no map key and `sort` does not take floats (a `Vec[f64]` has `sort_f64`), and structs and enums have no order.
 
 ### Arrays
@@ -97,13 +97,93 @@ A `Vec` of numbers that keeps its length needs no allocation either. The compile
 - A run may take 100,000 steps (`CMP002`). `@comptime_fuel(N)` on the function around it, or on a `comptime fn` it calls, allows more, up to 10,000,000.
 - A `comptime fn` can be called at run time as well, unless it returns a slice of its own (`OWN006`).
 
+### Methods
+
+Lists of values, text, numbers, options and results have the methods in this list and no others. A name that is not in it is `NAM003`, and for a method that only Rust has the hint says what to write. None of them gives a pointer, leaks memory or takes a list into raw parts.
+
+- **Reading the list:** names with one signature stand together. `Self` is the type of the value and `T` that of an element, a lane or a content. `[T: Sort]` says what the type must be able to do, and a call without it is `TYP013`: `Sort` is an order of all values (not floats, structs or enums), `Key` is `Sort` or a float, `Hash` is a key of a `FastDetMap`, `Item` is a type that copies when used, or `str`, and `Places` is `U32x4` or `I32x4`. `Unsigned` is the unsigned type of the same size, `Bytes` is `[u8; N]` with the size of the number, `M` is the mask of a vector type.
+- **Closures:** `Fn[A, B, R]` is a closure `|a, b| ..` that gets an `A` and a `B` and gives an `R`. It is written in the call. The name of a function does not fit there: `xs.iter().map(|x| double(x))`.
+- **Iterators:** a chain begins with a method that gives an `Iter[T]`, one value at a time, or `Pairs[K, V]`, two values, for which closures have two parameters. It ends with one that gives something else: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. An iterator is only a step of a chain. It cannot be kept in a variable, returned or used in a `for` (`TYP015`): `collect()` makes a `Vec` of an `Iter`. `iter()` works on elements that copy when used and on `str`. For other lists go over the indexes. `rev()` needs a chain that can be read from its end, so not after `split(..)`, nor after a `filter` and a step that counts.
+- **Results are values**, never references: `first`, `last`, `get`, `min`, `max`, `find` and `nth` give a copy in a `T?`, `None` if there is nothing. `binary_search` gives `ok(i)`, or `err(i)` with the place where the value belongs. `copy_within(from, to, at)` copies `xs[from..to]` to the place `at`. `chars()` gives the characters as numbers.
+- **What stops the program:** a `sum` or `product` that does not fit, `chunks(0)`, `windows(0)`, `step_by(0)`, an index past the end in `swap`, `insert`, `remove` and `copy_within`, and `from_le_bytes` of a slice that does not have exactly the bytes of the number. `min` and `max` of floats leave out NaN. `sort_f32`, `sort_f64` and `sort_by_key` with a float key use the total order of IEEE 754, where a NaN is at one of the two ends.
+- `u32::from_le_bytes(b)` and the like are functions on a type. `x.pow(k)` is a method, and `u32::pow(x, k)` is `NAM002`. Functions of `str` are written `String::from_utf8(b)`.
+- **`x?`** on a `T?` needs a function with a result `U?`, and on a `T!E` one with a result `U!E` with the same `E` (`TYP002`). In between, `x.ok_or(e)?`, `x.ok()?` and `x.map_err(|e| ..)?` make the one from the other.
+
+`smp query methods` prints the list, with `--json` for programs. A test compares it with these lines:
+
+<!-- methods: `smp query methods` -->
+- every type but slices: `clone[Self: Clone]() Self`; functions `default[Self: Default]() Self`
+- `int`: `wrapping_add wrapping_sub wrapping_mul wrapping_div wrapping_rem saturating_add saturating_sub saturating_mul saturating_div div_euclid rem_euclid min max(o: Self) Self`, `wrapping_neg swap_bytes reverse_bits isqrt() Self`, `wrapping_shl wrapping_shr rotate_left rotate_right(k: u32) Self`, `wrapping_pow saturating_pow pow(e: u32) Self`, `checked_add checked_sub checked_mul checked_div checked_rem(o: Self) Self?`, `checked_neg() Self?`, `checked_shl checked_shr(k: u32) Self?`, `checked_pow(e: u32) Self?`, `count_ones count_zeros leading_zeros leading_ones trailing_zeros trailing_ones ilog2 ilog10() u32`, `ilog(base: Self) u32`, `abs_diff(o: Self) Unsigned`, `clamp(lo: Self, hi: Self) Self`, `to_string() str`; functions `from_str_radix(s: str, radix: u32) Self?`
+- `int` and `float` but `usize` and `isize`: `to_le_bytes to_be_bytes() Bytes`; functions `from_le_bytes from_be_bytes(b: []u8) Self`
+- `signed`: `abs signum wrapping_abs saturating_abs saturating_neg() Self`, `checked_abs() Self?`, `unsigned_abs() Unsigned`, `is_negative is_positive() bool`
+- `unsigned`: `is_power_of_two() bool`, `next_power_of_two() Self`, `checked_next_power_of_two() Self?`, `div_ceil next_multiple_of(o: Self) Self`
+- `u8`: `is_ascii is_ascii_alphabetic is_ascii_alphanumeric is_ascii_control is_ascii_digit is_ascii_graphic is_ascii_hexdigit is_ascii_lowercase is_ascii_punctuation is_ascii_uppercase is_ascii_whitespace() bool`, `to_ascii_lowercase to_ascii_uppercase() Self`
+- `float`: `floor ceil round trunc fract abs round_ties_even signum sqrt cbrt recip exp exp2 exp_m1 ln ln_1p log2 log10 sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh to_degrees to_radians flush() Self`, `log(base: Self) Self`, `atan2 hypot copysign min max div_euclid rem_euclid(o: Self) Self`, `powi(n: i32) Self`, `powf(n: Self) Self`, `mul_add(a: Self, b: Self) Self`, `clamp(lo: Self, hi: Self) Self`, `is_nan is_finite is_infinite is_normal is_sign_negative is_sign_positive() bool`, `to_string() str`
+- `f32`: `to_bits() u32`; functions `from_bits(b: u32) f32`
+- `f64`: `to_bits() u64`; functions `from_bits(b: u64) f64`
+- `bool`: `to_string() str`
+- `str`: `len() usize`, `is_empty() bool`, `to_string as_str to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
+- `Vec[T]`: `push(x: T)`, `pop() T?`, `insert(i: usize, x: T)`, `remove swap_remove(i: usize) T`, `truncate reserve(n: usize)`, `clear()`, `capacity() usize`, `resize[T: Clone](n: usize, x: T)`, `extend_from_slice[T: Clone](o: []T)`, `split_off(n: usize) Self`, `dedup[T: Eq]()`, `retain(f: Fn[T, bool])`, `as_slice as_mut_slice() []T`; functions `new() Vec[T]`, `with_capacity(n: usize) Vec[T]`
+- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`
+- `[]f32`: `sort_f32()`
+- `[]f64`: `sort_f64()`
+- `[]str`: `join(sep: str) str`
+- `Iter[T]`: `map[U](f: Fn[T, U]) Iter[U]`, `filter(f: Fn[T, bool]) Iter[T]`, `enumerate() Pairs[usize, T]`, `zip[U](o: Iter[U]) Pairs[T, U]`, `rev() Iter[T]`, `take skip step_by(n: usize) Iter[T]`, `sum product[T: Num]() T`, `min max[T: Key]() T?`, `count() usize`, `any all(f: Fn[T, bool]) bool`, `fold[A](init: A, f: Fn[A, T, A]) A`, `position(f: Fn[T, bool]) usize?`, `find(f: Fn[T, bool]) T?`, `nth(n: usize) T?`, `collect() Vec[T]`
+- `Pairs[K, V]`: `map[U](f: Fn[K, V, U]) Iter[U]`, `filter(f: Fn[K, V, bool]) Pairs[K, V]`, `rev() Pairs[K, V]`, `take skip step_by(n: usize) Pairs[K, V]`, `count() usize`, `any all(f: Fn[K, V, bool]) bool`, `fold[A](init: A, f: Fn[A, K, V, A]) A`
+- `Option[T]`: `is_some is_none() bool`, `is_some_and(f: Fn[T, bool]) bool`, `unwrap() T`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[T]) T`, `expect(msg: str) T`, `ok_or[E](e: E) T!E`, `or xor(o: Self) Self`, `map[U](f: Fn[T, U]) U?`, `and_then[U](f: Fn[T, Option[U]]) U?`, `take() Self`, `replace(x: T) Self`
+- `Result[T, E]`: `is_ok is_err() bool`, `unwrap[E: Debug]() T`, `unwrap_err[T: Debug]() E`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[E, T]) T`, `expect[E: Debug](msg: str) T`, `ok() T?`, `err() E?`, `map[U](f: Fn[T, U]) U!E`, `map_err[F](f: Fn[E, F]) T!F`, `and_then[U](f: Fn[T, Result[U, E]]) U!E`
+- `Clock`: `now_ms() u64`, `advance_ms(dt: u64) u64`
+- `Rng`: `next_u64() u64`, `range_i64(lo: i64, hi: i64) i64`, `next_f32() f32`
+- `Io`: `sleep_ms(dt: u64)`, `send(chan: str, msg: str) bool`, `recv(chan: str, timeout_ms: u64) str!str`, `spawn[T](body: Fn[T]) Task[T]`, `join[T](t: Task[T]) T`
+- `Task[T]`: `join() T`
+- `SmpScopeHandle[T]`: `join() T`
+- `SmpCpuScope`: `spawn[T](body: Fn[T]) SmpScopeHandle[T]`
+- `Signal[T: Eq + Clone]`: `get() T`, `set(next: T) bool`, `version() u64`; functions `new(v: T) Signal[T]`
+- `DetMap[K: Sort + Clone, V: Clone]`: `insert(k: K, v: V) V?`, `get remove(k: K) V?`, `get_or(k: K, default: V) V`, `contains_key(k: K) bool`, `len() usize`, `is_empty() bool`, `keys() Vec[K]`, `iter() Pairs[K, V]`; functions `new() DetMap[K, V]`
+- `FastDetMap[K: Hash + Clone, V: Clone]`: `insert(k: K, v: V) V?`, `get(k: K) V?`, `get_or(k: K, default: V) V`, `contains_key(k: K) bool`, `len() usize`; functions `new() FastDetMap[K, V]`
+- `Arena[T: Clone]`: `insert(v: T) Id[T]`, `get remove(id: Id[T]) T?`, `get_or(id: Id[T], default: T) T`, `set(id: Id[T], v: T) bool`, `contains(id: Id[T]) bool`, `live_len() usize`, `clear()`; functions `new() Arena[T]`
+- `DenseArena[T: Clone]`: `insert(v: T) Id[T]`, `get remove(id: Id[T]) T?`, `get_or(id: Id[T], default: T) T`, `set(id: Id[T], v: T) bool`, `contains(id: Id[T]) bool`, `live_len len() usize`, `clear()`, `is_empty() bool`, `as_slice() []T`; functions `new() DenseArena[T]`
+- `StridedView1[T: Copy]`: `at(i: usize) T`, `slice(s: isize?, e: isize?, step: isize, inclusive: bool) Self`, `is_c_contiguous() bool`, `to_vec to_owned() Vec[T]`
+- `StridedView2[T: Copy]`: `at(r: usize, c: usize) T`, `row(r: usize) StridedView1[T]`, `is_c_contiguous() bool`, `to_vec to_owned() Vec[T]`, `slice_2d(rs: isize?, re: isize?, rstep: isize, rinc: bool, cs: isize?, ce: isize?, cstep: isize, cinc: bool) Self`
+- `ViewMut[T]`: `len() usize`, `split_at(mid: usize) ViewPair[T]`, `get[T: Copy](i: usize) T`, `set(i: usize, v: T)`
+- `JsonVal`: `to_json as_str() str`
+- `Sampler`: functions `linear nearest() Sampler`
+- `Tex2D`: `set_pixel(x: u32, y: u32, v: Vec4)`, `load(xy: Vec2u, lod: u32) Vec4`, `sample_level(s: Sampler, uv: Vec2, lod: f32) Vec4`; functions `new(width: u32, height: u32) Tex2D`, `from_rgba(width: u32, height: u32, data: Vec[Vec4]) Tex2D`
+- `Tex3D`: `set_voxel(x: u32, y: u32, z: u32, v: Vec4)`, `load(xyz: Vec3u, lod: u32) Vec4`, `sample_level(s: Sampler, uvw: Vec3, lod: f32) Vec4`; functions `new(width: u32, height: u32, depth: u32) Tex3D`
+- `StorageTex2D`: `store(xy: Vec2u, val: Vec4)`, `load(xy: Vec2u) Vec4`; functions `new(width: u32, height: u32) StorageTex2D`
+- `PlaneSim`: `reduce_sum(lanes: []f32) f32`, `prefix_sum(lanes: []f32) Vec[f32]`, `shuffle(lanes: []f32, src_lane: usize) f32`, `ballot(preds: []bool) [u32; 4]`; functions `new(width: usize) PlaneSim`, `with_active(width: usize, active_mask: u64) PlaneSim`
+- `GpuGraphBuilder`: `up(data: Vec[f32]) DevBuf`, `alloc(len: usize) DevBuf`, `dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Fn[[]f32, []f32, void])`, `down(buf: DevBuf) DevBuf`; functions `new() GpuGraphBuilder`
+- `GpuGraph`: `node_count() usize`, `to_dag_json() str`, `join() Vec[f32]`
+- `F16`: `to_f32() f32`, `to_bits() u16`; functions `from_f32(v: f32) F16`, `from_bits(b: u16) F16`
+- `Bf16`: `to_f32() f32`, `to_bits() u16`; functions `from_f32(v: f32) Bf16`
+- `F8E4`: `to_f32() f32`, `to_bits() u8`; functions `from_f32 from_f32_ovf(v: f32) F8E4`, `from_f32_sat(v: f32, saturate: bool) F8E4`
+- `F8E5`: `to_f32() f32`, `to_bits() u8`; functions `from_f32(v: f32) F8E5`, `from_f32_sat(v: f32, saturate: bool) F8E5`
+- `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: `store(mut xs: []T, at: usize)`, `lane(i: usize) T`, `with_lane(i: usize, x: T) Self`, `add sub min max(o: Self) Self`, `hmin hmax() T`, `eq ne lt le gt ge(o: Self) M`; functions `splat(x: T) Self`, `load(xs: []T, at: usize) Self`
+- `F64x2`: `swizzle(a: usize, b: usize) Self`, `shuffle(w: Self, a: usize, b: usize) Self`; functions `new(a: T, b: T) Self`
+- `F32x4 I32x4 U32x4`: `swizzle(a: usize, b: usize, c: usize, d: usize) Self`, `shuffle(w: Self, a: usize, b: usize, c: usize, d: usize) Self`, `pack(m: M) Self`; functions `new(a: T, b: T, c: T, d: T) Self`, `gather[I: Places](xs: []T, at: I) Self`
+- `I16x8`: `swizzle(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) Self`, `shuffle(w: Self, a: usize, .., h: usize) Self`; functions `new(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) Self`
+- `U8x16`: `swizzle(a0: usize, a1: usize, .., a15: usize) Self`, `shuffle(w: Self, a0: usize, .., a15: usize) Self`; functions `new(a0: T, a1: T, .., a15: T) Self`
+- `F32x4 F64x2`: `mul div(o: Self) Self`, `neg abs sqrt floor ceil trunc round_even flush sin cos tan exp exp2 ln log2() Self`, `clamp(lo: Self, hi: Self) Self`, `hsum() T`, `sin_cos() SinCos[Self]`
+- `I32x4 U32x4`: `mul(o: Self) Self`, `shl shr(k: u32) Self`, `hsum() T`
+- `I32x4 U32x4 I16x8 U8x16 M32x4 M64x2 M16x8 M8x16`: `and or xor(o: Self) Self`, `not() Self`
+- `M32x4 M64x2 M16x8 M8x16`: `select[V](a: V, b: V) V`, `any all() bool`, `bitmask count() u32`, `lane(i: usize) bool`; functions `splat(b: bool) Self`
+- `F32x4`: `fma(b: Self, c: Self) Self`, `to_i32() I32x4`, `to_bits to_u32() U32x4`, `widen_lo widen_hi() F64x2`, `pow(y: Self) Self`, `atan2(x: Self) Self`, `asin acos() Self`; functions `from_bits(b: U32x4) Self`, `narrow(lo: F64x2, hi: F64x2) Self`
+- `F64x2`: `to_i32() I32x4`
+- `I32x4`: `neg abs() Self`, `to_f32() F32x4`, `to_u32() U32x4`, `to_f64_lo to_f64_hi() F64x2`
+- `U32x4`: `rotate_left(k: u32) Self`, `to_i32() I32x4`, `to_f32() F32x4`, `to_bytes() U8x16`; functions `from_bytes(b: U8x16) Self`
+- `I16x8`: `mul sat_add sat_sub(o: Self) Self`, `neg abs() Self`, `shl shr ushr(k: u32) Self`, `dot(o: Self) I32x4`, `widen_lo widen_hi() I32x4`, `hsum() i32`; functions `narrow(lo: I32x4, hi: I32x4) Self`
+- `U8x16`: `sat_add sat_sub avg(o: Self) Self`, `widen_lo widen_hi() I16x8`, `hsum() u32`; functions `narrow(lo: I16x8, hi: I16x8) Self`
+- `SoaVec[T]`: `len() usize`, `is_empty() bool`, `push(v: T)`, `pop() T?`, `get swap_remove(i: usize) T`, `set(i: usize, v: T)`; functions `new() SoaVec[T]`, `with_capacity(n: usize) SoaVec[T]`
+- a struct with `..rest`: `set_extra(k: str, v: str) bool`, `get_extra(k: str) str?`, `has_extra(k: str) bool`, `to_json() str`; functions `from_json(s: str) Self!str`
+<!-- end of methods -->
+
 ### Bit Operations (CPU)
 
 `&`, `|`, `^`, `<<` and `>>` work on every integer type, `&`, `|` and `^` also on `bool`. All of them, and `%`, have a compound assignment: `h ^= h << 13;`.
 
 - **Shifts:** `x << k` and `x >> k` have the type of `x`; `k` may have any other integer type. Bits that do not fit are dropped, and `>>` of a signed number copies the sign. A `k` that is negative or not below the width of `x` traps in a debug and in a `--release` build. A literal one is `TYP006`, in `comptime` it is `CMP005`. A literal `k` leaves no test behind. A GPU kernel uses the lowest 5 bits of `k`. `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64` do the same with a `k` of type `u32`.
 - **Order, from loose to tight:** `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in C, `a & 1 == 0` means `a & (1 == 0)`, which is a type error: write `(a & 1) == 0`.
-- **Methods of every integer type:** `rotate_left(k)`, `rotate_right(k)` (modulo the width, never trap), `leading_zeros()`, `trailing_zeros()`, `count_ones()` (result `u32`; both zero counts of `0` are the width), `swap_bytes()`, `wrapping_add(y)`, `wrapping_sub(y)`, `wrapping_mul(y)`, `wrapping_neg()`, `saturating_add(y)`, `saturating_sub(y)`.
+- **Methods of every integer type** are in the list above. `rotate_left(k)` and `rotate_right(k)` take `k` modulo the width and never trap, and `leading_zeros()` and `trailing_zeros()` of `0` are the width.
 - **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
 - `let h = 5;` and `for i in 0..5` have the type their use gives them anywhere in the function, also after `h.wrapping_mul(3)`. A number that nothing fixes is an `i32` or an `f64`. Standing as an index fixes nothing: `xs[i]` takes an `i` of any integer type, so in `for i in 0..5 { s += xs[i]; }` it is an `i32`.
 - `@verify` knows the result of `>>` by a constant amount and the range of the other results. A shift amount that may reach the width is `OVF001` under `@verify(arith)`.
@@ -251,7 +331,7 @@ Not built, though earlier versions of this section said so: residency in types (
   - Zero-cost proof layer: `ghost let x = ...;`, `ghost { ... }` (`GHO001` strictly prevents ghost-to-runtime dataflow), `proof_assert(cond)` (`PAS001`), and pure `@total` `@lemma` functions (`LEM001`), all completely erased from runtime codegen.
 - **What a proof covers.** A function with `@verify` is accepted only when all of this is proved. `--release` then drops the checks that the proof makes needless.
   - `@verify(bounds)`: every index into a slice or `Vec`, SIMD loads and stores, every integer `/` and `%` and every method that divides (divisor not zero), the `req` of every call, `inv`, `decreases`, `ens` and `proof_assert`.
-  - `@verify(bounds, arith)`: also every integer `+ - *` and unary `-`, the compound forms on every target (`x += 1`, `hist[i] += 1`, `p.count -= 1`), `/` of the lowest value by -1, `as` between integers (the value must fit), shift amounts, and integer methods that stop on some numbers (`abs`, `pow`, `rem_euclid`, `ilog2`, `next_power_of_two`, `strict_add`, a `sum` over an iterator).
+  - `@verify(bounds, arith)`: also every integer `+ - *` and unary `-`, the compound forms on every target (`x += 1`, `hist[i] += 1`, `p.count -= 1`), `/` of the lowest value by -1, `as` between integers (the value must fit), shift amounts, and integer methods that stop on some numbers (`abs`, `pow`, `rem_euclid`, `ilog2`, `next_power_of_two`, a `sum` over an iterator).
   - The verifier reads code as it runs: `as` to a type that may not hold the value gives an unknown value of that type, an inner `let` is a new variable, and `usize` may have 32 bits (wasm32) or 64.
   - What it has no model for (a closure, the result of a call without `ens`, the elements of a slice after a call got it as `mut`) counts as an unknown value of its type. It may refuse a function that is right; write a guard, a `req` or an `inv` then.
   - A part of a slice (`xs[a..b]`) is a slice whose length is known when its ends are. Steps, more than one dimension, `Arena`, textures, library calls and methods of a `Vec` (`v.swap(i, j)`, `v.remove(i)`) keep their own run-time checks.
@@ -289,6 +369,7 @@ Not built, though earlier versions of this section said so: residency in types (
   - `smp check <file.smp> [--json] [--outline] [--locked]` — NDJSON diagnostics in a few ms (measured on a busy desktop: 5 ms for a file of 22 lines, 14 ms for a kernel of 245 lines) + `MachineApplicable` spans.
   - `smp dev <file.smp> --hot` — `<10 ms` hot-reload preserving `@state`, for `init` and `tick` functions over 64-bit integers and `bool`; anything else is refused.
   - `smp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003`, `@fix_inline`).
+  - `smp query methods [--json]` — every method with its signature, as in section 2.
   - `smp query layout|graph|tokens|grammar|goals <file.smp> [--fn=f] [--solver=builtin|z3|both] [--ebnf --tag-dispatch --cursor=N]` — Compiler-as-oracle layout, capability graph, BPE token count, XGrammar 2 / `llguidance` grammar, and per-obligation SMT proof goals + counterexamples.
   - `smp test <file.smp> [--gpu] [--dst --seed=N --runs=K] [--update]` — Native test runner, multi-seed DST swarm, snapshot updater; `--gpu` asks the GPU driver whether it accepts the shaders (`schrimp-gpu`).
   - `smp verify <file.smp> [--gpu|--cpu] [--solver=builtin|z3|both] [--tv] [--no-cache] [--emit-dir=DIR] [--emit-bundle=DIR] [--fuzz]` — Parallel CPU `@verify(bounds, arith)`/`@total` + GPU `@verify(drf, uniform, bounds)` proof-gate + Mid-IR TV + Read-Trace Proof Cache v2 + `.smp.cert.json` bundles.

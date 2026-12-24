@@ -105,7 +105,7 @@ pub fn closures(xs: []i64) i64 {
 }
 //= element([7, 8], 1) -> 8
 //= element([7, 8], 2) -> -1
-pub fn element(xs: []i64, i: usize) i64 { ret xs.get(i).copied().unwrap_or(-1); }
+pub fn element(xs: []i64, i: usize) i64 { ret xs.get(i).unwrap_or(-1); }
 //= lanes(1.0, 2.0) -> 5
 pub fn lanes(x: f32, y: f32) f32 {
     let v = vec2(x, y) + vec2(1.0, 1.0);
@@ -125,7 +125,7 @@ pub fn text(n: i64) usize {
 //= joined([1, 2], [3, 4]) -> 10
 pub fn joined(xs: []u32, ys: []u32) u32 {
   let mut a: Vec[u32] = copy(xs); let mut b: Vec[u32] = copy(ys);
-  a.append(mut b);
+  a.extend_from_slice(b); b.clear();
   let mut s: u32 = b.len as u32;
   for i in 0..a.len { s += a[i]; }
   ret s;

@@ -1,0 +1,73 @@
+mod number_methods;
+// Numbers from bytes and text, and back.
+
+//= from_bytes([1, 2, 0, 0, 9]) -> 513
+//= from_bytes([1, 2]) -> trap
+pub fn from_bytes(xs: []u8) u32 { ret u32::from_le_bytes(xs[0..4]); }
+//= whole([1, 2]) -> 258
+//= whole([1, 2, 3]) -> trap
+pub fn whole(xs: []u8) u16 { ret u16::from_be_bytes(xs); }
+//= header([1, 2, 0, 0, 0, 0, 192, 63], 4) -> 1.5
+pub fn header(xs: []u8, at: usize) f32 { ret f32::from_le_bytes(xs[at..at + 4]); }
+//= there_and_back(-1.5) -> -1.5
+pub fn there_and_back(x: f64) f64 { ret f64::from_be_bytes(x.to_be_bytes()); }
+//= lowest_byte(258) -> 2
+pub fn lowest_byte(x: u32) u8 { ret x.to_le_bytes()[0]; }
+//= highest_byte(258) -> 1
+pub fn highest_byte(x: u16) u8 { let b = x.to_be_bytes(); ret b[0]; }
+//= written([0, 0, 0, 0, 0], 258) -> void; out=[0, 2, 1, 0, 0]
+pub fn written(mut out: []u8, x: u32) { out[1..5].copy_from_slice(x.to_le_bytes()); }
+//= as_wide(3) -> 8
+pub fn as_wide(x: usize) usize { ret (x as u64).to_le_bytes().len; }
+
+//= apart(-2147483648, 2147483647) -> 4294967295
+pub fn apart(a: i32, b: i32) u32 { ret a.abs_diff(b); }
+//= size(-128) -> 128
+pub fn size(x: i8) u8 { ret x.unsigned_abs(); }
+//= of_a_literal() -> 7
+pub fn of_a_literal() u32 { let far = 5.abs_diff(12); ret far; }
+//= hex() -> 127n
+pub fn hex() i64 { ret i64::from_str_radix("7f", 16).unwrap_or(-1); }
+//= not_hex() -> -1n
+pub fn not_hex() i64 { ret i64::from_str_radix("7g", 16).unwrap_or(-1); }
+//= digit(50) -> true
+//= digit(97) -> false
+pub fn digit(b: u8) bool { ret b.is_ascii_digit(); }
+//= upper(97) -> 65
+pub fn upper(b: u8) u8 { ret b.to_ascii_uppercase(); }
+//= up(1) -> 1.0000001192092896
+pub fn up(x: f32) f32 { ret f32::from_bits(x.to_bits() + 1); }
+//= counted(true) -> 1
+pub fn counted(b: bool) u32 { ret b as u32; }
+
+// Options with a closure.
+//= doubled(4) -> 8
+//= doubled(-4) -> -1
+pub fn doubled(x: i32) i32 { ret positive(x).map(|y| y * 2).unwrap_or(-1); }
+//= chained(4) -> 2
+//= chained(3) -> -1
+pub fn chained(x: i32) i32 { ret positive(x).and_then(|y| if y % 2 == 0 { some(y / 2) } else { None }).unwrap_or(-1); }
+//= made(-7) -> 7
+pub fn made(x: i32) i32 { ret positive(x).unwrap_or_else(|| 0 - x); }
+//= text_error(-7) -> 3
+pub fn text_error(x: i32) i32 { ret positive(x).ok_or("bad").map_err(|e| e.len as i32).unwrap_err(); }
+//= large(9) -> true
+//= large(2) -> false
+pub fn large(x: i32) bool { ret positive(x).is_some_and(|y| y > 5); }
+//= largest_so_far([3, 1, 5]) -> 5
+pub fn largest_so_far(xs: []i32) i32 { let mut best: i32? = None; for x in xs { if best.is_none() || best.unwrap_or(0) < x { best = some(x); } } ret best.unwrap_or(0); }
+fn positive(x: i32) i32? { ret if x > 0 { some(x) } else { None }; }
+
+// `?` leaves the function with what is missing.
+fn half(x: u32) u32? { if x % 2 == 1 { ret None; } ret some(x / 2); }
+fn quarter(x: u32) u32? { ret half(half(x)?); }
+fn quarter_or(x: u32) u32!str { ret ok(half(half(x).ok_or("odd")?).ok_or("half is odd")?); }
+fn dropped(x: u32) u32? { let q = quarter_or(x).ok()?; ret some(q + 1); }
+fn length(x: u32) u32!usize { ret ok(quarter_or(x).map_err(|e| e.len)?); }
+//= quarters(8) -> 2
+//= quarters(6) -> 99
+pub fn quarters(x: u32) u32 { ret quarter(x).unwrap_or(99); }
+//= whole_quarters(8) -> 3
+//= whole_quarters(6) -> 11
+//= whole_quarters(5) -> 3
+pub fn whole_quarters(x: u32) usize { ret match length(x) { Ok(q) => dropped(x).unwrap_or(0) as usize, Err(n) => n }; }

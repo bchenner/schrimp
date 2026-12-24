@@ -29,7 +29,7 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 ## Live Site & Docs
 
 - **Website & Docs:** [https://schrimp.pages.dev](https://schrimp.pages.dev)
-- **AI Agent Endpoints:** [`/spec.md`](https://schrimp.pages.dev/spec.md) (`~7.5k` tokens) · [`/agents.md`](https://schrimp.pages.dev/agents.md) · [`/skill.md`](https://schrimp.pages.dev/skill.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
+- **AI Agent Endpoints:** [`/spec.md`](https://schrimp.pages.dev/spec.md) (`~17k` tokens) · [`/agents.md`](https://schrimp.pages.dev/agents.md) · [`/skill.md`](https://schrimp.pages.dev/skill.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
 
 ## Repository Contents
 

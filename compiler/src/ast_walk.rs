@@ -366,14 +366,13 @@ impl NameEffects {
     }
 }
 
-/// Methods of a number that change it.
-pub fn changes_number(method: &str) -> bool {
-    matches!(method, "clone_from" | "borrow_mut" | "make_ascii_lowercase" | "make_ascii_uppercase" | "toggle")
-}
-
 /// Methods that leave the length of a `Vec` alone.
 fn keeps_length(method: &str) -> bool {
-    matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
+    matches!(
+        method,
+        "len" | "is_empty" | "sort" | "sort_f32" | "sort_f64" | "sort_by_key" | "copy_within" | "as_slice" | "as_mut_slice" | "iter" | "chunks"
+            | "chunks_exact" | "windows"
+    )
 }
 
 /// The place of `e`, up to the first index.
@@ -438,9 +437,6 @@ fn effects(uses: ParamUses, walk: impl FnOnce(&mut dyn Visit)) -> NameEffects {
                 ExprKind::MethodCall { receiver, method, args } => {
                     if let (Some(p), false) = (field_path(receiver), keeps_length(method)) {
                         self.fx.resized.insert(p);
-                    }
-                    if changes_number(method) {
-                        self.write(receiver);
                     }
                     match vector_store(method, args) {
                         Some((xs, _)) => self.write(xs),

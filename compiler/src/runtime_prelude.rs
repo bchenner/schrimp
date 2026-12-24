@@ -319,6 +319,17 @@ __smp_neg_float!(f32 f64);
 #[inline(always)] fn __smp_product<T: SmpNum + std::ops::Mul<Output = T> + std::iter::Product + Copy, B: std::borrow::Borrow<T>>(it: impl Iterator<Item = B>) -> T { it.fold(std::iter::empty::<T>().product(), |a, b| __smp_mul(a, *b.borrow())) }
 #[inline(always)] fn __smp_neg<T: SmpNeg + std::ops::Neg<Output = T>>(a: T) -> T { __smp_neg_ok(&a); -a }
 
+// Iterators and lists of floats, which have no order for Rust. As with `a.min(b)`, a NaN counts only if there is nothing else.
+#[inline(always)] fn __smp_least<T: PartialOrd + Copy>(it: impl Iterator<Item = T>) -> Option<T> { it.reduce(|a, b| if b < a || a.partial_cmp(&a).is_none() { b } else { a }) }
+#[inline(always)] fn __smp_most<T: PartialOrd + Copy>(it: impl Iterator<Item = T>) -> Option<T> { it.reduce(|a, b| if b > a || a.partial_cmp(&a).is_none() { b } else { a }) }
+trait SmpTotal { fn total(&self, o: &Self) -> std::cmp::Ordering; }
+impl SmpTotal for f32 { #[inline(always)] fn total(&self, o: &f32) -> std::cmp::Ordering { self.total_cmp(o) } }
+impl SmpTotal for f64 { #[inline(always)] fn total(&self, o: &f64) -> std::cmp::Ordering { self.total_cmp(o) } }
+fn __smp_sort_by_float<T, K: SmpTotal>(xs: &mut [T], mut key: impl FnMut(&T) -> K) { xs.sort_by(|a, b| key(a).total(&key(b))) }
+// The argument of `u32::from_le_bytes(xs[0..4])`.
+#[inline(always)] fn __smp_bytes<const N: usize>(b: &[u8]) -> [u8; N] { b.try_into().unwrap_or_else(|_| __smp_bytes_count(N, b.len())) }
+#[cold] #[inline(never)] fn __smp_bytes_count(want: usize, len: usize) -> ! { panic!("the number is made of {} bytes, but the slice has {}", want, len) }
+
 // A look at the numbers of a loop before it runs (`measured_loops.rs`): between which bounds they stay, as
 // `f64`. Whole numbers below 2^53 are exact there and larger ones are rounded outwards, so a span may be
 // too wide but never too narrow. No number of a program is near 1e150, and without anything beyond it no
@@ -585,7 +596,6 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn new() -> Self { Self { inner: std::collections::BTreeMap::new() } }
     pub fn insert(&mut self, k: K, v: V) -> Option<V> { self.inner.insert(k, v) }
     pub fn get(&self, k: K) -> Option<V> { self.inner.get(&k).cloned() }
-    pub fn get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
     pub fn get_or(&self, k: K, default: V) -> V { self.inner.get(&k).cloned().unwrap_or(default) }
     pub fn remove(&mut self, k: K) -> Option<V> { self.inner.remove(&k) }
     // The same for a key that does not copy by itself.
@@ -1260,7 +1270,7 @@ impl PlaneSim {
         let mask = if width == 64 { u64::MAX as u128 } else { (1u128 << width) - 1 };
         Self { width, active_mask: mask }
     }
-    pub fn with_active(width: usize, active_mask: u128) -> Self { Self { width, active_mask } }
+    pub fn with_active(width: usize, active_mask: u64) -> Self { Self { width, active_mask: active_mask as u128 } }
     pub fn reduce_sum(&self, lanes: impl AsRef<[f32]>) -> f32 {
         let lanes = lanes.as_ref();
         let mut acc = 0.0f32;
