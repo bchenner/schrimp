@@ -18,7 +18,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     Anywhere,
-    /// Kernels only: there is no CPU version of it.
+    /// Kernels only.
     Gpu,
     /// `comptime` code only. Arguments can be type names.
     Comptime,
@@ -164,23 +164,9 @@ pub const AUTODIFF: &[&str] = &[
     "dual_log", "dual_sqrt", "dual_pow", "dual_clamp", "dual_mix",
 ];
 
-/// Functions of the shading language itself: a kernel that calls one still builds for WGSL.
-pub const WGSL_FUNCTIONS: &str = "abs acos acosh all any arrayLength asin asinh atan atan2 atanh atomicAdd atomicAnd \
-atomicCompareExchangeWeak atomicExchange atomicLoad atomicMax atomicMin atomicOr atomicStore atomicSub atomicXor bitcast ceil \
-clamp cos cosh countLeadingZeros countOneBits countTrailingZeros cross degrees determinant distance dot dot4I8Packed \
-dot4U8Packed exp exp2 extractBits faceForward firstLeadingBit firstTrailingBit floor fma fract frexp insertBits inverseSqrt \
-ldexp length log log2 max min mix modf normalize pack2x16float pack2x16snorm pack2x16unorm pack4x8snorm pack4x8unorm pow \
-quantizeToF16 quadBroadcast quadSwapDiagonal quadSwapX quadSwapY radians reflect refract reverseBits round saturate select \
-sign sin sinh smoothstep sqrt step storageBarrier subgroupAdd subgroupAll subgroupAnd subgroupAny subgroupBallot \
-subgroupBroadcast subgroupBroadcastFirst subgroupElect subgroupExclusiveAdd subgroupExclusiveMul subgroupInclusiveAdd \
-subgroupInclusiveMul subgroupMax subgroupMin subgroupMul subgroupOr subgroupShuffle subgroupShuffleDown subgroupShuffleUp \
-subgroupShuffleXor subgroupXor tan tanh textureBarrier textureDimensions textureLoad textureNumLayers textureNumLevels \
-textureSampleLevel textureStore transpose trunc unpack2x16float unpack2x16snorm unpack2x16unorm unpack4x8snorm unpack4x8unorm \
-workgroupBarrier workgroupUniformLoad f32 i32 u32";
-
 /// Variables every `gpu fn` has.
 pub const GPU_VARS: &[&str] =
-    &["tid", "gid_x", "gid_y", "lid_x", "lid_y", "thread_id", "lane_id", "sg_size", "gid", "lid"];
+    &["tid", "gid_x", "gid_y", "lid_x", "lid_y", "lane_id", "sg_size", "gid", "lid"];
 
 /// Runtime types with the fields user code can read. A type without fields here has private ones.
 pub const TYPES: &[&str] = &[

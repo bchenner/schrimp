@@ -20,6 +20,8 @@ mod fmt;
 mod grammar;
 mod harmless;
 mod hoist;
+mod kernel_ir;
+mod kernel_rust;
 mod lexer;
 mod lockfile;
 mod loop_sums;

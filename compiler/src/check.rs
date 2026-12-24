@@ -5,8 +5,9 @@ use crate::autodiff::check_autodiff;
 use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
 use crate::ast_walk::{Visit, comptime_fns_called, overlap, place_name, place_root, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
+use crate::kernel_ir::lower_kernels;
 use crate::manifest::SchrimpManifest;
-use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::span::{Applicability, Diagnostic, Severity, Span, json_str};
 use crate::declarations::check_declarations;
 use crate::ownership::check_ownership;
 use crate::typeck::check_types;
@@ -658,7 +659,17 @@ pub fn check_program_with_options(
             diags.push(d);
         }
     }
+    // 7. Kernels that no shader can say (GPU014, GPU015, GPU002, GPU007). What has an error already is not looked at again.
+    let kernels = lower_kernels(prog, &types);
+    let mut fresh = Vec::new();
     diags.extend(types.diags);
+    for (f, d) in kernels.diags {
+        let told = |o: &Diagnostic| o.severity == Severity::Error && f.start <= o.span.start && o.span.end <= f.end;
+        if !diags.iter().any(told) {
+            fresh.push(d);
+        }
+    }
+    diags.extend(fresh);
 
     diags
 }
@@ -1014,7 +1025,7 @@ fn root_ident(expr: &Expr) -> Option<String> {
 fn expr_mentions_thread(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => {
-            matches!(s.as_str(), "tid" | "gid_x" | "gid_y" | "lid_x" | "lid_y" | "thread_id" | "lane_id")
+            matches!(s.as_str(), "tid" | "gid_x" | "gid_y" | "lid_x" | "lid_y" | "lane_id")
         }
         ExprKind::Binary(_, l, r) => expr_mentions_thread(l) || expr_mentions_thread(r),
         ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Cast(e, _) => {
@@ -1586,7 +1597,7 @@ fn check_expr_with_ghost(
                         "GPU002",
                         "non-uniform barrier call inside thread-divergent branch (deadlock hazard)",
                         expr.span,
-                        "hoist `sync_block()` out of branches conditioned on `tid`/`thread_id`",
+                        "hoist `sync_block()` out of branches conditioned on `tid`",
                     ));
                 }
             }

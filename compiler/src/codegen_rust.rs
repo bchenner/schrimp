@@ -12,6 +12,8 @@ use crate::ast_walk::{
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::harmless::Harmless;
+use crate::kernel_ir::{Kernels, lower_kernels};
+use crate::kernel_rust::{helper, kernel_body};
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
@@ -22,7 +24,7 @@ use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
-use crate::typeck::{Ty, closure_block};
+use crate::typeck::{Ty, check_types, closure_block};
 use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
@@ -63,6 +65,8 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
             }
         }
     }
+    let has_kernels = prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.sig.is_gpu));
+    let kernels = if has_kernels { lower_kernels(prog, &check_types(prog)) } else { Kernels::default() };
     let (mut prog, facts) = with_number_types(prog);
     small_vecs_to_arrays(&mut prog);
     let prog = &prog;
@@ -96,7 +100,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         current_fn_name: String::new(),
         current_type_params: HashSet::new(),
         current_fn_ret: TypeExpr::Void,
-        tile_strides: HashMap::new(),
+        kernels: Rc::new(kernels),
         structs_with_len_field: HashSet::new(),
         copy_types: HashSet::new(),
         str_consts: HashSet::new(),
@@ -600,7 +604,7 @@ struct RustGen {
     current_fn_name: String,
     current_type_params: HashSet<String>,
     current_fn_ret: TypeExpr,
-    tile_strides: HashMap<String, usize>,
+    kernels: Rc<Kernels>,
     structs_with_len_field: HashSet<String>,
     /// Structs and enums marked `@copy`.
     copy_types: HashSet<String>,
@@ -1145,12 +1149,11 @@ impl RustGen {
         self.proved_index_spans.clear();
         self.proved_witnesses.clear();
         self.proved_fast_calls.clear();
-        self.tile_strides.clear();
         self.current_fn_name = f.sig.name.clone();
 
         self.nums.clear();
         self.fits_proved.clear();
-        self.plain_arith = f.sig.is_gpu;
+        self.plain_arith = false;
         if self.release && !f.sig.is_gpu {
             if let Some(rep) = self.verify_reports.get(&f.sig.name).filter(|r| r.all_proved()).cloned() {
                 self.fits_proved = rep.proved_arith_spans().0;
@@ -1225,9 +1228,13 @@ impl RustGen {
         // which the callers whose arguments are proved call directly.
         let has_fast_internal = self.release && self.unchecked_entry_fns.contains(&f.sig.name);
         let implied = self.implied_reqs.get(&f.sig.name).cloned().unwrap_or_default();
+        let mut tests = Vec::new();
         for c in f.sig.contracts.iter().chain(&implied).filter(|c| c.kind == ContractKind::Req) {
             let cond = self.expr_str(&c.expr);
-            self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, self.files.plain(&f.sig.name)));
+            tests.push(format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, self.files.plain(&f.sig.name)));
+        }
+        for t in &tests {
+            self.line(t);
         }
         self.nums.assume_reqs(f);
         if has_fast_internal {
@@ -1262,106 +1269,43 @@ impl RustGen {
             Vec::new()
         };
 
-        if ens_list.is_empty() {
-            if f.sig.is_gpu {
-                for attr in &f.sig.attrs {
-                    if attr.name == "shared" && attr.args.len() >= 3 {
-                        let sname = &attr.args[0].value;
-                        let sty = match attr.args[1].value.as_str() {
-                            "u32" | "u8" | "usize" => "0u32",
-                            "i32" | "i64" => "0i32",
-                            "Vec2" => "vec2(0.0, 0.0)",
-                            "Vec3" => "vec3(0.0, 0.0, 0.0)",
-                            "Vec4" => "vec4(0.0, 0.0, 0.0, 0.0)",
-                            _ => "0.0f32",
-                        };
-                        let count = &attr.args[2].value;
-                        self.line(&format!("let mut {} = vec![{}; {}];", sname, sty, count));
-                    } else if attr.name == "shared_tile" && attr.args.len() >= 4 {
-                        let sname = &attr.args[0].value;
-                        let sty = match attr.args[1].value.as_str() {
-                            "u32" | "u8" | "usize" => "0u32",
-                            "i32" | "i64" => "0i32",
-                            "Vec2" => "vec2(0.0, 0.0)",
-                            "Vec3" => "vec3(0.0, 0.0, 0.0)",
-                            "Vec4" => "vec4(0.0, 0.0, 0.0, 0.0)",
-                            _ => "0.0f32",
-                        };
-                        let h: usize = attr.args[2].value.parse().unwrap_or(16);
-                        let w: usize = attr.args[3].value.parse().unwrap_or(16);
-                        let stride = if w >= 8 && w % 2 == 0 { w + 1 } else { w };
-                        self.tile_strides.insert(sname.clone(), stride);
-                        self.line(&format!("let mut {} = vec![{}; {}];", sname, sty, h * stride));
-                    }
-                }
-                let wg = f.sig.attrs.iter().find(|a| a.name == "workgroup");
-                let wx: u32 = wg.and_then(|a| a.args.first()).and_then(|x| x.value.parse().ok()).unwrap_or(64);
-                let wy_opt: Option<u32> = wg.and_then(|a| a.args.get(1)).and_then(|x| x.value.parse().ok());
-                let is_2d = wy_opt.is_some();
-                let wy = wy_opt.unwrap_or(1);
-                let has_wh = f.sig.params.iter().any(|p| p.name == "width")
-                    && f.sig.params.iter().any(|p| p.name == "height");
-                if is_2d && has_wh {
-                    self.line("for gid_y in 0..height {");
-                    self.indent += 1;
-                    self.line("for gid_x in 0..width {");
-                    self.indent += 1;
-                    self.line(&format!("let lid_x: u32 = gid_x % {};", wx.max(1)));
-                    self.line(&format!("let lid_y: u32 = gid_y % {};", wy.max(1)));
-                    self.line("let tid: usize = (gid_y as usize) * (width as usize) + (gid_x as usize);");
-                    self.emit_block_body(&f.body);
-                    self.indent -= 1;
-                    self.line("}");
-                    self.indent -= 1;
-                    self.line("}");
-                } else {
-                    let grid_buf = f
-                        .sig
-                        .params
-                        .iter()
-                        .find(|p| matches!(p.mode, ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Slice(_)))
-                        .or_else(|| f.sig.params.iter().find(|p| matches!(p.ty, TypeExpr::Slice(_))))
-                        .map(|p| p.name.clone());
-                    if let Some(gb) = grid_buf {
-                        self.line(&format!("for tid in 0..{}.len() {{", gb));
-                        self.indent += 1;
-                        self.line(&format!("let lid_x: u32 = (tid as u32) % {};", wx.max(1)));
-                        self.line("let lid_y: u32 = 0u32;");
-                        self.emit_block_body(&f.body);
-                        self.indent -= 1;
-                        self.line("}");
-                    } else {
-                        self.line("let tid: usize = 0;");
-                        self.line("let lid_x: u32 = 0u32;");
-                        self.line("let lid_y: u32 = 0u32;");
-                        self.emit_block_body(&f.body);
-                    }
-                }
-            } else {
-                self.emit_block_body(&f.body);
+        let has_result = !ens_list.is_empty() && !f.sig.is_gpu;
+        if f.sig.is_gpu {
+            self.line("{");
+            match self.kernels.clone().get(&f.sig.name) {
+                Some(k) => self.out.push_str(&kernel_body(&self.kernels, k, &f.sig, self.indent + 1)),
+                None => self.line(&format!("panic!(\"`{}` runs on a GPU only: it uses tensor cores\");", self.files.plain(&f.sig.name))),
             }
-        } else {
+            self.line("}");
+        } else if has_result {
             self.line("let result = (|| {");
             self.indent += 1;
             self.emit_block_body(&f.body);
             self.indent -= 1;
             self.line("})();");
-            for c in ens_list {
-                let cond = self.expr_str(&c.expr);
-                self.line(&format!(
-                    "assert!({}, \"Schrimp postcondition failed in {}\");",
-                    cond,
-                    self.files.plain(&f.sig.name)
-                ));
-            }
-            if f.sig.ret != TypeExpr::Void {
-                self.line("result");
-            }
+        } else {
+            self.emit_block_body(&f.body);
+        }
+        for c in ens_list {
+            let cond = self.expr_str(&c.expr);
+            self.line(&format!(
+                "assert!({}, \"Schrimp postcondition failed in {}\");",
+                cond,
+                self.files.plain(&f.sig.name)
+            ));
+        }
+        if has_result && f.sig.ret != TypeExpr::Void {
+            self.line("result");
         }
 
         self.indent -= 1;
         self.line("}");
         self.line("");
+        let kernels = self.kernels.clone();
+        let from: Vec<_> = kernels.fns.iter().filter(|k| k.is_kernel).collect();
+        if let Some(k) = kernels.reached(&from).into_iter().find(|k| k.name == f.sig.name) {
+            self.out.push_str(&helper(&kernels, k, &f.sig, &params_str.join(", "), &tests));
+        }
     }
 
     fn emit_ffi_export(&mut self, sig: &FnSig) {
@@ -1445,7 +1389,6 @@ impl RustGen {
             self.names = Names::default();
             self.current_fn_name = format!("test {}", t.name);
             self.hoisted.clear();
-            self.tile_strides.clear();
             self.nums.clear();
             self.fits_proved.clear();
             self.plain_arith = false;
@@ -2355,21 +2298,6 @@ impl RustGen {
                             .unwrap_or_else(|| "\"\"".to_string());
                         return format!("{}({})", name, tag);
                     }
-                    if name == "tile_get" && args.len() == 3 {
-                        let tname = self.expr_str_raw_ident(&args[0].expr);
-                        let stride = self.tile_strides.get(&tname).copied().unwrap_or(17);
-                        let y = self.expr_str(&args[1].expr);
-                        let x = self.expr_str(&args[2].expr);
-                        return format!("{}[(({}) as usize) * {} + (({}) as usize)]", tname, y, stride, x);
-                    }
-                    if name == "tile_set" && args.len() == 4 {
-                        let tname = self.expr_str_raw_ident(&args[0].expr);
-                        let stride = self.tile_strides.get(&tname).copied().unwrap_or(17);
-                        let y = self.expr_str(&args[1].expr);
-                        let x = self.expr_str(&args[2].expr);
-                        let val = self.expr_str(&args[3].expr);
-                        return format!("{}[(({}) as usize) * {} + (({}) as usize)] = {}", tname, y, stride, x, val);
-                    }
                     if name == "cpu_parallel_chunks_mut" && args.len() == 3 {
                         let c0 = self.expr_str(&args[0].expr);
                         let buf = self.expr_str_raw_ident(&args[1].expr);
@@ -3008,7 +2936,7 @@ impl RustGen {
             current_fn_name: self.current_fn_name.clone(),
             current_type_params: self.current_type_params.clone(),
             current_fn_ret: self.current_fn_ret.clone(),
-            tile_strides: self.tile_strides.clone(),
+            kernels: self.kernels.clone(),
             structs_with_len_field: self.structs_with_len_field.clone(),
             copy_types: self.copy_types.clone(),
             str_consts: self.str_consts.clone(),
