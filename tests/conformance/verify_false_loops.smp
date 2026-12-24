@@ -1,0 +1,128 @@
+mod verify_false_loops;
+// What is true after a loop, and at the start of each round.
+
+@verify(bounds)
+pub fn after_break(xs: []u32, n: usize) u32 {
+  let mut i: usize = 0;
+  while i < xs.len inv i <= xs.len { if i == 3 { i = n; break; } i += 1; }
+  if i == xs.len { ret 0; }
+  ret xs[i];
+}
+@verify(bounds)
+pub fn broken_inv(xs: []u32, n: usize) u32 {
+  let mut i: usize = 0;
+  while true inv i <= xs.len { if i < xs.len { i += 1; } else { i = n; break; } }
+  if i < xs.len + 1 { ret 0; }
+  proof_assert(i <= xs.len);
+  ret 1;
+}
+@verify(bounds)
+pub fn for_break(xs: []u32, n: usize) u32 {
+  let mut k: usize = 0;
+  for i in 0..xs.len { k = i; if xs[i] == 7 { k = n; break; } }
+  if xs.len > 0 { ret xs[k]; }
+  ret 0;
+}
+@verify(bounds)
+pub fn for_break_inv(xs: []u32, n: usize) u32 {
+  let mut k: usize = 0;
+  for i in 0..xs.len inv k < xs.len || xs.len == 0 { if xs[i] == 7 { k = n; break; } }
+  if xs.len > 0 { ret xs[k]; }
+  ret 0;
+}
+@verify(bounds)
+pub fn for_cont_inv(xs: []u32) u32 {
+  let mut k: usize = 0;
+  for i in 0..xs.len inv k == i { if xs[i] == 7 { cont; } k = i + 1; }
+  if k < xs.len { proof_assert(false); }
+  ret 0;
+}
+@verify(bounds)
+pub fn while_cont(xs: []u32) u32 {
+  let mut i: usize = 0;
+  let mut k: usize = 0;
+  while i < xs.len inv k == i { i += 1; if xs[i - 1] == 7 { cont; } k += 1; }
+  ret 0;
+}
+@verify(bounds)
+pub fn to_the_top(xs: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 250..=(255 as u8) { if xs.len == 255 { s = s.wrapping_add(xs[i as usize]); } }
+  ret s;
+}
+@verify(bounds)
+pub fn inclusive(xs: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..=xs.len { s = s.wrapping_add(xs[i]); }
+  ret s;
+}
+@verify(bounds)
+pub fn below_zero(xs: []u32) u32 {
+  let mut s: u32 = 0;
+  if xs.len > 3 { for i in -3..3 { s = s.wrapping_add(xs[i as usize]); } }
+  ret s;
+}
+@verify(bounds, arith)
+pub fn i8_range() i32 {
+  let mut s: i32 = 0;
+  for i in -128..=(127 as i8) { let m: i8 = -i; if m > 0 { s = s.wrapping_add(1); } }
+  ret s;
+}
+@verify(bounds, arith)
+pub fn u8_times(n: u8) i32 {
+  let mut s: i32 = 0;
+  for i in 0..n { let k: u8 = i * 2; if k > 9 { s = 1; } }
+  ret s;
+}
+@verify(bounds)
+pub fn end_changes(mut xs: []u32, m: usize) u32 {
+  let mut n: usize = xs.len;
+  let mut s: u32 = 0;
+  for i in 0..n { n = m; s = s.wrapping_add(xs[i]); }
+  if n > 0 { ret xs[n - 1]; }
+  ret s;
+}
+@verify(bounds)
+pub fn moved_counter(xs: []u32, n: usize) u32 {
+  let mut i: usize = 0;
+  let mut s: u32 = 0;
+  while i < xs.len { s = s.wrapping_add(xs[i]); i += n; if n > 9 { s = s.wrapping_add(xs[i]); } }
+  ret s;
+}
+@verify(bounds)
+pub fn shrinks(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  let mut s: u32 = 0;
+  for i in 0..v.len { s = s.wrapping_add(v[i]); v.pop(); }
+  ret s;
+}
+@verify(bounds)
+pub fn shrinks_inside(n: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(1, n);
+  let mut s: u32 = 0;
+  while v.len > 2 { v.pop(); v.pop(); v.pop(); s = s.wrapping_add(v[0]); }
+  ret s;
+}
+@verify(bounds)
+pub fn break_in_match(xs: []u32, n: usize) u32 {
+  let mut i: usize = 0;
+  while i < xs.len inv i <= xs.len {
+    match xs[i] { 7 => { i = n; break; }, _ => { i += 1; } }
+  }
+  proof_assert(i <= xs.len);
+  ret 0;
+}
+@verify(bounds)
+@total
+pub fn endless(xs: []u32) u32 {
+  let mut i: usize = 0;
+  while i < xs.len decreases xs.len - i { if xs[i] == 7 { cont; } i += 1; }
+  ret 0;
+}
+@verify(bounds)
+@total
+pub fn endless_shadow(n: usize) u32 {
+  let mut i: usize = 0;
+  while i < n decreases n - i { let mut i: usize = i; i += 1; }
+  ret 0;
+}

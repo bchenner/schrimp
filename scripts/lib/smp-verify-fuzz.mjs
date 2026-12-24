@@ -44,20 +44,24 @@ export function wellFormed(f, helpers) {
     if (!h || h.params.length !== e.args.length) { ok = false; return; }
     e.args.forEach((a, i) => { if ((a.k === 'arr' ? look(sc, a.name, a.mut) : a.ty) !== kindOf(h.params[i]) || (h.params[i].mode === 'move' && a.k === 'var')) ok = false; ex(sc, a); });
   };
-  const block = (outer, b) => {
+  const block = (outer, b, value) => {
     const sc = [...outer];
     for (const s of b) {
-      for (const e of [s.c, s.i, s.lo, s.hi, s.n, s.dec, ...(s.invs ?? []), ...(s.k === 'slet' ? s.args : [])]) ex(sc, e);
+      const inside = s.k === 'for' ? [...sc, { name: s.v, kind: s.ty }] : sc;
+      for (const e of [s.c, s.i, s.lo, s.hi, s.n, s.dec, ...(s.k === 'slet' ? s.args : [])]) ex(sc, e);
+      for (const c of s.invs ?? []) ex(inside, c);
       if (s.e?.k) ex(sc, s.e);
       if (s.k === 'do') args(sc, s);
       if (s.k === 'set' && look(sc, s.name, true) !== s.e.ty) ok = false;
       if ((s.k === 'put' || s.k === 'push') && look(sc, s.arr, true) !== `[]${s.e.ty}`) ok = false;
       if ((s.k === 'pop' || s.k === 'clear') && !look(sc, s.arr, true)?.startsWith('[]')) ok = false;
-      for (const inner of [s.t, Array.isArray(s.e) ? s.e : null, s.body]) if (inner) block(s.k === 'for' ? [...sc, { name: s.v, kind: s.ty }] : sc, inner);
+      for (const [inner, last] of [[s.t, s.a], [Array.isArray(s.e) ? s.e : null], [s.body, s.b]]) if (inner) block(inside, inner, last);
+      if (s.k === 'ilet') sc.push({ name: s.name, kind: s.ty });
       if (s.k === 'let') sc.push({ name: s.name, kind: s.ty, mut: s.mut });
       if (s.k === 'vec') sc.push({ name: s.name, kind: `[]${s.ty}`, mut: true });
       if (s.k === 'slet') sc.push({ name: s.name, kind: `struct ${s.struct}`, mut: true });
     }
+    if (value) ex(sc, value);
   };
   const params = f.params.map((p) => ({ name: p.name, kind: kindOf(p), mut: p.mode === 'mut' }));
   for (const c of f.req) ex(params, c);

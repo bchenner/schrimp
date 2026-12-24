@@ -1,0 +1,50 @@
+mod verify_false_contracts;
+// A contract is a promise: it is checked where it is given and only then used.
+
+struct Pair { from: usize, to: usize } inv from <= to
+struct At { i: usize, k: u32 }
+
+@verify(bounds)
+fn early(xs: []u32, c: bool) usize ens result < xs.len || xs.len == 0 {
+  if c { ret xs.len; }
+  ret 0;
+}
+@verify(bounds)
+fn no_return(mut i: usize, n: usize) ens i < n { if n > 5 { i = 3; } }
+@verify(bounds)
+fn old_value(mut i: usize) ens i == old(i) { i += 1; }
+@verify(bounds)
+fn entry_value(i: usize) usize ens result == i { let mut i: usize = i; i = 3; ret i; }
+@verify(bounds)
+fn moved_value(move i: usize) usize ens result == i { i = 3; ret i; }
+@verify(bounds)
+fn new_length(mut v: Vec[u32]) ens v.len > 0 { v.clear(); }
+@verify(bounds)
+fn swapped(a: usize, b: usize) usize { let p = Pair { from: a, to: b }; ret p.to; }
+@verify(bounds)
+fn breaks_inv(mut p: Pair, n: usize) { p.from = n; }
+@verify(bounds)
+fn gap(p: Pair) usize { ret p.to - p.from; }
+@verify(bounds)
+pub fn passes_broken(a: usize) usize { let mut p = Pair { from: 0, to: 1 }; p.from = a; ret gap(p); }
+@verify(bounds)
+fn step(mut a: At) ens a.i == old(a.i) + 1 { a.i += 1; }
+@verify(bounds)
+pub fn after_step(xs: []u32, i: usize) u32 {
+  let mut a = At { i: i, k: 0 };
+  if a.i < xs.len { step(mut a); ret xs[a.i]; }
+  ret 0;
+}
+@verify(bounds)
+fn at(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+@verify(bounds)
+pub fn callee_name(xs: []u32, i: usize, j: usize) u32 req i < xs.len { let ys: Vec[u32] = vec_filled(0, 2); if j < ys.len { ret 0; } ret at(ys, i); }
+@verify(bounds)
+fn down(xs: []u32, i: usize) u32 req i < xs.len decreases i { if i == 0 { ret xs[0]; } ret down(xs, i - 1) + down(xs, i + 1); }
+@verify(bounds)
+pub fn odd_req(xs: []u32, ks: []usize) u32 req ks.len > 0 && ks[0] < xs.len { ret xs[ks[ks.len - 1]]; }
+@verify(bounds)
+pub fn changed_first(xs: []u32, mut ks: []usize) u32 req ks.len > 0 && ks[0] < xs.len { ks[0] = 1000; ret xs[ks[0]]; }
+const TEN: u8 = 10;
+@verify(bounds)
+pub fn const_len(xs: []u32) u32 req xs.len >= TEN as usize { ret xs[TEN as usize]; }

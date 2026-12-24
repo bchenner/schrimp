@@ -1,5 +1,5 @@
 //! reject REQ001 x5
-//! reject BND001 x9
+//! reject BND001 x10
 //! reject OVF001 x2
 mod verify_unknown_values;
 // Everything here indexes out of range for some input. A proof removes the check from --release, so a

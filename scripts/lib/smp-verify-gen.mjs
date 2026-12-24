@@ -53,7 +53,7 @@ function bin(op, l, r) {
   if (op === '+') [lo, hi] = [l.lo + r.lo, l.hi + r.hi];
   else if (op === '-') [lo, hi] = [l.lo - r.hi, l.hi - r.lo];
   else if (op === '*') span([l.lo * r.lo, l.lo * r.hi, l.hi * r.lo, l.hi * r.hi]);
-  else if (op === '/' && r.lo > 0n) span([l.lo / r.lo, l.lo / r.hi, l.hi / r.lo, l.hi / r.hi]);
+  else if (op === '/' && r.lo > 0n && r.hi > 0n) span([l.lo / r.lo, l.lo / r.hi, l.hi / r.lo, l.hi / r.hi]);
   else if (op === '%' && r.lo > 0n) [lo, hi] = [l.lo < 0n ? 1n - r.hi : 0n, l.hi < r.hi ? big(l.hi, l.lo) : r.hi - 1n];
   else if (op === '&' && l.lo >= 0n && r.lo >= 0n) [lo, hi] = [0n, l.hi < r.hi ? l.hi : r.hi];
   else if ((op === '|' || op === '^') && l.lo >= 0n && r.lo >= 0n) [lo, hi] = [0n, (1n << BigInt(big(l.hi, r.hi).toString(2).length)) - 1n];
@@ -427,6 +427,24 @@ function genFn(R, cfg, name, helpers) {
       if (R.chance(0.3)) s.e = nested(() => block(R.range(1, 2), loop, depth - 1), t.no);
       return s;
     }
+    if (k < 65 && depth > 0) {
+      // A `let` whose value comes from two blocks that also change variables.
+      const t = test();
+      const ty = anyInt();
+      const s = { k: 'ilet', c: t.c, name: '', ty };
+      const side = () => { const list = block(R.range(1, 2), null, 0).filter((x) => x.k !== 'ret'); return [list, expr(ty, 1)]; };
+      [s.t, s.a] = nested(side, t.yes);
+      [s.body, s.b] = nested(side, t.no);
+      s.name = declare(scalar(R.pick(SCALARS), ty, 'val')).name;
+      return s;
+    }
+    if (k < 67 && depth > 0) {
+      const x = pickOf(scalars());
+      if (!x) return letStmt();
+      const n = BigInt(R.int(5));
+      const same = () => { const z = byId(x.id); z.lo = z.hi = n; for (const a of sc) if (a.array && a.min > Number(n)) z.lt.add(a.id); };
+      return { k: 'mst', i: v(x), of: n, t: nested(() => block(R.range(1, 2), loop, depth - 1), same), body: nested(() => block(R.range(1, 2), loop, depth - 1)) };
+    }
     if (k < 74 && depth > 0) return forLoop(depth);
     if (k < 81 && depth > 0) return whileLoop(depth);
     if (k < 86) return vec();
@@ -547,9 +565,30 @@ function genFn(R, cfg, name, helpers) {
       lo = R.chance(0.3) ? expr(ty, 0) : lit(ty, INT[ty][0] ? R.range(-3, 2) : hi.hi === top ? top - 3n : 0n);
     }
     const x = scalar(R.pick(SCALARS), hi.ty, 'loop', { lo: lo.lo, hi: incl ? hi.hi : hi.hi - 1n > lo.lo ? hi.hi - 1n : lo.lo });
-    const s = { k: 'for', v: x.name, ty: x.ty, lo, hi, incl };
-    s.body = loopBody(() => { declare(x); for (const id of lt) { const b = byId(id); if (b) below(x, b); } }, R.range(1, 4), {}, depth);
-    return s;
+    const s = { k: 'for', v: x.name, ty: x.ty, lo, hi, incl, invs: [] };
+    // Something that goes up at most once in each round.
+    const count = hi.k === 'len' && lo.v === 0n && a.name !== x.name && R.chance(0.3) && scalar(R.pick(SCALARS), 'usize', 'mut', { lo: 0n, hi: 0n });
+    const counts = count && count.name !== x.name;
+    const wasFrozen = frozen;
+    const arr = a?.id;
+    if (counts) {
+      declare(count);
+      frozen = new Set([...frozen, count.id]);
+      s.invs.push(cmp(near() ? '<' : '<=', v(count), v(x)));
+    }
+    s.body = loopBody(() => {
+      declare(x);
+      for (const id of lt) { const b = byId(id); if (b) below(x, b); }
+      if (counts) { const c = byId(count.id); Object.assign(c, full('usize')); below(c, byId(arr)); }
+    }, R.range(1, 4), {}, depth);
+    frozen = wasFrozen;
+    if (!counts) return s;
+    if (s.body.some((y) => y.name && ['let', 'vec', 'slet', 'ilet'].includes(y.k))) s.body = [{ k: 'blk', body: s.body }];
+    s.body.push({ k: 'if', c: nested(() => test()).c, t: [{ k: 'set', name: count.name, op: near() ? '=' : '+=', e: lit('usize', 1) }] });
+    written.add(count.id);
+    forget(count);
+    count.le.add(arr);
+    return [{ k: 'let', name: count.name, ty: 'usize', mut: true, e: lit('usize', 0) }, s];
   }
 
   // A counter that goes up to an end, or a write position that never passes it.
@@ -580,7 +619,7 @@ function genFn(R, cfg, name, helpers) {
     w.body = loopBody(() => { known(x); if (counts) known(count); }, R.range(1, 3), { step: () => meansSame(byId(x.id)) && more() }, depth);
     frozen = wasFrozen;
     // A `let` in the body may hide the counter, which has to go up all the same.
-    if (w.body.some((y) => y.name && ['let', 'vec', 'slet'].includes(y.k))) w.body = [{ k: 'blk', body: w.body }];
+    if (w.body.some((y) => y.name && ['let', 'vec', 'slet', 'ilet'].includes(y.k))) w.body = [{ k: 'blk', body: w.body }];
     if (counts) w.body.push({ k: 'if', c: nested(() => test()).c, t: [{ k: 'set', name: count.name, op: '+=', e: lit('usize', 1) }] });
     w.body.push(more());
     out.push(w);
@@ -654,7 +693,12 @@ export function printVerified(prog, marks = []) {
   const mark = (of, list, write) => { const start = out.length; write(); marks.push({ of, list, start, end: out.length }); };
   function st(s, ind) {
     const p = '  '.repeat(ind);
-    const body = (b) => { out += '{\n'; for (const x of b) mark(x, b, () => st(x, ind + 1)); out += `${p}}`; };
+    const body = (b, value) => {
+      out += '{\n';
+      for (const x of b) mark(x, b, () => st(x, ind + 1));
+      if (value) out += `${p}  ${ex(value)}\n`;
+      out += `${p}}`;
+    };
     out += p;
     switch (s.k) {
       case 'let': out += `let ${s.mut ? 'mut ' : ''}${s.name}${s.bare ? '' : `: ${s.ty}`} = ${ex(s.e)};`; break;
@@ -665,9 +709,16 @@ export function printVerified(prog, marks = []) {
       case 'push': out += `${s.arr}.push(${ex(s.e)});`; break;
       case 'pop': case 'clear': out += `${s.arr}.${s.k}();`; break;
       case 'if': out += `if ${ex(s.c)} `; body(s.t); if (s.e) { out += ' else '; body(s.e); } break;
-      case 'for': out += `for ${s.v} in ${ex(s.lo)}..${s.incl ? '=' : ''}${ex(s.hi)} `; body(s.body); break;
-      case 'while':
-        out += `while ${ex(s.c)}`;
+      case 'ilet':
+        out += `let ${s.name}: ${s.ty} = if ${ex(s.c)} `;
+        body(s.t, s.a);
+        out += ' else ';
+        body(s.body, s.b);
+        out += ';';
+        break;
+      case 'mst': out += `match ${ex(s.i)} { ${s.of} => `; body(s.t); out += ', _ => '; body(s.body); out += ' }'; break;
+      case 'for': case 'while':
+        out += s.k === 'for' ? `for ${s.v} in ${ex(s.lo)}..${s.incl ? '=' : ''}${ex(s.hi)}` : `while ${ex(s.c)}`;
         for (const c of s.invs) mark(c, s.invs, () => { out += `\n${p}  inv ${ex(c)}`; });
         if (s.dec) out += `\n${p}  decreases ${ex(s.dec)}`;
         out += `\n${p}`;

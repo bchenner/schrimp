@@ -42,8 +42,8 @@ export function verifier(prog, word) {
 
   function run(f, args, only = false) {
     if (++depth > MAX_DEPTH) throw new Budget();
+    // `arith` includes `bounds`.
     const strict = f.verify.includes('arith');
-    const bounds = f.verify.includes('bounds');
     let env = f.params.map((p, i) => (p.slice || p.vec ? { name: p.name, ty: p.ty, arr: args[i] } : p.struct ? { name: p.name, struct: p.struct, fields: args[i] } : { name: p.name, ty: p.ty, box: args[i] }));
     const entry = env.map((x) => (x.arr ? { ...x, arr: { data: x.arr.data.slice() } } : x.fields ? { ...x, fields: { ...x.fields } } : { ...x, box: { ...x.box } }));
     const find = (n) => { const x = env.findLast((y) => y.name === n); if (!x) throw new Invalid(n); return x; };
@@ -67,7 +67,7 @@ export function verifier(prog, word) {
       if ((op === '/' || op === '%') && b === 0n) { if (spec) throw new NoValue(); broken(`division by zero in \`${f.name}\``); }
       const x = whole[op](a, b);
       if (spec || inside(t, op === '%' ? a / b : x)) return x;
-      if (index && bounds) broken(`overflow in the index \`${a} ${op} ${b}\` in \`${f.name}\``);
+      if (index) broken(`overflow in the index \`${a} ${op} ${b}\` in \`${f.name}\``);
       return overflow(`${a} ${op} ${b} as ${t}`);
     };
     const at = (name, ty, i) => {
@@ -75,8 +75,7 @@ export function verifier(prog, word) {
       const x = i.k === 'bin' ? arith(i.op, ev(i.l), ev(i.r), i.ty, true) : ev(i);
       if (x >= 0n && x < BigInt(data.length)) return [data, Number(x)];
       if (spec) throw new NoValue();
-      if (bounds) broken(`\`${name}[${x}]\` with length ${data.length} in \`${f.name}\``);
-      throw new Trap('out of bounds');
+      return broken(`\`${name}[${x}]\` with length ${data.length} in \`${f.name}\``);
     };
     const method = (m, t, x, [y]) => {
       switch (m) {
@@ -150,10 +149,11 @@ export function verifier(prog, word) {
       depth--;
       return r;
     }
-    const block = (b) => {
+    const block = (b, value) => {
       const mark = env.length;
       let r;
       for (const s of b) if ((r = st(s)) !== undefined) break;
+      if (value && r === undefined) r = ev(value);
       env.length = mark;
       return r;
     };
@@ -196,18 +196,21 @@ export function verifier(prog, word) {
         case 'clear': array(s.arr).length = 0; return undefined;
         case 'if': return ev(s.c) ? block(s.t) : s.e ? block(s.e) : undefined;
         case 'blk': return block(s.body);
+        case 'ilet': { const x = ev(s.c) ? block(s.t, s.a) : block(s.body, s.b); env.push({ name: s.name, ty: s.ty, box: { v: x } }); return undefined; }
+        case 'mst': return block(ev(s.i) === s.of ? s.t : s.body);
         case 'for': {
           const from = ev(s.lo);
           const end = ev(s.hi) + (s.incl ? 1n : 0n);
-          for (let i = from; i < end; i++) {
+          // `inv` holds at the start of every round and, for the value after the last one, at the end.
+          for (let i = from; ; i++) {
             step();
             env.push({ name: s.v, ty: s.ty, box: { v: i } });
-            const r = block(s.body);
+            for (const c of s.invs) must(c, '`inv`');
+            const r = i < end ? block(s.body) : BRK;
             env.pop();
-            if (r === BRK) break;
+            if (r === BRK) return undefined;
             if (r instanceof Ret) return r;
           }
-          return undefined;
         }
         case 'while': {
           let last = null;
