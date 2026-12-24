@@ -59,11 +59,17 @@ function bin(op, l, r) {
   else if ((op === '|' || op === '^') && l.lo >= 0n && r.lo >= 0n) [lo, hi] = [0n, (1n << BigInt(big(l.hi, r.hi).toString(2).length)) - 1n];
   return { k: 'bin', op, l, r, ty, exact: [lo, hi], ...clip(ty, lo, hi) };
 }
+/// `l << r` or `l >> r`; with `word` it is written as `shl_T(l, r)`.
+function sh(right, l, r, word = false) {
+  const [lo, hi] = !right ? [full(l.ty).lo, full(l.ty).hi] : r.k === 'lit' ? [l.lo >> r.v, l.hi >> r.v] : [l.lo < 0n ? l.lo : 0n, l.hi < 0n ? 0n : l.hi];
+  return { k: 'sh', right, word, l, r, ty: l.ty, lo, hi };
+}
 
 // ---- generator --------------------------------------------------------------------------------
 
 const SCALARS = ['i', 'j', 'k', 'n', 'm', 'a', 'b', 't', 'i_1', 'xs_len', 'result'];
 const ARRAYS = ['xs', 'ys', 'out'];
+const OTHER = ['%=', '&=', '|=', '^=', '<<=', '>>='];
 
 /// `nFns` functions to call and the helpers they use, all with `@verify`.
 export function genVerified(R, nFns) {
@@ -110,7 +116,7 @@ function genHelper(R, cfg, name) {
     case 10: return f([{ name: 'i', ty, mode: 'move' }], ty, [], [cmp('==', res(ty), v('i'))], [...(R.chance(0.3 + cfg.near) ? [{ k: 'let', name: 'i', ty, e: lit(ty, c) }] : []), ret(v('i'))]);
     default: {
       const small = R.pick(['u8', 'i8', 'u16', 'u32']);
-      return f([at('n')], small, [], [cmp('==', cast(res(small), 'usize'), u('n'))], [{ k: 'if', c: cmp('>', u('n'), lit('usize', near(100, 300))), t: [{ k: 'panic' }] }, ret(cast(u('n'), small))]);
+      return f([at('n')], small, [], [cmp('==', cast(res(small), 'usize'), u('n'))], [{ k: 'must', c: cmp('<=', u('n'), lit('usize', near(100, 300))) }, ret(cast(u('n'), small))]);
     }
   }
 }
@@ -263,10 +269,25 @@ function genFn(R, cfg, name, helpers) {
         const bits = 31 - Math.clz32(a.min);
         ways.push(bin('%', e, len(a)), bin('&', e, lit('usize', 2 ** bits - 1)), meth('min', e, bin('-', len(a), lit('usize', 1))));
         if (any.ty !== 'usize' && !strict) ways.push(cast(bin('%', v(any), lit(any.ty, Math.min(a.min, 100))), 'usize'));
-        if (any.ty === 'u32') ways.push(cast({ k: 'sh', right: true, l: v(any), r: lit('u32', 32 - bits), ty: 'u32', lo: 0n, hi: (1n << BigInt(bits)) - 1n }, 'usize'));
+        const width = INT[any.ty][1];
+        if (width && !INT[any.ty][0] && bits > 0 && bits < width) ways.push(cast(sh(true, v(any), lit('u32', width - bits), SHIFTS.includes(any.ty) && R.chance(0.5)), 'usize'));
       }
     }
-    return ways.length ? R.pick(ways.filter((e) => e.k !== 'sh' || e.r.v < 32n)) : null;
+    return ways.length ? R.pick(ways) : null;
+  }
+  // `xs[from..to]` as an argument, and what is known about it. An end may lie outside `xs`.
+  function part(a, mut) {
+    const n = pickOf(scalars((x) => x.ty === 'usize' && x.le.has(a.id)));
+    const i = R.int(a.min + 1);
+    const j = R.range(i, a.min);
+    const [from, to, min] = R.pick([
+      [lit('usize', i), lit('usize', j + (near(2) ? R.range(1, 3) : 0)), j - i],
+      [lit('usize', i), len(a), a.min - i],
+      [lit('usize', 0), n ? v(n) : len(a), n ? Number(n.lo < 99n ? n.lo : 99n) : a.min],
+      [lit('usize', near() ? 1 : 0), lit('i32', -1), Math.max(0, a.min - 1)],
+      ...(near(2) ? [[lit('i32', -2), len(a), Math.min(2, a.min)], [anyE(0), anyE(0), 0]] : []),
+    ]);
+    return { e: { k: 'part', arr: a.name, ty: `[]${a.ty}`, a: from, b: to, mut }, min };
   }
 
   const wraps = { '+': 'wrapping_add', '-': 'wrapping_sub', '*': 'wrapping_mul' };
@@ -278,6 +299,20 @@ function genFn(R, cfg, name, helpers) {
     if (!strict || fits || !wraps[op] || near()) return e;
     if (R.chance(0.4) && l.lo >= 0n && r.lo >= 0n && op !== '-') return bin(op, bin('%', l, lit(l.ty, 10)), bin('&', r, lit(l.ty, 7)));
     return meth(wraps[op], l, r);
+  }
+  // `l << k` or `l >> k`. The amount has a type of its own.
+  function shift(right, l) {
+    const width = INT[l.ty][1] || 32;
+    const x = pickOf(scalars());
+    const r = near() && x ? v(x)
+      : x && R.chance(0.4) ? (R.chance(0.5) || INT[x.ty][0] ? bin('&', v(x), lit(x.ty, 7)) : bin('%', v(x), lit(x.ty, width)))
+        : lit(R.pick(['u32', 'i32', l.ty]), R.int(width));
+    return sh(right, l, r, SHIFTS.includes(l.ty) && r.ty === 'u32' && R.chance(0.3));
+  }
+  // What `x op= e` makes of `x`, for an operator that does not overflow.
+  function compound(op, x) {
+    if (op === '<<=' || op === '>>=') return { ...shift(op === '>>=', x), word: false };
+    return bin(op[0], x, op === '%=' ? lit(x.ty, R.range(near() ? 0 : 1, 9)) : expr(x.ty, 1));
   }
   const value = (ty) => {
     const f = { lo: lowest(ty), hi: highest(ty, 32) };
@@ -309,7 +344,7 @@ function genFn(R, cfg, name, helpers) {
     if (k < 80) return guarded(ty, d);
     if (k < 84) return meth(R.pick(['min', 'max', 'wrapping_add', 'wrapping_sub', 'wrapping_mul', 'saturating_add']), expr(ty, d - 1), expr(ty, d - 1));
     if (k < 87 && ty === 'usize') return meth('saturating_sub', expr(ty, d - 1), expr(ty, d - 1));
-    if (k < 90 && SHIFTS.includes(ty)) return { k: 'sh', right: R.chance(0.6), l: expr(ty, d - 1), r: near() ? expr('u32', 0) : lit('u32', R.int(INT[ty][1])), ty, ...full(ty) };
+    if (k < 90) return shift(R.chance(0.6), expr(ty, d - 1));
     if (k < 93 && INT[ty][0]) { const e = expr(ty, d - 1); if (!strict || e.lo > lowest(ty) || near()) return { k: 'neg', x: e, ty, ...clip(ty, -e.hi, -e.lo) }; }
     if (k < 96) {
       const y = pickOf(scalars());
@@ -342,7 +377,11 @@ function genFn(R, cfg, name, helpers) {
     const [p, q] = h.params;
     const out = (args, more) => ({ k: 'call', fn: h.name, args, ty, ...full(ty), ...more });
     if (p.slice) {
-      const a = pickOf(arrays((x) => x.ty === p.ty && x.lt));
+      const a = pickOf(arrays((x) => x.ty === p.ty));
+      if (a && a.min > 0 && R.chance(0.4)) {
+        const { e, min } = part(a, false);
+        if (min > 0 || near()) return out([e, lit('usize', R.int(min + 1))]);
+      }
       const i = a && index(a);
       return i ? out([{ k: 'arr', name: a.name }, i]) : null;
     }
@@ -391,6 +430,10 @@ function genFn(R, cfg, name, helpers) {
       const a = pickOf(arrays((x) => x.kind !== 'slice'));
       const i = a && index(a);
       if (!i) return letStmt();
+      if (R.chance(0.2)) {
+        const op = R.pick(OTHER);
+        return { k: 'put', arr: a.name, op, i, ty: a.ty, e: compound(op, idx(a, i)).r };
+      }
       const op = R.pick(['=', '=', '+=', '-=', '*=', '/=']);
       if (op === '=') return { k: 'put', arr: a.name, op, i, e: expr(a.ty, 2) };
       if (op === '/=') return { k: 'put', arr: a.name, op, i, e: lit(a.ty, R.range(near() ? 0 : 1, 9)) };
@@ -403,6 +446,12 @@ function genFn(R, cfg, name, helpers) {
     if (k < 46) {
       const x = pickOf(mutables());
       if (!x) return letStmt();
+      if (R.chance(0.2)) {
+        const op = R.pick(OTHER);
+        const e = compound(op, v(x));
+        store(x, e);
+        return { k: 'set', name: x.name, op, ty: x.ty, e: e.r };
+      }
       const op = R.pick(['=', '=', '+=', '-=', '*=']);
       let e = expr(x.ty, op === '=' ? 2 : 1);
       if (op === '=') { store(x, e); return { k: 'set', name: x.name, op, e }; }
@@ -451,6 +500,12 @@ function genFn(R, cfg, name, helpers) {
     if (k < 89) return struct();
     if (k < 93) return callMut() ?? letStmt();
     if (k < 95 && depth > 0) return { k: 'blk', body: nested(() => block(R.range(1, 3), loop, depth - 1)) };
+    if (k < 96) {
+      // What `assert` lets through is known.
+      const t = test();
+      t.yes();
+      return { k: 'must', c: t.c };
+    }
     return k < 98 ? claim() : letStmt();
   }
 
@@ -470,6 +525,15 @@ function genFn(R, cfg, name, helpers) {
       const min = a.min;
       if (!near()) { forget(a); a.min = k < 9 ? Math.max(0, min - 1) : 0; }
       return { k: k < 9 ? 'pop' : 'clear', arr: a.name };
+    }
+    const from = R.chance(0.3) && pickOf(arrays());
+    if (from) {
+      // A part of an array, or a copy of one. Nothing may write to an array while a part of it is in use.
+      const { e, min } = part(from, false);
+      const view = from.kind === 'slice' && R.chance(0.6);
+      const x = array(R.pick(ARRAYS), from.ty, view ? 'slice' : 'vec', min);
+      declare(x);
+      return { k: 'cut', name: x.name, ty: x.ty, view, e };
     }
     const n = R.chance(0.6) ? lit('usize', R.range(0, 9)) : expr('usize', 0);
     const ty = anyInt();
@@ -491,9 +555,10 @@ function genFn(R, cfg, name, helpers) {
     return { k: 'slet', name, struct: kind, args: ex };
   }
   function callMut() {
-    const h = R.pick(helpers);
+    const hs = helpers.filter((x) => x.params[0].mode === 'mut');
+    if (!hs.length) return null;
+    const h = R.pick(hs);
     const p = h.params[0];
-    if (p.mode !== 'mut') return null;
     const s = (name, ...args) => ({ k: 'do', fn: h.name, args: [{ k: 'arr', name, mut: true }, ...args] });
     if (p.vec) {
       const a = pickOf(arrays((x) => x.kind === 'vec' && x.ty === p.ty && !frozen.has(x.id)));
@@ -505,7 +570,11 @@ function genFn(R, cfg, name, helpers) {
       return s(a.name);
     }
     if (p.slice) {
-      const a = pickOf(arrays((x) => x.kind === 'mutslice' && x.ty === p.ty));
+      const a = pickOf(arrays((x) => x.kind !== 'slice' && x.ty === p.ty));
+      if (a && a.min > 0 && R.chance(0.4)) {
+        const { e, min } = part(a, true);
+        return min > 0 || near() ? { k: 'do', fn: h.name, args: [e, lit('usize', R.int(min + 1)), expr(p.ty, 0)] } : null;
+      }
       const i = a && index(a);
       return i ? s(a.name, i, expr(p.ty, 0)) : null;
     }
@@ -583,7 +652,7 @@ function genFn(R, cfg, name, helpers) {
     }, R.range(1, 4), {}, depth);
     frozen = wasFrozen;
     if (!counts) return s;
-    if (s.body.some((y) => y.name && ['let', 'vec', 'slet', 'ilet'].includes(y.k))) s.body = [{ k: 'blk', body: s.body }];
+    if (s.body.some((y) => y.name && ['let', 'vec', 'cut', 'slet', 'ilet'].includes(y.k))) s.body = [{ k: 'blk', body: s.body }];
     s.body.push({ k: 'if', c: nested(() => test()).c, t: [{ k: 'set', name: count.name, op: near() ? '=' : '+=', e: lit('usize', 1) }] });
     written.add(count.id);
     forget(count);
@@ -619,7 +688,7 @@ function genFn(R, cfg, name, helpers) {
     w.body = loopBody(() => { known(x); if (counts) known(count); }, R.range(1, 3), { step: () => meansSame(byId(x.id)) && more() }, depth);
     frozen = wasFrozen;
     // A `let` in the body may hide the counter, which has to go up all the same.
-    if (w.body.some((y) => y.name && ['let', 'vec', 'slet', 'ilet'].includes(y.k))) w.body = [{ k: 'blk', body: w.body }];
+    if (w.body.some((y) => y.name && ['let', 'vec', 'cut', 'slet', 'ilet'].includes(y.k))) w.body = [{ k: 'blk', body: w.body }];
     if (counts) w.body.push({ k: 'if', c: nested(() => test()).c, t: [{ k: 'set', name: count.name, op: '+=', e: lit('usize', 1) }] });
     w.body.push(more());
     out.push(w);
@@ -669,21 +738,31 @@ function genFn(R, cfg, name, helpers) {
 /// The source text. `marks` gets the first and last position of every statement and contract.
 export function printVerified(prog, marks = []) {
   let out = `mod fuzz;\n${PRELUDE}`;
+  // For a place that gives plain numbers no type, or another one.
+  const typed = (e) => {
+    if (!bare(e)) return ex(e);
+    if (e.k === 'lit') return `(${ex(e)} as ${e.ty})`;
+    const own = { k: 'typed', e };
+    return ex(e.k === 'bin' ? { ...e, l: { ...own, e: e.l } } : e.k === 'neg' ? { ...e, x: { ...own, e: e.x } } : { ...e, a: { ...own, e: e.a } });
+  };
   const ex = (e) => {
     switch (e.k) {
       case 'lit': return e.v < 0n ? `(-${-e.v})` : String(e.v);
       case 'var': return e.name;
       case 'arr': return `${e.mut ? 'mut ' : ''}${e.name}`;
-      case 'bin': case 'cmp': case 'logic': return `(${ex(e.l)} ${e.op} ${ex(e.r)})`;
+      case 'typed': return typed(e.e);
+      case 'cmp': return `(${bare(e.r) ? typed(e.l) : ex(e.l)} ${e.op} ${ex(e.r)})`;
+      case 'bin': case 'logic': return `(${ex(e.l)} ${e.op} ${ex(e.r)})`;
       case 'neg': return `(-${ex(e.x)})`;
       case 'not': return `!(${ex(e.x)})`;
       case 'old': return `old(${ex(e.x)})`;
-      case 'cast': return `(${ex(e.x)} as ${e.ty})`;
-      case 'sh': return `sh${e.right ? 'r' : 'l'}_${e.ty}(${ex(e.l)}, ${ex(e.r)})`;
+      case 'cast': return `(${e.x.k === 'lit' && e.x.v >= lowest(e.ty) && e.x.v <= highest(e.ty, 32) ? ex(e.x) : typed(e.x)} as ${e.ty})`;
+      case 'sh': return e.word ? `sh${e.right ? 'r' : 'l'}_${e.ty}(${ex(e.l)}, ${ex(e.r)})` : `(${typed(e.l)} ${e.right ? '>>' : '<<'} ${ex(e.r)})`;
+      case 'part': return `${e.mut ? 'mut ' : ''}${e.arr}[${[e.a, e.b].map((x) => (x.k === 'lit' && x.v < 1n << 31n ? ex(x) : typed(x))).join('..')}]`;
       // The outermost operator of an index is the one that a proof about the index removes the check of.
       case 'idx': return `${e.arr}[${ex(e.i).replace(/^\((.*)\)$/s, (all, x) => (balanced(x) ? x : all))}]`;
       case 'len': return `${e.arr}.len`;
-      case 'meth': return `${e.x.k === 'lit' ? `(${ex(e.x)} as ${e.x.ty})` : ex(e.x)}.${e.m}(${e.args.map(ex).join(', ')})`;
+      case 'meth': return `${typed(e.x)}.${e.m}(${e.args.map(ex).join(', ')})`;
       case 'ifx': return `(if ${ex(e.c)} { ${ex(e.a)} } else { ${ex(e.b)} })`;
       case 'match': return `(match ${ex(e.x)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'call': return `${e.fn}(${e.args.map(ex).join(', ')})`;
@@ -703,6 +782,7 @@ export function printVerified(prog, marks = []) {
     switch (s.k) {
       case 'let': out += `let ${s.mut ? 'mut ' : ''}${s.name}${s.bare ? '' : `: ${s.ty}`} = ${ex(s.e)};`; break;
       case 'vec': out += `let mut ${s.name}: Vec[${s.ty}] = vec_filled(${ex(s.e)}, ${ex(s.n)});`; break;
+      case 'cut': out += s.view ? `let ${s.name} = ${ex(s.e)};` : `let mut ${s.name}: Vec[${s.ty}] = copy(${ex(s.e)});`; break;
       case 'slet': out += `let mut ${s.name}: ${s.struct} = ${s.struct} { ${Object.keys(STRUCTS[s.struct]).map((f, i) => `${f}: ${ex(s.args[i])}`).join(', ')} };`; break;
       case 'set': out += `${s.name} ${s.op} ${ex(s.e)};`; break;
       case 'put': out += `${ex({ k: 'idx', arr: s.arr, i: s.i })} ${s.op} ${ex(s.e)};`; break;
@@ -730,7 +810,7 @@ export function printVerified(prog, marks = []) {
       case 'ret': out += `ret ${ex(s.e)};`; break;
       case 'do': out += `${s.fn}(${s.args.map(ex).join(', ')});`; break;
       case 'claim': out += `proof_assert(${ex(s.c)});`; break;
-      case 'panic': out += 'panic("stop");'; break;
+      case 'must': out += `assert(${ex(s.c)}, "stop");`; break;
       default: throw new Error(s.k);
     }
     out += '\n';
@@ -749,6 +829,8 @@ export function printVerified(prog, marks = []) {
   }
   return out;
 }
+/// Only numbers without a type.
+const bare = (e) => e.k === 'lit' || (e.k === 'bin' && bare(e.l) && bare(e.r)) || (e.k === 'neg' && bare(e.x)) || (e.k === 'ifx' && bare(e.a) && bare(e.b));
 const balanced = (s) => {
   let d = 0;
   for (const c of s) { if (c === '(') d++; if (c === ')' && --d < 0) return false; }

@@ -47,7 +47,7 @@ export function verifier(prog, word) {
     let env = f.params.map((p, i) => (p.slice || p.vec ? { name: p.name, ty: p.ty, arr: args[i] } : p.struct ? { name: p.name, struct: p.struct, fields: args[i] } : { name: p.name, ty: p.ty, box: args[i] }));
     const entry = env.map((x) => (x.arr ? { ...x, arr: { data: x.arr.data.slice() } } : x.fields ? { ...x, fields: { ...x.fields } } : { ...x, box: { ...x.box } }));
     const find = (n) => { const x = env.findLast((y) => y.name === n); if (!x) throw new Invalid(n); return x; };
-    const array = (n, ty) => { const x = find(n); if (!x.arr || (ty && x.ty !== ty)) throw new Invalid(n); return x.arr.data; };
+    const array = (n, ty, cell = false) => { const x = find(n); if (!x.arr || (ty && x.ty !== ty)) throw new Invalid(n); return cell ? x.arr : x.arr.data; };
     // A variable or a field, to read and to write.
     const place = (n, ty) => {
       const [root, field] = n.split('.');
@@ -69,6 +69,18 @@ export function verifier(prog, word) {
       if (spec || inside(t, op === '%' ? a / b : x)) return x;
       if (index) broken(`overflow in the index \`${a} ${op} ${b}\` in \`${f.name}\``);
       return overflow(`${a} ${op} ${b} as ${t}`);
+    };
+    const shift = (right, x, k, t) => {
+      if (k < 0n || k >= BigInt(bits(t))) { if (spec) throw new NoValue(); return overflow(`shift of ${t} by ${k}`); }
+      return right ? x >> k : wrap(t, x << k);
+    };
+    // `xs[a..b]`: its first element and its length. An end is cut off; a negative one counts from the back.
+    const part = (e) => {
+      const { data } = array(e.arr, e.ty.slice(2), true);
+      const n = BigInt(data.length);
+      const end = (x) => { const y = x < 0n ? x + n : x; return Number(y < 0n ? 0n : y > n ? n : y); };
+      const from = end(ev(e.a));
+      return { data, from, len: Math.max(0, end(ev(e.b)) - from) };
     };
     const at = (name, ty, i) => {
       const data = array(name, ty);
@@ -105,12 +117,7 @@ export function verifier(prog, word) {
           promise(spec || !strict || inside(e.ty, x), `\`${x} as ${e.ty}\` changes the value in \`${f.name}\``);
           return wrap(e.ty, x);
         }
-        case 'sh': {
-          const x = ev(e.l);
-          const k = ev(e.r);
-          if (k >= BigInt(bits(e.ty))) { if (spec) throw new NoValue(); return overflow(`shift of ${e.ty} by ${k}`); }
-          return e.right ? x >> k : wrap(e.ty, x << k);
-        }
+        case 'sh': { const x = ev(e.l); return shift(e.right, x, ev(e.r), e.ty); }
         case 'len': return BigInt(array(e.arr).length);
         case 'idx': { const [data, i] = at(e.arr, e.ty, e.i); return data[i]; }
         case 'meth': { const x = ev(e.x); return method(e.m, e.ty, x, e.args.map(ev)); }
@@ -136,8 +143,16 @@ export function verifier(prog, word) {
       step();
       const g = callee(e.fn);
       if (e.args.length !== g.params.length) throw new Invalid(e.fn);
+      const back = [];
       const vals = e.args.map((a, i) => {
         const p = g.params[i];
+        if (a.k === 'part') {
+          if (!p.slice || a.ty !== `[]${p.ty}`) throw new Invalid(e.fn);
+          const x = part(a);
+          const own = { data: x.data.slice(x.from, x.from + x.len) };
+          if (a.mut) back.push(() => own.data.forEach((y, j) => { x.data[x.from + j] = y; }));
+          return own;
+        }
         if (a.k !== 'arr') { if (p.ty !== a.ty || p.slice || p.vec || p.mode === 'mut') throw new Invalid(e.fn); return { v: ev(a) }; }
         const x = find(a.name);
         if (p.struct) { if (x.struct !== p.struct) throw new Invalid(e.fn); return p.mode === 'mut' ? x.fields : { ...x.fields }; }
@@ -145,9 +160,13 @@ export function verifier(prog, word) {
         if (!x.box || x.ty !== p.ty) throw new Invalid(e.fn);
         return x.box;
       });
-      const r = run(g, vals);
-      depth--;
-      return r;
+      try {
+        const r = run(g, vals);
+        depth--;
+        return r;
+      } finally {
+        for (const f of back) f();
+      }
     }
     const block = (b, value) => {
       const mark = env.length;
@@ -157,7 +176,7 @@ export function verifier(prog, word) {
       env.length = mark;
       return r;
     };
-    const store = (op, get, x, t) => (op === '=' ? x : arith(op[0], get(), x, t));
+    const store = (op, get, x, t) => (op === '=' ? x : op === '<<=' || op === '>>=' ? shift(op === '>>=', get(), x, t) : arith(op[0], get(), x, t));
     const measure = (s, prev) => {
       const m = holds(s.dec);
       if (m === null) return prev;
@@ -184,11 +203,17 @@ export function verifier(prog, word) {
           env.push({ name: s.name, struct: s.struct, fields });
           return undefined;
         }
-        case 'set': { const p = place(s.name, s.e.ty); const x = ev(s.e); p.set(store(s.op, p.get, x, s.e.ty)); return undefined; }
+        case 'cut': {
+          const x = part(s.e);
+          env.push({ name: s.name, ty: s.ty, arr: { data: x.data.slice(x.from, x.from + x.len) } });
+          return undefined;
+        }
+        case 'set': { const t = s.ty ?? s.e.ty; const p = place(s.name, t); const x = ev(s.e); p.set(store(s.op, p.get, x, t)); return undefined; }
         case 'put': {
           const x = ev(s.e);
-          const [data, i] = at(s.arr, s.e.ty, s.i);
-          data[i] = store(s.op, () => data[i], x, s.e.ty);
+          const t = s.ty ?? s.e.ty;
+          const [data, i] = at(s.arr, t, s.i);
+          data[i] = store(s.op, () => data[i], x, t);
           return undefined;
         }
         case 'push': { const data = array(s.arr, s.e.ty); data.push(ev(s.e)); return undefined; }
@@ -228,7 +253,7 @@ export function verifier(prog, word) {
         case 'ret': return new Ret(ev(s.e));
         case 'do': call(s); return undefined;
         case 'claim': must(s.c, '`proof_assert`'); return undefined;
-        case 'panic': throw new Trap('panic');
+        case 'must': if (!ev(s.c)) throw new Trap('assert'); return undefined;
         default: throw new Error(s.k);
       }
     }

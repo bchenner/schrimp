@@ -35,6 +35,7 @@ export function wellFormed(f, helpers) {
     if (e.k === 'var' && look(sc, e.name) !== e.ty) ok = false;
     if (e.k === 'arr' && !look(sc, e.name)) ok = false;
     if (e.k === 'idx' && look(sc, e.arr) !== `[]${e.ty}`) ok = false;
+    if (e.k === 'part' && look(sc, e.arr, e.mut) !== e.ty) ok = false;
     if (e.k === 'len' && !look(sc, e.arr)?.startsWith('[]')) ok = false;
     if (e.k === 'call') args(sc, e);
     for (const c of [e.l, e.r, e.x, e.c, e.a, e.b, e.i, e.d, ...(e.k === 'call' ? [] : e.args ?? []), ...(e.arms ?? []).map(([, a]) => a)]) if (c?.k) ex(sc, c);
@@ -52,13 +53,14 @@ export function wellFormed(f, helpers) {
       for (const c of s.invs ?? []) ex(inside, c);
       if (s.e?.k) ex(sc, s.e);
       if (s.k === 'do') args(sc, s);
-      if (s.k === 'set' && look(sc, s.name, true) !== s.e.ty) ok = false;
-      if ((s.k === 'put' || s.k === 'push') && look(sc, s.arr, true) !== `[]${s.e.ty}`) ok = false;
+      if (s.k === 'set' && look(sc, s.name, true) !== (s.ty ?? s.e.ty)) ok = false;
+      if ((s.k === 'put' || s.k === 'push') && look(sc, s.arr, true) !== `[]${s.ty ?? s.e.ty}`) ok = false;
       if ((s.k === 'pop' || s.k === 'clear') && !look(sc, s.arr, true)?.startsWith('[]')) ok = false;
       for (const [inner, last] of [[s.t, s.a], [Array.isArray(s.e) ? s.e : null], [s.body, s.b]]) if (inner) block(inside, inner, last);
       if (s.k === 'ilet') sc.push({ name: s.name, kind: s.ty });
       if (s.k === 'let') sc.push({ name: s.name, kind: s.ty, mut: s.mut });
       if (s.k === 'vec') sc.push({ name: s.name, kind: `[]${s.ty}`, mut: true });
+      if (s.k === 'cut') sc.push({ name: s.name, kind: `[]${s.ty}`, mut: !s.view });
       if (s.k === 'slet') sc.push({ name: s.name, kind: `struct ${s.struct}`, mut: true });
     }
     if (value) ex(sc, value);
