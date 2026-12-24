@@ -1328,7 +1328,27 @@ impl<'w> Checker<'w> {
         ["d_", "grad_"].iter().filter_map(|p| n.strip_prefix(p)).any(|f| self.w.diff_fns.contains(f))
     }
 
+    /// What to write instead of `n`, if `n` is a type and has no value of that name.
+    fn only_a_type(&self, n: &str) -> Option<String> {
+        if self.local(n).is_some() || self.w.consts.contains_key(n) || self.w.fns.contains_key(n) {
+            return None;
+        }
+        if let Some(e) = self.w.enums.get(n) {
+            let variant = e.variants.first().map_or("Name", |(v, _)| v);
+            return Some(format!("`{}` is a type: its variants are written `{}::{}`", n, n, variant));
+        }
+        if self.w.structs.contains_key(n) {
+            return Some(format!("`{}` is a type: a value of it is `{} {{ .. }}`", n, n));
+        }
+        let vector = index().types.contains_key(n) && n.ends_with(|c: char| c.is_ascii_digit());
+        vector.then(|| format!("`{}` is a type: its functions are written `{}::splat(..)`", n, n))
+    }
+
     fn variable(&mut self, n: &str, span: Span) -> Ty {
+        if let Some(hint) = self.only_a_type(n) {
+            self.undefined(UNDEFINED_VARIABLE, "variable `{}`", n, span, None, std::iter::empty(), Some(hint));
+            return Ty::Unknown;
+        }
         if let Some(t) = self.name_type(n) {
             self.use_closure(&t);
             return t;
