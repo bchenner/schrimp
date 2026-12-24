@@ -33,6 +33,7 @@ pub const NOT_BOOL: &str = "TYP004";
 pub const MISSING_RETURN: &str = "TYP005";
 pub const LITERAL_RANGE: &str = "TYP006";
 pub const MISSING_FIELD: &str = "TYP007";
+pub const MISSING_ARM: &str = "TYP008";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -60,8 +61,34 @@ pub enum Ty {
     Param(String),
     /// User structs and enums, and the runtime types in `builtins::TYPES`.
     Named(String, Vec<Ty>),
+    /// A closure: its parameters and what a call gives.
+    Fn(Vec<Ty>, Box<Ty>),
     /// Found by unification while a function is checked. Not in the results.
     Var(usize),
+}
+
+/// Whether every part of the type is known.
+pub fn is_known(t: &Ty) -> bool {
+    match t {
+        Ty::Unknown | Ty::Var(_) => false,
+        Ty::Slice(t) | Ty::Vec(t) | Ty::Option(t) => is_known(t),
+        Ty::Result(t, e) => is_known(t) && is_known(e),
+        Ty::Named(_, args) => args.iter().all(is_known),
+        Ty::Fn(params, ret) => params.iter().all(is_known) && is_known(ret),
+        _ => true,
+    }
+}
+
+/// The block of `|x| { .. }`, which the parser stores as `if true { .. } else {}`.
+pub fn closure_block(body: &Expr) -> Option<&Block> {
+    match &body.kind {
+        ExprKind::IfExpr { cond, then_blk, else_blk }
+            if matches!(cond.kind, ExprKind::Bool(true)) && else_blk.stmts.is_empty() && else_blk.tail.is_none() =>
+        {
+            Some(then_blk)
+        }
+        _ => None,
+    }
 }
 
 const INTS: &[&str] = &["i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"];
@@ -79,13 +106,20 @@ impl std::fmt::Display for Ty {
             Ty::AnyFloat => write!(f, "float"),
             Ty::Slice(t) => write!(f, "[]{}", t),
             Ty::Vec(t) => write!(f, "Vec[{}]", t),
+            // `[]T?` is a slice of options.
+            Ty::Option(t) if matches!(**t, Ty::Slice(_) | Ty::Result(..)) => write!(f, "Option[{}]", t),
             Ty::Option(t) => write!(f, "{}?", t),
+            Ty::Result(t, e) if matches!(**t, Ty::Slice(_) | Ty::Result(..)) => write!(f, "Result[{}, {}]", t, e),
             Ty::Result(t, e) => write!(f, "{}!{}", t, e),
             Ty::Param(n) => write!(f, "{}", n),
             Ty::Named(n, args) if args.is_empty() => write!(f, "{}", n),
             Ty::Named(n, args) => {
                 let a: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 write!(f, "{}[{}]", n, a.join(", "))
+            }
+            Ty::Fn(params, _) => {
+                let a: Vec<String> = params.iter().map(|t| t.to_string()).collect();
+                write!(f, "closure |{}|", a.join(", "))
             }
         }
     }
@@ -98,6 +132,10 @@ pub struct TypeInfo {
     /// Per function (or `test <name>`): byte range of an expression to its type. Spans of imported
     /// functions are offsets in their own file, so they only mean something together with the name.
     pub types: HashMap<String, HashMap<(usize, usize), Ty>>,
+    /// Per function, by the same names: the type of the name that a match arm binds, by the span of the arm.
+    pub bindings: HashMap<String, HashMap<(usize, usize), Ty>>,
+    /// Per function, by the same names: where a `Vec` is used as a slice, so Rust needs a `&` there.
+    pub as_slices: HashMap<String, HashSet<(usize, usize)>>,
     /// The functions, tests and constants with a report in `diags`, by the same names.
     pub with_errors: HashSet<String>,
 }
@@ -336,6 +374,7 @@ fn subst(t: &Ty, map: &[(&str, Ty)]) -> Ty {
         Ty::Option(t) => Ty::Option(go(t)),
         Ty::Result(t, e) => Ty::Result(go(t), go(e)),
         Ty::Named(n, a) => Ty::Named(n.clone(), a.iter().map(|t| subst(t, map)).collect()),
+        Ty::Fn(a, r) => Ty::Fn(a.iter().map(|t| subst(t, map)).collect(), go(r)),
         _ => t.clone(),
     }
 }
@@ -469,6 +508,8 @@ pub fn check_types(prog: &Program) -> TypeInfo {
             if !c.diags.is_empty() {
                 info.with_errors.insert(name.clone());
             }
+            info.bindings.insert(name.clone(), std::mem::take(&mut c.bindings).into_iter().map(|(s, t)| ((s.start, s.end), c.deep(&t))).collect());
+            info.as_slices.insert(name.clone(), std::mem::take(&mut c.as_slices));
             info.types.insert(name, types);
         }
         c.diags.sort_by_key(|d| d.span.start);
@@ -526,6 +567,8 @@ enum Site<'a> {
     Branch,
     Elem,
     Arg(&'a str, usize, &'a str),
+    /// An argument of a closure in a variable.
+    Closure(&'a str, usize),
     Field(&'a str),
 }
 
@@ -541,6 +584,7 @@ impl Site<'_> {
             Site::Branch => "all branches must have the type of the first one".to_string(),
             Site::Elem => "all elements must have the type of the first one".to_string(),
             Site::Arg(f, i, p) => format!("argument {} (`{}`) of `{}`", i + 1, p, f),
+            Site::Closure(f, i) => format!("argument {} of the closure `{}`: another call or its body fixes this type", i + 1, f),
             Site::Field(n) => format!("field `{}` has this type", n),
         }
     }
@@ -576,6 +620,8 @@ struct Checker<'w> {
     lits: Vec<Lit>,
     /// `-x` where the type of `x` was not known yet.
     negated: Vec<(Span, Ty)>,
+    as_slices: HashSet<(usize, usize)>,
+    bindings: Vec<(Span, Ty)>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
@@ -612,6 +658,8 @@ impl<'w> Checker<'w> {
             spans: Vec::new(),
             lits: Vec::new(),
             negated: Vec::new(),
+            as_slices: HashSet::new(),
+            bindings: Vec::new(),
             shifts: Vec::new(),
             tps: Vec::new(),
             ret: None,
@@ -702,8 +750,9 @@ impl<'w> Checker<'w> {
                 }
             }
         }
+        let complete = self.spans.iter().all(|(_, t)| is_known(&self.deep(t)));
         for lit in std::mem::take(&mut self.lits) {
-            self.literal_fits(&lit);
+            self.literal_fits(&lit, complete);
         }
         for (span, k, ty) in std::mem::take(&mut self.shifts) {
             if let Ty::Int(n) = self.shallow(&ty) {
@@ -718,11 +767,16 @@ impl<'w> Checker<'w> {
         spans.into_iter().map(|(s, t)| ((s.start, s.end), self.deep(&t))).collect()
     }
 
-    fn literal_fits(&mut self, lit: &Lit) {
+    /// `complete`: the type of every expression is known, so rustc cannot know more about this number.
+    fn literal_fits(&mut self, lit: &Lit, complete: bool) {
         if self.gpu {
             return;
         }
-        match (&lit.value, self.shallow(&lit.ty)) {
+        match (&lit.value, self.seen(&lit.ty)) {
+            (LitValue::Int(v), Ty::AnyInt) if complete && i32::try_from(*v).is_err() => {
+                let msg = format!("literal `{}` does not fit in `i32`, the type of a number that nothing else gives one", v);
+                self.report(LITERAL_RANGE, msg, lit.span, "give it a type: `let x: i64 = ..` or `.. as i64`");
+            }
             (LitValue::Int(v), Ty::Int(n)) => {
                 let (lo, hi) = int_type_range(n).expect("INTS have a range");
                 if *v < lo || *v > hi {
@@ -822,6 +876,7 @@ impl<'w> Checker<'w> {
             Ty::Option(t) => Ty::Option(go(&t)),
             Ty::Result(t, e) => Ty::Result(go(&t), go(&e)),
             Ty::Named(n, a) => Ty::Named(n, a.iter().map(|t| self.deep(t)).collect()),
+            Ty::Fn(a, r) => Ty::Fn(a.iter().map(|t| self.deep(t)).collect(), go(&r)),
             t => t,
         }
     }
@@ -845,6 +900,7 @@ impl<'w> Checker<'w> {
             Ty::Slice(t) | Ty::Vec(t) | Ty::Option(t) => self.contains_var(&t, var),
             Ty::Result(t, e) => self.contains_var(&t, var) || self.contains_var(&e, var),
             Ty::Named(_, a) => a.iter().any(|t| self.contains_var(t, var)),
+            Ty::Fn(a, r) => a.iter().any(|t| self.contains_var(t, var)) || self.contains_var(&r, var),
             _ => false,
         }
     }
@@ -874,21 +930,23 @@ impl<'w> Checker<'w> {
                 }
                 ok
             }
-            // A `Vec` borrows as a slice.
-            (Ty::Slice(x) | Ty::Vec(x), Ty::Slice(y)) | (Ty::Slice(x), Ty::Vec(y)) | (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
+            (Ty::Slice(x), Ty::Slice(y)) | (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
             (Ty::Option(x), Ty::Option(y)) => self.unify(x, y),
             (Ty::Result(x, e), Ty::Result(y, f)) => self.unify(x, y) & self.unify(e, f),
             (Ty::Named(n, x), Ty::Named(m, y)) => {
                 n == m && (x.len() != y.len() || x.iter().zip(y).fold(true, |ok, (x, y)| self.unify(x, y) & ok))
             }
+            // Every closure has a type of its own.
+            (Ty::Fn(..), Ty::Fn(..)) => true,
             _ => a == b,
         }
     }
 
-    /// Whether a value of type `got` can go where `want` is needed.
+    /// Whether a value of type `got` can go where `want` is needed. A `Vec` borrows as a slice, but not
+    /// inside another type: `Vec[T]?` is not `Option[[]T]`.
     fn fits(&mut self, want: &Ty, got: &Ty) -> bool {
-        if let (Ty::Vec(_), Ty::Slice(_)) = (self.shallow(want), self.shallow(got)) {
-            return false;
+        if let (Ty::Slice(x), Ty::Vec(y)) = (self.shallow(want), self.shallow(got)) {
+            return self.unify(&x, &y);
         }
         self.unify(want, got)
     }
@@ -1311,6 +1369,8 @@ impl<'w> Checker<'w> {
                 let t = self.infer(e);
                 if !self.fits(want, &t) {
                     self.mismatch(want, &t, Some(e), e.span, site);
+                } else if let (Ty::Slice(_), Ty::Vec(_)) = (self.shallow(want), self.shallow(&t)) {
+                    self.as_slices.insert((e.span.start, e.span.end));
                 }
                 return want.clone();
             }
@@ -1372,18 +1432,21 @@ impl<'w> Checker<'w> {
                 self.comptime(b, &t, Site::Branch)
             }
             ExprKind::Closure { params, body } => {
-                self.scopes.push(params.iter().map(|p| (p.clone(), Ty::Unknown)).collect());
-                self.in_closure(|c| match &body.kind {
-                    // The parser stores `|x| { .. }` as `if true { .. } else {}`.
-                    ExprKind::IfExpr { cond, then_blk, else_blk }
-                        if matches!(cond.kind, ExprKind::Bool(true)) && else_blk.stmts.is_empty() && else_blk.tail.is_none() =>
-                    {
-                        c.block(then_blk, None)
+                let types: Vec<Ty> = params.iter().map(|_| self.fresh(Kind::Any)).collect();
+                self.scopes.push(params.iter().cloned().zip(types.iter().cloned()).collect());
+                let ret = self.fresh(Kind::Any);
+                self.in_closure(|c| {
+                    c.ret = Some(ret.clone());
+                    let t = match closure_block(body) {
+                        Some(b) => c.block(b, None),
+                        None => c.infer(body),
+                    };
+                    if t != Ty::Never {
+                        c.unify(&ret, &t);
                     }
-                    _ => c.infer(body),
                 });
                 self.scopes.pop();
-                Ty::Unknown
+                Ty::Fn(types, Box::new(ret))
             }
             ExprKind::Try(x) => {
                 let t = self.infer(x);
@@ -1453,7 +1516,51 @@ impl<'w> Checker<'w> {
             all_diverge &= self.diverged;
         }
         self.diverged = before || all_diverge;
+        self.every_case(&on, arms, scrutinee.span);
         ty
+    }
+
+    /// A `match` needs an arm for every value.
+    fn every_case(&mut self, on: &Ty, arms: &[MatchArm], span: Span) {
+        let is_name = |n: &str| n != "None" && !self.w.consts.contains_key(n);
+        if arms.iter().any(|a| matches!(&a.pattern, Pattern::Wildcard) || matches!(&a.pattern, Pattern::Ident(n) if is_name(n))) {
+            return;
+        }
+        let has = |v: &str| {
+            arms.iter().any(|a| match &a.pattern {
+                Pattern::EnumVariant { variant, .. } => variant == v,
+                Pattern::Ident(n) => n == v,
+                Pattern::Bool(b) => b.to_string() == v,
+                _ => false,
+            })
+        };
+        let seen = self.seen(on);
+        let cases: Vec<(String, bool)> = match &seen {
+            Ty::Bool => ["true", "false"].map(|v| (v.to_string(), false)).to_vec(),
+            Ty::Option(_) => vec![("Some".to_string(), true), ("None".to_string(), false)],
+            Ty::Result(..) => ["Ok", "Err"].map(|v| (v.to_string(), true)).to_vec(),
+            Ty::Named(n, _) => match self.w.enums.get(n) {
+                Some(e) => e.variants.iter().map(|(v, p)| (v.clone(), p.is_some())).collect(),
+                None => return,
+            },
+            // Enough arms can cover an `i8` or `u8`.
+            Ty::Int(_) | Ty::AnyInt | Ty::Str if arms.len() < 256 => {
+                let msg = format!("this `match` on `{}` does not cover every value", self.deep(&seen));
+                self.report(MISSING_ARM, msg, span, "add an arm `_ => ..` for all other values");
+                return;
+            }
+            _ => return,
+        };
+        let of = if let Ty::Named(n, _) = &seen { format!("{}::", n) } else { String::new() };
+        let missing: Vec<String> = cases
+            .iter()
+            .filter(|(v, _)| !has(v))
+            .map(|(v, holds)| format!("`{}{}{}`", of, v, if *holds { "(x)" } else { "" }))
+            .collect();
+        if !missing.is_empty() {
+            let msg = format!("this `match` has no arm for {}", missing.join(", "));
+            self.report(MISSING_ARM, msg, span, "add the arm, or `_ => ..` for all other values");
+        }
     }
 
     /// `check`, but keeps `Never` so that a `match` that always leaves is known to leave.
@@ -1473,6 +1580,7 @@ impl<'w> Checker<'w> {
             Pattern::Ident(n) => {
                 // A constant or `None` is compared, any other name is bound.
                 if n != "None" && !self.w.consts.contains_key(n) {
+                    self.bindings.push((span, on.clone()));
                     self.bind(n, on.clone());
                 }
             }
@@ -1496,6 +1604,7 @@ impl<'w> Checker<'w> {
             Pattern::EnumVariant { enum_name, variant, bind } => {
                 let payload = self.variant_pattern(enum_name.as_deref(), variant, bind.is_some(), on, span);
                 if let Some(b) = bind {
+                    self.bindings.push((span, payload.clone()));
                     self.bind(b, payload);
                 }
             }
@@ -1741,7 +1850,11 @@ impl<'w> Checker<'w> {
             return;
         }
         let ordered = matches!(op, BinOp::Eq | BinOp::Ne) || !(self.is_user_type(&a) || self.is_user_type(&b));
-        if !ordered || !self.unify(l.1, r.1) {
+        let same = match (&a, &b) {
+            (Ty::Vec(x), Ty::Slice(y)) | (Ty::Slice(x), Ty::Vec(y)) => self.unify(x, y),
+            _ => self.unify(l.1, r.1),
+        };
+        if !ordered || !same {
             self.bad_operands(op.as_str(), l, r, span);
         }
     }
@@ -1805,9 +1918,20 @@ impl<'w> Checker<'w> {
                 return Ty::Unknown;
             }
         };
-        if self.local(name).is_some() {
-            self.infer_args(args);
-            return Ty::Unknown;
+        if let Some(t) = self.local(name).cloned() {
+            let Ty::Fn(params, ret) = self.shallow(&t) else {
+                self.infer_args(args);
+                return Ty::Unknown;
+            };
+            if params.len() != args.len() {
+                self.infer_args(args);
+                self.argument_count(name, &[params.len()], args.len(), span);
+                return *ret;
+            }
+            for (i, (a, p)) in args.iter().zip(&params).enumerate() {
+                self.check(&a.expr, p, Site::Closure(name, i));
+            }
+            return *ret;
         }
         if self.w.lemmas.contains(name) || (name == "proof_assert" && !self.w.fns.contains_key(name)) {
             args.iter().for_each(|a| self.proof(&a.expr));

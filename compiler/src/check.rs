@@ -7,6 +7,7 @@ use crate::ast_walk::{Visit, comptime_fns_called, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::ownership::check_ownership;
 use crate::typeck::check_types;
 use crate::verify_gpu::verify_gpu_program;
 
@@ -678,8 +679,15 @@ pub fn check_program_with_options(
     check_autodiff(prog, &mut diags);
     let _ = verify_gpu_program(prog, &mut diags);
 
-    // 5. Undefined names and type errors (NAM001-006, TYP001-007)
-    diags.extend(check_types(prog).diags);
+    // 5. Undefined names and type errors (NAM001-006, TYP001-008)
+    let types = check_types(prog);
+    // 6. Values that moved, are borrowed or are gone (OWN002, OWN003, OWN007-009)
+    for d in check_ownership(prog, &types).diags {
+        if !diags.iter().any(|o| o.span.start == d.span.start && o.code.starts_with("OWN")) {
+            diags.push(d);
+        }
+    }
+    diags.extend(types.diags);
 
     diags
 }

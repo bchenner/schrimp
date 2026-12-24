@@ -684,3 +684,107 @@ pub const OPEN_RECORD_METHODS: Methods = Methods {
     statics: &["fn from_json(s: Any) Self!str"],
     also: "",
 };
+
+/// What a call of a method does with its receiver.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SelfUse {
+    Read,
+    Change,
+    /// The receiver is used up, unless it copies by itself.
+    Take,
+}
+
+/// Receiver, the methods that change it, the methods that use it up. All others only read, and so does
+/// everything on a type that is not here. The tests in `typeck.rs` ask rustc about every row above.
+const SELF_USES: &[(&str, &str, &str)] = &[
+    ("Vec",
+     "push pop insert remove swap_remove truncate clear reserve resize extend_from_slice split_off dedup as_mut_slice append \
+dedup_by dedup_by_key drain extend extend_from_within retain retain_mut reserve_exact resize_with set_len shrink_to \
+shrink_to_fit splice extract_if pop_if",
+     "into_iter into_boxed_slice leak"),
+    // Also those of `Vec`, which is a slice too.
+    ("[]",
+     "sort sort_f64 reverse swap fill copy_from_slice clone_from_slice rotate_left rotate_right copy_within fill_with sort_by \
+sort_by_key sort_by_cached_key sort_unstable sort_unstable_by sort_unstable_by_key iter_mut get_mut first_mut last_mut \
+chunks_mut chunks_exact_mut split_at_mut split_first_mut split_last_mut select_nth_unstable swap_with_slice as_mut_ptr",
+     ""),
+    ("str",
+     "clear push push_str insert insert_str pop remove truncate retain drain extend replace_range make_ascii_lowercase \
+make_ascii_uppercase as_mut_str reserve shrink_to_fit",
+     "into_bytes into_boxed_str leak"),
+    ("Option",
+     "take replace insert get_or_insert get_or_insert_with get_or_insert_default as_mut iter_mut take_if",
+     "unwrap unwrap_or unwrap_or_default unwrap_or_else expect ok_or ok_or_else or or_else xor and and_then filter flatten map \
+map_or map_or_else map_or_default into_iter zip unzip transpose is_some_and is_none_or inspect max min clamp"),
+    ("Result",
+     "as_mut iter_mut",
+     "unwrap unwrap_err unwrap_or unwrap_or_default unwrap_or_else expect expect_err ok err or or_else and and_then flatten \
+map map_err map_or map_or_else map_or_default into_iter transpose is_ok_and is_err_and inspect inspect_err max min clamp"),
+    ("DetMap", "insert remove", ""),
+    ("FastDetMap", "insert", ""),
+    ("Arena", "insert set remove clear", ""),
+    ("DenseArena", "insert set remove clear", ""),
+    ("Signal", "set", ""),
+    ("SoaVec", "push pop set swap_remove", ""),
+    ("ViewMut", "set", "split_at"),
+];
+
+/// `on` is the name of the type: `Vec`, `[]`, `str`, `Option`, `Result`, or that of a runtime type.
+pub fn self_use(on: &str, method: &str) -> SelfUse {
+    let has = |list: &str| list.split_whitespace().any(|m| m == method);
+    for (name, changes, takes) in SELF_USES {
+        if *name == on || (on == "Vec" && *name == "[]") {
+            if has(changes) {
+                return SelfUse::Change;
+            }
+            if has(takes) {
+                return SelfUse::Take;
+            }
+        }
+    }
+    SelfUse::Read
+}
+
+/// The argument is only read, so codegen passes `&x`: keys that are looked up, and text.
+pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
+    match on {
+        "str" => matches!(
+            method,
+            "contains" | "starts_with" | "ends_with" | "push_str" | "find" | "rfind" | "split" | "rsplit" | "split_once" | "rsplit_once"
+                | "matches" | "trim_start_matches" | "trim_end_matches" | "strip_prefix" | "strip_suffix" | "replace" | "replacen"
+                | "eq_ignore_ascii_case"
+        ) || (method == "insert_str" && i == 1),
+        "Option" | "Result" => method == "expect" || method == "expect_err",
+        "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
+        "Vec" | "[]" => i == 0 && method == "contains",
+        _ => false,
+    }
+}
+
+/// Functions that only look at their arguments.
+pub fn reads_args(name: &str) -> bool {
+    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault")
+}
+
+/// Functions that only look at their first argument.
+pub fn reads_first(name: &str) -> bool {
+    name.starts_with("tex_") && name != "tex_store_2d"
+}
+
+pub fn is_number_type(name: &str) -> bool {
+    matches!(name, "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64")
+}
+
+/// Whether a value of a runtime type copies by itself. `None`: not known.
+pub fn copies(name: &str) -> Option<bool> {
+    const COPY: &[&str] = &[
+        "Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io", "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
+        "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf",
+    ];
+    const OWN: &[&str] = &["Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut"];
+    if COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
+        Some(true)
+    } else {
+        OWN.contains(&name).then_some(false)
+    }
+}

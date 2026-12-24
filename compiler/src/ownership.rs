@@ -1,0 +1,1691 @@
+//! Finds values that are used after they moved away, taken out of something borrowed, changed while a
+//! slice of them is in use, or used longer than they live: what rustc's borrow checker would report on
+//! the generated code, said about the `.smp` source.
+//!
+//! Every function becomes a graph of [`Act`]s in the order in which the generated code runs. A slice is a
+//! loan on the place it was made from, and lives as long as a variable that holds it is still read. The
+//! rules follow what `codegen_rust.rs` writes: where it passes `&x`, `x` is read here, and where it
+//! passes `x`, a value that does not copy by itself moves.
+//!
+//! Like `typeck.rs`, this reports only what is certain: a type that is not known never causes a report.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use crate::ast::*;
+use crate::ast_walk::{place_root, plain_range, vector_load, vector_store};
+use crate::builtins::{self, SelfUse};
+use crate::codegen_rust::is_copy_value_type;
+use crate::span::{Applicability, Diagnostic, Span};
+use crate::typeck::{Ty, TypeInfo, closure_block};
+
+const MOVED: &str = "OWN002";
+const NOT_MUT: &str = "OWN003";
+const BORROWED: &str = "OWN007";
+const IN_USE: &str = "OWN008";
+const OUTLIVES: &str = "OWN009";
+
+/// Byte range of a match arm.
+pub type ArmSpan = (usize, usize);
+
+#[derive(Default)]
+pub struct Ownership {
+    pub diags: Vec<Diagnostic>,
+    /// Per function (or `test <name>`): the match arms whose name only borrows the value, because the
+    /// arm does not take it. They become `ref x` patterns.
+    pub ref_arms: HashMap<String, HashSet<ArmSpan>>,
+}
+
+struct World<'a> {
+    fns: HashMap<&'a str, &'a FnSig>,
+    lemmas: HashSet<&'a str>,
+    /// Structs and enums of the program: whether they are marked `@copy`.
+    own_types: HashMap<&'a str, bool>,
+}
+
+pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
+    let mut w = World { fns: HashMap::new(), lemmas: HashSet::new(), own_types: HashMap::new() };
+    let has = |attrs: &[Attr], name: &str| attrs.iter().any(|a| a.name == name);
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                if has(&f.sig.attrs, "lemma") {
+                    w.lemmas.insert(&f.sig.name);
+                }
+                w.fns.insert(&f.sig.name, &f.sig);
+            }
+            Item::Struct(s) => drop(w.own_types.insert(&s.name, has(&s.attrs, "copy"))),
+            Item::Enum(e) => drop(w.own_types.insert(&e.name, has(&e.attrs, "copy"))),
+            _ => {}
+        }
+    }
+    let mut out = Ownership::default();
+    for (i, item) in prog.items.iter().enumerate() {
+        let (name, body, sig) = match item {
+            Item::Fn(f) if !f.sig.is_gpu && !has(&f.sig.attrs, "lemma") => (f.sig.name.clone(), &f.body, Some(&f.sig)),
+            Item::Test(t) => (format!("test {}", t.name), &t.body, None),
+            _ => continue,
+        };
+        let Some(of) = types.types.get(&name) else { continue };
+        let empty = HashMap::new();
+        let none = HashSet::new();
+        let facts = Facts {
+            types: of,
+            bindings: types.bindings.get(&name).unwrap_or(&empty),
+            as_slices: types.as_slices.get(&name).unwrap_or(&none),
+        };
+        let mut b = Body::new(&w, facts);
+        b.function(body, sig);
+        let mut diags = b.finish();
+        if !types.with_errors.contains(&name) && i >= prog.imported {
+            diags.sort_by_key(|d| d.span.start);
+            out.diags.append(&mut diags);
+        }
+        out.ref_arms.insert(name, b.ref_arms);
+    }
+    out
+}
+
+/// What the type checker found out about one function.
+#[derive(Clone, Copy)]
+struct Facts<'a> {
+    types: &'a HashMap<(usize, usize), Ty>,
+    bindings: &'a HashMap<ArmSpan, Ty>,
+    as_slices: &'a HashSet<(usize, usize)>,
+}
+
+type LocalId = usize;
+type LoanId = usize;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Holder {
+    /// The variable is the value.
+    Own,
+    /// `&T` in Rust: a read parameter, or a slice.
+    Ref,
+    /// `&mut T` in Rust: a `mut` parameter.
+    MutRef,
+    /// Not known what it is.
+    Open,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Origin {
+    Param,
+    Let,
+    /// A value without a name.
+    Temp,
+    /// The name of a pattern, a loop or a closure parameter.
+    Pattern,
+}
+
+#[derive(Clone)]
+struct Local {
+    name: String,
+    holder: Holder,
+    origin: Origin,
+    is_mut: bool,
+    decl: Span,
+    /// Where `mut ` goes to make it changeable.
+    add_mut: Option<usize>,
+    closure: Option<ClosureUse>,
+    is_slice: bool,
+    /// Declared outside of the closure whose body this is.
+    outside: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ClosureUse {
+    /// It changes something it uses from outside.
+    changes: bool,
+    /// It takes something it uses from outside, so it can run only once.
+    once: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Step {
+    Field(String),
+    Elem,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Place {
+    local: LocalId,
+    path: Vec<Step>,
+}
+
+impl Place {
+    fn step(mut self, s: Step) -> Place {
+        self.path.push(s);
+        self
+    }
+
+    fn overlaps(&self, o: &Place) -> bool {
+        self.local == o.local && self.path.iter().zip(&o.path).all(|(a, b)| a == b)
+    }
+}
+
+#[derive(Clone)]
+struct Loan {
+    place: Place,
+    is_mut: bool,
+    span: Span,
+}
+
+/// What a value borrows: a loan of its own, or whatever a variable holds.
+#[derive(Clone, Copy)]
+enum Src {
+    Loan(LoanId),
+    Of(LocalId),
+}
+
+#[derive(Clone)]
+enum Act {
+    Read(Place, Span),
+    /// `place = ..`, or a change of a part of it.
+    Write(Place, Span),
+    Move(Place, Span, &'static str),
+    Borrow(LoanId),
+    /// The variable now holds these. `add`: besides what it held before.
+    Hold { local: LocalId, srcs: Vec<Src>, add: bool },
+    Use(LocalId),
+    Dead(LocalId),
+    Return(Vec<Src>, Span),
+}
+
+#[derive(Clone, Default)]
+struct Node {
+    acts: Vec<Act>,
+    next: Vec<usize>,
+    /// Some way from the start leads here.
+    reached: bool,
+}
+
+struct Loop {
+    head: usize,
+    exit: usize,
+    scopes: usize,
+}
+
+struct Body<'a> {
+    w: &'a World<'a>,
+    facts: Facts<'a>,
+    /// Whether what `ret` gives can borrow.
+    gives_slice: bool,
+    copy_tps: HashSet<String>,
+    nodes: Vec<Node>,
+    at: usize,
+    locals: Vec<Local>,
+    loans: Vec<Loan>,
+    scopes: Vec<Vec<(String, LocalId)>>,
+    loops: Vec<Loop>,
+    /// Values without a name in the current statement.
+    temps: Vec<LocalId>,
+    diags: Vec<Diagnostic>,
+    ref_arms: HashSet<ArmSpan>,
+    /// Arms that take the value.
+    value_arms: HashSet<ArmSpan>,
+    /// Bindings of `ref` arms whose value was taken, with the loans they would need.
+    taken: HashSet<LocalId>,
+    /// Bindings that may become values if the arm takes them.
+    may_take: HashSet<LocalId>,
+    reported: HashSet<(String, usize)>,
+}
+
+/// State before an act.
+#[derive(Clone, Default, PartialEq)]
+struct State {
+    moved: BTreeMap<(LocalId, Vec<Step>), (Span, &'static str)>,
+    holds: BTreeMap<LocalId, BTreeSet<LoanId>>,
+    issued: BTreeSet<LoanId>,
+}
+
+impl State {
+    /// Adds what holds on another way to the same point. True if something is new.
+    fn join(&mut self, o: &State) -> bool {
+        let mut new = false;
+        for (k, v) in &o.moved {
+            if !self.moved.contains_key(k) {
+                self.moved.insert(k.clone(), *v);
+                new = true;
+            }
+        }
+        for (k, v) in &o.holds {
+            let mine = self.holds.entry(*k).or_default();
+            for x in v {
+                new |= mine.insert(*x);
+            }
+        }
+        for x in &o.issued {
+            new |= self.issued.insert(*x);
+        }
+        new
+    }
+
+    fn of(&self, srcs: &[Src]) -> BTreeSet<LoanId> {
+        let mut out = BTreeSet::new();
+        for s in srcs {
+            match s {
+                Src::Loan(l) => drop(out.insert(*l)),
+                Src::Of(v) => out.extend(self.holds.get(v).into_iter().flatten()),
+            }
+        }
+        out
+    }
+
+    fn step(&mut self, act: &Act) {
+        match act {
+            Act::Read(..) | Act::Use(_) | Act::Return(..) => {}
+            Act::Borrow(l) => drop(self.issued.insert(*l)),
+            Act::Move(p, span, how) => drop(self.moved.insert((p.local, p.path.clone()), (*span, *how))),
+            Act::Write(p, _) => self.moved.retain(|(l, path), _| *l != p.local || !path.starts_with(&p.path)),
+            Act::Hold { local, srcs, add } => {
+                let new = self.of(srcs);
+                if *add {
+                    self.holds.entry(*local).or_default().extend(new);
+                } else {
+                    self.holds.insert(*local, new);
+                }
+            }
+            Act::Dead(l) => {
+                self.moved.retain(|(x, _), _| x != l);
+                self.holds.remove(l);
+            }
+        }
+    }
+}
+
+/// Goes from the variables read later than an act to those read later than the act before it.
+fn live_before(live: &mut BTreeSet<LocalId>, act: &Act) {
+    let srcs_of = |live: &mut BTreeSet<LocalId>, srcs: &[Src]| {
+        for s in srcs {
+            if let Src::Of(l) = s {
+                live.insert(*l);
+            }
+        }
+    };
+    match act {
+        Act::Write(p, _) if p.path.is_empty() => drop(live.remove(&p.local)),
+        Act::Read(p, _) | Act::Write(p, _) | Act::Move(p, ..) => drop(live.insert(p.local)),
+        Act::Use(l) => drop(live.insert(*l)),
+        Act::Borrow(_) => {}
+        Act::Hold { local, srcs, add } => {
+            if !*add {
+                live.remove(local);
+            }
+            srcs_of(live, srcs);
+        }
+        Act::Dead(l) => drop(live.remove(l)),
+        Act::Return(srcs, _) => srcs_of(live, srcs),
+    }
+}
+
+impl<'a> Body<'a> {
+    fn new(w: &'a World<'a>, facts: Facts<'a>) -> Self {
+        Body {
+            w,
+            facts,
+            gives_slice: false,
+            copy_tps: HashSet::new(),
+            nodes: vec![Node { reached: true, ..Node::default() }],
+            at: 0,
+            locals: Vec::new(),
+            loans: Vec::new(),
+            scopes: vec![Vec::new()],
+            loops: Vec::new(),
+            temps: Vec::new(),
+            diags: Vec::new(),
+            ref_arms: HashSet::new(),
+            value_arms: HashSet::new(),
+            taken: HashSet::new(),
+            may_take: HashSet::new(),
+            reported: HashSet::new(),
+        }
+    }
+
+    // --- types ---
+
+    fn ty(&self, e: &Expr) -> Ty {
+        self.facts.types.get(&(e.span.start, e.span.end)).cloned().unwrap_or(Ty::Unknown)
+    }
+
+    /// Whether a use of the value leaves the original usable. `None`: not known.
+    fn copies(&self, t: &Ty) -> Option<bool> {
+        match t {
+            Ty::Unknown | Ty::Var(_) | Ty::Never | Ty::Fn(..) => None,
+            Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Slice(_) => Some(true),
+            Ty::Str | Ty::Vec(_) => Some(false),
+            Ty::Option(t) => self.copies(t),
+            Ty::Result(t, e) => match (self.copies(t), self.copies(e)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            Ty::Param(n) => Some(self.copy_tps.contains(n)),
+            Ty::Named(n, args) => match self.w.own_types.get(n.as_str()) {
+                Some(false) => Some(false),
+                Some(true) if args.is_empty() => Some(true),
+                Some(true) => args.iter().map(|a| self.copies(a)).find(|c| *c != Some(true)).unwrap_or(Some(true)),
+                None => builtins::copies(n),
+            },
+        }
+    }
+
+    fn may_borrow(t: &Ty) -> bool {
+        match t {
+            Ty::Slice(_) | Ty::Fn(..) => true,
+            Ty::Vec(t) | Ty::Option(t) => Self::may_borrow(t),
+            Ty::Result(t, e) => Self::may_borrow(t) || Self::may_borrow(e),
+            Ty::Named(n, args) => n.starts_with("StridedView") || n.starts_with("View") || args.iter().any(Self::may_borrow),
+            _ => false,
+        }
+    }
+
+    // --- the graph ---
+
+    fn act(&mut self, a: Act) {
+        self.nodes[self.at].acts.push(a);
+    }
+
+    fn node(&mut self) -> usize {
+        self.nodes.push(Node::default());
+        self.nodes.len() - 1
+    }
+
+    fn edge(&mut self, from: usize, to: usize) {
+        self.nodes[from].next.push(to);
+        self.nodes[to].reached |= self.nodes[from].reached;
+    }
+
+    /// Goes on in a new node that comes after `from`.
+    fn after(&mut self, from: usize) -> usize {
+        let n = self.node();
+        self.edge(from, n);
+        self.at = n;
+        n
+    }
+
+    /// The code after a `ret` or `break`: nothing leads there.
+    fn unreachable(&mut self) {
+        self.at = self.node();
+    }
+
+    fn local(&mut self, name: &str, holder: Holder, origin: Origin, is_mut: bool, decl: Span) -> LocalId {
+        self.locals.push(Local {
+            name: name.to_string(),
+            holder,
+            origin,
+            is_mut,
+            decl,
+            add_mut: None,
+            closure: None,
+            is_slice: false,
+            outside: false,
+        });
+        self.locals.len() - 1
+    }
+
+    fn bind(&mut self, name: &str, id: LocalId) {
+        self.scopes.last_mut().expect("a scope is open").push((name.to_string(), id));
+    }
+
+    fn find(&self, name: &str) -> Option<LocalId> {
+        self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name).map(|(_, l)| *l)
+    }
+
+    /// A value without a name, which lives to the end of the statement.
+    fn temp(&mut self, srcs: Vec<Src>, span: Span) -> LocalId {
+        let t = self.local("", Holder::Own, Origin::Temp, true, span);
+        self.act(Act::Hold { local: t, srcs, add: false });
+        self.temps.push(t);
+        t
+    }
+
+    fn end_statement(&mut self) {
+        for t in std::mem::take(&mut self.temps) {
+            self.act(Act::Dead(t));
+        }
+    }
+
+    fn end_scope(&mut self) {
+        for (_, l) in self.scopes.pop().expect("a scope is open").into_iter().rev() {
+            self.act(Act::Dead(l));
+        }
+    }
+
+    // --- reports ---
+
+    fn report(&mut self, code: &str, span: Span, msg: String, label: String, other: Option<(Span, &str)>) {
+        if !self.reported.insert((code.to_string(), span.start)) {
+            return;
+        }
+        let mut d = Diagnostic::error(code, msg, span, label);
+        if let Some((at, what)) = other {
+            d = d.with_secondary(at, what);
+        }
+        self.diags.push(d);
+    }
+
+    fn show(&self, p: &Place) -> String {
+        let l = &self.locals[p.local];
+        let mut s = if l.origin == Origin::Temp { "a value without a name".to_string() } else { l.name.clone() };
+        for step in &p.path {
+            match step {
+                Step::Field(f) if f.starts_with("::") => {}
+                Step::Field(f) => {
+                    s.push('.');
+                    s.push_str(f);
+                }
+                Step::Elem => s.push_str("[..]"),
+            }
+        }
+        s
+    }
+
+    // --- functions, blocks, statements ---
+
+    fn function(&mut self, body: &Block, sig: Option<&FnSig>) {
+        if let Some(sig) = sig {
+            for tp in &sig.type_params {
+                if tp.bounds.iter().any(|b| b == "Copy" || b == "Num") {
+                    self.copy_tps.insert(tp.name.clone());
+                }
+            }
+            for p in &sig.params {
+                let is_tp = matches!(&p.ty, TypeExpr::Named(n, a) if a.is_empty() && sig.type_params.iter().any(|t| &t.name == n));
+                let holder = match p.mode {
+                    ParamMode::Cap => Holder::Open,
+                    ParamMode::Mut | ParamMode::Out => Holder::MutRef,
+                    _ if matches!(p.ty, TypeExpr::Slice(_)) => Holder::Ref,
+                    ParamMode::Read if !is_tp && !is_copy_value_type(&p.ty) => Holder::Ref,
+                    ParamMode::Read | ParamMode::Move => Holder::Own,
+                };
+                let is_mut = !matches!(p.mode, ParamMode::Read | ParamMode::Cap);
+                let id = self.local(&p.name, holder, Origin::Param, is_mut, p.span);
+                self.bind(&p.name, id);
+            }
+        }
+        self.gives_slice = sig.is_some_and(|s| s.ret.format().contains("[]"));
+        self.scopes.push(Vec::new());
+        self.whole_body(body);
+        self.end_scope();
+    }
+
+    fn whole_body(&mut self, body: &Block) {
+        let srcs = self.statements(body);
+        self.give(srcs, body.tail.as_ref().map_or(body.span, |t| t.span));
+        self.end_statement();
+        self.end_scope();
+    }
+
+    /// The function ends here with this value.
+    fn give(&mut self, srcs: Vec<Src>, span: Span) {
+        let srcs = if self.gives_slice { srcs } else { Vec::new() };
+        self.act(Act::Return(srcs, span));
+    }
+
+    /// Returns what the value of the block borrows.
+    fn block(&mut self, b: &Block) -> Vec<Src> {
+        let outer = std::mem::take(&mut self.temps);
+        self.scopes.push(Vec::new());
+        let srcs = self.statements(b);
+        let srcs = self.leave_block(srcs, b.span);
+        self.temps.extend(outer);
+        srcs
+    }
+
+    fn statements(&mut self, b: &Block) -> Vec<Src> {
+        let mut srcs = Vec::new();
+        for (i, st) in b.stmts.iter().enumerate() {
+            match st {
+                // Rust reads an `if` at the end of a block as its value.
+                Stmt::If { cond, then_blk, else_blk: Some(e), .. } if b.tail.is_none() && i + 1 == b.stmts.len() => {
+                    srcs = self.if_value(cond, then_blk, e);
+                }
+                _ => {
+                    self.stmt(st);
+                    self.end_statement();
+                }
+            }
+        }
+        if let Some(t) = &b.tail {
+            srcs = self.value(t, "it is the value of the block");
+        }
+        srcs
+    }
+
+    /// The variables of a block die, its value stays.
+    fn leave_block(&mut self, srcs: Vec<Src>, span: Span) -> Vec<Src> {
+        if srcs.is_empty() {
+            self.end_statement();
+            self.end_scope();
+            return srcs;
+        }
+        let inner = std::mem::take(&mut self.temps);
+        let t = self.temp(srcs, span);
+        inner.into_iter().for_each(|t| self.act(Act::Dead(t)));
+        self.end_scope();
+        vec![Src::Of(t)]
+    }
+
+    fn if_value(&mut self, cond: &Expr, then_blk: &Block, else_blk: &Block) -> Vec<Src> {
+        self.value(cond, "");
+        let from = self.at;
+        let out = self.temp(Vec::new(), cond.span);
+        let mut ends = Vec::new();
+        for b in [then_blk, else_blk] {
+            self.after(from);
+            let srcs = self.block(b);
+            self.act(Act::Hold { local: out, srcs, add: false });
+            ends.push(self.at);
+        }
+        self.join(&ends);
+        vec![Src::Of(out)]
+    }
+
+    fn join(&mut self, ends: &[usize]) {
+        self.at = self.node();
+        for e in ends {
+            self.edge(*e, self.at);
+        }
+    }
+
+    fn stmt(&mut self, st: &Stmt) {
+        match st {
+            Stmt::Let { is_ghost: true, name, name_span, .. } => {
+                let id = self.local(name, Holder::Open, Origin::Let, true, *name_span);
+                self.bind(name, id);
+            }
+            Stmt::Let { is_mut, name, name_span, ty, value, .. } => self.let_stmt(*is_mut, name, *name_span, ty.is_some(), value),
+            Stmt::GhostBlock { .. } => {}
+            Stmt::Assign { target, op, value, span } => self.assign(target, *op, value, *span),
+            Stmt::If { cond, then_blk, else_blk, .. } => {
+                self.value(cond, "");
+                self.end_statement();
+                let from = self.at;
+                self.after(from);
+                self.block(then_blk);
+                let mut ends = vec![self.at];
+                match else_blk {
+                    Some(b) => {
+                        self.after(from);
+                        self.block(b);
+                        ends.push(self.at);
+                    }
+                    None => ends.push(from),
+                }
+                self.join(&ends);
+            }
+            Stmt::While { cond, body, .. } => {
+                let from = self.at;
+                let head = self.after(from);
+                self.value(cond, "");
+                self.end_statement();
+                let test = self.at;
+                self.loop_body(head, test, body);
+            }
+            Stmt::ForRange { var, start, end, body, .. } => {
+                self.value(start, "");
+                self.value(end, "");
+                self.end_statement();
+                let from = self.at;
+                let head = self.after(from);
+                self.scopes.push(Vec::new());
+                let v = self.local(var, Holder::Own, Origin::Pattern, false, start.span);
+                self.bind(var, v);
+                self.loop_body(head, head, body);
+                self.scopes.pop();
+            }
+            Stmt::Ret { value, span } => {
+                let srcs = value.as_ref().map(|v| self.value(v, "it is returned")).unwrap_or_default();
+                self.give(srcs, value.as_ref().map_or(*span, |v| v.span));
+                self.unreachable();
+            }
+            Stmt::Break(_) | Stmt::Cont(_) => {
+                if let Some(l) = self.loops.last() {
+                    let to = if matches!(st, Stmt::Break(_)) { l.exit } else { l.head };
+                    let gone: Vec<LocalId> = self.scopes[l.scopes..].iter().flatten().map(|(_, l)| *l).collect();
+                    for l in gone.into_iter().rev() {
+                        self.act(Act::Dead(l));
+                    }
+                    self.edge(self.at, to);
+                }
+                self.unreachable();
+            }
+            Stmt::Expr(e) => drop(self.value(e, "the statement takes it")),
+        }
+    }
+
+    fn loop_body(&mut self, head: usize, test: usize, body: &Block) {
+        let exit = self.node();
+        self.edge(test, exit);
+        self.loops.push(Loop { head, exit, scopes: self.scopes.len() });
+        self.after(test);
+        self.block(body);
+        self.edge(self.at, head);
+        self.loops.pop();
+        self.at = exit;
+    }
+
+    fn let_stmt(&mut self, is_mut: bool, name: &str, name_span: Span, has_type: bool, value: &Expr) {
+        let ty = self.facts.types.get(&(name_span.start, name_span.end)).cloned().unwrap_or(Ty::Unknown);
+        let mut holder = match &ty {
+            Ty::Unknown => Holder::Open,
+            Ty::Slice(_) => Holder::Ref,
+            _ => Holder::Own,
+        };
+        let mut srcs = None;
+        if let ExprKind::Ident(from) = &value.kind {
+            if let Some(l) = self.find(from) {
+                let from = self.locals[l].holder;
+                let same = Place { local: l, path: Vec::new() };
+                if from == Holder::MutRef && is_mut && !has_type && matches!(ty, Ty::Slice(_)) {
+                    // `let mut a = xs;`: the variable takes over.
+                    self.act(Act::Move(same, value.span, "the variable takes over the `mut` slice"));
+                    srcs = Some(vec![Src::Of(l)]);
+                    holder = Holder::MutRef;
+                } else if from == Holder::Ref && !has_type && self.copies(&ty) == Some(false) {
+                    // Another name for a read parameter.
+                    self.act(Act::Read(same, value.span));
+                    srcs = Some(vec![Src::Of(l)]);
+                    holder = Holder::Ref;
+                }
+            }
+        }
+        // `let v: []u32 = f();` keeps the value of `f()` to the end of the block.
+        let keeps = self.is_lent_vec(value);
+        let srcs = match srcs {
+            Some(s) => s,
+            None => self.value(value, "the variable takes it"),
+        };
+        let kept: Vec<LocalId> = if keeps { std::mem::take(&mut self.temps) } else { Vec::new() };
+        let closure = match &value.kind {
+            ExprKind::Closure { .. } => self.locals.last().and_then(|l| l.closure),
+            _ => None,
+        };
+        let id = self.local(name, holder, Origin::Let, is_mut, name_span);
+        self.locals[id].add_mut = (!is_mut).then_some(name_span.start);
+        self.locals[id].closure = closure;
+        self.locals[id].is_slice = matches!(ty, Ty::Slice(_));
+        self.act(Act::Hold { local: id, srcs, add: false });
+        for t in kept {
+            self.bind("", t);
+        }
+        self.bind(name, id);
+    }
+
+    fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span) {
+        let is_str = op != AssignOp::Set && self.ty(target) == Ty::Str;
+        let srcs = if is_str { self.borrow(value) } else { self.value(value, "the assignment takes it") };
+        let held = (!srcs.is_empty()).then(|| self.temp(srcs, value.span));
+        let Some(place) = self.place(target) else { return };
+        let l = &self.locals[place.local];
+        if place.path.is_empty() && l.holder == Holder::Ref && l.is_slice && l.origin == Origin::Let && op == AssignOp::Set {
+            // Another slice for the variable. Whether it is `mut` is checked in check.rs.
+            self.act(Act::Hold { local: place.local, srcs: held.map(Src::Of).into_iter().collect(), add: false });
+            return;
+        }
+        // check.rs reports the names that are not `mut`.
+        if l.is_mut && !self.can_change(&place) {
+            self.not_mut(&place, target.span);
+        }
+        if op != AssignOp::Set {
+            self.act(Act::Read(place.clone(), target.span));
+        }
+        self.act(Act::Write(place.clone(), span));
+        if let Some(h) = held.filter(|_| !is_str) {
+            self.act(Act::Hold { local: place.local, srcs: vec![Src::Of(h)], add: !place.path.is_empty() });
+        }
+    }
+
+    // --- places ---
+
+    /// The variable and the way into it that `e` stands for. `None` for a constant. Any other value gets
+    /// a place of its own.
+    fn place(&mut self, e: &Expr) -> Option<Place> {
+        match &e.kind {
+            ExprKind::Ident(n) => self.find(n).map(|local| Place { local, path: Vec::new() }),
+            ExprKind::Field(b, f) => {
+                let p = self.place(b)?;
+                Some(p.step(Step::Field(f.clone())))
+            }
+            ExprKind::Index(b, i) => {
+                let p = self.place(b)?;
+                let p = self.through_slice(p, b);
+                self.value(i, "");
+                Some(p.step(Step::Elem))
+            }
+            _ => {
+                let srcs = self.plain_value(e, "");
+                Some(Place { local: self.temp(srcs, e.span), path: Vec::new() })
+            }
+        }
+    }
+
+    /// A `Vec` where a slice is needed: codegen writes `&` there.
+    fn is_lent_vec(&self, e: &Expr) -> bool {
+        self.facts.as_slices.contains(&(e.span.start, e.span.end))
+    }
+
+    /// The elements of a slice that is stored somewhere are not a part of that place.
+    fn through_slice(&mut self, p: Place, e: &Expr) -> Place {
+        let holds_slice = matches!(self.ty(e), Ty::Slice(_)) || matches!(self.ty(e), Ty::Named(n, _) if n.starts_with("StridedView"));
+        if !holds_slice || (p.path.is_empty() && matches!(self.locals[p.local].holder, Holder::Ref | Holder::MutRef)) {
+            return p;
+        }
+        self.act(Act::Read(p.clone(), e.span));
+        let t = self.temp(vec![Src::Of(p.local)], e.span);
+        self.locals[t].holder = Holder::Ref;
+        Place { local: t, path: Vec::new() }
+    }
+
+    fn can_change(&self, p: &Place) -> bool {
+        let l = &self.locals[p.local];
+        match l.holder {
+            Holder::Own => l.is_mut,
+            Holder::Ref => false,
+            Holder::MutRef | Holder::Open => true,
+        }
+    }
+
+    fn not_mut(&mut self, p: &Place, span: Span) {
+        if !self.nodes[self.at].reached {
+            return;
+        }
+        let l = self.locals[p.local].clone();
+        let msg = format!("cannot change `{}`: `{}` is not `mut`", self.show(p), l.name);
+        let label = match (l.holder, l.origin) {
+            (Holder::Ref, Origin::Param) => format!("`{}` is a read parameter: declare it `mut {}`", l.name, l.name),
+            (Holder::Ref, Origin::Let) if !l.is_slice => format!("`{}` is another name for a read parameter: write `copy(..)` in its `let`", l.name),
+            (Holder::Ref, _) => format!("`{}` only reads: change the value it was made from, as in `f(mut xs[a..b])`", l.name),
+            (_, Origin::Param) => format!("declare the parameter `mut {}`, or `move {}` to change your own", l.name, l.name),
+            (_, Origin::Temp) => "the value has no name".to_string(),
+            (_, Origin::Pattern) => format!("the name only reads: write `let mut x = {};` first", l.name),
+            (_, Origin::Let) => "declare it with `let mut`".to_string(),
+        };
+        if !self.reported.insert((NOT_MUT.to_string(), span.start)) {
+            return;
+        }
+        let mut d = Diagnostic::error(NOT_MUT, msg, span, label).with_secondary(l.decl, "declared here");
+        if let (Some(at), Holder::Own) = (l.add_mut, l.holder) {
+            d = d.with_suggestion(format!("add `mut` to `let {}`", l.name), Applicability::MachineApplicable, Span::new(at, at), "mut ");
+        }
+        self.diags.push(d);
+    }
+
+    /// The value of a place is used up, if it does not copy.
+    fn take(&mut self, p: Place, ty: &Ty, span: Span, how: &'static str) {
+        let l = &self.locals[p.local];
+        if self.copies(ty) != Some(false) || l.holder == Holder::Open {
+            self.act(Act::Read(p, span));
+            return;
+        }
+        let in_elem = p.path.contains(&Step::Elem);
+        if l.holder == Holder::Own && !in_elem {
+            self.act(Act::Move(p, span, how));
+            return;
+        }
+        if self.may_take.contains(&p.local) {
+            self.taken.insert(p.local);
+        }
+        let shown = self.show(&p);
+        let whole = p.path.is_empty();
+        let (msg, label) = match (l.holder, l.origin) {
+            _ if in_elem => (
+                format!("cannot take `{}` out of its `Vec` or slice", shown),
+                format!("a `{}` does not copy by itself: write `copy(..)` around it", ty),
+            ),
+            (Holder::Ref, Origin::Param) if whole => (
+                format!("cannot take the value of `{}`: a read parameter is only borrowed", shown),
+                format!("write `copy({})`, or declare the parameter `move {}`", shown, shown),
+            ),
+            (Holder::Ref, Origin::Param) => (
+                format!("cannot take `{}` out of the read parameter `{}`", shown, l.name),
+                format!("write `copy({})`, or declare the parameter `move {}`", shown, l.name),
+            ),
+            (Holder::MutRef, _) => (
+                format!("cannot take `{}`: a `mut` parameter must keep a value", shown),
+                format!("write `copy({})`, or put another value in its place first", shown),
+            ),
+            _ => (format!("cannot take `{}`: it is only borrowed here", shown), format!("write `copy({})`", shown)),
+        };
+        let decl = l.decl;
+        self.act(Act::Read(p, span));
+        if self.nodes[self.at].reached {
+            self.report(BORROWED, span, msg, label, Some((decl, "declared here")));
+        }
+    }
+
+    fn loan(&mut self, place: Place, is_mut: bool, span: Span) -> Src {
+        self.loans.push(Loan { place, is_mut, span });
+        let id = self.loans.len() - 1;
+        self.act(Act::Borrow(id));
+        Src::Loan(id)
+    }
+
+    /// `&e`
+    fn borrow(&mut self, e: &Expr) -> Vec<Src> {
+        let Some(p) = self.place(e) else { return Vec::new() };
+        let p = if matches!(self.ty(e), Ty::Slice(_)) { self.through_slice(p, e) } else { p };
+        self.borrow_place(p, e.span)
+    }
+
+    fn borrow_place(&mut self, p: Place, span: Span) -> Vec<Src> {
+        let local = p.local;
+        match self.locals[local].holder {
+            Holder::Ref => {
+                self.act(Act::Read(p, span));
+                vec![Src::Of(local)]
+            }
+            Holder::Open => {
+                self.act(Act::Read(p, span));
+                Vec::new()
+            }
+            Holder::Own | Holder::MutRef => vec![self.loan(p, false, span), Src::Of(local)],
+        }
+    }
+
+    /// `&mut e`
+    fn borrow_mut(&mut self, e: &Expr) -> (Vec<Src>, Option<Place>) {
+        let e = match &e.kind {
+            // `mut xs[a..b]` borrows from `xs`; its ends are read first.
+            ExprKind::SliceIndex { base, args } if plain_range(args).is_some() => {
+                self.slice_ends(args);
+                base
+            }
+            _ => e,
+        };
+        let Some(p) = self.place(e) else { return (Vec::new(), None) };
+        let p = if matches!(self.ty(e), Ty::Slice(_)) { self.through_slice(p, e) } else { p };
+        if !self.can_change(&p) {
+            self.not_mut(&p, e.span);
+        }
+        if self.locals[p.local].holder == Holder::Open {
+            self.act(Act::Read(p.clone(), e.span));
+            return (Vec::new(), Some(p));
+        }
+        (vec![self.loan(p.clone(), true, e.span), Src::Of(p.local)], Some(p))
+    }
+
+    fn slice_ends(&mut self, args: &[SliceArg]) {
+        for a in args {
+            match a {
+                SliceArg::Index(x) => drop(self.value(x, "")),
+                SliceArg::Range { start, end, step, .. } => {
+                    for x in [start, end, step].into_iter().flatten() {
+                        self.value(x, "");
+                    }
+                }
+            }
+        }
+    }
+
+    // --- expressions ---
+
+    /// `e` is used as a value: what does not copy moves. Returns what the value borrows. `how` says who
+    /// takes it.
+    fn value(&mut self, e: &Expr, how: &'static str) -> Vec<Src> {
+        if self.is_lent_vec(e) { self.borrow(e) } else { self.plain_value(e, how) }
+    }
+
+    fn plain_value(&mut self, e: &Expr, how: &'static str) -> Vec<Src> {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Path(_) => Vec::new(),
+            ExprKind::Field(b, f) if f == "len" && self.ty(e) == Ty::Int("usize") => {
+                if let Some(p) = self.place(b) {
+                    self.act(Act::Read(p, e.span));
+                }
+                Vec::new()
+            }
+            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
+                let Some(p) = self.place(e) else { return Vec::new() };
+                let (ty, local) = (self.ty(e), p.local);
+                let l = &self.locals[local];
+                if l.holder == Holder::MutRef && p.path.is_empty() && matches!(ty, Ty::Slice(_)) {
+                    // Codegen writes `&*xs`.
+                    return vec![self.loan(p, false, e.span), Src::Of(local)];
+                }
+                if l.closure.is_some_and(|c| c.once || c.changes) {
+                    self.act(Act::Move(p, e.span, how));
+                } else {
+                    self.take(p, &ty, e.span, how);
+                }
+                if Self::may_borrow(&ty) || ty == Ty::Unknown { vec![Src::Of(local)] } else { Vec::new() }
+            }
+            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) => {
+                self.value(x, how);
+                Vec::new()
+            }
+            ExprKind::Try(x) => self.value(x, "`?` takes it"),
+            ExprKind::Binary(op, l, r) => {
+                self.binary(*op, l, r);
+                Vec::new()
+            }
+            ExprKind::Call { callee, args } => self.call(callee, args, e),
+            ExprKind::MethodCall { receiver, method, args } => self.method(receiver, method, args, e),
+            ExprKind::SliceIndex { base, args } => {
+                let srcs = self.borrow(base);
+                self.slice_ends(args);
+                if Self::may_borrow(&self.ty(e)) { srcs } else { Vec::new() }
+            }
+            ExprKind::StructLit { fields, rest, .. } => {
+                let mut srcs = Vec::new();
+                for x in fields.iter().map(|(_, x)| x).chain(rest.as_deref()) {
+                    srcs.extend(self.value(x, "the struct takes it"));
+                }
+                srcs
+            }
+            ExprKind::ArrayLit(xs) => {
+                let mut srcs = Vec::new();
+                for x in xs {
+                    srcs.extend(self.value(x, "the list takes it"));
+                }
+                srcs
+            }
+            ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk),
+            ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms),
+            ExprKind::Block(b) | ExprKind::Comptime(b) => self.block(b),
+            ExprKind::Supervise { body, on_err } => {
+                let from = self.at;
+                let out = self.temp(Vec::new(), e.span);
+                let mut ends = Vec::new();
+                for b in [Some(body), on_err.as_ref()].into_iter().flatten() {
+                    self.after(from);
+                    let loops = std::mem::take(&mut self.loops);
+                    let srcs = self.block(b);
+                    self.loops = loops;
+                    self.act(Act::Hold { local: out, srcs, add: false });
+                    ends.push(self.at);
+                }
+                if ends.len() == 2 {
+                    // The first block may stop anywhere, so what it took is gone in the second.
+                    let second = self.nodes[from].next.last().copied().unwrap_or(from);
+                    self.edge(ends[0], second);
+                }
+                self.join(&ends);
+                vec![Src::Of(out)]
+            }
+            ExprKind::Closure { params, body } => self.closure(params, body, e),
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr) {
+        match op {
+            BinOp::And | BinOp::Or => {
+                self.value(l, "");
+                let from = self.at;
+                self.after(from);
+                self.value(r, "");
+                let end = self.at;
+                self.join(&[from, end]);
+            }
+            _ => {
+                let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                let mut held = Vec::new();
+                for x in [l, r] {
+                    let by_ref = (compares || op == BinOp::Add) && self.copies(&self.ty(x)) == Some(false);
+                    let srcs = if by_ref { self.borrow(x) } else { self.value(x, "the operator takes it") };
+                    if !srcs.is_empty() {
+                        held.push(self.temp(srcs, x.span));
+                    }
+                }
+                held.into_iter().for_each(|t| self.act(Act::Use(t)));
+            }
+        }
+    }
+
+    fn match_value(&mut self, scrutinee: &Expr, arms: &[MatchArm]) -> Vec<Src> {
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let on = if is_place {
+            let Some(p) = self.place(scrutinee) else {
+                let t = self.temp(Vec::new(), scrutinee.span);
+                return self.arms(Place { local: t, path: Vec::new() }, scrutinee.span, false, arms);
+            };
+            p
+        } else {
+            let srcs = self.value(scrutinee, "");
+            Place { local: self.temp(srcs, scrutinee.span), path: Vec::new() }
+        };
+        self.arms(on, scrutinee.span, is_place, arms)
+    }
+
+    fn arms(&mut self, on: Place, span: Span, is_place: bool, arms: &[MatchArm]) -> Vec<Src> {
+        self.act(Act::Read(on.clone(), span));
+        let from = self.at;
+        let out = self.temp(Vec::new(), span);
+        let mut ends = Vec::new();
+        for a in arms {
+            let key = (a.span.start, a.span.end);
+            loop {
+                let undo = self.snapshot();
+                self.after(from);
+                let (srcs, bound) = self.arm(a, &on, is_place && !self.value_arms.contains(&key));
+                if bound.is_some_and(|b| self.taken.contains(&b)) {
+                    // The arm takes the value, so its name has to be the value itself.
+                    self.undo(undo);
+                    self.value_arms.insert(key);
+                    continue;
+                }
+                self.act(Act::Hold { local: out, srcs, add: false });
+                break;
+            }
+            ends.push(self.at);
+        }
+        if ends.is_empty() {
+            ends.push(from);
+        }
+        self.join(&ends);
+        vec![Src::Of(out)]
+    }
+
+    /// Returns what the arm's value borrows, and the name that could still become a value.
+    fn arm(&mut self, a: &MatchArm, on: &Place, may_borrow: bool) -> (Vec<Src>, Option<LocalId>) {
+        self.scopes.push(Vec::new());
+        let (name, place) = match &a.pattern {
+            Pattern::Ident(n) => (Some(n), on.clone()),
+            Pattern::EnumVariant { variant, bind: Some(n), .. } => (Some(n), on.clone().step(Step::Field(format!("::{}", variant)))),
+            _ => (None, on.clone()),
+        };
+        let mut bound = None;
+        if let (Some(name), Some(ty)) = (name.filter(|n| *n != "_"), self.facts.bindings.get(&(a.span.start, a.span.end))) {
+            let ty = ty.clone();
+            let from = self.locals[on.local].holder;
+            let id = match self.copies(&ty) {
+                None => {
+                    self.act(Act::Read(place, a.span));
+                    self.local(name, Holder::Open, Origin::Pattern, false, a.span)
+                }
+                Some(true) => {
+                    self.act(Act::Read(place, a.span));
+                    let holder = if matches!(ty, Ty::Slice(_)) { Holder::Ref } else { Holder::Own };
+                    let id = self.local(name, holder, Origin::Pattern, false, a.span);
+                    self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
+                    id
+                }
+                Some(false) if may_borrow => {
+                    let whole = from == Holder::Own && !place.path.contains(&Step::Elem);
+                    let srcs = self.borrow_place(place, a.span);
+                    let id = self.local(name, Holder::Ref, Origin::Pattern, false, a.span);
+                    self.act(Act::Hold { local: id, srcs, add: false });
+                    self.ref_arms.insert((a.span.start, a.span.end));
+                    if whole {
+                        self.may_take.insert(id);
+                        bound = Some(id);
+                    }
+                    id
+                }
+                Some(false) => {
+                    self.ref_arms.remove(&(a.span.start, a.span.end));
+                    self.take(place, &ty, a.span, "the arm takes it");
+                    let id = self.local(name, Holder::Own, Origin::Pattern, false, a.span);
+                    self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
+                    id
+                }
+            };
+            self.bind(name, id);
+        }
+        let srcs = self.value(&a.body, "it is the value of the `match`");
+        (self.leave_block(srcs, a.body.span), bound)
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            nodes: self.nodes.clone(),
+            at: self.at,
+            locals: self.locals.clone(),
+            loans: self.loans.clone(),
+            scopes: self.scopes.clone(),
+            temps: self.temps.clone(),
+            diags: self.diags.len(),
+            reported: self.reported.clone(),
+        }
+    }
+
+    fn undo(&mut self, s: Snapshot) {
+        self.taken.retain(|l| *l < s.locals.len());
+        self.may_take.retain(|l| *l < s.locals.len());
+        self.nodes = s.nodes;
+        self.at = s.at;
+        self.locals = s.locals;
+        self.loans = s.loans;
+        self.scopes = s.scopes;
+        self.temps = s.temps;
+        self.diags.truncate(s.diags);
+        self.reported = s.reported;
+    }
+
+    // --- calls ---
+
+    /// The arguments of a call. `uses`: what the function does with each. Returns what each one borrows.
+    fn args(&mut self, args: &[CallArg], uses: &[ArgUse], how: &'static str) -> Vec<LocalId> {
+        // `f(mut x, x + 1)`: codegen puts the plain values first if they read what is lent.
+        let lent: Vec<&str> = args.iter().zip(uses).filter(|(_, u)| **u == ArgUse::Change).filter_map(|(a, _)| place_root(&a.expr)).collect();
+        let clash = args.iter().zip(uses).any(|(a, u)| *u == ArgUse::Take && lent.iter().any(|l| mentions(&a.expr, l)));
+        let mut order: Vec<usize> = (0..args.len()).collect();
+        if clash {
+            order.sort_by_key(|i| uses[*i] != ArgUse::Take);
+        }
+        let mut held = vec![usize::MAX; args.len()];
+        for i in order {
+            let a = &args[i].expr;
+            let srcs = match uses[i] {
+                ArgUse::Read => self.borrow(a),
+                ArgUse::Change => self.borrow_mut(a).0,
+                ArgUse::Take => self.value(a, how),
+            };
+            held[i] = self.temp(srcs, a.span);
+        }
+        for h in &held {
+            self.act(Act::Use(*h));
+        }
+        held
+    }
+
+    fn call(&mut self, callee: &Expr, args: &[CallArg], e: &Expr) -> Vec<Src> {
+        let ret = self.ty(e);
+        let gives = |held: &[LocalId]| -> Vec<Src> {
+            if Self::may_borrow(&ret) { held.iter().map(|h| Src::Of(*h)).collect() } else { Vec::new() }
+        };
+        let name = match &callee.kind {
+            ExprKind::Ident(n) => n.as_str(),
+            ExprKind::Path(segs) => {
+                let reads = vector_load(callee, args).is_some();
+                let text = matches!(segs.as_slice(), [t, _] if builtins::is_number_type(t));
+                let uses: Vec<ArgUse> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| if (reads && i == 0) || (text && self.ty(&a.expr) == Ty::Str) { ArgUse::Read } else { self.plain_use(a) })
+                    .collect();
+                let held = self.args(args, &uses, "the call takes it");
+                return if reads { Vec::new() } else { gives(&held) };
+            }
+            _ => {
+                self.value(callee, "");
+                for a in args {
+                    self.value(&a.expr, "the call takes it");
+                }
+                return Vec::new();
+            }
+        };
+        if let Some(f) = self.find(name) {
+            let uses: Vec<ArgUse> = args.iter().map(|a| self.plain_use(a)).collect();
+            let held = self.args(args, &uses, "a closure takes its arguments");
+            let place = Place { local: f, path: Vec::new() };
+            match self.locals[f].closure {
+                Some(c) if c.once => self.act(Act::Move(place, callee.span, "the closure uses up what it took, so it runs only once")),
+                Some(c) if c.changes => {
+                    let l = self.loan(place, true, callee.span);
+                    let t = self.temp(vec![l], callee.span);
+                    self.act(Act::Use(t));
+                }
+                _ => self.act(Act::Read(place, callee.span)),
+            }
+            let mut srcs = gives(&held);
+            if Self::may_borrow(&ret) {
+                srcs.push(Src::Of(f));
+            }
+            return srcs;
+        }
+        if self.w.lemmas.contains(name) || (name == "proof_assert" && !self.w.fns.contains_key(name)) {
+            return Vec::new();
+        }
+        if let Some(sig) = self.w.fns.get(name).copied() {
+            let is_tp = |p: &Param| matches!(&p.ty, TypeExpr::Named(n, a) if a.is_empty() && sig.type_params.iter().any(|t| &t.name == n));
+            let use_of = |i: usize| match sig.params.get(i) {
+                Some(p) => match p.mode {
+                    ParamMode::Mut | ParamMode::Out => ArgUse::Change,
+                    ParamMode::Read if !is_tp(p) && !is_copy_value_type(&p.ty) => ArgUse::Read,
+                    _ => ArgUse::Take,
+                },
+                None => ArgUse::Take,
+            };
+            let uses: Vec<ArgUse> = (0..args.len()).map(use_of).collect();
+            let held = self.args(args, &uses, "the call takes it");
+            return gives(&held);
+        }
+        let uses: Vec<ArgUse> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match name {
+                "view_mut" | "tex_store_2d" if i == 0 => ArgUse::Change,
+                "cpu_parallel_chunks_mut" if i == 1 => ArgUse::Change,
+                _ if builtins::reads_args(name) || (name == "assert" && i == 1) || (i == 0 && builtins::reads_first(name)) => ArgUse::Read,
+                _ => self.plain_use(a),
+            })
+            .collect();
+        let held = self.args(args, &uses, "the call takes it");
+        if name == "copy" { Vec::new() } else { gives(&held) }
+    }
+
+    /// An argument of something that is not a function of the program. The type checker knows where a
+    /// `Vec` goes in as a slice, and codegen writes `&` there.
+    fn plain_use(&self, a: &CallArg) -> ArgUse {
+        match a.mode {
+            ParamMode::Mut | ParamMode::Out => ArgUse::Change,
+            _ => ArgUse::Take,
+        }
+    }
+
+    fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg], e: &Expr) -> Vec<Src> {
+        let on = self.ty(receiver);
+        let ret = self.ty(e);
+        if let Some((xs, at)) = vector_store(method, args) {
+            self.value(receiver, "");
+            self.value(at, "");
+            let (srcs, _) = self.borrow_mut(xs);
+            let t = self.temp(srcs, xs.span);
+            self.act(Act::Use(t));
+            return Vec::new();
+        }
+        let class = match &on {
+            Ty::Vec(_) => "Vec",
+            Ty::Slice(_) => "[]",
+            Ty::Str => "str",
+            Ty::Option(_) => "Option",
+            Ty::Result(..) => "Result",
+            Ty::Named(n, _) => n.as_str(),
+            _ => "",
+        };
+        let mut use_of_self = builtins::self_use(class, method);
+        if class == "str" && matches!(method, "remove" | "insert") {
+            use_of_self = SelfUse::Change;
+        }
+        // A chain like `f(x).g(y)` runs `f` first; codegen runs arguments that change `v` before `v.g(..)`.
+        let is_place = matches!(receiver.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let early = if is_place { None } else { Some(self.value(receiver, "")).map(|s| self.temp(s, receiver.span)) };
+        let uses: Vec<ArgUse> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let ty = self.ty(&a.expr);
+                if builtins::borrows_arg(class, method, i) && self.copies(&ty) == Some(false) { ArgUse::Read } else { self.plain_use(a) }
+            })
+            .collect();
+        let held = self.args(args, &uses, "the method takes it");
+        let held: Vec<Src> = held.into_iter().map(Src::Of).collect();
+        if let Some(t) = early {
+            self.act(Act::Use(t));
+            return if Self::may_borrow(&ret) {
+                // `f()[..]` borrows from a value that is gone after the statement.
+                let borrows = matches!(method, "as_slice" | "as_mut_slice" | "as_bytes");
+                let own = if borrows { vec![self.loan(Place { local: t, path: Vec::new() }, false, receiver.span)] } else { Vec::new() };
+                own.into_iter().chain([Src::Of(t)]).chain(held).collect()
+            } else {
+                Vec::new()
+            };
+        }
+        let (mine, place) = match use_of_self {
+            SelfUse::Change => self.borrow_mut(receiver),
+            SelfUse::Take => (self.value(receiver, "the method takes it"), None),
+            SelfUse::Read => (self.borrow(receiver), None),
+        };
+        let t = self.temp(mine, receiver.span);
+        self.act(Act::Use(t));
+        for h in &held {
+            if let Src::Of(h) = h {
+                self.act(Act::Use(*h));
+            }
+        }
+        if let (Some(p), false) = (place, held.is_empty()) {
+            // `parts.push(xs[..2])`
+            self.act(Act::Hold { local: p.local, srcs: held.clone(), add: true });
+        }
+        if Self::may_borrow(&ret) { std::iter::once(Src::Of(t)).chain(held).collect() } else { Vec::new() }
+    }
+
+    // --- closures ---
+
+    fn closure(&mut self, params: &[String], body: &Expr, e: &Expr) -> Vec<Src> {
+        let mut inner = Body::new(self.w, self.facts);
+        inner.copy_tps = self.copy_tps.clone();
+        inner.locals = self.locals.clone();
+        inner.locals.iter_mut().for_each(|l| l.outside = true);
+        inner.scopes = self.scopes.clone();
+        inner.value_arms = self.value_arms.clone();
+        inner.may_take = self.may_take.clone();
+        let outside = inner.locals.len();
+        inner.scopes.push(Vec::new());
+        let types = match self.ty(e) {
+            Ty::Fn(types, ret) => {
+                inner.gives_slice = Self::may_borrow(&ret);
+                types
+            }
+            _ => Vec::new(),
+        };
+        for (i, p) in params.iter().enumerate() {
+            let holder = match types.get(i) {
+                Some(Ty::Slice(_)) => Holder::Ref,
+                Some(t) if self.copies(t) == Some(true) => Holder::Own,
+                _ => Holder::Open,
+            };
+            let id = inner.local(p, holder, Origin::Pattern, false, e.span);
+            inner.bind(p, id);
+        }
+        inner.scopes.push(Vec::new());
+        match closure_block(body) {
+            Some(b) => inner.whole_body(b),
+            None => {
+                let srcs = inner.value(body, "it is the value of the closure");
+                inner.give(srcs, body.span);
+                inner.end_statement();
+                inner.end_scope();
+            }
+        }
+        for (_, l) in inner.scopes.pop().expect("the parameters") {
+            inner.act(Act::Dead(l));
+        }
+        let mut diags = inner.finish();
+        self.diags.append(&mut diags);
+        self.reported.extend(inner.reported.iter().cloned());
+        self.ref_arms.extend(inner.ref_arms.iter().copied());
+        self.value_arms.extend(inner.value_arms.iter().copied());
+        self.taken.extend(inner.taken.iter().copied().filter(|l| *l < outside));
+
+        // What the body does with the variables around it.
+        let mut read: Vec<(Place, Span)> = Vec::new();
+        let mut changed: Vec<(Place, Span)> = Vec::new();
+        let mut taken: Vec<(Place, Span)> = Vec::new();
+        for act in inner.nodes.iter().flat_map(|n| &n.acts) {
+            match act {
+                Act::Read(p, s) if p.local < outside => read.push((p.clone(), *s)),
+                Act::Write(p, s) if p.local < outside => changed.push((p.clone(), *s)),
+                Act::Move(p, s, _) if p.local < outside => taken.push((p.clone(), *s)),
+                Act::Borrow(l) => {
+                    let l = &inner.loans[*l];
+                    if l.place.local < outside {
+                        if l.is_mut { &mut changed } else { &mut read }.push((l.place.clone(), l.span));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let how = ClosureUse { changes: !changed.is_empty(), once: !taken.is_empty() };
+        let mut srcs = Vec::new();
+        // Codegen writes `move ||` for a closure without parameters: it takes all it names.
+        let takes_all = params.is_empty();
+        let whole = |p: &Place| {
+            let n = p.path.iter().position(|s| *s == Step::Elem).unwrap_or(p.path.len());
+            Place { local: p.local, path: p.path[..n].to_vec() }
+        };
+        for (p, span) in &taken {
+            self.act(Act::Move(whole(p), *span, "the closure takes it"));
+        }
+        let gone: Vec<LocalId> = taken.iter().map(|(p, _)| p.local).collect();
+        let mut seen: Vec<Place> = Vec::new();
+        for (is_mut, (p, span)) in changed.iter().map(|x| (true, x)).chain(read.iter().map(|x| (false, x))) {
+            let place = if takes_all { whole(p) } else { p.clone() };
+            if gone.contains(&p.local) || seen.contains(&place) {
+                continue;
+            }
+            seen.push(place.clone());
+            match self.locals[p.local].holder {
+                Holder::Open => self.act(Act::Read(place, *span)),
+                Holder::Ref => {
+                    self.act(Act::Read(place, *span));
+                    srcs.push(Src::Of(p.local));
+                }
+                Holder::MutRef if takes_all => {
+                    self.act(Act::Move(Place { local: p.local, path: Vec::new() }, *span, "a closure without parameters takes all it uses"));
+                }
+                Holder::Own if takes_all => {
+                    // A number copies; the type of the part tells, and it is known only at its use.
+                    if self.place_copies(body, &place) == Some(false) {
+                        self.act(Act::Move(place, *span, "a closure without parameters takes all it uses"));
+                    } else {
+                        self.act(Act::Read(place, *span));
+                    }
+                    srcs.push(Src::Of(p.local));
+                }
+                _ => {
+                    srcs.push(self.loan(place, is_mut, *span));
+                    srcs.push(Src::Of(p.local));
+                }
+            }
+        }
+        let t = self.temp(srcs, e.span);
+        self.locals[t].closure = Some(how);
+        // `let f = |x| ..;` finds the closure in the last local.
+        let copy = self.locals[t].clone();
+        self.locals.push(copy);
+        vec![Src::Of(t)]
+    }
+
+    /// Whether the value at `place` copies by itself, from the type of the expression in `body` that names it.
+    fn place_copies(&self, body: &Expr, place: &Place) -> Option<bool> {
+        struct Find<'x> {
+            name: &'x str,
+            path: &'x [Step],
+            types: &'x HashMap<(usize, usize), Ty>,
+            found: Option<Ty>,
+        }
+        fn is_it(e: &Expr, name: &str, path: &[Step]) -> bool {
+            match (&e.kind, path.split_last()) {
+                (ExprKind::Ident(n), None) => n == name,
+                (ExprKind::Field(b, f), Some((Step::Field(g), rest))) => f == g && is_it(b, name, rest),
+                _ => false,
+            }
+        }
+        impl crate::ast_walk::Visit for Find<'_> {
+            fn expr(&mut self, e: &Expr) -> bool {
+                if self.found.is_none() && is_it(e, self.name, self.path) {
+                    self.found = self.types.get(&(e.span.start, e.span.end)).cloned();
+                }
+                true
+            }
+        }
+        let mut f = Find { name: &self.locals[place.local].name, path: &place.path, types: self.facts.types, found: None };
+        crate::ast_walk::walk_expr(&mut f, body);
+        self.copies(&f.found?)
+    }
+
+    // --- the checks ---
+
+    /// Runs over the graph and reports. The graph stays as it is.
+    fn finish(&mut self) -> Vec<Diagnostic> {
+        let n = self.nodes.len();
+        let mut before: Vec<Option<State>> = vec![None; n];
+        before[0] = Some(State::default());
+        let mut work = vec![0];
+        while let Some(i) = work.pop() {
+            let mut s = before[i].clone().expect("only reached nodes are in the list");
+            self.nodes[i].acts.iter().for_each(|a| s.step(a));
+            for &j in &self.nodes[i].next {
+                let new = match &mut before[j] {
+                    Some(b) => b.join(&s),
+                    b => {
+                        *b = Some(s.clone());
+                        true
+                    }
+                };
+                if new && !work.contains(&j) {
+                    work.push(j);
+                }
+            }
+        }
+
+        let mut pred: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, node) in self.nodes.iter().enumerate() {
+            node.next.iter().for_each(|j| pred[*j].push(i));
+        }
+        let mut live_out: Vec<BTreeSet<LocalId>> = vec![BTreeSet::new(); n];
+        let mut work: Vec<usize> = (0..n).collect();
+        while let Some(i) = work.pop() {
+            let mut live = live_out[i].clone();
+            self.nodes[i].acts.iter().rev().for_each(|a| live_before(&mut live, a));
+            for &j in &pred[i] {
+                let len = live_out[j].len();
+                live_out[j].extend(live.iter().copied());
+                if live_out[j].len() > len && !work.contains(&j) {
+                    work.push(j);
+                }
+            }
+        }
+
+        // A loan that a `ret` gives to the caller lasts for the caller too, so rustc counts it as in use on
+        // every way from there on, also on those that do not return it.
+        let mut returned: BTreeSet<LoanId> = BTreeSet::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let Some(mut s) = before[i].clone() else { continue };
+            for a in &node.acts {
+                if let Act::Return(srcs, _) = a {
+                    returned.extend(s.of(srcs).into_iter().filter(|l| self.locals[self.loans[*l].place.local].holder == Holder::MutRef));
+                }
+                s.step(a);
+            }
+        }
+
+        let nodes = std::mem::take(&mut self.nodes);
+        for (i, node) in nodes.iter().enumerate() {
+            let Some(mut s) = before[i].clone() else { continue };
+            let mut live = live_out[i].clone();
+            let mut after = Vec::with_capacity(node.acts.len());
+            for a in node.acts.iter().rev() {
+                after.push(live.clone());
+                live_before(&mut live, a);
+            }
+            for (a, live) in node.acts.iter().zip(after.iter().rev()) {
+                let mut in_use: BTreeSet<LoanId> = live.iter().filter_map(|l| s.holds.get(l)).flatten().copied().collect();
+                in_use.extend(returned.intersection(&s.issued));
+                self.check_act(a, &s, &in_use);
+                s.step(a);
+            }
+        }
+        self.nodes = nodes;
+        std::mem::take(&mut self.diags)
+    }
+
+    fn check_act(&mut self, act: &Act, s: &State, in_use: &BTreeSet<LoanId>) {
+        match act {
+            Act::Read(p, span) => {
+                self.not_moved(p, *span, s);
+                self.no_conflict(p, *span, in_use, false);
+            }
+            Act::Write(p, span) => {
+                if !p.path.is_empty() {
+                    let prefix = |path: &Vec<Step>| p.path.starts_with(path) && path.len() < p.path.len();
+                    let gone = s.moved.iter().find(|((l, path), _)| *l == p.local && prefix(path)).map(|(_, v)| *v);
+                    if let Some((at, how)) = gone {
+                        self.moved(p, *span, at, how, false);
+                    }
+                }
+                self.no_conflict(p, *span, in_use, true);
+            }
+            Act::Move(p, span, _) => {
+                self.not_moved(p, *span, s);
+                self.no_conflict(p, *span, in_use, true);
+            }
+            Act::Borrow(l) => {
+                let loan = self.loans[*l].clone();
+                self.not_moved(&loan.place, loan.span, s);
+                self.no_conflict(&loan.place, loan.span, in_use, loan.is_mut);
+            }
+            Act::Use(_) | Act::Hold { .. } => {}
+            Act::Dead(l) => {
+                let hit = in_use.iter().map(|i| &self.loans[*i]).find(|x| x.place.local == *l && self.locals[*l].holder == Holder::Own);
+                if let Some(loan) = hit.cloned() {
+                    self.outlives(&loan);
+                }
+            }
+            Act::Return(srcs, span) => {
+                let of = s.of(srcs);
+                let hit = of.iter().map(|i| &self.loans[*i]).find(|x| {
+                    let l = &self.locals[x.place.local];
+                    l.holder == Holder::Own && !l.outside
+                });
+                if let Some(loan) = hit.cloned() {
+                    let l = self.locals[loan.place.local].clone();
+                    let (msg, label) = match l.origin {
+                        Origin::Temp => ("the returned slice is a part of a value that ends here".to_string(), "return a `Vec` instead, as with `copy(..)`".to_string()),
+                        _ => (
+                            format!("the returned slice is a part of `{}`, which ends with the function", l.name),
+                            format!("return a `Vec` instead: `copy(..)` of the slice, or `{}` itself", l.name),
+                        ),
+                    };
+                    self.report(OUTLIVES, *span, msg, label, Some((loan.span, "the slice is made here")));
+                }
+            }
+        }
+    }
+
+    fn outlives(&mut self, loan: &Loan) {
+        let l = self.locals[loan.place.local].clone();
+        let (msg, label) = match l.origin {
+            Origin::Temp => (
+                "the slice is a part of a value without a name, which ends with this statement".to_string(),
+                "give the value a name first: `let v = ..;`".to_string(),
+            ),
+            _ => (
+                format!("the slice is a part of `{}`, which ends before the slice is last used", l.name),
+                format!("declare `{}` in the outer block, or take a `copy(..)` of the slice", l.name),
+            ),
+        };
+        self.report(OUTLIVES, loan.span, msg, label, None);
+    }
+
+    fn not_moved(&mut self, p: &Place, span: Span, s: &State) {
+        let hit = s.moved.iter().find(|((l, path), _)| *l == p.local && path.iter().zip(&p.path).all(|(a, b)| a == b));
+        let Some(((_, path), (at, how))) = hit else { return };
+        let part = path.len() > p.path.len();
+        let (at, how) = (*at, *how);
+        self.moved(p, span, at, how, part);
+    }
+
+    fn moved(&mut self, p: &Place, span: Span, at: Span, how: &str, part: bool) {
+        let shown = self.show(p);
+        let what = if part { format!("use of `{}` after a part of it moved", shown) } else { format!("use of moved value `{}`", shown) };
+        let again = if at == span { " in an earlier pass of the loop" } else { "" };
+        let label = format!("write `copy({})` where it moves, to keep it", shown);
+        let label = if self.locals[p.local].closure.is_some() { "the closure runs only once".to_string() } else { label };
+        let note = if how.is_empty() { format!("moved here{}", again) } else { format!("moved here{}: {}", again, how) };
+        self.report(MOVED, span, what, label, Some((at, &note)));
+    }
+
+    /// `changes`: the place is written, moved or lent as `mut`.
+    fn no_conflict(&mut self, p: &Place, span: Span, in_use: &BTreeSet<LoanId>, changes: bool) {
+        let hit = in_use.iter().map(|l| &self.loans[*l]).find(|l| (changes || l.is_mut) && l.place.overlaps(p));
+        let Some(loan) = hit.cloned() else { return };
+        if self.locals[p.local].holder == Holder::Ref {
+            return;
+        }
+        let shown = self.show(p);
+        let (msg, label) = if loan.is_mut {
+            (format!("`{}` is used while a `mut` slice of it is still in use", shown), "use it after the last use of the slice".to_string())
+        } else {
+            (
+                format!("`{}` changes while a slice of it is still in use", shown),
+                "change it after the last use of the slice, or take a `copy(..)` of the slice".to_string(),
+            )
+        };
+        self.report(IN_USE, span, msg, label, Some((loan.span, "the slice is made here")));
+    }
+}
+
+struct Snapshot {
+    nodes: Vec<Node>,
+    at: usize,
+    locals: Vec<Local>,
+    loans: Vec<Loan>,
+    scopes: Vec<Vec<(String, LocalId)>>,
+    temps: Vec<LocalId>,
+    diags: usize,
+    reported: HashSet<(String, usize)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ArgUse {
+    Read,
+    Change,
+    Take,
+}
+
+fn mentions(e: &Expr, name: &str) -> bool {
+    struct V<'x>(&'x str, bool);
+    impl crate::ast_walk::Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.1 |= matches!(&e.kind, ExprKind::Ident(n) if n == self.0);
+            !self.1
+        }
+    }
+    let mut v = V(name, false);
+    crate::ast_walk::walk_expr(&mut v, e);
+    v.1
+}

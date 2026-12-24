@@ -23,6 +23,7 @@ mod manifest;
 mod mid_ir;
 mod mid_tv;
 mod num_ranges;
+mod ownership;
 mod parser;
 mod prelude_parts;
 mod proof_witness;
