@@ -18,7 +18,8 @@
   - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `decreases` `ghost` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
 - **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `schrimp fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
-- **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`.
+- **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
+- **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
 
 ### Minimal EBNF Core
 
@@ -105,7 +106,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 **Three hard rules (why there are zero `'a` lifetimes and zero `Pin`):**
 1. **Second-class borrows:** Borrowed views (`[]T`, `View[...]`, read/`mut` params) **cannot** be stored inside heap structs or returned past their lexical scope. Subscript projections (`a[i]`) mutably borrow in place.
-2. **Explicit deep copy:** Plain scalars/small PODs (`@copy`) copy implicitly; heap buffers (`Vec`, `Buf`, `Arena`) require explicit `copy(x)` so agents never hide accidental O(N) clones.
+2. **Explicit deep copy:** Numbers, `Vec2..4` and SIMD vectors copy when used. A struct or enum does so if it is marked `@copy`, which needs every field to be such a value (`OWN005`). Everything else needs `copy(x)`, so agents never hide accidental O(N) clones; `copy` of a slice or of `xs[a..b]` gives a `Vec`.
 3. **Opt-in `@linear` resources:** Standard values drop deterministically at scope end (RAII). Types marked `@linear` (e.g., `Fence`, `GpuGraph`, `Scope`, `Cap`) **must** be explicitly consumed—forbidding silent leaks and unlocking sound non-`'static` stack-borrowing concurrency.
 
 ---
@@ -169,7 +170,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
   - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (`comptime fn` / `comptime { ... }`, `sizeof`/`alignof`, zero I/O, `CMP001–005`).
-  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`).
+  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`). An end past the slice is cut off and a negative end counts from the back. Without a step, `xs[a..b]` is a slice itself: pass it as `[]T`, also as `f(mut xs[a..b])`. Two parts of one slice in one call are `OWN001` if one is `mut`.
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
   - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).
   - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), 128-bit SIMD vectors (see *SIMD Vectors*), and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.

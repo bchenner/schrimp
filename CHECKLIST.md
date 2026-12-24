@@ -27,7 +27,7 @@
 - [x] **Mutable Value Semantics (MVS) `noalias` checker (`OWN001`)** — zero `'a` lifetime calculus
 - [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`)
 - [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T` inside structs
-- [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam)
+- [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam), and `@copy` structs and enums that copy when used (`OWN005` if a field cannot) *(tests/conformance/copies.smp, copies_not_plain.smp)*
 - [x] **Built-in reactive `Signal[T]` primitive** (`.get()`, `.set()`, `.version()`) for borrow-free UI/graph state (Track 9)
 - [x] **Crash-isolated fault boundary (`supervise { ... } on_err { ... }`)** inspired by Erlang/Elixir (Track 9)
 - [x] **Generational `Arena[T]` + `Id[T]` handles** (`NonZeroU32` 8-byte niche-optimized keys, permanent slot retirement on exhaustion, epoch-bumped `clear()` ABA protection) *(verified in v0.4)*

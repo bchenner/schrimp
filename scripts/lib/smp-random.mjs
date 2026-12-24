@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -140,7 +140,11 @@ function genFn(R, cfg, name, helpers, isHelper) {
       return bin(op, l.k === 'lit' && r.k === 'lit' && vs.length ? v(R.pick(vs)) : l, r);
     }
     if (c < 74) return cast(anyExpr(sc, d - 1), ty);
-    if (c < 80 && cfg.ifExpr) return { k: 'ifx', c: cond(sc, d - 1), a: expr(sc, ty, d - 1), b: expr(sc, ty, d - 1), ty };
+    if (c < 80 && cfg.ifExpr) {
+      const ifx = (b) => ({ k: 'ifx', c: cond(sc, d - 1), a: expr(sc, ty, d - 1), b, ty });
+      const last = ifx(expr(sc, ty, d - 1));
+      return R.chance(0.3) ? ifx(last) : last;
+    }
     if (c < 84 && cfg.match) {
       const x = anyExpr(sc, 0);
       if (isInt(x.ty)) return { k: 'match', x, arms: [0n, 1n, 2n].slice(0, R.range(1, 3)).map((n) => [n, expr(sc, ty, d - 1)]), d: expr(sc, ty, d - 1), ty };
@@ -210,12 +214,22 @@ function genFn(R, cfg, name, helpers, isHelper) {
       sc.push(x);
       return [{ k: 'vec', name: x.name, ty: x.ty, e: literal(x.ty, 0), n: R.range(1, 40) }];
     }
+    const arrs = vars(sc, isArray);
+    if (c < 98 && cfg.parts && arrs.length) {
+      // A name for a part of a slice, or a `Vec` copied from a part of anything.
+      const from = R.pick(arrs);
+      const copy = from.kind !== 'slice' || R.chance(0.3);
+      const at = () => (R.chance(0.2) ? num('i32', -R.range(1, 5)) : R.chance(0.4) ? num('usize', R.int(6)) : bound(sc));
+      const x = { name: fresh(copy ? 'vec' : 'part'), ty: from.ty, kind: copy ? 'vec' : 'slice' };
+      const part = { k: 'part', name: x.name, ty: x.ty, from: from.name, copy, lo: at(), hi: at(), incl: R.chance(0.2) };
+      sc.push(x);
+      return [part];
+    }
     const hs = helpers.filter((h) => h.params[0].mut && muts.some((m) => m.ty === h.params[0].ty));
     if (hs.length) {
       const h = R.pick(hs);
       const x = R.pick(muts.filter((m) => m.ty === h.params[0].ty));
-      // `h(mut x, x)` is OWN001; any other use of `x` passes a value.
-      const args = h.params.slice(1).map((p) => expr(sc, p.ty, 1)).map((e) => (e.name === x.name ? { k: 'cast', x: e, ty: e.ty } : e));
+      const args = h.params.slice(1).map((p) => expr(sc, p.ty, 1));
       return [{ k: 'callmut', fn: h.name, name: x.name, args }];
     }
     const x = R.pick(muts);
@@ -281,6 +295,7 @@ export function printProgram(prog) {
     const s = `${ex(e.l, tight ? p : 99)} ${e.op} ${ex(e.r, tight ? p + 1 : 99)}`;
     return min > p ? `(${s})` : s;
   };
+  const choice = (e) => `if ${ex(e.c)} { ${ex(e.a)} } else ${e.b.k === 'ifx' && tight ? choice(e.b) : `{ ${ex(e.b)} }`}`;
   // `min` is how tightly the surroundings bind; 99 asks for parentheses around any operator.
   function ex(e, min = 0) {
     switch (e.k) {
@@ -292,7 +307,7 @@ export function printProgram(prog) {
       case 'cast': return min > 19 ? `(${ex(e.x, 20)} as ${e.ty})` : `${ex(e.x, 20)} as ${e.ty}`;
       case 'idx': return `${e.arr}[${ex(e.i)}]`;
       case 'len': return `${e.arr}.len`;
-      case 'ifx': return `(if ${ex(e.c)} { ${ex(e.a)} } else { ${ex(e.b)} })`;
+      case 'ifx': return `(${choice(e)})`;
       case 'match': return `(match ${ex(e.x, 21)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'wrap': return `${ex(e.l, 21)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
@@ -305,6 +320,10 @@ export function printProgram(prog) {
     switch (s.k) {
       case 'let': return `${p}let ${s.mut ? 'mut ' : ''}${s.name}${s.bare ? '' : `: ${s.ty}`} = ${ex(s.e)};\n`;
       case 'vec': return `${p}let mut ${s.name}: Vec[${s.ty}] = vec_filled(${ex(s.e)}, ${s.n});\n`;
+      case 'part': {
+        const part = `${s.from}[${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)}]`;
+        return `${p}let ${s.copy ? `mut ${s.name}: Vec[${s.ty}] = copy(${part})` : `${s.name} = ${part}`};\n`;
+      }
       case 'set': return `${p}${s.name} ${s.op} ${ex(s.e)};\n`;
       case 'put': return `${p}${s.arr}[${ex(s.i)}] ${s.op} ${ex(s.e)};\n`;
       case 'if': return `${p}if ${ex(s.c)} ${body(s.t)}${s.e ? ` else ${body(s.e)}` : ''}\n`;
@@ -408,6 +427,13 @@ export function interpreter(prog) {
       switch (s.k) {
         case 'let': { const x = ev(s.e); env.push({ name: s.name, ty: s.ty, box: { v: x } }); return undefined; }
         case 'vec': env.push({ name: s.name, ty: s.ty, data: Array(s.n).fill(s.e.v) }); return undefined;
+        case 'part': {
+          const { data } = find(s.from, s.ty, true);
+          const n = BigInt(data.length);
+          const end = (e, more) => { const x = ev(e); const y = (x < 0n ? x + n : x) + more; return Number(y < 0n ? 0n : y > n ? n : y); };
+          env.push({ name: s.name, ty: s.ty, data: data.slice(end(s.lo, 0n), end(s.hi, s.incl ? 1n : 0n)) });
+          return undefined;
+        }
         case 'set': { const x = find(s.name, s.e.ty, false); const b = ev(s.e); x.box.v = store(s.op, x.box.v, b, x.ty); return undefined; }
         case 'put': {
           const a = find(s.arr, s.e.ty, true);

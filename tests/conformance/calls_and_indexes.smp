@@ -4,6 +4,8 @@ mod calls_and_indexes;
 fn add_to(mut x: u32, by: u32, times: usize) u32 { x += by * (times as u32); ret x; }
 //= mut_and_value(3) -> 13
 pub fn mut_and_value(a: u32) u32 { let mut x: u32 = a; add_to(mut x, x + 2, 2); ret x; }
+//= mut_and_itself(3) -> 9
+pub fn mut_and_itself(a: u32) u32 { let mut x: u32 = a; add_to(mut x, x, 2); ret x; }
 //= used_as_value(3) -> 12
 pub fn used_as_value(a: u32) u32 { let mut x: u32 = a; let y = add_to(mut x, x * 1, 1); ret x + y; }
 fn fill_to(mut xs: []u32, n: usize) { for i in 0..n { xs[i] = 7; } }

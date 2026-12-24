@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::check_autodiff;
+use crate::codegen_rust::is_copy_value_type;
+use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
 use crate::verify_gpu::verify_gpu_program;
@@ -60,6 +62,9 @@ pub fn check_program_with_options(
             ));
         }
     }
+
+    check_copy_types(prog, &mut diags);
+    check_gpu_constants(prog, &mut diags);
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -1011,7 +1016,7 @@ fn check_fn(
 fn root_ident(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(name) => Some(name.clone()),
-        ExprKind::Field(base, _) | ExprKind::Index(base, _) => root_ident(base),
+        ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::SliceIndex { base, .. } => root_ident(base),
         _ => None,
     }
 }
@@ -1598,10 +1603,15 @@ fn check_expr_with_ghost(
             // Law of Exclusivity (MVS): no simultaneous `mut` + read/mut alias on the same root binding!
             let mut read_roots: HashMap<String, Span> = HashMap::new();
             let mut mut_roots: HashMap<String, Span> = HashMap::new();
-            for arg in args {
-                // `f(mut xs, xs.len)` passes a number, not a view.
-                let is_len = matches!(&arg.expr.kind, ExprKind::Field(_, f) if f == "len");
-                if let Some(root) = root_ident(&arg.expr).filter(|_| !is_len) {
+            let params = match &callee.kind {
+                ExprKind::Ident(n) => fns.get(n).map_or(&[][..], |f| &f.sig.params),
+                _ => &[],
+            };
+            for (i, arg) in args.iter().enumerate() {
+                // `f(mut xs, xs.len)` and `f(mut xs, xs[0])` pass a number, not a view.
+                let is_value = matches!(&arg.expr.kind, ExprKind::Field(_, f) if f == "len")
+                    || params.get(i).is_some_and(|p| matches!(p.mode, ParamMode::Read | ParamMode::Move) && is_copy_value_type(&p.ty));
+                if let Some(root) = root_ident(&arg.expr).filter(|_| !is_value) {
                     if matches!(arg.mode, ParamMode::Mut | ParamMode::Out) {
                         if let Some(&prev) = mut_roots.get(&root) {
                             diags.push(
@@ -2226,5 +2236,85 @@ fn check_unsafe_gpu_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>
         }
         ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_unsafe_gpu_expr(inner, fn_name, diags),
         _ => {}
+    }
+}
+
+/// A constant that a shader cannot hold would be missing from the generated WGSL.
+fn check_gpu_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if !f.sig.is_gpu && !f.sig.attrs.iter().any(|a| a.name == "gpu_helper") {
+            continue;
+        }
+        for c in constants_in(prog, f) {
+            if wgsl_const(c).is_none() {
+                diags.push(
+                    Diagnostic::error(
+                        "GPU011",
+                        format!("`{}` uses the constant `{}`, which a shader cannot hold", f.sig.name, c.name),
+                        c.span,
+                        "a constant for the GPU is a finite number that fits 32 bits, or a bool",
+                    )
+                    .with_secondary(f.sig.span, "used in this function"),
+                );
+            }
+        }
+    }
+}
+
+/// `@copy` promises that a plain use copies the value, so every part must be a plain value itself.
+fn check_copy_types(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    let is_copy = |attrs: &[Attr]| attrs.iter().any(|a| a.name == "copy");
+    let marked: HashSet<&str> = prog
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) if is_copy(&s.attrs) => Some(s.name.as_str()),
+            Item::Enum(e) if is_copy(&e.attrs) => Some(e.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut not_plain = |owner: &str, params: &[TypeParam], part: &str, ty: &TypeExpr, span: Span| {
+        if !copies_implicitly(ty, params, &marked) {
+            diags.push(Diagnostic::error(
+                "OWN005",
+                format!("`@copy` type `{}` has `{}: {}`, which does not copy by itself", owner, part, ty.format()),
+                span,
+                "remove `@copy` and write `copy(x)` where a second value is needed, or mark the inner type `@copy`",
+            ));
+        }
+    };
+    for item in &prog.items {
+        match item {
+            Item::Struct(s) if is_copy(&s.attrs) => {
+                for f in &s.fields {
+                    not_plain(&s.name, &s.type_params, &f.name, &f.ty, f.span);
+                }
+                if let Some(rest) = &s.open_rest {
+                    let map = TypeExpr::Named("DetMap".to_string(), Vec::new());
+                    not_plain(&s.name, &s.type_params, &rest.name, &map, rest.span);
+                }
+            }
+            Item::Enum(e) if is_copy(&e.attrs) => {
+                for v in &e.variants {
+                    if let Some(p) = &v.payload {
+                        not_plain(&e.name, &e.type_params, &v.name, p, e.span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
+    match ty {
+        TypeExpr::Option(t) => copies_implicitly(t, params, marked),
+        TypeExpr::Named(n, args) => {
+            is_copy_value_type(ty)
+                || params.iter().any(|p| &p.name == n)
+                || (marked.contains(n.as_str()) || n == "Option") && args.iter().all(|a| copies_implicitly(a, params, marked))
+        }
+        _ => false,
     }
 }

@@ -1,0 +1,11 @@
+//! reject GPU011 x3
+mod gpu_constants;
+const BIG: u64 = 5000000000;
+const FAR: f32 = 1.0 / 0.0;
+const NAME: str = "x";
+const FINE: f32 = 0.5;
+const HIDDEN: u64 = 6000000000;
+gpu fn a(mut out: []u32) { out[tid] = BIG as u32; }
+gpu fn b(mut out: []f32) { if out[tid] < FAR { out[tid] = FINE; } }
+gpu fn c(mut out: []u32) { out[tid] = NAME.len as u32; }
+gpu fn d(HIDDEN: []u32, mut out: []u32) { out[tid] = HIDDEN[tid]; }

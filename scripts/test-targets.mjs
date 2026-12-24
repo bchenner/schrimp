@@ -224,6 +224,25 @@ pub fn first(xs: []i64) i64 { let mut i: usize = 0; while i < xs.len { ret xs[i]
     }
   },
 
+  'wgsl: constants a kernel uses are in the shader'() {
+    const src = path.join(tmp, 'gconst.smp');
+    fs.writeFileSync(src, `mod gconst;
+const SCALE: f32 = 2.5;
+const FIRST: i32 = -3;
+const COUNT: u32 = 4 * 2;
+const UNUSED: f32 = 9.0;
+@gpu_helper fn scaled(x: f32) f32 { ret x * SCALE; }
+gpu fn a(xs: []f32, mut out: []f32) { if tid < COUNT { out[tid] = scaled(xs[tid]); } }
+gpu fn b(mut out: []i32) { out[tid] = FIRST; }
+`);
+    const r = runSmp(['build', src, '--target=wgsl', '-o', tmp]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = (f) => fs.readFileSync(path.join(tmp, f), 'utf8');
+    const consts = (s) => [...s.matchAll(/^const (.*);$/gm)].map((m) => m[1]);
+    assert.deepEqual(consts(text('gconst.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'COUNT: u32 = 8u']);
+    assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i']);
+  },
+
   'import-c: an enum value it cannot compute is an error, a named constant is not'() {
     const h = path.join(tmp, 'e.h');
     const values = (body) => {

@@ -27,6 +27,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut` |
 | `OWN004` | Borrowed slice stored in struct | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
+| `OWN005` | `@copy` type with a field that cannot copy (`Vec`, `str`, a struct without `@copy`) | Drop `@copy` and use `copy(x)`, or mark the inner struct `@copy` |
 | `LIN001–004` | `@linear` leak / branch / `?` | Call `consume(move x)` on every exit path before returning or using `?` |
 | `CAP001–003` | Ambient I/O or manifest cap ceiling | Pass explicit `cap io: Io` / `cap c: Clock` / `cap r: Rng` within `Schrimp.toml` |
 | `SPEC001–006` | `sealed spec` mismatch | Fix implementation to match `sealed spec` — NEVER edit the sealed spec |

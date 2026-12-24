@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::ast::*;
+use crate::ast_walk::plain_range;
 use crate::runtime_prelude::CORE_RUNTIME_PRELUDE;
 
 /// Inclusive bounds. Arithmetic on them saturates, which only makes them wider than needed.
@@ -342,6 +343,7 @@ impl NumEnv {
                     return if *t == TypeExpr::Void { Ty::Unknown } else { Ty::Known(t.clone()) };
                 }
                 match n.as_str() {
+                    "copy" if args.len() == 1 => self.ty(&args[0].expr),
                     "vec_filled" => args.first().map_or(Ty::Unknown, |a| Ty::VecOf(Box::new(self.ty(&a.expr)))),
                     _ => builtin_rets().get(n.as_str()).map_or(Ty::Unknown, |t| named(t)),
                 }
@@ -371,6 +373,7 @@ impl NumEnv {
                 Ty::VecOf(t) => *t,
                 _ => Ty::Unknown,
             },
+            ExprKind::SliceIndex { base, args } if plain_range(args).is_some() => self.ty(base),
             ExprKind::StructLit { name, .. } => named(name),
             ExprKind::IfExpr { then_blk, else_blk, .. } => match (plain_tail(then_blk), plain_tail(else_blk)) {
                 (Some(a), Some(b)) => match (self.ty(a), self.ty(b)) {

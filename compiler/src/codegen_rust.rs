@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, place_root, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, place_root, plain_range, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop};
 use crate::loop_sums::{SumPlan, plan_sums};
@@ -89,6 +89,7 @@ pub fn emit_rust_with_source(
         current_fn_ret: TypeExpr::Void,
         tile_strides: HashMap::new(),
         structs_with_len_field: HashSet::new(),
+        copy_types: HashSet::new(),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -249,11 +250,19 @@ fn is_scalar_type(ty: &TypeExpr) -> bool {
     ))
 }
 
-fn is_copy_value_type(ty: &TypeExpr) -> bool {
+pub fn is_copy_value_type(ty: &TypeExpr) -> bool {
     is_scalar_type(ty)
         || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Sampler" | "DevBuf" | "Dual" | "Vec2u" | "Vec3u" | "f16" | "bf16" | "f8e4" | "f8e5" | "F16" | "Bf16" | "F8E4" | "F8E5"))
         || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && simd_type(n).is_some())
         || matches!(ty, TypeExpr::Named(n, _) if n == "Id")
+}
+
+fn is_copy_decl(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| a.name == "copy")
+}
+
+fn value_derives(attrs: &[Attr]) -> &'static str {
+    if is_copy_decl(attrs) { "#[derive(Clone, Copy, Debug, PartialEq)]" } else { "#[derive(Clone, Debug, PartialEq)]" }
 }
 
 fn is_ffi_scalar_sig(sig: &FnSig) -> bool {
@@ -422,6 +431,8 @@ fn may_have_effects(e: &Expr) -> bool {
 struct Names {
     /// `mut` parameters: `&mut T` in Rust, so a use of the value is written `*x`.
     mut_params: HashSet<String>,
+    /// Read parameters of a `@copy` type: `&T` in Rust, so a use of the value is written `*x` too.
+    copy_params: HashSet<String>,
     slice_params: HashSet<String>,
     /// Slices and `Vec`s: `x[i]` is an element and `x.len()` counts them.
     arrays: HashSet<String>,
@@ -433,6 +444,7 @@ impl Names {
     /// A new binding hides whatever had this name.
     fn hide(&mut self, name: &str) {
         self.mut_params.remove(name);
+        self.copy_params.remove(name);
         self.slice_params.remove(name);
         self.arrays.remove(name);
         self.vec_vars.remove(name);
@@ -474,6 +486,8 @@ struct RustGen {
     current_fn_ret: TypeExpr,
     tile_strides: HashMap<String, usize>,
     structs_with_len_field: HashSet<String>,
+    /// Structs and enums marked `@copy`.
+    copy_types: HashSet<String>,
 }
 
 impl RustGen {
@@ -493,6 +507,9 @@ impl RustGen {
                     }
                 }
                 Item::Struct(s) => {
+                    if is_copy_decl(&s.attrs) {
+                        self.copy_types.insert(s.name.clone());
+                    }
                     if s.fields.iter().any(|f| f.name == "len") {
                         self.structs_with_len_field.insert(s.name.clone());
                     }
@@ -501,6 +518,9 @@ impl RustGen {
                         self.open_rest_fields
                             .insert(s.name.clone(), (rest.name.clone(), is_str));
                     }
+                }
+                Item::Enum(e) if is_copy_decl(&e.attrs) => {
+                    self.copy_types.insert(e.name.clone());
                 }
                 _ => {}
             }
@@ -696,7 +716,7 @@ impl RustGen {
         if s.open_rest.is_none() {
             self.line("#[repr(C)]");
         }
-        self.line("#[derive(Clone, Debug, PartialEq)]");
+        self.line(value_derives(&s.attrs));
         let vis = if s.is_pub { "pub " } else { "" };
         let tps = format_rust_type_params(&s.type_params);
         self.line(&format!("{}struct {}{} {{", vis, s.name, tps));
@@ -894,7 +914,7 @@ impl RustGen {
     }
 
     fn emit_enum(&mut self, e: &EnumDecl) {
-        self.line("#[derive(Clone, Debug, PartialEq)]");
+        self.line(value_derives(&e.attrs));
         let vis = if e.is_pub { "pub " } else { "" };
         let tps = format_rust_type_params(&e.type_params);
         self.line(&format!("{}enum {}{} {{", vis, e.name, tps));
@@ -963,6 +983,9 @@ impl RustGen {
         for p in &f.sig.params {
             if p.mode == ParamMode::Mut || p.mode == ParamMode::Out {
                 self.names.mut_params.insert(p.name.clone());
+            }
+            if p.mode == ParamMode::Read && matches!(&p.ty, TypeExpr::Named(n, a) if a.is_empty() && self.copy_types.contains(n)) {
+                self.names.copy_params.insert(p.name.clone());
             }
             if matches!(p.ty, TypeExpr::Slice(_)) {
                 self.names.slice_params.insert(p.name.clone());
@@ -1324,8 +1347,14 @@ impl RustGen {
                 let val_str = self.expr_str(value);
                 self.line(&format!("let {}{}{} = {};", mut_kw, name, ty_str, val_str));
                 self.nums.bind_let(name, *is_mut, ty.as_ref(), value);
+                let is_part = match &value.kind {
+                    ExprKind::SliceIndex { base, args } => {
+                        !*is_mut && plain_range(args).is_some() && matches!(&base.kind, ExprKind::Ident(b) if self.names.arrays.contains(b))
+                    }
+                    _ => false,
+                };
                 self.names.hide(name);
-                if ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
+                if is_part || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
                     self.names.arrays.insert(name.clone());
                 }
                 if let Some(rank) = rank {
@@ -1662,7 +1691,7 @@ impl RustGen {
             ExprKind::Str(s) => format!("{:?}.to_string()", s),
             ExprKind::Ident(s) => {
                 // Auto-dereference scalar `&mut T` params on expression read/write
-                if self.names.mut_params.contains(s) && !self.names.slice_params.contains(s) {
+                if self.names.copy_params.contains(s) || self.names.mut_params.contains(s) && !self.names.slice_params.contains(s) {
                     format!("(*{})", s)
                 } else {
                     s.clone()
@@ -1796,6 +1825,10 @@ impl RustGen {
                     if name == "print" || name == "println" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "\"\"".to_string());
                         return format!("println!(\"{{:?}}\", {})", a0);
+                    }
+                    if name == "copy" && args.len() == 1 && !self.fn_params.contains_key("copy") {
+                        // A slice gives an owned `Vec`; everything else gives its own type.
+                        return format!("({}).to_owned()", self.expr_str_raw_ident(&args[0].expr));
                     }
                     if name == "vec_new" {
                         return "Vec::new()".to_string();
@@ -1937,12 +1970,10 @@ impl RustGen {
             }
             ExprKind::SliceIndex { base, args } => {
                 let b = self.expr_str_raw_ident(base);
-                let opt_isize = |e: &Option<Box<Expr>>| -> String {
-                    match e {
-                        Some(ex) => format!("Some(({}) as isize)", self.expr_str(ex)),
-                        None => "None".to_string(),
-                    }
-                };
+                let opt_isize = |e: &Option<Box<Expr>>| self.slice_end(e.as_deref());
+                if let Some((start, end, inclusive)) = plain_range(args) {
+                    return format!("{}.__smp_part({}, {}, {})", b, self.slice_end(start), self.slice_end(end), inclusive);
+                }
                 if args.len() == 1 {
                     match &args[0] {
                         SliceArg::Range { start, end, step, inclusive, .. } => {
@@ -1950,14 +1981,9 @@ impl RustGen {
                                 .as_ref()
                                 .map(|ex| format!("({}) as isize", self.expr_str(ex)))
                                 .unwrap_or_else(|| "1isize".to_string());
-                            let prefix = if matches!(base.kind, ExprKind::SliceIndex { .. }) {
-                                format!("({})", b)
-                            } else {
-                                format!("({}).__smp_as_v1()", b)
-                            };
                             format!(
-                                "{}.slice({}, {}, {}, {})",
-                                prefix,
+                                "({}).__smp_as_v1().slice({}, {}, {}, {})",
+                                b,
                                 opt_isize(start),
                                 opt_isize(end),
                                 st,
@@ -2125,6 +2151,16 @@ impl RustGen {
         lets
     }
 
+    /// One end of `xs[a..b]` for the runtime, which counts a negative one from the end of `xs`. A huge
+    /// one must not become negative.
+    fn slice_end(&self, e: Option<&Expr>) -> String {
+        match e.map(|e| (&e.kind, e)) {
+            None => "None".to_string(),
+            Some((ExprKind::Int(v), _)) if i32::try_from(*v).is_ok() => format!("Some({})", v),
+            Some((_, e)) => format!("Some(__smp_slice_end({}))", self.expr_str(e)),
+        }
+    }
+
     /// An index or a size as `usize`. A 64-bit value that a 32-bit `usize` cannot hold must not turn
     /// into a small one.
     fn usize_str(&self, e: &Expr) -> String {
@@ -2178,6 +2214,7 @@ impl RustGen {
             current_fn_ret: self.current_fn_ret.clone(),
             tile_strides: self.tile_strides.clone(),
             structs_with_len_field: self.structs_with_len_field.clone(),
+            copy_types: self.copy_types.clone(),
         }
     }
 
@@ -2259,6 +2296,15 @@ impl RustGen {
 
         match mode {
             ParamMode::Mut | ParamMode::Out => {
+                if let (ExprKind::SliceIndex { base, args }, true) = (&arg.expr.kind, expect_slice) {
+                    if let Some((start, end, inclusive)) = plain_range(args) {
+                        // The ends may read `xs.len`, so they come before the borrow of `xs`.
+                        return format!(
+                            "{{ let (__s, __e): (Option<isize>, Option<isize>) = ({}, {}); {}.__smp_part_mut(__s, __e, {}) }}",
+                            self.slice_end(start), self.slice_end(end), self.expr_str_raw_ident(base), inclusive
+                        );
+                    }
+                }
                 if is_already_mut_param {
                     raw
                 } else if expect_slice {

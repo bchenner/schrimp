@@ -150,6 +150,15 @@ pub fn place_root(e: &Expr) -> Option<&str> {
     }
 }
 
+/// The start, the end and "end included" of `xs[a..b]`: one range without a step, so its elements are
+/// next to each other and the result is a slice like `xs`.
+pub fn plain_range(args: &[SliceArg]) -> Option<(Option<&Expr>, Option<&Expr>, bool)> {
+    match args {
+        [SliceArg::Range { start, end, step: None, inclusive, .. }] => Some((start.as_deref(), end.as_deref(), *inclusive)),
+        _ => None,
+    }
+}
+
 /// What a function does with an argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamUse {

@@ -33,3 +33,4 @@ schrimp-gpu validate out/<stem>_<kernel>.wgsl --entry <kernel> # Live Vulkan/DX1
 - Never place `sync_block()` or `plane_*` inside a thread-divergent branch (`GPU002`, `PRF003`).
 - Avoid `Vec3` in storage buffers without explicit padding (`schrimp query layout` warns on 12B vs 16B WGSL alignment).
 - In `gpu fn`, use `shr_u32`/`shl_u32`/`shr_i32`/`shl_i32` (not `>>`/`<<`) and `select`-friendly pure expressions.
+- A `gpu fn` may use a program `const` if it is a `bool` or a finite number that fits 32 bits; any other is `GPU011`. Only the WGSL output is tested for this.

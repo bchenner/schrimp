@@ -24,6 +24,24 @@ pub enum ComptimeVal {
     Void,
 }
 
+/// Infinity and NaN have no literal: they become `f32::INFINITY` where the type is known, else `1.0 / 0.0`.
+fn float_expr(v: f64, span: Span, ty: Option<&TypeExpr>) -> ExprKind {
+    if v.is_finite() {
+        return ExprKind::Float(v);
+    }
+    match ty {
+        Some(TypeExpr::Named(n, _)) if n == "f32" || n == "f64" => {
+            let name = if v.is_nan() { "NAN" } else if v > 0.0 { "INFINITY" } else { "NEG_INFINITY" };
+            ExprKind::Path(vec![n.clone(), name.to_string()])
+        }
+        _ => {
+            let num = |x: f64| Box::new(Expr { kind: ExprKind::Float(x), span });
+            let over = if v.is_nan() { 0.0 } else { v.signum() };
+            ExprKind::Binary(BinOp::Div, num(over), num(0.0))
+        }
+    }
+}
+
 impl ComptimeVal {
     fn byte_cost(&self) -> usize {
         match self {
@@ -36,7 +54,8 @@ impl ComptimeVal {
         }
     }
 
-    fn to_expr(&self, span: Span) -> Expr {
+    /// The value as source code. `ty` is the declared type, which names the infinities and NaN.
+    fn to_expr(&self, span: Span, ty: Option<&TypeExpr>) -> Expr {
         let kind = match self {
             ComptimeVal::Int(n) => ExprKind::Int(*n),
             ComptimeVal::Float(f) => {
@@ -45,18 +64,23 @@ impl ComptimeVal {
                 } else {
                     *f
                 };
-                ExprKind::Float(canon)
+                float_expr(canon, span, ty)
             }
             ComptimeVal::Bool(b) => ExprKind::Bool(*b),
             ComptimeVal::Str(s) => ExprKind::Str(s.clone()),
             ComptimeVal::Array(elems) => {
-                ExprKind::ArrayLit(elems.iter().map(|e| e.to_expr(span)).collect())
+                let elem = match ty {
+                    Some(TypeExpr::Slice(t)) => Some(t.as_ref()),
+                    Some(TypeExpr::Named(_, args)) => args.first(),
+                    _ => None,
+                };
+                ExprKind::ArrayLit(elems.iter().map(|e| e.to_expr(span, elem)).collect())
             }
             ComptimeVal::Struct { name, fields } => ExprKind::StructLit {
                 name: name.clone(),
                 fields: fields
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.to_expr(span)))
+                    .map(|(k, v)| (k.clone(), v.to_expr(span, None)))
                     .collect(),
                 rest: None,
             },
@@ -154,7 +178,7 @@ pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
             };
             ctx.evaluating_consts.remove(&c.name);
             if let Some(val) = val_opt.and_then(|v| ctx.fit(v, &c.ty, c.value.span)) {
-                c.value = val.to_expr(c.value.span);
+                c.value = val.to_expr(c.value.span, Some(&c.ty));
                 ctx.consts.insert(c.name.clone(), val);
             }
         }
@@ -275,7 +299,7 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
         ctx.alloc_bytes = 0;
         let mut env = HashMap::new();
         if let Some(val) = ctx.eval_block_value(&blk_clone, &mut env) {
-            *expr = val.to_expr(expr.span);
+            *expr = val.to_expr(expr.span, None);
         }
         return;
     }
