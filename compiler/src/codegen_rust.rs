@@ -235,9 +235,9 @@ fn unchecked_store(s: &str, apart: bool, i: &str, tag: &str, checked: Option<Che
     let index = format!("({}) as usize", i);
     let (first, at) = if apart { (format!("let __i = {}; ", index), "__i") } else { (String::new(), index.as_str()) };
     match checked {
-        Some(c) => c.assign(&first, &format!("{} unsafe {{ {}.get_unchecked_mut({}) }}", tag, s, at), op, v),
-        None if apart => format!("{{ let __r = {}; {}{} unsafe {{ *{}.get_unchecked_mut({}) {} __r; }} }}", v, first, tag, s, at, op.as_str()),
-        None => format!("{} unsafe {{ *{}.get_unchecked_mut({}) {} {}; }}", tag, s, at, op.as_str(), v),
+        Some(c) => c.assign(&first, &format!("{} unsafe {{ {}.__smp_get_unchecked_mut({}) }}", tag, s, at), op, v),
+        None if apart => format!("{{ let __r = {}; {}{} unsafe {{ *{}.__smp_get_unchecked_mut({}) {} __r; }} }}", v, first, tag, s, at, op.as_str()),
+        None => format!("{} unsafe {{ *{}.__smp_get_unchecked_mut({}) {} {}; }}", tag, s, at, op.as_str(), v),
     }
 }
 
@@ -2631,9 +2631,9 @@ impl RustGen {
                     let span_key = (expr.span.start, expr.span.end);
                     let read = |tag: String, i: String| {
                         if calls_nothing(idx) {
-                            format!("(*{} unsafe {{ {}.get_unchecked(({}) as usize) }})", tag, b, i)
+                            format!("(*{} unsafe {{ {}.__smp_get_unchecked(({}) as usize) }})", tag, b, i)
                         } else {
-                            format!("(*{{ let __i = ({}) as usize; {} unsafe {{ {}.get_unchecked(__i) }} }})", i, tag, b)
+                            format!("(*{{ let __i = ({}) as usize; {} unsafe {{ {}.__smp_get_unchecked(__i) }} }})", i, tag, b)
                         }
                     };
                     if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
@@ -2763,7 +2763,7 @@ impl RustGen {
         }
     }
 
-    /// A place that is changed. An element is not read with `get_unchecked` there, which gives a `&`.
+    /// A place that is changed. An element is not read with `__smp_get_unchecked` there, which gives a `&`.
     fn place_str(&self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Ident(_) => self.expr_str_raw_ident(e),

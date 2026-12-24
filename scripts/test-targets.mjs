@@ -732,7 +732,7 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'pixels')]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'pixels/pixels.rs'), 'utf8');
-    const reads = (name) => text.match(new RegExp(`${name}\\.get_unchecked\\(`, 'g'))?.length ?? 0;
+    const reads = (name) => text.match(new RegExp(`${name}\\.__smp_get_unchecked\\(`, 'g'))?.length ?? 0;
     // The test for `xs[i + 1]` fails in every call, so a loop without it would never run.
     assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
   },
@@ -757,7 +757,7 @@ pub fn told_by_another(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in
   'hoist: the small loops of a stencil have no tests, and one copy beside the checked one'() {
     const src = path.join(tmp, 'stencil.smp');
     fs.writeFileSync(src, `mod stencil;
-pub fn box(img: []f32, w: usize, h: usize, mut out: []f32) {
+pub fn around(img: []f32, w: usize, h: usize, mut out: []f32) {
   for y in 1..(h - 1) { for x in 1..(w - 1) {
     let mut s: f32 = 0.0;
     for dy in 0..3 { for dx in 0..3 { s += img[(y + dy - 1) * w + x + dx - 1]; } }
@@ -769,7 +769,9 @@ pub fn box(img: []f32, w: usize, h: usize, mut out: []f32) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'stencil/stencil.rs'), 'utf8').split('mod smp_user')[1];
     const count = (re) => (text.match(re) ?? []).length;
-    assert.deepEqual([count(/for x in /g), count(/for dx in /g), count(/get_unchecked/g)], [2, 2, 2], text);
+    assert.deepEqual([count(/for x in /g), count(/for dx in /g), count(/__smp_get_unchecked/g)], [2, 2, 2], text);
+    // The one of Rust states the length in the loop, which the vectors then have to work out for nothing.
+    assert.doesNotMatch(text, /\.get_unchecked/);
   },
 
   'supervise: what a block or a closure wrote before its trap is the same in every build'() {

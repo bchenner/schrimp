@@ -90,7 +90,7 @@ function check(prog, calls, modes, stats) {
         loops.blocks += count(/while __smp_from </g);
         loops.counted += count(/if .* <=? __to_/g);
         loops.hoisted += count(/let __smp_last = /g);
-        loops.fields += count(/\w\.\w+\.get_unchecked/g);
+        loops.fields += count(/\w\.\w+\.__smp_get_unchecked/g);
         loops.near += count(/__smp_must_near\(/g);
       }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };

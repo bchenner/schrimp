@@ -570,7 +570,7 @@ mod tests {
             call.replace("vc_sha256=none", "*/ danger(); /* vc_sha256=none"),
             // The tag of another kind, and this tag on other unsafe code.
             call.replace("CpuFeatureCall", "FfiBoundarySlice"),
-            call.replace("__smp_avx2_f::<T>(xs, k)", "*xs.get_unchecked(k)"),
+            call.replace("__smp_avx2_f::<T>(xs, k)", "*xs.__smp_get_unchecked(k)"),
             // A build with more features than the test asks for, or with a body of its own.
             build.replace("\"avx2\"", "\"avx2,fma\""),
             build.replace("{ __smp_any_f", "{ __smp_any_g"),
