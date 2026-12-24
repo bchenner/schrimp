@@ -275,6 +275,46 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
   },
 
+  'hoist: a loop that must get to every access has one copy, unless its few rounds are known'() {
+    const src = path.join(tmp, 'sure.smp');
+    fs.writeFileSync(src, `mod sure;
+pub fn sum(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { s += xs[i]; } ret s; }
+pub fn row(xs: []f32, at: usize) f32 { let mut s: f32 = 0.0; for i in 0..12 { s += xs[at + i]; } ret s; }
+pub fn part(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { if s < 9.0 { s += xs[i]; } } ret s; }
+pub fn told(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { println(i); s += xs[i]; } ret s; }
+fn tell(i: usize) usize { println(i); ret i; }
+pub fn told_by_another(xs: []f32, n: usize) f32 { let mut s: f32 = 0.0; for i in 0..n { let k = tell(i); s += xs[i]; } ret s; }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'sure')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'sure/sure.rs'), 'utf8').split('mod smp_user')[1];
+    const loops = (name) => text.split(`fn ${name}(`)[1].split('fn ')[0].match(/for i in /g).length;
+    assert.deepEqual(['sum', 'row', 'part', 'told', 'told_by_another'].map(loops), [1, 2, 2, 2, 2], text);
+  },
+
+  'supervise: what a block or a closure wrote before its trap is the same in every build'() {
+    const src = path.join(tmp, 'crash.smp');
+    fs.writeFileSync(src, `mod crash;
+fn in_a_block(xs: []u32, n: usize) u32 {
+  let mut c: u32 = 0;
+  let r = supervise { let mut s: u32 = 0; for i in 0..n { c += 1; s += xs[i]; } s };
+  ret c;
+}
+fn in_a_closure(xs: []u32, n: usize) u32 {
+  let mut c: u32 = 0;
+  let mut f = |to| { let mut s: u32 = 0; for i in 0..n { c += to; s += xs[i]; } s };
+  let r = supervise { f(1) };
+  ret c;
+}
+pub fn main() { println(in_a_block([1, 2, 3], 3)); println(in_a_block([1, 2, 3], 5)); println(in_a_closure([1, 2, 3], 5)); }
+`);
+    for (const mode of [[], ['--release']]) {
+      const r = runSmp(['run', src, ...mode]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.deepEqual(r.stdout.trim().split(/\s+/).slice(-3), ['3', '4', '4'], r.stdout);
+    }
+  },
+
   'hoist: loops that look behind, run backwards or count in u32 have a copy without tests'() {
     const src = path.join(tmp, 'behind.smp');
     fs.writeFileSync(src, `mod behind;
