@@ -17,7 +17,7 @@ use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, me
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
-use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
+use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, avx2_call, avx2_fn};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
 use crate::span::Span;
@@ -1209,14 +1209,10 @@ impl RustGen {
             format!(" -> {}", rust_type_in_scope(&f.sig.ret, ParamMode::Move, &self.current_type_params))
         };
 
-        self.line(&format!(
-            "{}fn {}{}({}){} {{",
-            vis,
-            f.sig.name,
-            tps,
-            params_str.join(", "),
-            ret_str
-        ));
+        let head = format!("{}({}){}", tps, params_str.join(", "), ret_str);
+        let args = f.sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+
+        self.line(&format!("{}fn {}{} {{", vis, f.sig.name, head));
         self.indent += 1;
 
         // Every build tests the preconditions at the entry: a caller that breaks one gets a message
@@ -1231,23 +1227,32 @@ impl RustGen {
         }
         self.nums.assume_reqs(f);
         if has_fast_internal {
-            let fwd_args: Vec<String> = f.sig.params.iter().map(|p| p.name.clone()).collect();
-            self.line(&format!(
-                "/* @smp-entry-guard-forward */ __smp_unchecked_{}({})",
-                f.sig.name,
-                fwd_args.join(", ")
-            ));
+            self.line(&format!("/* @smp-entry-guard-forward */ __smp_unchecked_{}({})", f.sig.name, args));
             self.indent -= 1;
             self.line("}");
             self.line("");
             self.line("#[inline(always)]");
-            self.line(&format!(
-                "fn __smp_unchecked_{}{}({}){} {{",
-                f.sig.name,
-                tps,
-                params_str.join(", "),
-                ret_str
-            ));
+            self.line(&format!("fn __smp_unchecked_{}{} {{", f.sig.name, head));
+            self.indent += 1;
+        }
+
+        // `@target(avx2)`: the body is written once, as a safe function. It is compiled into this one for
+        // every CPU, and into one built with AVX2, which is called where the CPU has it. That one is an
+        // `unsafe fn`, because rustc before 1.86 refuses a safe one. 32-bit x86 is left out: without SSE2
+        // its floats go through the x87 registers, which round in another way.
+        if let Some(attr) = f.sig.attrs.iter().find(|a| a.name == "target").filter(|_| self.kind != EmitKind::Wasm) {
+            let types: Vec<&str> = f.sig.type_params.iter().map(|t| t.name.as_str()).collect();
+            let call = if types.is_empty() { format!("({})", args) } else { format!("::<{}>({})", types.join(", "), args) };
+            self.line("#[cfg(target_arch = \"x86_64\")]");
+            self.line(&avx2_call(&f.sig.name, &call, (attr.span.start, attr.span.end)));
+            self.line(&format!("__smp_any_{}{}", f.sig.name, call));
+            self.indent -= 1;
+            self.line("}");
+            self.line("");
+            self.line(&avx2_fn(&f.sig.name, &head, &call));
+            self.line("");
+            self.line("#[inline(always)]");
+            self.line(&format!("fn __smp_any_{}{} {{", f.sig.name, head));
             self.indent += 1;
         }
 

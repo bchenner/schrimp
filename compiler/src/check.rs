@@ -70,6 +70,7 @@ pub fn check_program_with_options(
     check_declarations(prog, &mut diags);
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
+    check_target_attrs(prog, &mut diags);
     check_gpu_numbers(prog, &mut diags);
     check_reserved_names(prog, &mut diags);
     check_constants(prog, &mut diags);
@@ -2458,6 +2459,46 @@ fn check_gpu_numbers(prog: &Program, diags: &mut Vec<Diagnostic>) {
                     "use `f32`, `i32`, `u32` or `usize`; pack smaller numbers into a `u32`",
                 ));
             }
+        }
+    }
+}
+
+/// `@target(avx2)` compiles the body of a function a second time, for CPUs with AVX2 (see `emit_fn`).
+fn check_target_attrs(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    for item in &prog.items {
+        let attrs: Vec<&Attr> = match item {
+            Item::Fn(f) => f.sig.attrs.iter().collect(),
+            Item::Declare(DeclareItem::Fn(sig)) => sig.attrs.iter().collect(),
+            Item::Spec(s) => s.sigs.iter().flat_map(|sig| &sig.attrs).collect(),
+            Item::PluginInterface(p) => p.sigs.iter().flat_map(|sig| &sig.attrs).collect(),
+            Item::Struct(s) => s.attrs.iter().collect(),
+            Item::Enum(e) => e.attrs.iter().collect(),
+            Item::Test(t) => t.attrs.iter().collect(),
+            _ => continue,
+        };
+        for attr in attrs.into_iter().filter(|a| a.name == "target") {
+            let name = |a: &AttrArg| a.key.iter().map(|k| format!("{}=", k)).collect::<String>() + &a.value;
+            let unknown = attr.args.iter().map(name).find(|n| n != "avx2");
+            let (code, msg, hint) = match (item, unknown) {
+                (Item::Fn(f), _) if f.sig.is_gpu => (
+                    "CPU002",
+                    format!("`{}` is a `gpu fn`, and `@target` chooses between CPUs", f.sig.name),
+                    "remove `@target`, or write it on a `fn` that runs on the CPU",
+                ),
+                (Item::Fn(_), Some(n)) => {
+                    ("CPU001", format!("`@target` knows no CPU feature `{}`", n), "write `@target(avx2)`; there is no other feature")
+                }
+                (Item::Fn(_), None) if attr.args.is_empty() => {
+                    ("CPU001", "`@target` names no CPU feature".to_string(), "write `@target(avx2)`; there is no other feature")
+                }
+                (Item::Fn(_), None) => continue,
+                _ => (
+                    "CPU002",
+                    "`@target` compiles a body for another CPU, and there is no body of a `fn` here".to_string(),
+                    "write it on the `fn` that has the body",
+                ),
+            };
+            diags.push(Diagnostic::error(code, msg, attr.span, hint));
         }
     }
 }
