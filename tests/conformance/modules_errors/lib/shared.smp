@@ -1,0 +1,5 @@
+// The second line.
+
+pub fn wrong(x: u32) u32 { ret true; }
+pub fn unknown(x: u32) u32 { ret nowhere; }
+pub fn not_mut(x: u32) u32 { let y: u32 = x; y = 2; ret y; }

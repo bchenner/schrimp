@@ -35,6 +35,7 @@ mod proof_witness;
 mod resolver;
 mod runtime_prelude;
 mod sha256;
+mod sources;
 mod span;
 mod stack_vecs;
 mod typeck;
@@ -48,7 +49,7 @@ mod verify_ir;
 mod verify_smt;
 mod verify_vcgen;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,15 +66,14 @@ use crate::codegen_gpu_native::{emit_amdgpu_ir, emit_msl, emit_ptx};
 use crate::codegen_llvm_mlir::{emit_llvm_ir, emit_mlir_gpu};
 use crate::sha256::sha256_hex;
 use crate::codegen_rust::{
-    EmitKind, emit_python_wrapper, emit_rust_with_file, emit_rust_with_source,
-    emit_wasm_js_wrapper, fns_without_c_export,
+    EmitKind, emit_python_wrapper, emit_rust, emit_wasm_js_wrapper, fns_without_c_export,
 };
-use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel};
+use crate::codegen_wgsl::{emit_wgsl, emit_wgsl_per_kernel, kernels_with_and_without_wgsl};
 use crate::codegen_wheel::emit_python_wheel_package;
 use crate::codegen_wit::emit_wit;
 use crate::comptime_eval::evaluate_program;
 use crate::db::run_incremental_benchmark;
-use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program};
+use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program, format_source};
 use crate::grammar::{GrammarFormat, emit_grammar};
 use crate::lexer::lex;
 use crate::lockfile::{
@@ -85,7 +85,7 @@ use crate::mid_ir::{lower_program_to_midir, run_dev_hot};
 use crate::mid_tv::validate_mid_ir_module;
 use crate::parser::Parser;
 use crate::proof_witness::{audit_emitted_rust, write_cert_bundle};
-use crate::resolver::resolve_program;
+use crate::resolver::{as_entry_sees_it, as_hosts_see_it, is_syntax_error, keep_used, load_program};
 use crate::sha256::self_test_nist_vectors;
 use crate::span::{Applicability, Diagnostic, Severity, TextEdit, json_str};
 use crate::verify_engine::{
@@ -158,15 +158,6 @@ fn read_source(file: &str) -> String {
     }
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
 fn parse_and_check(file: &str, src: &str, manifest: &SchrimpManifest) -> (ast::Program, Vec<Diagnostic>) {
     parse_and_check_mode(file, src, manifest, CheckMode::Strict)
 }
@@ -177,17 +168,15 @@ fn parse_and_check_mode(
     manifest: &SchrimpManifest,
     mode: CheckMode,
 ) -> (ast::Program, Vec<Diagnostic>) {
-    let (tokens, mut diags) = lex(src);
-    let mut parser = Parser::new(tokens);
-    let raw_prog = parser.parse_program();
-    diags.extend(parser.diags);
-    let (mut prog, res_diags) = resolve_program(file, raw_prog);
-    diags.extend(res_diags);
+    let (mut prog, mut diags) = load_program(file, src);
+    if diags.iter().any(is_syntax_error) {
+        return (prog, diags);
+    }
     evaluate_program(&mut prog, &mut diags);
     let sem_diags = check_resolved(&prog, manifest, mode, &diags);
     diags.extend(sem_diags);
     if mode == CheckMode::Strict {
-        check_cpu_verification_v2(&prog, src, &mut diags);
+        check_cpu_verification_v2(&prog, &mut diags);
     }
     (prog, diags)
 }
@@ -227,7 +216,7 @@ fn cmd_check(args: &[String]) {
     let t0 = Instant::now();
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (_prog, mut diags) = parse_and_check_mode(file, &src, &manifest, mode);
+    let (prog, mut diags) = parse_and_check_mode(file, &src, &manifest, mode);
     if locked_mode {
         diags.extend(verify_locked(file, &manifest, &lock_path));
     }
@@ -235,7 +224,7 @@ fn cmd_check(args: &[String]) {
     let err_count = diags.iter().filter(|d| d.severity == Severity::Error).count();
 
     if json_mode {
-        let diag_json: Vec<String> = diags.iter().map(|d| d.to_json(file, &src)).collect();
+        let diag_json: Vec<String> = diags.iter().map(|d| d.to_json(&prog.files)).collect();
         let edition_json = manifest
             .edition
             .as_deref()
@@ -253,7 +242,7 @@ fn cmd_check(args: &[String]) {
         );
     } else {
         for d in &diags {
-            eprint!("{}", d.to_human(file, &src));
+            eprint!("{}", d.to_human(&prog.files));
         }
         if err_count == 0 {
             println!("ok: {} ({:.2} ms)", file, (elapsed_us as f64) / 1000.0);
@@ -274,15 +263,22 @@ fn cmd_fix(args: &[String]) {
 
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (_prog, diags) = parse_and_check(file, &src, &manifest);
+    let (prog, diags) = parse_and_check(file, &src, &manifest);
 
     // Collect MachineApplicable edits deterministically and resolve overlaps cleanly
     let mut candidate_edits: Vec<(String, TextEdit)> = Vec::new();
+    // Imported files keep their text: another program may use them, too.
+    let mut other_files: BTreeSet<&str> = BTreeSet::new();
+    let mut skipped = 0usize;
     for d in &diags {
-        for sug in &d.suggestions {
-            if sug.applicability == Applicability::MachineApplicable {
-                for ed in &sug.edits {
-                    candidate_edits.push((d.code.clone(), ed.clone()));
+        for sug in d.suggestions.iter().filter(|s| s.applicability == Applicability::MachineApplicable) {
+            for ed in &sug.edits {
+                if !prog.files.in_entry(ed.span) {
+                    other_files.insert(&prog.files.local(ed.span).0.path);
+                } else if let Some(replacement) = prog.files.code_for(ed.span, &ed.replacement) {
+                    candidate_edits.push((d.code.clone(), TextEdit { span: ed.span, replacement }));
+                } else {
+                    skipped += 1;
                 }
             }
         }
@@ -290,7 +286,6 @@ fn cmd_fix(args: &[String]) {
     candidate_edits.sort_by_key(|(_, e)| (e.span.start, e.span.end));
 
     let mut chosen: Vec<(String, TextEdit)> = Vec::new();
-    let mut skipped = 0usize;
     let mut last_end = 0usize;
     for (code, ed) in candidate_edits {
         if ed.span.start > src.len() || ed.span.end > src.len() || ed.span.start > ed.span.end {
@@ -342,15 +337,18 @@ fn cmd_fix(args: &[String]) {
                 )
             })
             .collect();
+        let others: Vec<String> = other_files.iter().map(|f| json_str(f)).collect();
+        let others = if others.is_empty() { String::new() } else { format!(",\"other_files\":[{}]", others.join(",")) };
         println!(
-            "{{\"ok\":{},\"file\":{},\"applied\":{},\"applied_count\":{},\"skipped\":{},\"remaining_errors\":{},\"edits\":[{}]}}",
+            "{{\"ok\":{},\"file\":{},\"applied\":{},\"applied_count\":{},\"skipped\":{},\"remaining_errors\":{},\"edits\":[{}]{}}}",
             remaining_errors == 0,
             json_str(file),
             apply_safe,
             chosen.len(),
             skipped,
             remaining_errors,
-            edits_json.join(",")
+            edits_json.join(","),
+            others
         );
     } else if apply_safe {
         println!(
@@ -365,6 +363,9 @@ fn cmd_fix(args: &[String]) {
             chosen.len(),
             file
         );
+    }
+    if !json_mode {
+        other_files.iter().for_each(|f| println!("note: {} has safe edits of its own: run `schrimp fix {}`", f, f));
     }
 }
 
@@ -387,7 +388,11 @@ fn cmd_fmt(args: &[String]) {
         eprintln!("cannot format `{}` due to syntax errors", file);
         exit(1);
     }
-    let formatted = format_program(&prog, mode);
+    let formatted = format_source(&prog, &src, mode);
+    let left_out = if mode == FmtMode::Compact { lexer::lex_all(&src).comments.len() } else { 0 };
+    if write_in_place && left_out > 0 {
+        eprintln!("the compact form has no comments: {} left out (`--human` keeps them)", left_out);
+    }
     if write_in_place {
         fs::write(file, &formatted).unwrap_or_else(|e| {
             eprintln!("failed to write `{}`: {}", file, e);
@@ -417,11 +422,8 @@ fn cmd_query(args: &[String]) {
         let cursor: Option<usize> = number_option(args, "--cursor=");
         if let Some(f) = file {
             let src = read_source(f);
-            let (tokens, _) = lex(&src);
-            let mut parser = Parser::new(tokens);
-            let raw_prog = parser.parse_program();
-            let (prog, _) = resolve_program(f, raw_prog);
-            println!("{}", emit_grammar(Some(&prog), fmt, tag_dispatch, cursor, json_mode));
+            let (prog, _) = load_program(f, &src);
+            println!("{}", emit_grammar(Some(&as_entry_sees_it(&prog)), fmt, tag_dispatch, cursor, json_mode));
         } else {
             println!("{}", emit_grammar(None, fmt, tag_dispatch, cursor, json_mode));
         }
@@ -437,13 +439,10 @@ fn cmd_query(args: &[String]) {
         let fn_filter = rest.iter().find_map(|a| a.strip_prefix("--fn="));
         let backend = parse_solver_backend(rest);
         let src = read_source(file);
-        let (tokens, _) = lex(&src);
-        let mut parser = Parser::new(tokens);
-        let raw_prog = parser.parse_program();
-        let (mut prog, _) = resolve_program(file, raw_prog);
+        let (mut prog, _) = load_program(file, &src);
         let mut tmp_diags = Vec::new();
         evaluate_program(&mut prog, &mut tmp_diags);
-        println!("{}", format_query_goals_json(&prog, file, &src, fn_filter, backend));
+        println!("{}", format_query_goals_json(&prog, file, fn_filter, backend));
         return;
     }
 
@@ -457,14 +456,16 @@ fn cmd_query(args: &[String]) {
     let (prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
-            eprintln!("{}", d.to_json(file, &src));
+            eprintln!("{}", d.to_json(&prog.files));
         }
         exit(1);
     }
     match sub {
-        "layout" => println!("{}", query_layout_json(&prog)),
-        "graph" => println!("{}", query_graph_json(&prog)),
+        "layout" => println!("{}", prog.files.show(&query_layout_json(&prog))),
+        "graph" => println!("{}", prog.files.show(&query_graph_json(&prog))),
         "tokens" => {
+            // This file, as `fmt` writes it.
+            let prog = if prog.imported > 0 { Parser::new(lex(&src).0).parse_program() } else { prog };
             let compact = format_program(&prog, FmtMode::Compact);
             let human = format_program(&prog, FmtMode::Human);
             let raw_toks = estimate_bpe_tokens(&src);
@@ -620,16 +621,16 @@ fn cmd_test(args: &[String]) {
     let dst_seed: u64 = number_option(args, "--seed=").unwrap_or(42);
     let dst_runs: u64 = number_option(args, "--runs=").unwrap_or(1).max(1);
     let src = read_source(file);
-    let orig_hash = fnv1a64(src.as_bytes());
     let manifest = load_nearest_manifest(file);
-    let (prog, diags) = parse_and_check(file, &src, &manifest);
+    let (mut prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
-            eprintln!("{}", d.to_json(file, &src));
+            eprintln!("{}", d.to_json(&prog.files));
         }
         exit(1);
     }
-    let rs = emit_rust_with_file(&prog, EmitKind::TestRunner, false, file);
+    keep_used(&mut prog);
+    let rs = emit_rust(&prog, EmitKind::TestRunner, false);
     let tmp_dir = env::temp_dir().join("schrimp-test");
     let _ = fs::create_dir_all(&tmp_dir);
     let stem = Path::new(file)
@@ -711,7 +712,7 @@ fn cmd_test(args: &[String]) {
         let mut total_updated = 0usize;
         for (pfile, edits) in by_file {
             let cur_src = read_source(&pfile);
-            if pfile == *file && fnv1a64(cur_src.as_bytes()) != orig_hash {
+            if prog.files.files.iter().any(|f| f.path == pfile && f.text != cur_src) {
                 eprintln!(
                     "error[TST002]: `{}` changed on disk while running `test --update`; aborting patch",
                     pfile
@@ -766,7 +767,7 @@ fn cmd_test(args: &[String]) {
             }
         }
         if run_fuzz {
-            println!("{}", run_adversarial_shape_fuzz(&prog));
+            println!("{}", prog.files.show(&run_adversarial_shape_fuzz(&prog)));
         }
     }
 }
@@ -802,20 +803,17 @@ fn cmd_verify(args: &[String]) {
     let backend = parse_solver_backend(args);
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (tokens, mut diags) = lex(&src);
-    let mut parser = Parser::new(tokens);
-    let raw_prog = parser.parse_program();
-    diags.extend(parser.diags);
-    let (mut prog, res_diags) = resolve_program(file, raw_prog);
-    diags.extend(res_diags);
-    evaluate_program(&mut prog, &mut diags);
-    diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, &diags));
+    let (mut prog, mut diags) = load_program(file, &src);
+    if !diags.iter().any(is_syntax_error) {
+        evaluate_program(&mut prog, &mut diags);
+        diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, &diags));
+    }
     // The report below is only about proofs: say here why the command fails.
     for d in diags.iter().filter(|d| d.severity == Severity::Error) {
-        eprintln!("{}", d.to_json(file, &src));
+        eprintln!("{}", d.to_json(&prog.files));
     }
 
-    let rep = verify_program_v2(&prog, &src, &mut diags, !no_cache, backend);
+    let rep = verify_program_v2(&prog, &mut diags, !no_cache, backend);
     let tv_reports = if run_tv {
         validate_mid_ir_module(&prog, backend)
     } else {
@@ -835,14 +833,14 @@ fn cmd_verify(args: &[String]) {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("mod");
-        let release_rs = emit_rust_with_source(&prog, EmitKind::NativeExe, true, file, &src);
+        let release_rs = emit_rust(&prog, EmitKind::NativeExe, true);
         let audit = audit_emitted_rust(&release_rs);
         if !audit.ok {
             for (ln, msg) in &audit.untagged_violations {
                 eprintln!("TCB001 violation at emitted line {}: {}", ln, msg);
             }
         }
-        match write_cert_bundle(&bdir, stem, file, &src, &rep, &tv_reports, &release_rs, &audit) {
+        match write_cert_bundle(&bdir, stem, &prog.files, &rep, &tv_reports, &release_rs, &audit) {
             Ok((cpath, croot)) => {
                 bundle_info = Some((cpath, croot, audit.ok, audit.witnessed_sites.len()));
             }
@@ -895,7 +893,7 @@ fn cmd_verify(args: &[String]) {
         }
         base_json.push('}');
     }
-    println!("{}", base_json);
+    println!("{}", prog.files.show(&base_json));
     let tcb_ok = bundle_info.as_ref().map_or(true, |b| b.2);
     if !rep.all_ok() || !tv_all_ok || !tcb_ok || has_errors(&diags) {
         exit(1);
@@ -1005,13 +1003,16 @@ fn cmd_build(args: &[String]) {
     let t0 = Instant::now();
     let src = read_source(file);
     let manifest = load_nearest_manifest(file);
-    let (prog, diags) = parse_and_check(file, &src, &manifest);
+    let (mut prog, diags) = parse_and_check(file, &src, &manifest);
     if has_errors(&diags) {
         for d in &diags {
-            eprintln!("{}", d.to_json(file, &src));
+            eprintln!("{}", d.to_json(&prog.files));
         }
         exit(1);
     }
+
+    keep_used(&mut prog);
+    let hosts_see = as_hosts_see_it(&prog);
 
     fs::create_dir_all(&out_dir).expect("create output dir");
     let stem = Path::new(file)
@@ -1020,7 +1021,7 @@ fn cmd_build(args: &[String]) {
         .unwrap_or("out");
 
     let exports_c = extern_c || matches!(target.as_str(), "wasm" | "cdylib" | "py" | "wheel");
-    let not_exported = if exports_c { fns_without_c_export(&prog) } else { Vec::new() };
+    let not_exported = if exports_c { fns_without_c_export(&hosts_see) } else { Vec::new() };
     for (name, why) in &not_exported {
         eprintln!("warning: `pub fn {}` is not exported: {}", name, why);
     }
@@ -1028,7 +1029,7 @@ fn cmd_build(args: &[String]) {
     match target.as_str() {
         "rust-module" => {
             // Always the release form: it behaves like the debug form and is what a host crate ships.
-            let rs = emit_rust_with_source(&prog, EmitKind::Module { extern_c }, true, file, &src);
+            let rs = emit_rust(&prog, EmitKind::Module { extern_c }, true);
             let audit = audit_emitted_rust(&rs);
             if !audit.ok {
                 for (ln, msg) in &audit.untagged_violations {
@@ -1037,10 +1038,21 @@ fn cmd_build(args: &[String]) {
                 exit(1);
             }
             let p = out_dir.join(format!("{}.rs", stem));
+            // Every file it was made from, as seen from the folder of the first one.
+            let folder = file.rfind(['/', '\\']).map_or(0, |i| i + 1);
+            let made_from: Vec<String> = prog
+                .files
+                .files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let name = if i == 0 { format!("{}.smp", stem) } else { f.path[folder..].to_string() };
+                    format!("{} (sha256 {})", name, &sha256_hex(f.text.replace("\r\n", "\n").as_bytes())[..16])
+                })
+                .collect();
             let head = format!(
-                "// Do not edit: made from {}.smp (sha256 {}) by `smp build {}.smp --target=rust-module{}`.\n",
-                stem,
-                &sha256_hex(src.replace("\r\n", "\n").as_bytes())[..16],
+                "// Do not edit: made from {} by `smp build {}.smp --target=rust-module{}`.\n",
+                made_from.join(", "),
                 stem,
                 if extern_c { " --extern-c" } else { "" }
             );
@@ -1053,7 +1065,7 @@ fn cmd_build(args: &[String]) {
             );
         }
         "rust" => {
-            let rs = emit_rust_with_source(&prog, EmitKind::NativeExe, release, file, &src);
+            let rs = emit_rust(&prog, EmitKind::NativeExe, release);
             let audit = audit_emitted_rust(&rs);
             if !audit.ok {
                 for (ln, msg) in &audit.untagged_violations {
@@ -1071,12 +1083,15 @@ fn cmd_build(args: &[String]) {
             );
         }
         "wit" => {
-            let wit = emit_wit(&prog);
+            let wit = emit_wit(&hosts_see);
             let p = out_dir.join(format!("{}.wit", stem));
             fs::write(&p, wit).expect("write wit");
             println!("{{\"ok\":true,\"target\":\"wit\",\"out\":{},\"ms\":{}}}", json_str(&p.display().to_string()), t0.elapsed().as_millis());
         }
         "wgsl" => {
+            for f in kernels_with_and_without_wgsl(&prog).1 {
+                eprintln!("warning: `gpu fn {}` is left out: `tile_mma` needs tensor cores, use --target=ptx or --target=msl4", f.sig.name);
+            }
             let wgsl = emit_wgsl(&prog);
             let p = out_dir.join(format!("{}.wgsl", stem));
             fs::write(&p, wgsl).expect("write wgsl");
@@ -1140,7 +1155,7 @@ fn cmd_build(args: &[String]) {
                     return;
                 }
             }
-            let rs = emit_rust_with_source(&prog, EmitKind::NativeExe, release, file, &src);
+            let rs = emit_rust(&prog, EmitKind::NativeExe, release);
             if release {
                 let audit = audit_emitted_rust(&rs);
                 if !audit.ok {
@@ -1170,7 +1185,7 @@ fn cmd_build(args: &[String]) {
             println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":false,\"ms\":{}}}", json_str(&bin_p.display().to_string()), t0.elapsed().as_millis());
         }
         "cdylib" | "py" | "wheel" => {
-            let rs = emit_rust_with_source(&prog, EmitKind::Cdylib, release, file, &src);
+            let rs = emit_rust(&prog, EmitKind::Cdylib, release);
             if release {
                 let audit = audit_emitted_rust(&rs);
                 if !audit.ok {
@@ -1198,7 +1213,7 @@ fn cmd_build(args: &[String]) {
                 exit(1);
             }
             if target == "wheel" {
-                match emit_python_wheel_package(&prog, stem, &lib_name, &lib_p, &out_dir) {
+                match emit_python_wheel_package(&hosts_see, stem, &lib_name, &lib_p, &out_dir) {
                     Ok((pkg_dir, wheel_tag)) => {
                         println!(
                             "{{\"ok\":true,\"target\":\"wheel\",\"pkg_dir\":{},\"wheel_tag\":{},\"lib\":{},\"dlpack\":true,\"abi3\":true,\"ms\":{}}}",
@@ -1214,7 +1229,7 @@ fn cmd_build(args: &[String]) {
                     }
                 }
             } else if target == "py" {
-                let py_code = emit_python_wrapper(&prog, &lib_name);
+                let py_code = emit_python_wrapper(&hosts_see, &lib_name);
                 let py_p = out_dir.join(format!("{}.py", stem));
                 fs::write(&py_p, py_code).expect("write py");
                 println!(
@@ -1232,7 +1247,7 @@ fn cmd_build(args: &[String]) {
             }
         }
         "wasm" => {
-            let rs = emit_rust_with_source(&prog, EmitKind::Wasm, release, file, &src);
+            let rs = emit_rust(&prog, EmitKind::Wasm, release);
             if release {
                 let audit = audit_emitted_rust(&rs);
                 if !audit.ok {
@@ -1268,7 +1283,7 @@ fn cmd_build(args: &[String]) {
             if !st.success() {
                 exit(1);
             }
-            let js_code = emit_wasm_js_wrapper(&prog, &wasm_name);
+            let js_code = emit_wasm_js_wrapper(&hosts_see, &wasm_name);
             let js_p = out_dir.join(format!("{}.mjs", stem));
             fs::write(&js_p, js_code).expect("write mjs");
             let size = fs::metadata(&wasm_p).map(|m| m.len()).unwrap_or(0);

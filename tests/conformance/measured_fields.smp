@@ -1,0 +1,74 @@
+mod measured_fields;
+// Running totals and measured blocks of numbers (see measured_overflow.smp), with the numbers in a struct.
+// An optimized build must give the results of a debug build, and trap in the same calls.
+
+struct Inner { few: u8, big: i32 }
+struct T { sum: i32, few: u8, k: i32, xs: Vec[i32], ys: Vec[i32], inner: Inner, len: u32 }
+fn made(xs: []i32, n: usize) T {
+  let mut v: Vec[i32] = [];
+  for i in 0..n { v.push(xs[i % xs.len]); }
+  ret T { sum: 0, few: 0, k: 1, xs: v, ys: vec_filled(1, n), inner: Inner { few: 0, big: 0 }, len: n as u32 };
+}
+
+//= counted(255) -> 255
+//= counted(256) -> trap
+pub fn counted(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.few += 1; } ret t.few as i32; }
+//= counted_deep(255) -> 255
+//= counted_deep(256) -> trap
+pub fn counted_deep(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.inner.few += 1; } ret t.inner.few as i32; }
+//= part_replaced(1) -> 255
+//= part_replaced(2) -> trap
+pub fn part_replaced(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.inner.few += 1; t.inner = Inner { few: 254, big: 0 }; t.inner.few += 1; } ret t.inner.few as i32; }
+fn set(mut q: Inner) { q.few = 250; }
+//= part_set(3) -> 251
+//= part_set_too_far(3) -> trap
+pub fn part_set(n: usize) i32 { let mut t = made([1], n); for i in 0..n { set(mut t.inner); t.inner.few += 1; } ret t.inner.few as i32; }
+pub fn part_set_too_far(n: usize) i32 { let mut t = made([1], n); for i in 0..n { set(mut t.inner); t.inner.few += 6; } ret t.inner.few as i32; }
+//= shadowed_total(3) -> trap
+pub fn shadowed_total(n: usize) i32 { let mut t = Inner { few: 0, big: 0 }; for i in 0..n { let mut t = Inner { few: 250, big: 0 }; t.few += 6; } ret t.few as i32; }
+
+// The first block of numbers does not fit, so it runs again with its tests, from the old total.
+//= summed([1, 2, 3], 600) -> 1200
+//= summed([2000000000, -2000000000], 600) -> 0
+//= summed([2000000000, 1, -2000000000], 600) -> 200
+//= summed([2000000000, 2000000000, -2000000000], 600) -> trap
+//= summed([4000000], 600) -> trap
+pub fn summed(xs: []i32, n: usize) i32 { let mut t = made(xs, n); sum_up(mut t); ret t.sum; }
+fn sum_up(mut t: T) { for i in 0..t.xs.len { t.sum += t.xs[i]; } }
+//= products([3, 4], 600) -> 7500
+//= products([46341, -46341], 600) -> trap
+pub fn products(xs: []i32, n: usize) i32 { let t = made(xs, n); ret dot(t); }
+fn dot(t: T) i32 { let mut s: i32 = 0; for i in 0..t.xs.len { s += t.xs[i] * t.xs[i]; } ret s; }
+
+// Every round reads and writes an element of its own, or one that another round wrote.
+//= in_place([5, 7], 600, 599) -> 21
+//= in_place([5, 700000000], 600, 598) -> 15
+//= in_place([5, 800000000], 600, 598) -> trap
+pub fn in_place(xs: []i32, n: usize, at: usize) i32 { let mut t = made(xs, n); triple(mut t); ret t.xs[at]; }
+fn triple(mut t: T) { for i in 0..t.xs.len { t.xs[i] = t.xs[i] * 3; } }
+//= passed_on(30) -> 1073741824
+//= passed_on(40) -> trap
+pub fn passed_on(n: usize) i32 { let mut t = made([1], n + 1); for i in 0..n { t.xs[i + 1] = t.xs[i] * 2; } ret t.xs[n]; }
+//= beside(600) -> 1200
+pub fn beside(n: usize) i32 { let mut t = made([1], n); for i in 0..n { t.ys[i] = t.xs[i] + t.k; } let mut s: i32 = 0; for i in 0..n { s += t.ys[i]; } ret s; }
+
+//= factor_grows(30) -> 1073741824
+//= factor_grows(40) -> trap
+pub fn factor_grows(n: usize) i32 { let mut t = made([2], n); for i in 0..n { t.k = t.xs[i] * t.k; } ret t.k; }
+//= factor_changed(100) -> trap
+pub fn factor_changed(n: usize) i32 { let mut t = made([1000], n); for i in 0..n { t.ys[i] = t.xs[i] * t.k; t.k = 3000000; } ret t.ys[0]; }
+//= a_field_named_len(100) -> trap
+pub fn a_field_named_len(n: usize) i32 { let mut t = made([1], n); let mut s: u32 = 0; for i in 0..n { s = t.len * 50000; t.len = 100000; } ret s as i32; }
+
+// `few` is at most 12 only until something else is in it.
+//= at_most(12) -> 240
+//= at_most(13) -> 0
+pub fn at_most(few: u8) u8 { let t = Inner { few: few, big: 0 }; if t.few <= 12 { ret t.few * 20; } ret 0; }
+//= changed_since(12) -> trap
+pub fn changed_since(few: u8) u8 { let mut t = Inner { few: few, big: 0 }; if t.few <= 12 { t.few = 13; ret t.few * 20; } ret 0; }
+//= replaced_since(12) -> trap
+pub fn replaced_since(few: u8) u8 { let mut t = Inner { few: few, big: 0 }; if t.few <= 12 { t = Inner { few: 13, big: 0 }; ret t.few * 20; } ret 0; }
+//= shadowed_since(12) -> trap
+pub fn shadowed_since(few: u8) u8 { let t = Inner { few: few, big: 0 }; if t.few <= 12 { let t = Inner { few: 13, big: 0 }; ret t.few * 20; } ret 0; }
+//= lent_since(12) -> trap
+pub fn lent_since(few: u8) u8 { let mut t = Inner { few: few, big: 0 }; if t.few <= 12 { set(mut t); ret t.few * 20; } ret 0; }

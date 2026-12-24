@@ -8,11 +8,11 @@
 
 ## 1. Core Syntax, Lexer, Parser & Compact Wire Mode (Tracks 4, 6, 10)
 - [x] **LL(1) brace-delimited grammar** with zero whitespace sensitivity and zero turbofish (`::<T>`)
-- [x] **Dual lossless views (`schrimp fmt --compact` / `--human`)** saving ~25–36% LLM tokens
+- [x] **Dual lossless views (`schrimp fmt --compact` / `--human`)** saving ~25–36% LLM tokens *(every program in tests/conformance, examples, benchmarks and stdlib/verified is the same after `fmt`, with its comments in the human form: a unit test in compiler/src/parser.rs)*
 - [x] **BPE wire-token estimator (`schrimp query tokens`)** for empirical compactness tracking
 - [x] **Strict ≤35 hard-keyword budget with contextual keywords** (`out`, `cap`, `req`, `ens`, `inv`, `spec`, `sealed`, `plugin`, `interface`, `supervise`, `type`, `trait`, `impl`, `extern`, `comptime`, `loop`)
 - [x] **Dual CLI binary names (`schrimp` + 3-letter alias `smp`)** sharing one `lib.rs` crate (zero warnings)
-- [x] **Multi-file module resolution (`use mod::{sym1, sym2};`)** with cycle detection (`MOD001`) and `pub` visibility enforcement (`IMP002`, `IMP003`) *(verified in v0.3)*
+- [x] **Multi-file module resolution (`use mod::{sym1, sym2};`)** with cycle detection (`MOD001`) and `pub` visibility enforcement (`IMP002`, `IMP003`) *(verified in v0.3)*; names that are not imported are neither visible nor in the way, and errors name the file they are in (`IMP004`, `NAM009`) *(tests/conformance/modules\*; every third random program is two files)*
 - [x] **Generics & trait-bounded polymorphism** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T`) without C++ template errors or turbofish *(verified in v0.4)*, and a call, key or operator that asks more than the type or its bounds give is an error in the `.smp` file (`TYP002`, `TYP013`) *(tests/conformance/type_abilities.smp, type_parameters.smp, cannot_do.smp)*
 - [x] **Outline-first `declare` spec skeletons** for multi-agent planning (`--outline` mode + `DEC001–008`) *(verified in v0.5 Wave 1)*
 - [x] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** with reverse byte-order surgical patching, FNV-1a staleness guard & `TST001–002` *(verified in v0.5 Wave 1)*
@@ -24,9 +24,13 @@
 ---
 
 ## 2. Memory Safety, Ownership, Reactivity & Concurrency (Tracks 2, 8, 9)
-- [x] **Mutable Value Semantics (MVS) `noalias` checker (`OWN001`)** — zero `'a` lifetime calculus
+- [x] **Mutable Value Semantics (MVS) `noalias` checker (`OWN001`)** — zero `'a` lifetime calculus; two fields of a struct are two places *(tests/conformance/fields_lent.smp, fields_overlap.smp, fields_in_use.smp)*
 - [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`) *(tests/conformance/moved_values.smp, not_mut.smp)*
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
+- [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
+- [x] **`for x in xs`** over slices, lists and arrays *(tests/conformance/for_each.smp)*
+- [x] **`min_T`, `max_T` and `clamp_T` for every integer type**, also at compile time and in shaders; proofs and overflow checks know the limits *(tests/conformance/integer_limits.smp, verify_proved.smp, verify_false_methods.smp; random programs)*
+- [x] **A type may have the name of a runtime type**: `struct Net`, `struct Vec3`, `enum Result` *(tests/conformance/names_of_types.smp)*
 - [x] **What `smp check` accepts, rustc accepts:** random typed programs in CI, and programs with one mistake made on purpose *(scripts/fuzz-check-rustc.mjs)*
 - [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T`, views, capabilities and running jobs inside structs and enums *(tests/conformance/cannot_store.smp)*
 - [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam), and `@copy` structs and enums that copy when used (`OWN005` if a field cannot) *(tests/conformance/copies.smp, copies_not_plain.smp)*
@@ -44,7 +48,7 @@
 ## 3. GPU Compilation, Shaders & Hardware Execution (Tracks 3, 5)
 - [x] **Unified host + `gpu fn` syntax in one `.smp` file**
 - [x] **Static GPU safety checks:** host capability ban (`GPU001`), O(N) WGSL barrier uniformity check (`GPU002`), `@ref` CPU reference validation (`GPU003`)
-- [x] **Portable WGSL compute codegen (`--target=wgsl`)** with per-kernel standalone `@group(0)` files, multi-kernel `@group(k)` isolation, and automatic 16-byte uniform struct padding
+- [x] **Portable WGSL compute codegen (`--target=wgsl`)** with per-kernel standalone `@group(0)` files, multi-kernel `@group(k)` isolation, and automatic 16-byte uniform struct padding; whole numbers and loop counters are `i32`, `u32` or `f32` as in the program *(scripts/test-shaders.mjs: naga accepts every shader of the programs in this repo, except for the line `enable subgroups;`, which it does not know yet)*; a kernel with `tile_mma` is left out with a warning
 - [x] **Native hardware GPU runner (`schrimp-gpu` via `wgpu`)** executing real Schrimp `.wgsl` kernels on Vulkan/DX12/Metal silicon
 - [x] **Differential CPU `@ref` vs. Hardware GPU precision oracle** measuring max channel error (LSB/ULP), SQNR (dB), and exact pixel diff counts
 - [x] **`schrimp test --gpu`** validating every `gpu fn` directly against real GPU drivers
@@ -66,7 +70,7 @@
 - [x] **Zero Ambient Authority (`CAP001`)** — ban global `fs_read`, `net_fetch`, `env_get`, `sys_exec`
 - [x] **Sealed Specs (`sealed spec S { ... }`)** enforcing signature, return type, capability ceiling (`CAP002`), and non-weakening contracts (`SPEC001–SPEC006`)
 - [x] **Package Capability Manifest (`Schrimp.toml` `[caps] allow = [...]`)** enforcing `CAP003` + edition validation (`MAN001`)
-- [x] **Sub-50ms structured JSON diagnostics (`schrimp check --json` — currently ~1 ms!)** with byte spans & `Applicability` tags
+- [x] **Sub-50ms structured JSON diagnostics (`schrimp check --json` — 5 ms for a file of 22 lines, 14 ms for a kernel of 245 lines)** with byte spans & `Applicability` tags
 - [x] **Deterministic zero-LLM auto-fix (`schrimp fix --apply-safe --json`)** repairing `OWN003` + Go 1.26-inspired `@fix_inline` API migrations (`DEP001`)
 - [x] **Compiler-as-Oracle introspection (`schrimp query layout | graph | tokens`)** with C-ABI byte offsets and 16-byte GPU alignment flags
 - [x] **True incremental Salsa / `InternPool` query database (`db.rs`)** with span-free `sig_sha256` interface firewall *(verified on 110,200-LOC 200-module DAG: `6.5 ms` p50 / `12.1 ms` p95 warm body edit with 199/199 downstream modules cut off in v0.5 Wave 3)*
@@ -78,12 +82,12 @@
 
 ## 5. Polyglot Interop, Optimization & Zero-Dependency Distribution (Tracks 6, 9, 10)
 - [x] **`req` is tested at the entry of a function in every build** *(tests/conformance/preconditions.smp)*
-- [x] **Release bounds-check hoisting by loop versioning** — one test before the loop covers every index of the form `a*i + b*c + d`, also through immutable `let`s, on local `Vec`s and for the lanes of vector `load`/`store`; if it fails, a fully checked copy of the loop runs, so the result and the cases that trap match a debug build *(tests/conformance/hoist_*.smp, and random programs against an interpreter in scripts/fuzz-release-diff.mjs; the earlier upfront `assert!` trapped on guarded code and could read out of bounds)*. A loop that is sure to make the access in every round has one copy, and the program stops before it if the last index is out of bounds *(tests/conformance/hoist_certain.smp)*
+- [x] **Release bounds-check hoisting by loop versioning** — one test before the loop covers every index of the form `a*i + b*c + d`, also through immutable `let`s, on local `Vec`s, on lists in a struct (`p.xs[p.w * y + x]`) and for the lanes of vector `load`/`store`; if it fails, a fully checked copy of the loop runs, so the result and the cases that trap match a debug build *(tests/conformance/hoist_*.smp, and random programs against an interpreter in scripts/fuzz-release-diff.mjs; the earlier upfront `assert!` trapped on guarded code and could read out of bounds)*. A loop that is sure to make the access in every round has one copy, and the program stops before it if the last index is out of bounds *(tests/conformance/hoist_certain.smp)*
 - [x] **Integer overflow stops the program in every build** — `--release`, `rust-module` and `smp test` used to wrap silently. Checks are left out where value ranges or `@verify(arith)` rule an overflow out, and running totals with bounded steps are tested once before the loop *(tests/conformance/overflow.smp, 97 cases in debug, release and module; cost on three real geometry kernels: 0-16%)*
 - [x] **Integer loops without a check per element** — the numbers of a loop that only computes are measured block by block, and a block that cannot overflow runs without checks *(tests/conformance/measured_overflow.smp: the edges of all eight integer types in short loops, long loops and any block; breaking the runtime part in 17 ways fails it each time. scripts/bench-loops.mjs, against wrapping code: sum of `i64` 4.6x → 1.8x, dot product of `i32` 8.9x → 2.1x, blur 5.2x → 1.2x, 18 loops together 1.88x → 1.19x)*
 - [x] **Arrays of a fixed length** — `[T; N]` and `[x; N]` in `let`, parameters, results, fields and lists, with `N` a number or a constant *(tests/conformance/arrays_fixed.smp, arrays_rejected.smp, arrays_lengths.smp; random programs declare, copy, sort and index them, also arrays of arrays)*
 - [x] **A small `Vec` that keeps its length is on the stack** — `vec_filled(0, 16)` and `[1, 2, 3]` become arrays where nobody can tell the difference *(tests/conformance/small_vecs.smp. scripts/bench-loops.mjs, one list per round of the loop: numbers to text 27-32% faster, a median of nine pixels and skinning the same, because LLVM removed the allocation there already)*
-- [x] **Rust module for another crate (`--target=rust-module [--extern-c]`)** — safe functions over slices, only the runtime items in use, edition 2021 and 2024 *(scripts/test-targets.mjs; every conformance case also runs this way)*
+- [x] **Rust module for another crate (`--target=rust-module [--extern-c]`)** — safe functions over slices, only the runtime items in use, edition 2021 and 2024; several kernels that import one file link into one crate *(scripts/test-targets.mjs; every conformance case also runs this way)*
 - [x] **WebAssembly SIMD128 (`-C target-feature=+simd128`)** + auto-generated zero-dep `.mjs` wrapper (`loadSchrimpWasm`) that loads from a file, a URL, a `Response` or bytes *(scripts/test-targets.mjs)*
 - [x] **Native C-ABI shared libraries (`lib*.{dll,dylib,so}`) + zero-dep Python `ctypes` wrapper (`--target=py`)** with `--native-cpu` AVX2/NEON tuning
 - [x] **Stable cross-language plugin ABI (`plugin interface` → `--target=wit`)** emitting WebAssembly Component Model `.wit` interfaces
@@ -91,7 +95,9 @@
 - [x] **Bundled pure-Rust C header parser (`extern "c" "header.h"` + `schrimp import-c`, zero `libclang`, `FFI001–004`)** parsing `#define`, `typedef`, `struct`, opaque handles, `enum`, `<stdint.h>`, and `extern` prototypes *(verified on `examples/sample_codec.h` in v0.5 Wave 4)*
 - [x] **Zero-copy PyTorch / NumPy DLPack (`DLManagedTensor` v0.8/v1.0) & PEP 427 `cp39-abi3` wheel export (`@py_export`, `@torch_op`, `--target=wheel`)** *(verified LIVE on Python 3.12 + NumPy 2.5.4 + PyTorch 2.14.1+cpu: exact `data_ptr()` match = 0-copy + `torch.library.custom_op` PASS in v0.5 Wave 4)*
 - [x] **First-class bit-exact `f16` / `bf16` / `f8e4` (OCP E4M3FN, NO Inf, max `448.0`, NaN `0x7F`) / `f8e5` (OCP E5M2)** RNE storage & math *(verified on exact IEEE/OCP bit vectors & tie boundaries in v0.5 Wave 4)*
+- [x] **Operators on vectors** — `v * 0.5 + w`, `-v`, `v += w`, `mask & other`, `bits >> 4` on SIMD vectors, masks and `Vec2 Vec3 Vec4`, with a number for all lanes on either side, and constants of vector types *(tests/conformance/vector_operators.smp, simd_type_errors.smp; random programs that rustc must accept)*
 - [x] **Explicit portable SIMD vector intrinsics (`f32x4`, `u8x16`, `#[repr(C, align(16))]`) & multi-threaded `cpu_parallel_chunks_mut` / `cpu_parallel_for`** (multi-core native + deterministic sequential under `--dst` and Wasm32) *(verified in v0.5 Wave 4)*
+- [x] **Math on vectors (`sin cos tan sin_cos exp exp2 ln log2`, `pow atan2 asin acos` on `F32x4`), `gather`, `pack`, `flush`, and an `f64` twin of every `f32` function** *(error, edges and a fixed digest of the bits: `scripts/test-math.mjs`; the same bits in debug, `--release`, wasm and native: `scripts/test-simd.mjs`; `tests/conformance/float_f64.smp`, `simd_places.smp`)*
 - [x] **Prebuilt 3-OS release binary distribution (`.github/workflows/release.yml` + `scripts/install.sh` + `scripts/install.ps1`)** packaging `schrimp`, `smp`, and `schrimp-gpu` for macOS arm64 (post-strip `codesign -s -`), Ubuntu 22.04 glibc 2.35+, and Windows x64 + `SHA256SUMS.txt` *(ready & verified in v0.5 Wave 4)*
 
 ---

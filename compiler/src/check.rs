@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::autodiff::check_autodiff;
 use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
-use crate::ast_walk::{Visit, comptime_fns_called, walk_block};
+use crate::ast_walk::{Visit, comptime_fns_called, overlap, place_name, place_root, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
@@ -677,6 +677,7 @@ fn canonical_contracts(contracts: &[Contract]) -> HashSet<String> {
                 span: c.span,
             })],
             imported: 0,
+            files: Default::default(),
         };
         let compact = format_program(&dummy, FmtMode::Compact);
         set.insert(format!("{}:{}", c.kind.as_kw(), compact));
@@ -1590,65 +1591,37 @@ fn check_expr_with_ghost(
                 }
             }
 
-            // Law of Exclusivity (MVS): no simultaneous `mut` + read/mut alias on the same root binding!
-            let mut read_roots: HashMap<String, Span> = HashMap::new();
-            let mut mut_roots: HashMap<String, Span> = HashMap::new();
+            // Law of Exclusivity (MVS): no simultaneous `mut` + read/mut alias of one place in a call. Two fields
+            // of a struct are two places. ownership.rs looks at the elements of a `Vec`, which Rust lends as a whole.
             let params = match &callee.kind {
                 ExprKind::Ident(n) => fns.get(n).map_or(&[][..], |f| &f.sig.params),
                 _ => &[],
             };
+            let mut lent: Vec<(String, bool, Span)> = Vec::new();
             for (i, arg) in args.iter().enumerate() {
                 // `f(mut xs, xs.len)` and `f(mut xs, xs[0])` pass a number, not a view.
                 let is_value = matches!(&arg.expr.kind, ExprKind::Field(_, f) if f == "len")
                     || params.get(i).is_some_and(|p| matches!(p.mode, ParamMode::Read | ParamMode::Move) && is_copy_value_type(&p.ty));
-                if let Some(root) = root_ident(&arg.expr).filter(|_| !is_value) {
-                    if matches!(arg.mode, ParamMode::Mut | ParamMode::Out) {
-                        if let Some(&prev) = mut_roots.get(&root) {
-                            diags.push(
-                                Diagnostic::error(
-                                    "OWN001",
-                                    format!(
-                                        "exclusive aliasing violation: `{}` passed as `mut` twice in one call",
-                                        root
-                                    ),
-                                    arg.expr.span,
-                                    "second mutable projection violates `noalias`",
-                                )
-                                .with_secondary(prev, "first mutable projection here"),
-                            );
-                        } else if let Some(&prev) = read_roots.get(&root) {
-                            diags.push(
-                                Diagnostic::error(
-                                    "OWN001",
-                                    format!(
-                                        "exclusive aliasing violation: `{}` passed as both read and `mut` in one call",
-                                        root
-                                    ),
-                                    arg.expr.span,
-                                    "mutable projection conflicts with active read view",
-                                )
-                                .with_secondary(prev, "immutable view passed here"),
-                            );
-                        }
-                        mut_roots.insert(root.clone(), arg.expr.span);
-                    } else {
-                        if let Some(&prev) = mut_roots.get(&root) {
-                            diags.push(
-                                Diagnostic::error(
-                                    "OWN001",
-                                    format!(
-                                        "exclusive aliasing violation: `{}` passed as read while `mut`-projected",
-                                        root
-                                    ),
-                                    arg.expr.span,
-                                    "read view conflicts with exclusive `mut` projection",
-                                )
-                                .with_secondary(prev, "mutable projection here"),
-                            );
-                        }
-                        read_roots.insert(root.clone(), arg.expr.span);
-                    }
+                let place = if in_gpu { place_root(&arg.expr).map(str::to_string) } else { place_name(&arg.expr) };
+                let Some(place) = place.filter(|_| !is_value) else { continue };
+                let is_mut = matches!(arg.mode, ParamMode::Mut | ParamMode::Out);
+                if let Some((other, was_mut, prev)) = lent.iter().find(|(p, m, _)| (is_mut || *m) && overlap(p, &place)) {
+                    let shown = |p: &str| p.replace("[]", "[..]");
+                    let (what, label, note) = match (is_mut, *was_mut) {
+                        (true, true) => ("passed as `mut` twice in one call", "second mutable projection violates `noalias`", "first mutable projection here"),
+                        (true, false) => (
+                            "passed as both read and `mut` in one call",
+                            "mutable projection conflicts with active read view",
+                            "immutable view passed here",
+                        ),
+                        _ => ("passed as read while `mut`-projected", "read view conflicts with exclusive `mut` projection", "mutable projection here"),
+                    };
+                    // `f(mut p, p.xs)`: the smaller one of the two is what both reach.
+                    let both = if place.len() > other.len() { &place } else { other };
+                    let msg = format!("exclusive aliasing violation: `{}` {}", shown(both), what);
+                    diags.push(Diagnostic::error("OWN001", msg, arg.expr.span, label).with_secondary(*prev, note));
                 }
+                lent.push((place, is_mut, arg.expr.span));
             }
 
             // Check capability forwarding, inspect, broadcast, cpu_scope & ambient authority rules
@@ -2322,7 +2295,7 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
         }
     }
     for (name, span) in names.locals.into_iter().chain(names.others) {
-        if RUST_WORDS.contains(&name.as_str()) {
+        if RUST_WORDS.contains(&&*prog.files.plain(&name)) {
             diags.push(Diagnostic::error(
                 "NAM007",
                 format!("`{}` cannot be a name: it is a word of Rust, which Schrimp code is compiled to", name),
@@ -2503,7 +2476,7 @@ fn check_gpu_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
                         "GPU011",
                         format!("`{}` uses the constant `{}`, which a shader cannot hold", f.sig.name, c.name),
                         c.span,
-                        "a constant for the GPU is a finite number that fits 32 bits, or a bool",
+                        "a constant for the GPU is a finite number that fits 32 bits, a bool, or a `Vec2`, `Vec3` or `Vec4`",
                     )
                     .with_secondary(f.sig.span, "used in this function"),
                 );

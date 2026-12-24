@@ -19,6 +19,9 @@ pub fn vec_and_its_len(n: usize) u32 {
 }
 //= slice_and_its_len([1, 2]) -> void; xs=[7, 7]
 pub fn slice_and_its_len(mut xs: []u32) { fill_to(mut xs, xs.len); }
+fn add_each(mut xs: []u32, ys: []u32, k: u32) { for i in 0..xs.len { xs[i] += ys[i] * k; } }
+//= twice_by_a_mut_slice([1, 2], [3, 4]) -> void; xs=[37, 50]
+pub fn twice_by_a_mut_slice(mut xs: []u32, mut ys: []u32) { for i in 0..2 { add_each(mut xs, ys, xs[1]); } ys[0] = 3; }
 
 // 2^32 is not index 0, on a 32-bit target either.
 //= index_i64([5, 6], 1n) -> 6

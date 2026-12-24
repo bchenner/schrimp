@@ -26,7 +26,7 @@ table(0x94, 'f64x2.nearest');
 table(0xa7, 'i32x4.extend_low_i16x8_s i32x4.extend_high_i16x8_s i32x4.extend_low_i16x8_u i32x4.extend_high_i16x8_u');
 table(0xba, 'i32x4.dot_i16x8_s');
 ['f32x4', 'f64x2'].forEach((t, i) => table(0xe0 + 12 * i, 'abs neg - sqrt add sub mul div min max pmin pmax'.split(' ').map((o) => (o === '-' ? o : `${t}.${o}`)).join(' ')));
-table(0xf8, 'i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u');
+table(0xf8, 'i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u i32x4.trunc_sat_f64x2_s_zero i32x4.trunc_sat_f64x2_u_zero f64x2.convert_low_i32x4_s f64x2.convert_low_i32x4_u');
 
 /** For every exported function: the SIMD instructions (and `memory.copy`) in it and in the functions it calls, and whether its
  * own body is `straight`: no branch, no call, no trap. */

@@ -153,6 +153,8 @@ def verify_bundle(cert_json_path: pathlib.Path) -> None:
 
     # 5. Recompute cryptographic `cert_root_sha256`
     root_buf = f"schrimp-cert-v1|src={manifest['source_sha256']}|"
+    for imported in manifest.get("imported_sources", []):
+        root_buf += f"import:{imported['file']}={imported['sha256']}|"
     for rel in sorted(file_hashes.keys()):
         root_buf += f"{rel}={file_hashes[rel]}|"
     expected_root = sha256_bytes(root_buf.encode("utf-8"))

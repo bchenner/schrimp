@@ -1,4 +1,11 @@
+//! Writes a program as text again, short (`Compact`) or for people (`Human`). Reading the text back gives the same
+//! program: `what_the_formatter_writes_is_read_as_the_same` in parser.rs.
+
 use crate::ast::*;
+use crate::lexer::lex_all;
+use crate::parser::for_each;
+use crate::span::Span;
+use crate::typeck::closure_block;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FmtMode {
@@ -7,13 +14,48 @@ pub enum FmtMode {
 }
 
 pub fn format_program(prog: &Program, mode: FmtMode) -> String {
-    let mut f = Formatter {
-        mode,
-        out: String::new(),
-        indent: 0,
-    };
-    f.write_program(prog);
+    format_source(prog, "", mode)
+}
+
+/// The same, with the comments of `src`, the text that `prog` comes from. The compact form has none.
+pub fn format_source(prog: &Program, src: &str, mode: FmtMode) -> String {
+    let mut f = Formatter { mode, out: String::new(), indent: 0, src, comments: Default::default(), at: 0, no_struct: false };
+    let mut head = Span::default();
+    if mode == FmtMode::Human {
+        let all = lex_all(src);
+        f.comments = all.comments.into();
+        // `mod name`
+        head = Span::new(all.tokens[0].span.start, all.tokens.get(1).map_or(0, |t| t.span.end));
+    }
+    f.write_program(prog, head);
     f.out
+}
+
+/// `if`, `match`, a block or a closure: beside an operator they would take in what follows, or start a statement.
+fn is_open(e: &Expr) -> bool {
+    use ExprKind::*;
+    matches!(e.kind, IfExpr { .. } | Match { .. } | Closure { .. } | Block(_) | Supervise { .. } | Comptime(_))
+}
+
+fn is_word(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Fast BPE-approximating token counter for compactness benchmarking (cl100k/o200k-aligned).
@@ -75,13 +117,94 @@ pub fn estimate_bpe_tokens(src: &str) -> usize {
     tokens
 }
 
-struct Formatter {
+struct Formatter<'a> {
     mode: FmtMode,
     out: String,
     indent: usize,
+    src: &'a str,
+    /// Those not written yet.
+    comments: std::collections::VecDeque<Span>,
+    /// The end of what was written last, in `src`.
+    at: usize,
+    /// Between `if` and `{`: a struct literal needs brackets there.
+    no_struct: bool,
 }
 
-impl Formatter {
+impl Formatter<'_> {
+    /// A new line for what stands at `span` in the source, after the comments and the empty line before it.
+    fn line_for(&mut self, span: Span) {
+        if self.mode == FmtMode::Compact {
+            return;
+        }
+        self.comments_before(span.start);
+        self.empty_line_before(span.start);
+        self.nl();
+        self.at = span.start;
+    }
+
+    /// One empty line where the source has any, but not at the start of a block.
+    fn empty_line_before(&mut self, at: usize) {
+        let between = self.src.get(self.at..at).unwrap_or("");
+        if between.matches('\n').count() > 1 && !self.out.is_empty() && !self.out.ends_with(['{', '\n']) {
+            self.out.push('\n');
+        }
+    }
+
+    fn comments_before(&mut self, end: usize) {
+        while self.comments.front().is_some_and(|c| c.start < end) {
+            let Some(c) = self.comments.pop_front() else { return };
+            let beside = self.src.get(self.at..c.start).is_some_and(|t| !t.contains('\n')) && self.at > 0;
+            if beside && !self.out.is_empty() {
+                self.out.push(' ');
+            } else {
+                self.empty_line_before(c.start);
+                if !self.out.is_empty() {
+                    self.nl();
+                }
+            }
+            self.out.push_str(self.src[c.start..c.end].trim_end());
+            self.at = self.at.max(c.end);
+        }
+    }
+
+    /// `span` was written. A comment behind it stays on its line.
+    fn wrote(&mut self, span: Span) {
+        self.at = self.at.max(span.end);
+        if let Some(c) = self.comments.front().filter(|c| c.start >= self.at) {
+            let start = c.start;
+            // Only `;` and `,` may stand between.
+            if self.src.get(self.at..start).is_some_and(|t| t.chars().all(|c| " \t;,".contains(c))) {
+                self.comments_before(start + 1);
+            }
+        }
+    }
+
+    /// Writes with `no_struct` set, and sets it back.
+    fn with(&mut self, no_struct: bool, write: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.no_struct, no_struct);
+        write(self);
+        self.no_struct = before;
+    }
+
+    fn in_brackets(&mut self, needed: bool, e: &Expr) {
+        if !needed {
+            return self.write_expr(e);
+        }
+        self.out.push('(');
+        self.with(false, |f| f.write_expr(e));
+        self.out.push(')');
+    }
+
+    /// What stands before `.name`, `(..)`, `[..]` or `?`.
+    fn write_base(&mut self, e: &Expr) {
+        self.in_brackets(is_open(e) || matches!(e.kind, ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Cast(..)), e);
+    }
+
+    /// Between `if`, `while`, `match`, `in`, `req` and the like and the `{`.
+    fn write_head(&mut self, e: &Expr) {
+        self.with(true, |f| f.write_expr(e));
+    }
+
     fn nl(&mut self) {
         if self.mode == FmtMode::Human {
             self.out.push('\n');
@@ -97,16 +220,19 @@ impl Formatter {
         }
     }
 
-    fn write_program(&mut self, prog: &Program) {
+    fn write_program(&mut self, prog: &Program, head: Span) {
         if let Some(m) = &prog.mod_name {
+            self.lines_above(head.start);
             self.out.push_str("mod ");
             self.out.push_str(m);
             self.out.push(';');
             if self.mode == FmtMode::Human {
+                self.wrote(head);
                 self.out.push('\n');
             }
         }
         for u in &prog.uses {
+            self.lines_above(u.span.start);
             self.out.push_str("use ");
             self.out.push_str(&u.path.join("::"));
             if u.wildcard {
@@ -118,6 +244,7 @@ impl Formatter {
             }
             self.out.push(';');
             if self.mode == FmtMode::Human {
+                self.wrote(u.span);
                 self.out.push('\n');
             }
         }
@@ -125,6 +252,7 @@ impl Formatter {
             self.out.push('\n');
         }
         for (i, item) in prog.items.iter().enumerate() {
+            let (from, to) = (item_start(item), item_span(item));
             if i > 0 {
                 if self.mode == FmtMode::Human {
                     self.out.push_str("\n\n");
@@ -132,11 +260,33 @@ impl Formatter {
                     self.out.push('\n');
                 }
             }
+            self.lines_above(from);
             self.write_item(item);
+            self.wrote(to);
         }
         if self.mode == FmtMode::Human {
+            self.comments_before(usize::MAX);
             self.out.push('\n');
         }
+    }
+
+    /// The comments above an item, each on its line, with the empty lines between them.
+    fn lines_above(&mut self, end: usize) {
+        let mut last: Option<usize> = None;
+        while self.comments.front().is_some_and(|c| c.start < end) {
+            let Some(c) = self.comments.pop_front() else { return };
+            if let Some(at) = last {
+                let lines = self.src[at..c.start].matches('\n').count();
+                self.out.push_str(if lines > 1 { "\n\n" } else { "\n" });
+            }
+            self.out.push_str(self.src[c.start..c.end].trim_end());
+            last = Some(c.end);
+        }
+        if let Some(at) = last {
+            let lines = self.src.get(at..end).unwrap_or("").matches('\n').count();
+            self.out.push_str(if lines > 1 { "\n\n" } else { "\n" });
+        }
+        self.at = end;
     }
 
     fn write_attrs(&mut self, attrs: &[Attr]) {
@@ -156,9 +306,17 @@ impl Formatter {
                             self.out.push('=');
                         }
                     }
-                    self.out.push_str(&arg.value);
+                    let sign = if arg.value.starts_with("<=") || arg.value.starts_with(">=") { 2 } else { 0 };
+                    let (sign, value) = arg.value.split_at(sign);
+                    self.out.push_str(sign);
+                    let number = value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
+                        || value.contains('.') && value.parse::<f64>().is_ok_and(|x| x.to_string() == value);
+                    let plain = is_word(value) || number;
+                    self.out.push_str(&if plain { value.to_string() } else { quoted(value) });
                 }
                 self.out.push(')');
+            } else if self.mode == FmtMode::Compact {
+                self.out.push(' ');
             }
             if self.mode == FmtMode::Human {
                 self.nl();
@@ -225,7 +383,7 @@ impl Formatter {
                 }
                 for (i, field) in s.fields.iter().enumerate() {
                     if self.mode == FmtMode::Human {
-                        self.nl();
+                        self.line_for(field.span);
                     } else if i > 0 {
                         self.out.push(',');
                     }
@@ -235,6 +393,7 @@ impl Formatter {
                     self.out.push_str(&field.ty.format());
                     if self.mode == FmtMode::Human {
                         self.out.push(',');
+                        self.wrote(field.span);
                     }
                 }
                 if let Some(rest) = &s.open_rest {
@@ -262,7 +421,7 @@ impl Formatter {
                         self.out.push_str(lbl);
                         self.out.push_str(": ");
                     }
-                    self.write_expr(&inv.expr);
+                    self.write_head(&inv.expr);
                 }
             }
             Item::Enum(e) => {
@@ -275,6 +434,7 @@ impl Formatter {
                 self.write_type_params(&e.type_params);
                 self.sp();
                 self.out.push('{');
+                self.sp();
                 for (i, v) in e.variants.iter().enumerate() {
                     if i > 0 {
                         self.out.push(',');
@@ -287,6 +447,7 @@ impl Formatter {
                         self.out.push(')');
                     }
                 }
+                self.sp();
                 self.out.push('}');
             }
             Item::Spec(sp) => {
@@ -353,8 +514,9 @@ impl Formatter {
             }
             Item::Declare(d) => match d {
                 DeclareItem::Fn(sig) => {
+                    self.write_attrs(&sig.attrs);
                     self.out.push_str("declare ");
-                    self.write_fn_sig(sig);
+                    self.write_fn_sig(&FnSig { attrs: Vec::new(), ..sig.clone() });
                     self.out.push(';');
                 }
                 DeclareItem::Struct { attrs, is_pub, name, type_params, fields, .. } => {
@@ -466,45 +628,74 @@ impl Formatter {
             }
             if c.kind == ContractKind::Decreases && !c.extra_exprs.is_empty() {
                 self.out.push('(');
-                self.write_expr(&c.expr);
+                self.write_head(&c.expr);
                 for ex in &c.extra_exprs {
                     self.out.push(',');
                     self.sp();
-                    self.write_expr(ex);
+                    self.write_head(ex);
                 }
                 self.out.push(')');
             } else {
-                self.write_expr(&c.expr);
+                self.write_head(&c.expr);
             }
         }
     }
 
     fn write_block(&mut self, blk: &Block) {
+        self.with(false, |f| f.write_statements(blk));
+    }
+
+    fn write_statements(&mut self, blk: &Block) {
         self.out.push('{');
-        if self.mode == FmtMode::Human {
-            self.indent += 1;
-        }
+        self.indent += 1;
+        self.at = self.at.max(blk.span.start + 1);
+        let from = self.out.len();
         let total = blk.stmts.len() + usize::from(blk.tail.is_some());
         for (i, st) in blk.stmts.iter().enumerate() {
-            if self.mode == FmtMode::Human {
-                self.nl();
-            }
+            let span = stmt_span(st);
+            self.line_for(span);
             self.write_stmt(st, i + 1 < total);
+            self.wrote(span);
         }
         if let Some(tail) = &blk.tail {
-            if self.mode == FmtMode::Human {
-                self.nl();
-            }
+            self.line_for(tail.span);
             self.write_expr(tail);
+            self.wrote(tail.span);
         }
         if self.mode == FmtMode::Human {
-            self.indent -= 1;
+            self.comments_before(blk.span.end);
+        }
+        self.indent -= 1;
+        if self.out.len() > from {
             self.nl();
         }
         self.out.push('}');
+        self.at = self.at.max(blk.span.end);
+    }
+
+    fn write_loop_invariants(&mut self, invariants: &[Contract]) {
+        for inv in invariants {
+            self.out.push_str(" inv ");
+            if let Some(lbl) = &inv.label {
+                self.out.push_str(lbl);
+                self.out.push_str(": ");
+            }
+            self.write_head(&inv.expr);
+        }
     }
 
     fn write_stmt(&mut self, st: &Stmt, need_semi_compact: bool) {
+        if let Some(each) = for_each(st) {
+            self.out.push_str("for ");
+            self.out.push_str(each.var);
+            self.out.push_str(" in ");
+            self.write_head(each.list);
+            self.write_loop_invariants(each.invariants);
+            self.sp();
+            let body = Block { stmts: each.body.stmts[1..].to_vec(), ..each.body.clone() };
+            self.write_block(&body);
+            return;
+        }
         match st {
             Stmt::Let {
                 is_mut,
@@ -551,14 +742,22 @@ impl Formatter {
                 ..
             } => {
                 self.out.push_str("if ");
-                self.write_expr(cond);
+                self.write_head(cond);
                 self.sp();
                 self.write_block(then_blk);
                 if let Some(eb) = else_blk {
                     self.sp();
                     self.out.push_str("else");
-                    self.sp();
-                    self.write_block(eb);
+                    match &eb.stmts[..] {
+                        [st @ Stmt::If { .. }] if eb.tail.is_none() => {
+                            self.out.push(' ');
+                            self.write_stmt(st, false);
+                        }
+                        _ => {
+                            self.sp();
+                            self.write_block(eb);
+                        }
+                    }
                 }
             }
             Stmt::GhostBlock { body, .. } => {
@@ -567,24 +766,17 @@ impl Formatter {
             }
             Stmt::While { cond, invariants, decreases, body, .. } => {
                 self.out.push_str("while ");
-                self.write_expr(cond);
-                for inv in invariants {
-                    self.out.push_str(" inv ");
-                    if let Some(lbl) = &inv.label {
-                        self.out.push_str(lbl);
-                        self.out.push_str(": ");
-                    }
-                    self.write_expr(&inv.expr);
-                }
+                self.write_head(cond);
+                self.write_loop_invariants(invariants);
                 if !decreases.is_empty() {
                     self.out.push_str(" decreases ");
                     if decreases.len() == 1 {
-                        self.write_expr(&decreases[0]);
+                        self.write_head(&decreases[0]);
                     } else {
                         self.out.push('(');
                         for (i, d) in decreases.iter().enumerate() {
                             if i > 0 { self.out.push(','); self.sp(); }
-                            self.write_expr(d);
+                            self.write_head(d);
                         }
                         self.out.push(')');
                     }
@@ -604,17 +796,10 @@ impl Formatter {
                 self.out.push_str("for ");
                 self.out.push_str(var);
                 self.out.push_str(" in ");
-                self.write_expr(start);
+                self.write_head(start);
                 self.out.push_str(if *inclusive { "..=" } else { ".." });
-                self.write_expr(end);
-                for inv in invariants {
-                    self.out.push_str(" inv ");
-                    if let Some(lbl) = &inv.label {
-                        self.out.push_str(lbl);
-                        self.out.push_str(": ");
-                    }
-                    self.write_expr(&inv.expr);
-                }
+                self.write_head(end);
+                self.write_loop_invariants(invariants);
                 self.sp();
                 self.write_block(body);
             }
@@ -640,11 +825,10 @@ impl Formatter {
                     self.out.push(';');
                 }
             }
+            // Without the `;` the last one would be the value of the block.
             Stmt::Expr(e) => {
                 self.write_expr(e);
-                if self.mode == FmtMode::Human || need_semi_compact {
-                    self.out.push(';');
-                }
+                self.out.push(';');
             }
         }
     }
@@ -660,19 +844,7 @@ impl Formatter {
                 }
             }
             ExprKind::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-            ExprKind::Str(s) => {
-                self.out.push('"');
-                for ch in s.chars() {
-                    match ch {
-                        '"' => self.out.push_str("\\\""),
-                        '\\' => self.out.push_str("\\\\"),
-                        '\n' => self.out.push_str("\\n"),
-                        '\t' => self.out.push_str("\\t"),
-                        c => self.out.push(c),
-                    }
-                }
-                self.out.push('"');
-            }
+            ExprKind::Str(s) => self.out.push_str(&quoted(s)),
             ExprKind::Ident(s) => self.out.push_str(s),
             ExprKind::Path(segs) => self.out.push_str(&segs.join("::")),
             ExprKind::Unary(op, inner) => {
@@ -680,36 +852,22 @@ impl Formatter {
                     UnOp::Neg => '-',
                     UnOp::Not => '!',
                 });
-                self.write_expr(inner);
+                self.in_brackets(is_open(inner) || matches!(inner.kind, ExprKind::Binary(..) | ExprKind::Cast(..)), inner);
             }
             ExprKind::Binary(op, l, r) => {
-                let parens_l = matches!(l.kind, ExprKind::Binary(_, _, _));
-                let parens_r = matches!(r.kind, ExprKind::Binary(_, _, _));
-                if parens_l {
-                    self.out.push('(');
-                }
-                self.write_expr(l);
-                if parens_l {
-                    self.out.push(')');
-                }
+                self.in_brackets(is_open(l) || matches!(l.kind, ExprKind::Binary(..)), l);
                 self.sp();
                 self.out.push_str(op.as_str());
                 self.sp();
-                if parens_r {
-                    self.out.push('(');
-                }
-                self.write_expr(r);
-                if parens_r {
-                    self.out.push(')');
-                }
+                self.in_brackets(matches!(r.kind, ExprKind::Binary(..)), r);
             }
             ExprKind::Cast(inner, ty) => {
-                self.write_expr(inner);
+                self.in_brackets(is_open(inner) || matches!(inner.kind, ExprKind::Binary(..)), inner);
                 self.out.push_str(" as ");
                 self.out.push_str(&ty.format());
             }
             ExprKind::Call { callee, args } => {
-                self.write_expr(callee);
+                self.write_base(callee);
                 self.write_call_args(args);
             }
             ExprKind::MethodCall {
@@ -717,25 +875,26 @@ impl Formatter {
                 method,
                 args,
             } => {
-                self.write_expr(receiver);
+                self.write_base(receiver);
                 self.out.push('.');
                 self.out.push_str(method);
                 self.write_call_args(args);
             }
             ExprKind::Field(base, f) => {
-                self.write_expr(base);
+                self.write_base(base);
                 self.out.push('.');
                 self.out.push_str(f);
             }
             ExprKind::Index(base, idx) => {
-                self.write_expr(base);
+                self.write_base(base);
                 self.out.push('[');
-                self.write_expr(idx);
+                self.with(false, |f| f.write_expr(idx));
                 self.out.push(']');
             }
             ExprKind::SliceIndex { base, args } => {
-                self.write_expr(base);
+                self.write_base(base);
                 self.out.push('[');
+                let no_struct = std::mem::replace(&mut self.no_struct, false);
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 { self.out.push(','); self.sp(); }
                     match a {
@@ -756,11 +915,18 @@ impl Formatter {
                         }
                     }
                 }
+                self.no_struct = no_struct;
                 self.out.push(']');
             }
+            ExprKind::StructLit { .. } if self.no_struct => self.in_brackets(true, expr),
             ExprKind::StructLit { name, fields, rest } => {
                 self.out.push_str(name);
+                self.sp();
                 self.out.push('{');
+                let inside = !fields.is_empty() || rest.is_some();
+                if inside {
+                    self.sp();
+                }
                 for (i, (k, v)) in fields.iter().enumerate() {
                     if i > 0 {
                         self.out.push(',');
@@ -779,11 +945,14 @@ impl Formatter {
                     self.out.push_str("..");
                     self.write_expr(r);
                 }
+                if inside {
+                    self.sp();
+                }
                 self.out.push('}');
             }
             ExprKind::Repeat(x, n) => {
                 self.out.push('[');
-                self.write_expr(x);
+                self.with(false, |f| f.write_expr(x));
                 self.out.push(';');
                 self.sp();
                 self.out.push_str(&n.format());
@@ -796,7 +965,7 @@ impl Formatter {
                         self.out.push(',');
                         self.sp();
                     }
-                    self.write_expr(e);
+                    self.with(false, |f| f.write_expr(e));
                 }
                 self.out.push(']');
             }
@@ -806,7 +975,7 @@ impl Formatter {
                 else_blk,
             } => {
                 self.out.push_str("if ");
-                self.write_expr(cond);
+                self.write_head(cond);
                 self.sp();
                 self.write_block(then_blk);
                 self.sp();
@@ -824,23 +993,21 @@ impl Formatter {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.out.push_str("match ");
-                self.write_expr(scrutinee);
+                self.write_head(scrutinee);
                 self.sp();
                 self.out.push('{');
+                self.indent += 1;
                 for (i, a) in arms.iter().enumerate() {
-                    if i > 0 {
+                    if self.mode == FmtMode::Human {
+                        self.line_for(a.span);
+                    } else if i > 0 {
                         self.out.push(',');
-                        self.sp();
                     }
                     match &a.pattern {
                         Pattern::Wildcard => self.out.push('_'),
                         Pattern::Int(n) => self.out.push_str(&n.to_string()),
                         Pattern::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-                        Pattern::Str(s) => {
-                            self.out.push('"');
-                            self.out.push_str(s);
-                            self.out.push('"');
-                        }
+                        Pattern::Str(s) => self.out.push_str(&quoted(s)),
                         Pattern::Ident(id) => self.out.push_str(id),
                         Pattern::EnumVariant {
                             enum_name,
@@ -859,9 +1026,20 @@ impl Formatter {
                             }
                         }
                     }
+                    self.sp();
                     self.out.push_str("=>");
-                    self.write_expr(&a.body);
+                    self.sp();
+                    self.with(false, |f| f.write_expr(&a.body));
+                    if self.mode == FmtMode::Human {
+                        self.out.push(',');
+                        self.wrote(a.span);
+                    }
                 }
+                if self.mode == FmtMode::Human {
+                    self.comments_before(expr.span.end);
+                }
+                self.indent -= 1;
+                self.nl();
                 self.out.push('}');
             }
             ExprKind::Supervise { body, on_err } => {
@@ -888,10 +1066,13 @@ impl Formatter {
                 self.out.push_str(&params.join(if self.mode == FmtMode::Compact { "," } else { ", " }));
                 self.out.push('|');
                 self.sp();
-                self.write_expr(body);
+                match closure_block(body) {
+                    Some(b) => self.write_block(b),
+                    None => self.with(false, |f| f.write_expr(body)),
+                }
             }
             ExprKind::Try(inner) => {
-                self.write_expr(inner);
+                self.write_base(inner);
                 self.out.push('?');
             }
         }
@@ -908,8 +1089,54 @@ impl Formatter {
                 self.out.push_str(a.mode.as_kw());
                 self.out.push(' ');
             }
-            self.write_expr(&a.expr);
+            self.with(false, |f| f.write_expr(&a.expr));
         }
         self.out.push(')');
+    }
+}
+
+fn item_span(item: &Item) -> Span {
+    match item {
+        Item::Const(c) => c.span,
+        Item::Struct(s) => s.span,
+        Item::Enum(e) => e.span,
+        Item::Spec(s) => s.span,
+        Item::PluginInterface(p) => p.span,
+        Item::Fn(f) => f.span,
+        Item::Test(t) => t.span,
+        Item::ExternC { span, .. } => *span,
+        Item::Declare(d) => match d {
+            DeclareItem::Fn(sig) => sig.span,
+            DeclareItem::Struct { span, .. } | DeclareItem::Enum { span, .. } | DeclareItem::Const { span, .. } => *span,
+        },
+    }
+}
+
+/// Where its first attribute begins, or the item.
+fn item_start(item: &Item) -> usize {
+    let attrs = match item {
+        Item::Struct(s) => &s.attrs[..],
+        Item::Enum(e) => &e.attrs,
+        Item::Fn(f) => &f.sig.attrs,
+        Item::Test(t) => &t.attrs,
+        Item::Declare(DeclareItem::Fn(sig)) => &sig.attrs,
+        Item::Declare(DeclareItem::Struct { attrs, .. } | DeclareItem::Enum { attrs, .. }) => attrs,
+        _ => &[],
+    };
+    attrs.iter().map(|a| a.span.start).chain([item_span(item).start]).min().unwrap_or(0)
+}
+
+fn stmt_span(st: &Stmt) -> Span {
+    match st {
+        Stmt::Let { span, .. }
+        | Stmt::GhostBlock { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::If { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::ForRange { span, .. }
+        | Stmt::Ret { span, .. }
+        | Stmt::Break(span)
+        | Stmt::Cont(span) => *span,
+        Stmt::Expr(e) => e.span,
     }
 }

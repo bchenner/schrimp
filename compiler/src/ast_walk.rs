@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::span::Span;
 
 pub trait Visit {
     /// Return `false` to skip the children of `st`.
@@ -186,6 +187,37 @@ pub fn place_root(e: &Expr) -> Option<&str> {
     }
 }
 
+/// The way from a variable to a place, without what the indexes are: `p.xs`, `ps[].all`. A part `xs[a..b]`
+/// is `xs[]` too.
+pub fn place_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Ident(n) => Some(n.clone()),
+        ExprKind::Field(b, f) => Some(format!("{}.{}", place_name(b)?, f)),
+        ExprKind::Index(b, _) | ExprKind::SliceIndex { base: b, .. } => Some(format!("{}[]", place_name(b)?)),
+        _ => None,
+    }
+}
+
+/// `p.a.b`: a variable, or a field that is reached without an index.
+pub fn field_path(e: &Expr) -> Option<String> {
+    place_name(e).filter(|p| !p.contains('['))
+}
+
+/// The variable in the name of a place.
+pub fn root_of(place: &str) -> &str {
+    place.split(['.', '[']).next().unwrap_or(place)
+}
+
+/// `part` is `whole`, or something in it.
+pub fn is_in(part: &str, whole: &str) -> bool {
+    part.strip_prefix(whole).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// One of two places is in the other. Different fields are never the same place, two elements may be.
+pub fn overlap(a: &str, b: &str) -> bool {
+    is_in(a, b) || is_in(b, a)
+}
+
 /// The start, the end and "end included" of `xs[a..b]`: one range without a step, so its elements are
 /// next to each other and the result is a slice like `xs`.
 pub fn plain_range(args: &[SliceArg]) -> Option<(Option<&Expr>, Option<&Expr>, bool)> {
@@ -242,6 +274,14 @@ pub fn vector_load<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Expr, 
     }
 }
 
+/// The slice and the places in `F32x4::gather(xs, at)`.
+pub fn vector_gather<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr)> {
+    match (&callee.kind, args) {
+        (ExprKind::Path(p), [xs, at]) if p.len() == 2 && p[1] == "gather" && simd_type(&p[0]).is_some() => Some((&xs.expr, &at.expr)),
+        _ => None,
+    }
+}
+
 /// The slice and the place in `v.store(mut xs, at)`. Only vectors have a method like that.
 pub fn vector_store<'a>(method: &str, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr)> {
     match args {
@@ -263,6 +303,21 @@ pub fn mentions(e: &Expr, name: &str) -> bool {
     v.1
 }
 
+/// Whether `e` reads `place`, a part of it, or something that it is a part of.
+pub fn reads_place(e: &Expr, place: &str) -> bool {
+    struct V<'a>(&'a str, bool);
+    impl Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            let path = field_path(e);
+            self.1 |= path.as_ref().is_some_and(|p| overlap(p, self.0));
+            !self.1 && path.is_none()
+        }
+    }
+    let mut v = V(place, false);
+    walk_expr(&mut v, e);
+    v.1
+}
+
 /// The name of a called function, or `""` for anything else.
 pub fn callee_name(callee: &Expr) -> &str {
     match &callee.kind {
@@ -271,15 +326,43 @@ pub fn callee_name(callee: &Expr) -> &str {
     }
 }
 
-/// Names that `blk` introduces, and names it may write to.
+/// Names that `blk` introduces, and places it may write to. A place here ends before the first index:
+/// `p.xs[i] = 1` writes `p.xs`.
 #[derive(Debug, Default, Clone)]
 pub struct NameEffects {
     /// Bound by `let`, `for`, a closure parameter or a match pattern anywhere inside.
     pub bound: HashSet<String>,
-    /// Root of an assignment, or of an argument a callee may write through.
+    /// Targets of an assignment, or of an argument a callee may write through.
     pub written: HashSet<String>,
-    /// Slices and `Vec`s that may be another one, or have another length, afterwards.
-    pub resized: HashSet<String>,
+    /// What may be another value, or a slice or `Vec` of another length, afterwards.
+    resized: HashSet<String>,
+}
+
+impl NameEffects {
+    /// `place` may mean something else inside, because its variable is bound there.
+    pub fn binds(&self, place: &str) -> bool {
+        self.bound.contains(root_of(place))
+    }
+
+    /// `place`, a part of it or something around it may be written.
+    pub fn writes(&self, place: &str) -> bool {
+        self.written.iter().any(|w| overlap(w, place))
+    }
+
+    /// The list at `place` may be another one or have another length afterwards.
+    pub fn resizes(&self, place: &str) -> bool {
+        self.resized.iter().any(|r| is_in(place, r))
+    }
+
+    /// A struct with `place` in it may be another one afterwards.
+    pub fn replaces_around(&self, place: &str) -> bool {
+        self.resized.iter().any(|r| r != place && is_in(place, r))
+    }
+
+    /// `place` names one number, before the block and anywhere in it.
+    pub fn keeps(&self, place: &str) -> bool {
+        !self.binds(place) && !self.writes(place) && !self.replaces_around(place)
+    }
 }
 
 /// Methods of a number that change it.
@@ -292,6 +375,11 @@ fn keeps_length(method: &str) -> bool {
     matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
 }
 
+/// The place of `e`, up to the first index.
+fn before_index(e: &Expr) -> Option<String> {
+    place_name(e).and_then(|p| Some(p.split('[').next()?.to_string()))
+}
+
 pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
     struct V<'a> {
         fx: NameEffects,
@@ -300,15 +388,18 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
     impl V<'_> {
         fn args(&mut self, callee: &str, args: &[CallArg]) {
             for (i, a) in args.iter().enumerate() {
-                let Some(r) = place_root(&a.expr) else { continue };
                 let u = use_of_arg(callee, i, a, self.uses);
                 if matches!(u, ParamUse::Write | ParamUse::WriteElements) {
-                    self.fx.written.insert(r.to_string());
+                    self.write(&a.expr);
                 }
                 if matches!(u, ParamUse::Write | ParamUse::Take) {
-                    self.fx.resized.insert(r.to_string());
+                    self.fx.resized.extend(before_index(&a.expr));
                 }
             }
+        }
+
+        fn write(&mut self, e: &Expr) {
+            self.fx.written.extend(before_index(e));
         }
     }
     impl Visit for V<'_> {
@@ -321,12 +412,8 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                     self.fx.bound.insert(var.clone());
                 }
                 Stmt::Assign { target, .. } => {
-                    if let Some(r) = place_root(target) {
-                        self.fx.written.insert(r.to_string());
-                    }
-                    if let ExprKind::Ident(n) = &target.kind {
-                        self.fx.resized.insert(n.clone());
-                    }
+                    self.write(target);
+                    self.fx.resized.extend(field_path(target));
                 }
                 _ => {}
             }
@@ -336,14 +423,14 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
             match &e.kind {
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { receiver, method, args } => {
-                    if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
-                        self.fx.resized.insert(n.clone());
-                        if changes_number(method) {
-                            self.fx.written.insert(n.clone());
-                        }
+                    if let (Some(p), false) = (field_path(receiver), keeps_length(method)) {
+                        self.fx.resized.insert(p);
+                    }
+                    if changes_number(method) {
+                        self.write(receiver);
                     }
                     match vector_store(method, args) {
-                        Some((xs, _)) => self.fx.written.extend(place_root(xs).map(String::from)),
+                        Some((xs, _)) => self.write(xs),
                         None => self.args("", args),
                     }
                 }
@@ -369,4 +456,261 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
     let mut v = V { fx: NameEffects::default(), uses };
     walk_block(&mut v, blk);
     v.fx
+}
+
+/// Changes names, types and expressions in place. Unlike `Visit` it goes into every part of an item: into
+/// types, attributes, contracts and ghost code too.
+pub trait VisitMut: Sized {
+    /// The name of an item, a local or a type parameter; not of a field, a variant, a method or a label.
+    fn name(&mut self, _n: &mut String) {}
+    /// A whole type, with the place to report.
+    fn ty(&mut self, t: &mut TypeExpr, at: Span) {
+        walk_type_mut(self, t, at);
+    }
+    fn len(&mut self, n: &mut ArrayLen, _at: Span) {
+        if let ArrayLen::Const(name) = n {
+            self.name(name);
+        }
+    }
+    fn expr(&mut self, e: &mut Expr) {
+        walk_expr_mut(self, e);
+    }
+    /// The fields are in scope in the invariants.
+    fn invariants(&mut self, _fields: &[FieldDecl], cs: &mut [Contract]) {
+        walk_contracts_mut(self, cs);
+    }
+    fn contract(&mut self, c: &mut Contract) {
+        walk_contract_mut(self, c);
+    }
+}
+
+pub fn walk_item_mut<V: VisitMut>(v: &mut V, item: &mut Item) {
+    match item {
+        Item::Struct(s) => {
+            v.name(&mut s.name);
+            type_params(v, &mut s.type_params);
+            fields(v, &mut s.fields);
+            if let Some(OpenRestField { val_ty: Some(t), span, .. }) = &mut s.open_rest {
+                v.ty(t, *span);
+            }
+            v.invariants(&s.fields, &mut s.invariants);
+        }
+        Item::Enum(e) => {
+            v.name(&mut e.name);
+            type_params(v, &mut e.type_params);
+            variants(v, &mut e.variants);
+        }
+        Item::Fn(f) => {
+            walk_sig_mut(v, &mut f.sig);
+            walk_block_mut(v, &mut f.body);
+        }
+        Item::Spec(SpecDecl { name, sigs, .. }) | Item::PluginInterface(PluginInterfaceDecl { name, sigs, .. }) => {
+            v.name(name);
+            sigs.iter_mut().for_each(|s| walk_sig_mut(v, s));
+        }
+        Item::Const(c) => {
+            v.name(&mut c.name);
+            v.ty(&mut c.ty, c.span);
+            v.expr(&mut c.value);
+        }
+        Item::Test(t) => walk_block_mut(v, &mut t.body),
+        Item::Declare(d) => match d {
+            DeclareItem::Fn(s) => walk_sig_mut(v, s),
+            DeclareItem::Struct { name, type_params: tps, fields: fs, .. } => {
+                v.name(name);
+                type_params(v, tps);
+                fields(v, fs.as_deref_mut().unwrap_or_default());
+            }
+            DeclareItem::Enum { name, type_params: tps, variants: vs, .. } => {
+                v.name(name);
+                type_params(v, tps);
+                variants(v, vs.as_deref_mut().unwrap_or_default());
+            }
+            DeclareItem::Const { name, ty, span, .. } => {
+                v.name(name);
+                v.ty(ty, *span);
+            }
+        },
+        Item::ExternC { .. } => {}
+    }
+}
+
+fn type_params(v: &mut impl VisitMut, tps: &mut [TypeParam]) {
+    tps.iter_mut().for_each(|t| v.name(&mut t.name));
+}
+
+fn fields(v: &mut impl VisitMut, fields: &mut [FieldDecl]) {
+    fields.iter_mut().for_each(|f| v.ty(&mut f.ty, f.span));
+}
+
+fn variants(v: &mut impl VisitMut, variants: &mut [VariantDecl]) {
+    for x in variants {
+        if let Some(t) = &mut x.payload {
+            v.ty(t, x.span);
+        }
+    }
+}
+
+fn walk_sig_mut(v: &mut impl VisitMut, sig: &mut FnSig) {
+    v.name(&mut sig.name);
+    // `@shared(tile, Vec4, 64)` makes a local; `@ref(f)` and `@fix_inline(f)` name a function.
+    for a in sig.attrs.iter_mut().filter(|a| matches!(a.name.as_str(), "shared" | "shared_tile" | "ref" | "fix_inline")) {
+        a.args.iter_mut().for_each(|x| v.name(&mut x.value));
+    }
+    type_params(v, &mut sig.type_params);
+    for p in &mut sig.params {
+        v.name(&mut p.name);
+        v.ty(&mut p.ty, p.span);
+    }
+    v.ty(&mut sig.ret, sig.span);
+    walk_contracts_mut(v, &mut sig.contracts);
+}
+
+fn walk_contracts_mut(v: &mut impl VisitMut, cs: &mut [Contract]) {
+    cs.iter_mut().for_each(|c| v.contract(c));
+}
+
+pub fn walk_contract_mut(v: &mut impl VisitMut, c: &mut Contract) {
+    v.expr(&mut c.expr);
+    c.extra_exprs.iter_mut().for_each(|e| v.expr(e));
+}
+
+/// The parts of a type. `ty` is not called for them.
+pub fn walk_type_mut(v: &mut impl VisitMut, t: &mut TypeExpr, at: Span) {
+    match t {
+        TypeExpr::Named(n, args) => {
+            v.name(n);
+            args.iter_mut().for_each(|t| walk_type_mut(v, t, at));
+        }
+        TypeExpr::Array(t, n) => {
+            walk_type_mut(v, t, at);
+            v.len(n, at);
+        }
+        TypeExpr::Slice(t) | TypeExpr::Option(t) => walk_type_mut(v, t, at),
+        TypeExpr::Result(t, e) => {
+            walk_type_mut(v, t, at);
+            walk_type_mut(v, e, at);
+        }
+        TypeExpr::Void => {}
+    }
+}
+
+fn walk_block_mut(v: &mut impl VisitMut, b: &mut Block) {
+    b.stmts.iter_mut().for_each(|st| walk_stmt_mut(v, st));
+    if let Some(e) = &mut b.tail {
+        v.expr(e);
+    }
+}
+
+fn walk_stmt_mut(v: &mut impl VisitMut, st: &mut Stmt) {
+    match st {
+        Stmt::Let { name, ty, value, name_span, .. } => {
+            v.name(name);
+            if let Some(t) = ty {
+                v.ty(t, *name_span);
+            }
+            v.expr(value);
+        }
+        Stmt::GhostBlock { body, .. } => walk_block_mut(v, body),
+        Stmt::Assign { target, value, .. } => {
+            v.expr(target);
+            v.expr(value);
+        }
+        Stmt::If { cond, then_blk, else_blk, .. } => {
+            v.expr(cond);
+            walk_block_mut(v, then_blk);
+            if let Some(b) = else_blk {
+                walk_block_mut(v, b);
+            }
+        }
+        Stmt::While { cond, invariants, decreases, body, .. } => {
+            v.expr(cond);
+            walk_contracts_mut(v, invariants);
+            decreases.iter_mut().for_each(|e| v.expr(e));
+            walk_block_mut(v, body);
+        }
+        Stmt::ForRange { var, start, end, invariants, body, .. } => {
+            v.name(var);
+            v.expr(start);
+            v.expr(end);
+            walk_contracts_mut(v, invariants);
+            walk_block_mut(v, body);
+        }
+        Stmt::Ret { value: Some(e), .. } | Stmt::Expr(e) => v.expr(e),
+        Stmt::Ret { value: None, .. } | Stmt::Break(_) | Stmt::Cont(_) => {}
+    }
+}
+
+pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
+    let span = e.span;
+    match &mut e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {}
+        ExprKind::Ident(n) => v.name(n),
+        ExprKind::Path(segs) => segs.first_mut().into_iter().for_each(|n| v.name(n)),
+        ExprKind::Repeat(x, n) => {
+            v.expr(x);
+            v.len(n, span);
+        }
+        ExprKind::Cast(x, ty) => {
+            v.expr(x);
+            v.ty(ty, span);
+        }
+        ExprKind::Closure { params, body } => {
+            params.iter_mut().for_each(|p| v.name(p));
+            v.expr(body);
+        }
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => v.expr(x),
+        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+            v.expr(l);
+            v.expr(r);
+        }
+        ExprKind::Call { callee, args } => {
+            v.expr(callee);
+            args.iter_mut().for_each(|a| v.expr(&mut a.expr));
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            v.expr(receiver);
+            args.iter_mut().for_each(|a| v.expr(&mut a.expr));
+        }
+        ExprKind::SliceIndex { base, args } => {
+            v.expr(base);
+            for a in args {
+                match a {
+                    SliceArg::Index(x) => v.expr(x),
+                    SliceArg::Range { start, end, step, .. } => [start, end, step].into_iter().flatten().for_each(|x| v.expr(x)),
+                }
+            }
+        }
+        ExprKind::StructLit { name, fields, rest } => {
+            v.name(name);
+            fields.iter_mut().for_each(|(_, x)| v.expr(x));
+            if let Some(x) = rest {
+                v.expr(x);
+            }
+        }
+        ExprKind::ArrayLit(xs) => xs.iter_mut().for_each(|x| v.expr(x)),
+        ExprKind::IfExpr { cond, then_blk, else_blk } => {
+            v.expr(cond);
+            walk_block_mut(v, then_blk);
+            walk_block_mut(v, else_blk);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            v.expr(scrutinee);
+            for a in arms {
+                match &mut a.pattern {
+                    Pattern::Ident(n) => v.name(n),
+                    Pattern::EnumVariant { enum_name, bind, .. } => enum_name.iter_mut().chain(bind).for_each(|n| v.name(n)),
+                    Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
+                }
+                v.expr(&mut a.body);
+            }
+        }
+        ExprKind::Supervise { body, on_err } => {
+            walk_block_mut(v, body);
+            if let Some(b) = on_err {
+                walk_block_mut(v, b);
+            }
+        }
+        ExprKind::Comptime(b) | ExprKind::Block(b) => walk_block_mut(v, b),
+    }
 }

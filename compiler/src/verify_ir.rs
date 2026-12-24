@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::ast_walk::{Visit, walk_block, walk_expr};
+use crate::sources::Sources;
 use crate::span::Span;
 use crate::verify_cert::{CertObligation, emit_fn_lean4, emit_fn_smt2};
 use crate::verify_smt::{SmtStatus, SolverBackend};
@@ -221,6 +222,7 @@ pub fn fn_needs_verification(f: &FnDecl) -> bool {
 
 #[derive(Clone)]
 pub struct ProgramIndex<'a> {
+    pub files: &'a Sources,
     pub fns: HashMap<String, &'a FnDecl>,
     pub structs: HashMap<String, &'a StructDecl>,
     pub enums: HashMap<String, &'a EnumDecl>,
@@ -268,6 +270,7 @@ impl<'a> ProgramIndex<'a> {
         let pure_fns = pure_fns(&fns, &calls);
         let diverges = diverging(&fns, &calls, |n| scc_id.get(n).is_some_and(|id| scc_recursive.contains(id)));
         Self {
+            files: &prog.files,
             fns,
             structs,
             enums,
@@ -464,11 +467,10 @@ fn pure_fns(fns: &HashMap<String, &FnDecl>, calls: &BTreeMap<String, Calls>) -> 
 pub fn verify_cpu_fn(
     f: &FnDecl,
     idx: &ProgramIndex<'_>,
-    src: &str,
     backend: SolverBackend,
 ) -> FnVerificationReport {
     let t0 = std::time::Instant::now();
-    let out = run_fn(f, idx, src, backend);
+    let out = run_fn(f, idx, backend);
 
     // Emit genuine non-vacuous per-function `.smt2` and zero-Mathlib `.lean` certificates!
     let certs: Vec<CertObligation> = out.obligations.iter().map(|o| o.cert.clone()).collect();

@@ -8,12 +8,14 @@
 //!
 //! The amounts of `s += xs[i]` are only known when the loop runs. If nothing else in the loop reads `s`,
 //! the total is `OpenSum`: codegen runs the loop in blocks and measures the amounts of a block first
-//! (`measured_loops`).
+//! (`measured_loops`). A total can be a field of a struct (`p.sum += 1`), and is known by its path then.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{ParamUse, ParamUses, Visit, callee_name, changes_number, name_effects, use_of_arg, walk_block};
+use crate::ast_walk::{
+    ParamUse, ParamUses, Visit, callee_name, changes_number, field_path, name_effects, overlap, place_name, use_of_arg, walk_block,
+};
 use crate::num_ranges::{ArithOp, Num, NumEnv, Range};
 use crate::span::Span;
 
@@ -57,7 +59,8 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
     names.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, steps) in names {
         // Every write must be one of the steps found, to a name from outside the loop.
-        if writes.assigns.get(&name) != Some(&steps.len()) || writes.passed.contains(&name) || fx.bound.contains(&name) {
+        let count = |places: &[String]| places.iter().filter(|p| overlap(p, &name)).count();
+        if count(&writes.assigns) != steps.len() || count(&writes.passed) > 0 || fx.binds(&name) || fx.replaces_around(&name) {
             continue;
         }
         let Some(ty) = env.int_type_of(&name) else { continue };
@@ -72,7 +75,7 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
             let reads: usize = steps.iter().map(|s| s.reads).sum();
             let only_grows = steps.iter().all(|s| s.op == ArithOp::Add);
             let is_wide = ty.sure_bits() >= 32;
-            if is_wide && writes.seen.get(&name) == Some(&reads) && steps.iter().all(|s| s.total_first) && (only_grows || ty.is_signed()) {
+            if is_wide && count(&writes.seen) == reads && steps.iter().all(|s| s.total_first) && (only_grows || ty.is_signed()) {
                 plan.open.push(OpenSum { name, steps: steps.iter().map(|s| s.span).collect() });
             }
             continue;
@@ -83,12 +86,13 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
     plan
 }
 
+/// The places in a body, each as often as it is there.
+#[derive(Default)]
 struct Writes {
-    assigns: HashMap<String, usize>,
+    assigns: Vec<String>,
     /// Handed to a call that may write them.
-    passed: HashSet<String>,
-    /// How often each name occurs.
-    seen: HashMap<String, usize>,
+    passed: Vec<String>,
+    seen: Vec<String>,
 }
 
 /// `None` when the body has a loop or a closure: how often those run is not known here.
@@ -102,11 +106,7 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
         fn stmt(&mut self, st: &Stmt) -> bool {
             match st {
                 Stmt::While { .. } | Stmt::ForRange { .. } => self.repeats = true,
-                Stmt::Assign { target, .. } => {
-                    if let ExprKind::Ident(n) = &target.kind {
-                        *self.w.assigns.entry(n.clone()).or_insert(0) += 1;
-                    }
-                }
+                Stmt::Assign { target, .. } => self.w.assigns.extend(place_name(target)),
                 _ => {}
             }
             !self.repeats
@@ -116,29 +116,29 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
                 ExprKind::Closure { .. } | ExprKind::Supervise { .. } => self.repeats = true,
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { receiver, method, args } => {
-                    if let (ExprKind::Ident(n), true) = (&receiver.kind, changes_number(method)) {
-                        self.w.passed.insert(n.clone());
+                    if changes_number(method) {
+                        self.w.passed.extend(place_name(receiver));
                     }
                     self.args("", args);
                 }
-                ExprKind::Ident(n) => *self.w.seen.entry(n.clone()).or_insert(0) += 1,
                 _ => {}
             }
-            !self.repeats
+            let path = field_path(e);
+            let inside = path.is_none();
+            self.w.seen.extend(path);
+            !self.repeats && inside
         }
     }
     impl V<'_> {
         fn args(&mut self, callee: &str, args: &[CallArg]) {
             for (i, a) in args.iter().enumerate() {
-                if let ExprKind::Ident(n) = &a.expr.kind {
-                    if use_of_arg(callee, i, a, self.uses) != ParamUse::Read {
-                        self.w.passed.insert(n.clone());
-                    }
+                if use_of_arg(callee, i, a, self.uses) != ParamUse::Read {
+                    self.w.passed.extend(place_name(&a.expr));
                 }
             }
         }
     }
-    let mut v = V { w: Writes { assigns: HashMap::new(), passed: HashSet::new(), seen: HashMap::new() }, repeats: false, uses };
+    let mut v = V { w: Writes::default(), repeats: false, uses };
     walk_block(&mut v, body);
     (!v.repeats).then_some(v.w)
 }
@@ -177,9 +177,9 @@ impl Walk {
                     self.env.assume_after(st, &b.stmts[i + 1..], b.tail.as_deref());
                 }
                 Stmt::Assign { target, op, value, span } => {
-                    if let ExprKind::Ident(n) = &target.kind {
-                        if let Some(step) = self.step(n, *op, value, *span) {
-                            self.steps.entry(n.clone()).or_default().push(step);
+                    if let Some(p) = field_path(target) {
+                        if let Some(step) = self.step(&p, *op, value, *span) {
+                            self.steps.entry(p).or_default().push(step);
                         }
                     }
                 }
@@ -190,7 +190,7 @@ impl Walk {
     }
 
     fn step(&self, name: &str, op: AssignOp, value: &Expr, span: Span) -> Option<Step> {
-        let is_total = |e: &Expr| matches!(&e.kind, ExprKind::Ident(n) if n == name);
+        let is_total = |e: &Expr| field_path(e).is_some_and(|p| p == name);
         let (op, amount, span, reads) = match (op, &value.kind) {
             (AssignOp::Add | AssignOp::Sub, _) => (ArithOp::of_bin(op.bin()?)?, value, span, 1),
             (AssignOp::Set, ExprKind::Binary(b @ (BinOp::Add | BinOp::Sub), l, r)) => {

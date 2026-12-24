@@ -1,0 +1,15 @@
+//! reject TYP001 x3
+//! reject TYP013 x3
+//! reject NAM002 x1
+//! reject NAM003 x1
+mod simd_places_errors;
+// What the places of `gather` and the mask of `pack` must be.
+
+fn places_are_no_numbers(xs: []f32, i: u32) F32x4 { ret F32x4::gather(xs, i); }
+fn places_are_whole(xs: []f32, at: F32x4) F32x4 { ret F32x4::gather(xs, at); }
+fn places_have_32_bits(xs: []f32, at: []usize) F32x4 { ret F32x4::gather(xs, at); }
+fn other_lane(xs: []i32, at: U32x4) F32x4 { ret F32x4::gather(xs, at); }
+fn bits_are_no_mask(v: F32x4) F32x4 { ret v.pack(v.gt(v).bitmask()); }
+fn mask_of_other_width(v: F32x4, m: M64x2) F32x4 { ret v.pack(m); }
+fn no_f64(xs: []f64, at: U32x4) F64x2 { ret F64x2::gather(xs, at); }
+fn no_f64_power(v: F64x2) F64x2 { ret v.pow(v); }

@@ -219,3 +219,12 @@ pub fn half_root(x: u32) u32 { ret x.isqrt() / 2 + 1; }
 //= sign(0) -> 1
 //= sign(9) -> 2
 pub fn sign(x: i32) i32 { ret x.signum() + 1; }
+@verify(bounds)
+//= nearest([5, 6, 7], 1) -> 6
+//= nearest([5, 6, 7], 9) -> 7
+//= nearest([], 9) -> 0
+pub fn nearest(xs: []u32, i: usize) u32 { if xs.len == 0 { ret 0; } ret xs[min_usize(i, xs.len - 1)]; }
+@verify(bounds, arith)
+//= level([5, 6, 7, 8], -9) -> 10
+//= level([5, 6, 7, 8], 9) -> 16
+pub fn level(table: []u8, x: i32) i32 req table.len >= 4 { ret (table[clamp_i32(x, 0, 3) as usize] as i32) * 2; }

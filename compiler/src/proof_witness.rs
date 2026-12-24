@@ -11,6 +11,7 @@ use std::path::Path;
 use crate::hoist::HoistCheck;
 use crate::mid_tv::TvFuncReport;
 use crate::sha256::sha256_hex;
+use crate::sources::Sources;
 use crate::span::json_str;
 use crate::verify_engine::ModuleVerifyReport;
 
@@ -289,8 +290,7 @@ pub fn audit_emitted_rust(rs_src: &str) -> TcbAuditReport {
 pub fn write_cert_bundle(
     dir: &Path,
     stem: &str,
-    src_file: &str,
-    src_text: &str,
+    sources: &Sources,
     rep: &ModuleVerifyReport,
     tv_reports: &[TvFuncReport],
     release_rs: &str,
@@ -303,7 +303,8 @@ pub fn write_cert_bundle(
     fs::create_dir_all(&gpu_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&tv_dir).map_err(|e| e.to_string())?;
 
-    let src_sha = sha256_hex(src_text.as_bytes());
+    let source_hashes: Vec<(&str, String)> = sources.files.iter().map(|f| (f.path.as_str(), sha256_hex(f.text.as_bytes()))).collect();
+    let (src_file, src_sha) = source_hashes.first().cloned().unwrap_or_default();
     let rs_rel = format!("{}_release.rs", stem);
     fs::write(dir.join(&rs_rel), release_rs).map_err(|e| e.to_string())?;
     let rs_sha = sha256_hex(release_rs.as_bytes());
@@ -411,15 +412,22 @@ pub fn write_cert_bundle(
 
     // Compute deterministic `cert_root_sha256` chaining source + every emitted artifact hash
     let mut root_buf = format!("schrimp-cert-v1|src={}|", src_sha);
+    let mut imported = Vec::new();
+    for (p, h) in source_hashes.iter().skip(1) {
+        root_buf.push_str(&format!("import:{}={}|", p, h));
+        imported.push(format!("{{\"file\":{},\"sha256\":{}}}", json_str(p), json_str(h)));
+    }
+    let imported = if imported.is_empty() { String::new() } else { format!("  \"imported_sources\": [{}],\n", imported.join(",")) };
     for (p, h) in &file_hashes {
         root_buf.push_str(&format!("{}={}|", p, h));
     }
     let cert_root_sha256 = sha256_hex(root_buf.as_bytes());
 
     let manifest = format!(
-        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"0.7.0\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
+        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"0.7.0\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n{}  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
         json_str(src_file),
         json_str(&src_sha),
+        imported,
         json_str(&rs_rel),
         json_str(&rs_sha),
         json_str(&audit.prelude_sha256),

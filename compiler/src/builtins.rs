@@ -5,7 +5,7 @@
 //! - two rows with the same name and another number of parameters are two ways to call it;
 //! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver;
 //! - `[T: Clone]` says what a type argument must be able to do, also one of the receiver: `fn sort[T: Sort]()`.
-//!   Besides the bounds a program can write there are `Sort`, `Hash` and `Inspect`, see `abilities.rs`;
+//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect` and `Places`, see `abilities.rs`;
 //! - `Any` is a value the type checker does not look at (closures, borrowed Rust types, values that
 //!   codegen casts to the right type).
 //!
@@ -59,9 +59,16 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn dense_arena_new[T: Clone]() DenseArena[T]",
     ]),
     group("Integer", &[
-        "fn min_i64(a: i64, b: i64) i64", "fn max_i64(a: i64, b: i64) i64",
-        "fn clamp_i64(x: i64, lo: i64, hi: i64) i64",
-        "fn min_u32(a: u32, b: u32) u32", "fn max_u32(a: u32, b: u32) u32",
+        "fn min_i8(a: i8, b: i8) i8", "fn max_i8(a: i8, b: i8) i8", "fn clamp_i8(x: i8, lo: i8, hi: i8) i8",
+        "fn min_i16(a: i16, b: i16) i16", "fn max_i16(a: i16, b: i16) i16", "fn clamp_i16(x: i16, lo: i16, hi: i16) i16",
+        "fn min_i32(a: i32, b: i32) i32", "fn max_i32(a: i32, b: i32) i32", "fn clamp_i32(x: i32, lo: i32, hi: i32) i32",
+        "fn min_i64(a: i64, b: i64) i64", "fn max_i64(a: i64, b: i64) i64", "fn clamp_i64(x: i64, lo: i64, hi: i64) i64",
+        "fn min_isize(a: isize, b: isize) isize", "fn max_isize(a: isize, b: isize) isize", "fn clamp_isize(x: isize, lo: isize, hi: isize) isize",
+        "fn min_u8(a: u8, b: u8) u8", "fn max_u8(a: u8, b: u8) u8", "fn clamp_u8(x: u8, lo: u8, hi: u8) u8",
+        "fn min_u16(a: u16, b: u16) u16", "fn max_u16(a: u16, b: u16) u16", "fn clamp_u16(x: u16, lo: u16, hi: u16) u16",
+        "fn min_u32(a: u32, b: u32) u32", "fn max_u32(a: u32, b: u32) u32", "fn clamp_u32(x: u32, lo: u32, hi: u32) u32",
+        "fn min_u64(a: u64, b: u64) u64", "fn max_u64(a: u64, b: u64) u64", "fn clamp_u64(x: u64, lo: u64, hi: u64) u64",
+        "fn min_usize(a: usize, b: usize) usize", "fn max_usize(a: usize, b: usize) usize", "fn clamp_usize(x: usize, lo: usize, hi: usize) usize",
         "fn shl_u32(x: u32, k: u32) u32", "fn shr_u32(x: u32, k: u32) u32",
         "fn shl_i32(x: i32, k: u32) i32", "fn shr_i32(x: i32, k: u32) i32",
         "fn shl_u64(x: u64, k: u32) u64", "fn shr_u64(x: u64, k: u32) u64",
@@ -81,6 +88,10 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn exp_f32(x: f32) f32", "fn log_f32(x: f32) f32", "fn pow_f32(a: f32, b: f32) f32",
         "fn atan2_f32(y: f32, x: f32) f32", "fn mix_f32(a: f32, b: f32, t: f32) f32",
         "fn smoothstep_f32(e0: f32, e1: f32, x: f32) f32",
+        "fn sin_f64(x: f64) f64", "fn cos_f64(x: f64) f64", "fn tan_f64(x: f64) f64",
+        "fn exp_f64(x: f64) f64", "fn log_f64(x: f64) f64", "fn pow_f64(a: f64, b: f64) f64",
+        "fn atan2_f64(y: f64, x: f64) f64", "fn mix_f64(a: f64, b: f64, t: f64) f64",
+        "fn smoothstep_f64(e0: f64, e1: f64, x: f64) f64",
         "fn smp_canon_f32(x: f32) f32", "fn smp_canon_f64(x: f64) f64",
     ]),
     group("Vectors", &[
@@ -195,6 +206,7 @@ pub const TYPES: &[&str] = &[
     "struct F16 {}", "struct Bf16 {}", "struct F8E4 {}", "struct F8E5 {}",
     "struct F32x4 {}", "struct F64x2 {}", "struct I32x4 {}", "struct U32x4 {}", "struct I16x8 {}", "struct U8x16 {}",
     "struct M32x4 {}", "struct M64x2 {}", "struct M16x8 {}", "struct M8x16 {}",
+    "struct SinCos[T] { sin: T, cos: T }",
 ];
 
 /// Second spelling of a runtime type.
@@ -237,12 +249,49 @@ pub const OPAQUE_TYPES: &[&str] = &[
     "Tile", "SharedTile", "Shared", "Cap", "Scope", "Fence", "atomic", "AtomicU32", "AtomicI32",
 ];
 
-/// Binary operators of runtime types, both sides and the result of the same type. Types of `TYPES` that
-/// are not listed here have none, and no runtime type has `-x`, `!x`, `&`, `|` or `^`.
-pub const OPERATORS: &[(&str, &str)] = &[
-    ("Vec2", "+-*"), ("Vec3", "+-*"), ("Vec4", "+-*"), ("Vec2u", ""), ("Vec3u", ""),
-    ("F32x4", ""), ("F64x2", ""), ("I32x4", ""), ("U32x4", ""), ("I16x8", ""), ("U8x16", ""),
-    ("M32x4", ""), ("M64x2", ""), ("M16x8", ""), ("M8x16", ""),
+/// A name that some stage takes for a type of the runtime, of the language or of the generated code.
+pub fn is_known_type(name: &str) -> bool {
+    const OTHERS: &str = "Vec String Option Result SoaVec Index Num Int Float Some None Ok Err Tuple HashMap BTreeMap HashSet Rc Arc \
+Clone Copy Debug Default PartialEq Eq PartialOrd Ord Hash Iterator From Into Fn FnMut FnOnce Drop Send Sync Sized Sort Inspect Places";
+    TYPES.iter().any(|t| t.split(' ').nth(1).is_some_and(|t| t.split('[').next() == Some(name)))
+        || TYPE_ALIASES.iter().any(|(other, _)| *other == name)
+        || OPAQUE_TYPES.contains(&name)
+        || OTHERS.split_whitespace().any(|t| t == name)
+}
+
+/// Operators of a runtime type. They work lane by lane and give the same type.
+pub struct Operators {
+    pub on: &'static str,
+    /// Between two of them, or one and a number of type `lane`, which then stands for every lane. The
+    /// right side of a shift is a `u32`.
+    pub binary: &'static str,
+    /// In front of one.
+    pub unary: &'static str,
+    pub lane: &'static str,
+}
+
+impl Operators {
+    pub fn has(&self, op: &str) -> bool {
+        self.binary.split(' ').any(|o| o == op)
+    }
+}
+
+/// Those of any other runtime type.
+pub const NO_OPERATORS: Operators = operators("", "", "", "");
+
+const fn operators(on: &'static str, binary: &'static str, unary: &'static str, lane: &'static str) -> Operators {
+    Operators { on, binary, unary, lane }
+}
+
+/// Types of `TYPES` that are not listed here have none. `+ - *` on integer lanes wrap around, and an
+/// operator never does that in silence: they are methods only.
+pub const OPERATORS: &[Operators] = &[
+    operators("Vec2", "+ - * /", "-", "f32"), operators("Vec3", "+ - * /", "-", "f32"), operators("Vec4", "+ - * /", "-", "f32"),
+    operators("F32x4", "+ - * /", "-", "f32"), operators("F64x2", "+ - * /", "-", "f64"),
+    operators("I32x4", "& | ^ << >>", "!", "i32"), operators("U32x4", "& | ^ << >>", "!", "u32"),
+    operators("I16x8", "& | ^ << >>", "!", "i16"), operators("U8x16", "& | ^", "!", "u8"),
+    operators("M32x4", "& | ^", "!", ""), operators("M64x2", "& | ^", "!", ""),
+    operators("M16x8", "& | ^", "!", ""), operators("M8x16", "& | ^", "!", ""),
 ];
 
 pub struct Methods {
@@ -350,7 +399,7 @@ is_ascii_whitespace make_ascii_lowercase make_ascii_uppercase to_ascii_lowercase
             "fn min(o: Self) Self", "fn max(o: Self) Self", "fn clamp(lo: Self, hi: Self) Self",
             "fn div_euclid(o: Self) Self", "fn rem_euclid(o: Self) Self",
             "fn is_nan() bool", "fn is_finite() bool", "fn is_infinite() bool", "fn is_normal() bool",
-            "fn is_sign_negative() bool", "fn is_sign_positive() bool",
+            "fn is_sign_negative() bool", "fn is_sign_positive() bool", "fn flush() Self",
             "fn to_string() str", "fn clone() Self",
         ],
         statics: &[],
@@ -604,8 +653,9 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         rows: &[
             "fn swizzle(a: usize, b: usize, c: usize, d: usize) Self",
             "fn shuffle(w: Self, a: usize, b: usize, c: usize, d: usize) Self",
+            "fn pack(m: M) Self",
         ],
-        statics: &["fn new(a: T, b: T, c: T, d: T) Self"],
+        statics: &["fn new(a: T, b: T, c: T, d: T) Self", "fn gather[I: Places](xs: []T, at: I) Self"],
         also: "",
     },
     Methods {
@@ -629,7 +679,9 @@ max min or or_else partial_cmp transpose unwrap_or_else",
     on("float vector[T, M]", &[
         "fn mul(o: Self) Self", "fn div(o: Self) Self", "fn neg() Self", "fn abs() Self", "fn sqrt() Self",
         "fn floor() Self", "fn ceil() Self", "fn trunc() Self", "fn round_even() Self", "fn clamp(lo: Self, hi: Self) Self",
-        "fn hsum() T",
+        "fn hsum() T", "fn flush() Self",
+        "fn sin() Self", "fn cos() Self", "fn tan() Self", "fn sin_cos() SinCos[Self]",
+        "fn exp() Self", "fn exp2() Self", "fn ln() Self", "fn log2() Self",
     ]),
     on("int32 vector[T, M]", &["fn mul(o: Self) Self", "fn shl(k: u32) Self", "fn shr(k: u32) Self", "fn hsum() T"]),
     on("bits", &["fn and(o: Self) Self", "fn or(o: Self) Self", "fn xor(o: Self) Self", "fn not() Self"]),
@@ -637,6 +689,7 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         on: "mask",
         rows: &[
             "fn select[V](a: V, b: V) V", "fn any() bool", "fn all() bool", "fn bitmask() u32", "fn lane(i: usize) bool",
+            "fn count() u32",
         ],
         statics: &["fn splat(b: bool) Self"],
         also: "",
@@ -645,14 +698,18 @@ max min or or_else partial_cmp transpose unwrap_or_else",
         on: "F32x4",
         rows: &[
             "fn fma(b: Self, c: Self) Self", "fn to_i32() I32x4", "fn to_bits() U32x4", "fn widen_lo() F64x2", "fn widen_hi() F64x2",
+            "fn to_u32() U32x4", "fn pow(y: Self) Self", "fn atan2(x: Self) Self", "fn asin() Self", "fn acos() Self",
         ],
         statics: &["fn from_bits(b: U32x4) Self", "fn narrow(lo: F64x2, hi: F64x2) Self"],
         also: "",
     },
-    on("I32x4", &["fn neg() Self", "fn abs() Self", "fn to_f32() F32x4", "fn to_u32() U32x4"]),
+    on("F64x2", &["fn to_i32() I32x4"]),
+    on("I32x4", &[
+        "fn neg() Self", "fn abs() Self", "fn to_f32() F32x4", "fn to_u32() U32x4", "fn to_f64_lo() F64x2", "fn to_f64_hi() F64x2",
+    ]),
     Methods {
         on: "U32x4",
-        rows: &["fn rotate_left(k: u32) Self", "fn to_i32() I32x4", "fn to_bytes() U8x16"],
+        rows: &["fn rotate_left(k: u32) Self", "fn to_i32() I32x4", "fn to_f32() F32x4", "fn to_bytes() U8x16"],
         statics: &["fn from_bytes(b: U8x16) Self"],
         also: "",
     },
@@ -800,7 +857,7 @@ pub fn is_number_type(name: &str) -> bool {
 pub fn copies(name: &str) -> Option<bool> {
     const COPY: &[&str] = &[
         "Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io", "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
-        "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf",
+        "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf", "SinCos",
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",

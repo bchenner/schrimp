@@ -122,9 +122,19 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-targets.mjs
 
+      - name: Every shader is valid WGSL (naga)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          cargo install naga-cli --locked --version 31.0.1
+          node scripts/test-shaders.mjs
+
       - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-simd.mjs
+
+      - name: The error, the edges and the bits of sin, cos, exp, ln and the others on vectors
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-math.mjs
 
       - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -205,7 +215,8 @@ jobs:
           # Wave 2: @shared_tile, Tex2D/Sampler, @soa + swizzles, @diff AD, plane_* subgroups, PTX/AMDGPU/MSL/Metal 4, gpu_graph, @verify proof-gate
           "$SCHRIMP" check examples/v06_gpu_full.smp --json
           "$SCHRIMP" test examples/v06_gpu_full.smp
-          "$SCHRIMP" build examples/v06_gpu_full.smp --target=wgsl -o out/ci_v05
+          "$SCHRIMP" build examples/v06_gpu_full.smp --target=wgsl -o out/ci_v05 2> out/ci_v05_left_out.txt
+          grep -q 'gemm_mma` is left out' out/ci_v05_left_out.txt
           "$SCHRIMP" build examples/v06_gpu_full.smp --target=ptx -o out/ci_v05
           "$SCHRIMP" build examples/v06_gpu_full.smp --target=amdgpu -o out/ci_v05
           "$SCHRIMP" build examples/v06_gpu_full.smp --target=msl -o out/ci_v05
@@ -349,6 +360,10 @@ jobs:
           printf '\nWhat the tests cost: the output of `new`, then without its overflow tests, then without bounds tests too\n' | tee -a speed.txt
           node scripts/bench-loops.mjs --runs=60 "--safety=$RUNNER_TEMP/new/release/schrimp" | tee -a speed.txt
           { echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Kernels with vectors against the same ones without
+        shell: bash
+        run: SMP="$RUNNER_TEMP/new/release/schrimp" node scripts/bench-simd.mjs | tee -a "$GITHUB_STEP_SUMMARY"
 
   verify-lean4:
     name: Independent Zero-Mathlib Lean 4 Kernel Audit (ubuntu-latest)

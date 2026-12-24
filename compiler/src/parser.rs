@@ -6,6 +6,52 @@ pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     pub diags: Vec<Diagnostic>,
+    /// The item being read has a syntax error. Until it is given up, every token reads as the end of the file:
+    /// what follows the first error is a guess, and errors about guesses help nobody.
+    failed: bool,
+}
+
+/// `for x in xs { .. }` is read as `for __at_x in 0..xs.len { let x = xs[__at_x]; .. }`, and a list that is more than a
+/// name gets one first: `{ let __in_x = xs[2..]; for .. }`.
+const EACH_AT: &str = "__at_";
+const EACH_IN: &str = "__in_";
+
+/// The parts of a loop that was written as `for x in xs`.
+pub struct ForEach<'a> {
+    pub var: &'a str,
+    pub list: &'a Expr,
+    pub invariants: &'a [Contract],
+    /// Its first statement is the `let` of `var`.
+    pub body: &'a Block,
+}
+
+pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
+    match st {
+        Stmt::ForRange { var, end, invariants, body, .. } => match &end.kind {
+            ExprKind::Field(list, _) => Some(ForEach { var: var.strip_prefix(EACH_AT)?, list, invariants, body }),
+            _ => None,
+        },
+        Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) => match &b.stmts[..] {
+            [Stmt::Let { name, value, .. }, each] if name.starts_with(EACH_IN) => for_each(each).map(|e| ForEach { list: value, ..e }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `xs`, `mesh.points`
+fn is_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Ident(_) => true,
+        ExprKind::Field(of, _) => is_place(of),
+        _ => false,
+    }
+}
+
+/// Only an item can begin with one of these.
+fn begins_item(kind: &TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(kind, Pub | Fn | Gpu | Struct | Enum | Const | Test | At | Declare | Comptime | Spec | Sealed | Plugin | Extern)
 }
 
 /// A block, or a `match` with only blocks, that does not end in a value.
@@ -30,24 +76,51 @@ impl Parser {
             tokens,
             pos: 0,
             diags: Vec::new(),
+            failed: false,
         }
     }
 
     fn peek(&self) -> &Token {
-        self.tokens
-            .get(self.pos)
-            .unwrap_or_else(|| self.tokens.last().unwrap())
+        self.peek_at(0)
     }
 
     fn peek_at(&self, offset: usize) -> &Token {
-        self.tokens
-            .get(self.pos + offset)
-            .unwrap_or_else(|| self.tokens.last().unwrap())
+        let end = self.tokens.last().unwrap();
+        if self.failed { end } else { self.tokens.get(self.pos + offset).unwrap_or(end) }
+    }
+
+    /// Reports the first error of an item and gives the item up.
+    fn fail(&mut self, d: Diagnostic) {
+        if !self.failed {
+            self.diags.push(d);
+            self.failed = true;
+        }
+    }
+
+    /// The next item after a broken one that began at token `from`: outside all braces and after a `}` or a `;`.
+    fn next_item(&mut self, from: usize) {
+        self.failed = false;
+        let mut depth = 0;
+        for i in from..self.tokens.len() {
+            let after_end = i > from && matches!(self.tokens[i - 1].kind, TokenKind::RBrace | TokenKind::Semi);
+            let kind = &self.tokens[i].kind;
+            // `self.pos` is where reading stopped. An item inside a block means that the `}` before it is missing.
+            if i > from && i >= self.pos && after_end && begins_item(kind) && (depth <= 0 || i == self.pos) {
+                self.pos = i;
+                return;
+            }
+            match kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => depth -= 1,
+                _ => {}
+            }
+        }
+        self.pos = self.tokens.len() - 1;
     }
 
     fn advance(&mut self) -> Token {
         let tok = self.peek().clone();
-        if self.pos + 1 < self.tokens.len() {
+        if !self.failed && self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
         tok
@@ -71,12 +144,8 @@ impl Parser {
             self.advance().span
         } else {
             let sp = self.peek().span;
-            self.diags.push(Diagnostic::error(
-                "SYN001",
-                format!("expected {}, found `{:?}`", expected_msg, self.peek().kind),
-                sp,
-                format!("expected {}", expected_msg),
-            ));
+            let msg = format!("expected {}, found {}", expected_msg, self.peek().kind.shown());
+            self.fail(Diagnostic::error("SYN001", msg, sp, format!("expected {}", expected_msg)));
             sp
         }
     }
@@ -121,40 +190,9 @@ impl Parser {
                     return (word.to_string(), sp);
                 }
                 let sp = self.peek().span;
-                self.diags.push(Diagnostic::error(
-                    "SYN002",
-                    format!("expected identifier, found `{:?}`", self.peek().kind),
-                    sp,
-                    "expected identifier",
-                ));
+                let msg = format!("expected a name, found {}", self.peek().kind.shown());
+                self.fail(Diagnostic::error("SYN002", msg, sp, "expected a name"));
                 ("<err>".to_string(), sp)
-            }
-        }
-    }
-
-    fn sync_item(&mut self) {
-        while !self.at(&TokenKind::Eof) {
-            match self.peek().kind {
-                TokenKind::Pub
-                | TokenKind::Declare
-                | TokenKind::Comptime
-                | TokenKind::Fn
-                | TokenKind::Gpu
-                | TokenKind::Struct
-                | TokenKind::Enum
-                | TokenKind::Spec
-                | TokenKind::Sealed
-                | TokenKind::Plugin
-                | TokenKind::Const
-                | TokenKind::Test
-                | TokenKind::At => break,
-                TokenKind::RBrace => {
-                    self.advance();
-                    break;
-                }
-                _ => {
-                    self.advance();
-                }
             }
         }
     }
@@ -173,14 +211,16 @@ impl Parser {
         while self.at(&TokenKind::Use) {
             uses.push(self.parse_use());
         }
+        if self.failed {
+            self.next_item(0);
+        }
 
         while !self.at(&TokenKind::Eof) {
-            let before = self.pos;
-            match self.parse_item() {
-                Some(it) => items.push(it),
-                None => self.sync_item(),
-            }
-            if self.pos == before {
+            let from = self.pos;
+            items.extend(self.parse_item());
+            if self.failed {
+                self.next_item(from);
+            } else if self.pos == from {
                 self.advance();
             }
         }
@@ -190,6 +230,7 @@ impl Parser {
             uses,
             items,
             imported: 0,
+            files: Default::default(),
         }
     }
 
@@ -285,7 +326,7 @@ impl Parser {
             TokenKind::Float(f) => f.to_string(),
             TokenKind::True => "true".to_string(),
             TokenKind::False => "false".to_string(),
-            other => format!("{:?}", other),
+            other => other.shown().trim_matches('`').to_string(),
         }
     }
 
@@ -323,14 +364,20 @@ impl Parser {
                 Some(Item::ExternC { header, span: start.merge(end) })
             }
             _ => {
-                let sp = self.peek().span;
-                self.diags.push(Diagnostic::error(
-                    "SYN003",
-                    format!("unexpected top-level token `{:?}`", self.peek().kind),
-                    sp,
-                    "expected `fn`, `gpu fn`, `comptime fn`, `declare`, `struct`, `enum`, `const`, `spec`, or `test`",
-                ));
-                self.advance();
+                let tok = self.peek().clone();
+                let label = match &tok.kind {
+                    TokenKind::Ident(w) if matches!(w.as_str(), "module" | "package") => "the first line of a file is `mod name;`",
+                    TokenKind::Ident(w) if matches!(w.as_str(), "func" | "function" | "def") => "a function is `fn name(x: f32) f32 { .. }`",
+                    TokenKind::Ident(w) if matches!(w.as_str(), "import" | "include") => "write `use name.{ a, b };`, after `mod`",
+                    TokenKind::Ident(w) if w == "static" => "write `const NAME: f32 = 1.0;`",
+                    TokenKind::Use => "`use` stands above all functions, right after `mod`",
+                    TokenKind::Let => "write `const NAME: f32 = 1.0;`: there are no variables outside functions",
+                    TokenKind::Impl | TokenKind::Trait => "there are no methods to define: write a `fn` that takes the value",
+                    TokenKind::RBrace => "this `}` closes nothing",
+                    _ => "expected `fn`, `gpu fn`, `comptime fn`, `declare`, `struct`, `enum`, `const`, `spec`, or `test`",
+                };
+                let msg = format!("expected a function or another item, found {}", tok.kind.shown());
+                self.fail(Diagnostic::error("SYN003", msg, tok.span, label));
                 None
             }
         }
@@ -505,6 +552,9 @@ impl Parser {
                 }
                 continue;
             }
+            if self.at(&TokenKind::Pub) {
+                self.needless_word("a field has no `pub`: who sees the struct sees its fields");
+            }
             let (fname, fstart) = self.expect_ident();
             self.expect(&TokenKind::Colon, "`:`");
             let ty = self.parse_type();
@@ -625,6 +675,17 @@ impl Parser {
 
     fn parse_test(&mut self, attrs: Vec<Attr>) -> TestDecl {
         let start = self.expect(&TokenKind::Test, "`test`");
+        if let TokenKind::Str(text) = &self.peek().kind {
+            let words: Vec<_> = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let (name, sp) = (format!("t_{}", words.join("_")), self.peek().span);
+            self.diags.push(
+                Diagnostic::error("SYN004", "the name of a test is a name, not a text", sp, format!("write `{}`", name))
+                    .with_suggestion(format!("write `{}`", name), Applicability::MachineApplicable, sp, name),
+            );
+            self.advance();
+            let body = self.parse_block();
+            return TestDecl { attrs, name: "<err>".to_string(), span: start.merge(body.span), body };
+        }
         let (name, _) = self.expect_ident();
         let body = self.parse_block();
         let end = body.span;
@@ -831,11 +892,20 @@ impl Parser {
                 TypeExpr::Slice(Box::new(self.parse_type()))
             } else {
                 let of = self.parse_type();
-                self.expect(&TokenKind::Semi, "`;` and the length, as in `[f32; 3]`");
+                self.expect(&TokenKind::Semi, "`;` and the length, as in `[f32; 3]` (a slice is `[]f32`)");
                 TypeExpr::Array(Box::new(of), self.parse_array_len().0)
             }
         } else {
+            if matches!(self.peek().kind, TokenKind::Amp | TokenKind::Star) {
+                let tok = self.peek().clone();
+                let label = "a parameter `xs: []f32` borrows as it is, and `mut xs: []f32` may be changed";
+                self.fail(Diagnostic::error("SYN002", format!("expected a type, found {}", tok.kind.shown()), tok.span, label));
+            }
             let (name, _) = self.expect_ident();
+            if self.at(&TokenKind::Lt) && name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let sp = self.peek().span;
+                self.fail(Diagnostic::error("SYN001", format!("the types of `{}` stand in square brackets", name), sp, format!("write `{}[T]`", name)));
+            }
             if name == "void" {
                 TypeExpr::Void
             } else {
@@ -879,6 +949,12 @@ impl Parser {
             if self.eat(&TokenKind::Semi) {
                 continue;
             }
+            if begins_item(&self.peek().kind) && Self::contextual_ident_name(&self.peek().kind).is_none() {
+                let tok = self.peek().clone();
+                let msg = format!("expected `}}` before {}", tok.kind.shown());
+                self.fail(Diagnostic::error("SYN001", msg, tok.span, "this cannot stand in a block").with_secondary(start, "the block begins here"));
+                break;
+            }
             match &self.peek().kind {
                 TokenKind::Let => stmts.push(self.parse_let(false)),
                 TokenKind::Ident(s) if s == "ghost" && matches!(self.peek_at(1).kind, TokenKind::Let) => {
@@ -894,6 +970,14 @@ impl Parser {
                 TokenKind::While => stmts.push(self.parse_while()),
                 TokenKind::For => stmts.push(self.parse_for()),
                 TokenKind::Ret => stmts.push(self.parse_ret()),
+                TokenKind::Ident(w) if w == "return" => {
+                    self.wrong_word("return", "ret");
+                    stmts.push(self.parse_ret());
+                }
+                TokenKind::Ident(w) if w == "continue" => {
+                    self.wrong_word("continue", "cont");
+                    stmts.push(Stmt::Cont(self.advance().span));
+                }
                 TokenKind::Break => {
                     let sp = self.advance().span;
                     self.eat(&TokenKind::Semi);
@@ -1061,16 +1145,15 @@ impl Parser {
 
     fn parse_for(&mut self) -> Stmt {
         let start = self.expect(&TokenKind::For, "`for`");
-        let (var, _) = self.expect_ident();
-        self.expect(&TokenKind::In, "`in`");
-        let range_start = self.parse_expr(false);
-        let inclusive = if self.eat(&TokenKind::DotDotEq) {
-            true
-        } else {
-            self.expect(&TokenKind::DotDot, "`..`");
-            false
-        };
-        let range_end = self.parse_expr(false);
+        let (var, var_span) = self.expect_ident();
+        let in_span = self.expect(&TokenKind::In, "`in`");
+        let first = self.parse_expr(false);
+        let each = matches!(self.peek().kind, TokenKind::LBrace | TokenKind::Inv);
+        let inclusive = self.eat(&TokenKind::DotDotEq);
+        if !inclusive && !each {
+            self.expect(&TokenKind::DotDot, "`..`, as in `for i in 0..n`, or `{`, as in `for x in xs {`");
+        }
+        let second = if each { None } else { Some(self.parse_expr(false)) };
         let mut invariants = Vec::new();
         while self.at(&TokenKind::Inv) {
             if let Some(c) = self.parse_contract_clause() {
@@ -1079,21 +1162,62 @@ impl Parser {
                 break;
             }
         }
-        let body = self.parse_block();
-        let end = body.span;
-        Stmt::ForRange {
-            var,
-            start: range_start,
-            end: range_end,
-            inclusive,
-            invariants,
-            body,
-            span: start.merge(end),
-        }
+        let mut body = self.parse_block();
+        let span = start.merge(body.span);
+        let Some(end) = second else {
+            // Every part gets a place of its own in the text: later stages find the type of a value by it.
+            let whole = first.span;
+            let name = |n: String, span| Expr { kind: ExprKind::Ident(n), span };
+            let (list, bind) = if is_place(&first) {
+                (first, None)
+            } else {
+                let of = format!("{}{}", EACH_IN, var);
+                let bind = Stmt::Let { is_mut: false, is_ghost: false, name: of.clone(), name_span: in_span, ty: None, value: first, span: in_span.merge(whole) };
+                (name(of, Span::new(in_span.start, in_span.start + 1)), Some(bind))
+            };
+            let at = format!("{}{}", EACH_AT, var);
+            let item = Expr { kind: ExprKind::Index(Box::new(list.clone()), Box::new(name(at.clone(), in_span))), span: in_span.merge(whole) };
+            let first_line = Stmt::Let { is_mut: false, is_ghost: false, name: var, name_span: var_span, ty: None, value: item, span: var_span.merge(whole) };
+            body.stmts.insert(0, first_line);
+            let each = Stmt::ForRange {
+                var: at,
+                start: Expr { kind: ExprKind::Int(0), span: start },
+                end: Expr { kind: ExprKind::Field(Box::new(list), "len".into()), span: start.merge(whole) },
+                inclusive: false,
+                invariants,
+                body,
+                span,
+            };
+            return match bind {
+                None => each,
+                Some(bind) => Stmt::Expr(Expr { kind: ExprKind::Block(Block { stmts: vec![bind, each], tail: None, span }), span }),
+            };
+        };
+        Stmt::ForRange { var, start: first, end, inclusive, invariants, body, span }
     }
 
+    /// A word of other languages. What is meant is clear, so reading goes on.
+    fn wrong_word(&mut self, word: &str, right: &str) {
+        let sp = self.peek().span;
+        self.diags.push(
+            Diagnostic::error("SYN004", format!("`{}` is written `{}`", word, right), sp, format!("write `{}`", right))
+                .with_suggestion(format!("write `{}`", right), Applicability::MachineApplicable, sp, right),
+        );
+    }
+
+    /// A word that says nothing here. What is meant is clear without it.
+    fn needless_word(&mut self, message: &str) {
+        let word = self.advance().span;
+        let sp = Span { end: self.peek().span.start, ..word };
+        self.diags.push(
+            Diagnostic::error("SYN004", message, word, "leave it out")
+                .with_suggestion("leave it out", Applicability::MachineApplicable, sp, ""),
+        );
+    }
+
+    /// At `ret`, or a word that means it.
     fn parse_ret(&mut self) -> Stmt {
-        let start = self.expect(&TokenKind::Ret, "`ret`");
+        let start = self.advance().span;
         if self.at(&TokenKind::Semi) || self.at(&TokenKind::RBrace) {
             self.eat(&TokenKind::Semi);
             Stmt::Ret {
@@ -1486,6 +1610,11 @@ impl Parser {
             TokenKind::Ident(name) => {
                 self.advance();
                 let mut span = tok.span;
+                let bang = self.peek().span;
+                if self.at(&TokenKind::Bang) && bang.start == span.end && matches!(self.peek_at(1).kind, TokenKind::LParen | TokenKind::LBracket) {
+                    let label = if name == "vec" { "a list is `[1, 2, 3]`, and `vec_filled(0.0, n)` has `n` equal values" } else { "remove the `!`" };
+                    self.fail(Diagnostic::error("SYN004", format!("there are no macros, so no `{}!`", name), span.merge(bang), label));
+                }
                 // Check for path `A::B`
                 if self.at(&TokenKind::ColonColon) {
                     let mut segs = vec![name];
@@ -1549,21 +1678,13 @@ impl Parser {
                 }
             }
             _ => {
-                self.advance();
-                self.diags.push(
-                    Diagnostic::error(
-                        "SYN004",
-                        format!("unexpected token `{:?}` in expression", tok.kind),
-                        tok.span,
-                        "expected expression",
-                    )
-                    .with_suggestion(
-                        "remove unexpected token",
-                        Applicability::MaybeIncorrect,
-                        tok.span,
-                        "",
-                    ),
-                );
+                let label = match tok.kind {
+                    TokenKind::Amp | TokenKind::AndAnd => "there is no `&`: pass `xs` as it is, or `mut xs` if the function changes it",
+                    TokenKind::Star => "there is nothing to dereference: use the name as it is",
+                    TokenKind::DotDot => "a range stands in `for i in 0..n` and `xs[a..b]` only",
+                    _ => "a value is missing here",
+                };
+                self.fail(Diagnostic::error("SYN004", format!("expected a value, found {}", tok.kind.shown()), tok.span, label));
                 Expr {
                     kind: ExprKind::Int(0),
                     span: tok.span,
@@ -1754,10 +1875,134 @@ impl Parser {
                 }
             }
             other => {
-                let msg = format!("expected a pattern, found `{:?}`", other);
-                self.diags.push(Diagnostic::error("SYN002", msg, tok.span, "a number, text, `true`, `false`, a variant, a name or `_`"));
+                let msg = format!("expected a pattern, found {}", other.shown());
+                self.fail(Diagnostic::error("SYN002", msg, tok.span, "a number, text, `true`, `false`, a variant, a name or `_`"));
                 Pattern::Wildcard
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fmt::{FmtMode, format_source};
+    use crate::lexer::{lex, lex_all};
+
+    fn sources() -> Vec<(String, String)> {
+        let mut paths = Vec::new();
+        let mut dirs: Vec<_> = ["tests/conformance", "examples", "benchmarks", "stdlib/verified"]
+            .map(|dir| std::path::PathBuf::from(format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), dir)))
+            .into();
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).expect("the folder is there").map(|f| f.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "smp") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        paths.into_iter().map(|p| (p.display().to_string(), std::fs::read_to_string(&p).unwrap())).collect()
+    }
+
+    fn parse(tokens: Vec<Token>) -> (Program, Vec<Diagnostic>) {
+        let mut p = Parser::new(tokens);
+        let prog = p.parse_program();
+        (prog, p.diags)
+    }
+
+    /// Reading must end, whatever is missing: a loop that waits for a `}` has to see the end of the file.
+    #[test]
+    fn a_broken_file_ends_and_has_few_errors() {
+        let (done, ended) = std::sync::mpsc::channel();
+        let now = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let place = now.clone();
+        std::thread::spawn(move || {
+            for (n, (file, src)) in sources().into_iter().enumerate() {
+                let tokens = lex(&src).0;
+                let items = parse(tokens.clone()).0.items.len();
+                for i in (n % 23..tokens.len() - 1).step_by(23) {
+                    *place.lock().unwrap() = format!("{} at token {} of {}", file, i, tokens.len());
+                    parse(tokens[..i].iter().chain(tokens.last()).cloned().collect());
+                    let without: Vec<Token> = tokens[..i].iter().chain(&tokens[i + 1..]).cloned().collect();
+                    let mut twice = tokens.clone();
+                    twice.insert(i, tokens[i].clone());
+                    for broken in [without, twice] {
+                        let before = parse(tokens.clone()).1.len();
+                        let errors = parse(broken).1.len();
+                        // Without the `{` of a `spec`, each of its signatures looks like a function.
+                        assert!(errors <= before + 4, "{} errors in {} items: {}", errors, items, place.lock().unwrap());
+                    }
+                }
+            }
+            done.send(()).unwrap();
+        });
+        let result = ended.recv_timeout(std::time::Duration::from_secs(240));
+        assert!(result.is_ok(), "does not end or panicked: {}", now.lock().map(|s| s.clone()).unwrap_or_else(|e| e.into_inner().clone()));
+    }
+
+    /// The program without its places in the text.
+    fn tree(prog: &Program) -> String {
+        let all = format!("{:#?}", prog);
+        all.lines().filter(|l| !["start: ", "end: "].iter().any(|p| l.trim_start().strip_prefix(p).is_some_and(|n| n.trim_end_matches(',').parse::<usize>().is_ok()))).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn what_the_formatter_writes_is_read_as_the_same() {
+        let mut wrong = Vec::new();
+        for (file, src) in sources() {
+            let (prog, errors) = parse(lex(&src).0);
+            if !errors.is_empty() {
+                continue;
+            }
+            for mode in [FmtMode::Compact, FmtMode::Human] {
+                let text = format_source(&prog, &src, mode);
+                let (again, errors) = parse(lex(&text).0);
+                let (before, after) = (tree(&prog), tree(&again));
+                if let Some(e) = errors.first() {
+                    wrong.push(format!("{} ({:?}): {}\n{}", file, mode, e.message, text[..e.span.end].lines().next_back().unwrap_or("")));
+                } else if let Some((n, (a, b))) = before.lines().zip(after.lines()).enumerate().find(|(_, (a, b))| a != b) {
+                    let near = before.lines().take(n).skip(n.saturating_sub(12)).collect::<Vec<_>>().join("\n");
+                    wrong.push(format!("{} ({:?}): `{}` is read back as `{}` after\n{}", file, mode, a.trim(), b.trim(), near));
+                } else if text != format_source(&again, &text, mode) {
+                    wrong.push(format!("{} ({:?}): the second time gives another text", file, mode));
+                }
+                let kept = lex_all(&text).comments.len();
+                if mode == FmtMode::Human && kept != lex_all(&src).comments.len() {
+                    wrong.push(format!("{}: {} of {} comments", file, kept, lex_all(&src).comments.len()));
+                }
+                assert!(!text.contains(EACH_AT) && !text.contains(EACH_IN), "{}: {}", file, text);
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(12)].join("\n\n"));
+    }
+
+    #[test]
+    fn the_human_form_keeps_comments_and_empty_lines() {
+        let src = "// what it is\nmod a; // name\n\n// first\n// second\n\n@total\nfn f(x: u32) u32 { // why\n  let y = (x + 1) as u8; // small\n\n\n  // then\n  if y > 3 { ret -(x - 1).max(2); /* early */ }\n  g(x);\n  ret match x { 0 => 1, /* odd */ 1 => 2, _ => 3 };\n  // last\n}\n// end\n";
+        let want = "// what it is\nmod a; // name\n\n// first\n// second\n\n@total\nfn f(x: u32) u32 { // why\n  let y = (x + 1) as u8; // small\n\n  // then\n  if y > 3 {\n    ret -(x - 1).max(2); /* early */\n  }\n  g(x);\n  ret match x {\n    0 => 1, /* odd */\n    1 => 2,\n    _ => 3,\n  };\n  // last\n}\n// end\n";
+        let (prog, errors) = parse(lex(src).0);
+        assert!(errors.is_empty());
+        assert_eq!(format_source(&prog, src, FmtMode::Human), want);
+        assert_eq!(format_source(&prog, src, FmtMode::Compact), "mod a;@total fn f(x:u32)u32{let y=(x+1) as u8;if y>3{ret -(x-1).max(2)}g(x);ret match x{0=>1,1=>2,_=>3}}");
+    }
+
+    #[test]
+    fn an_error_says_what_to_write() {
+        for (src, code, message, label) in [
+            ("fn f(xs: Vec<f32>) {}", "SYN001", "the types of `Vec` stand in square brackets", "write `Vec[T]`"),
+            ("fn f(n: u32) u32 { ret (n; }", "SYN001", "expected `)`, found `;`", "expected `)`"),
+            ("fn f() { let x: f32 = 1.0; ", "SYN001", "expected `}`, found the end of the file", "expected `}`"),
+            ("fn f(x: u32) u32 { return x; }", "SYN004", "`return` is written `ret`", "write `ret`"),
+            ("struct S { pub a: u32, b: u32 }", "SYN004", "a field has no `pub`: who sees the struct sees its fields", "leave it out"),
+            ("test \"adds up\" { assert(true, \"\"); }", "SYN004", "the name of a test is a name, not a text", "write `t_adds_up`"),
+            ("module a;", "SYN003", "expected a function or another item, found `module`", "the first line of a file is `mod name;`"),
+        ] {
+            let (_, errors) = parse(lex(src).0);
+            let e = &errors[0];
+            assert_eq!((errors.len(), e.code.as_str(), e.message.as_str(), e.label.as_str()), (1, code, message, label), "{}", src);
         }
     }
 }

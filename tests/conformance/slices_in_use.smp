@@ -1,4 +1,4 @@
-//! reject OWN008 x10
+//! reject OWN008 x11
 mod slices_in_use;
 
 struct S { n: u32, v: Vec[u32] }
@@ -17,7 +17,9 @@ pub fn lent_as_mut(mut xs: []u32) u32 { let part = first_set(mut xs); let q = xs
 pub fn by_a_closure(mut xs: []u32) u32 { let f = |i| xs[i] + 1; xs[0] = 4; ret f(0); }
 pub fn changed_by_a_closure(mut xs: Vec[u32]) u32 { let mut f = |i| { xs[i] = 1; 7 }; let a = f(0); xs.pop(); ret a + f(1); }
 pub fn read_beside_a_closure() u32 { let mut v: Vec[u32] = [1, 2]; let mut f = |i| { v[i] = 1; 7 }; let a = f(0) + v[1]; ret a + f(1); }
+pub fn text_of_its_own(mut z: Vec[str], i: usize) { match z[i] { "a" => {}, t => { z[0] += t; } } }
 
 // After its last use a slice is no longer in the way, and another field never was.
 pub fn fine(mut s: S) u32 { let part = s.v[0..]; s.n = part[0]; s.v[0] = 3; let copied = copy(s.v[0..1]); s.v[0] = 4; ret copied[0]; }
+pub fn text_made_first(mut z: Vec[str], i: usize) { z[0] += z[i]; match z[i] { "a" => {}, t => { let more = copy(t); z[0] += more; } } }
 pub fn closure_is_done(mut xs: Vec[u32]) u32 { let mut f = |i| { xs[i] = 1; 7 }; let a = f(0); xs.pop(); ret a + xs[0]; }

@@ -104,13 +104,18 @@ function rustc(cases, dir, unchecked = false) {
   for (const text of r.stderr.split('\n').filter((l) => l.startsWith('{'))) {
     const d = JSON.parse(text);
     if (d.level !== 'error' || !d.spans.length) continue;
-    const span = d.spans.find((s) => s.is_primary) ?? d.spans[0];
-    const name = path.basename(span.file_name, '.rs');
-    const lines = fs.readFileSync(path.join(dir, path.basename(span.file_name)), 'utf8').split('\n');
+    const name = (s) => path.basename(s.file_name, '.rs');
+    const known = (s) => cases.some((c) => c.name === name(s));
+    let span = d.spans.find((s) => s.is_primary) ?? d.spans[0];
+    // An error in a macro of Rust has its place there; the program is where the macro was used.
+    while (!known(span) && span.expansion) span = span.expansion.span;
+    if (!known(span)) span = d.spans.find(known);
+    if (!span) throw new Error(`rustc has an error outside of the programs\n${d.rendered}`);
+    const lines = fs.readFileSync(path.join(dir, `${name(span)}.rs`), 'utf8').split('\n');
     let at = Math.min(span.line_start, lines.length) - 1;
     while (at >= 0 && !/\bfn f\d+[(<]/.test(lines[at])) at--;
     const fn = at < 0 ? null : /\bfn (f\d+)[(<]/.exec(lines[at])[1];
-    out.push({ case: cases.find((c) => c.name === name), fn, code: d.code?.code ?? 'error', message: d.message, rendered: d.rendered });
+    out.push({ case: cases.find((c) => c.name === name(span)), fn, code: d.code?.code ?? 'error', message: d.message, rendered: d.rendered });
   }
   if (r.status !== 0 && !out.length) throw new Error(`rustc failed without an error in a program\n${r.stderr.slice(0, 4000)}`);
   return out;

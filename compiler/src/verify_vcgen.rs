@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, changes_number, place_root, plain_range, walk_block, walk_expr};
+use crate::ast_walk::{Visit, changes_number, place_root, plain_range, vector_gather, walk_block, walk_expr};
 use crate::builtins::on_a_number;
 use crate::num_ranges::builtin_rets;
 use crate::sha256::sha256_hex;
@@ -184,12 +184,12 @@ pub(crate) struct Outcome {
     pub vacuous_req: bool,
 }
 
-pub(crate) fn run_fn(f: &FnDecl, idx: &ProgramIndex<'_>, src: &str, backend: SolverBackend) -> Outcome {
+pub(crate) fn run_fn(f: &FnDecl, idx: &ProgramIndex<'_>, backend: SolverBackend) -> Outcome {
     // The first run proves nothing. It finds the types that rustc infers from later uses.
-    let mut dry = VcGen::new(f, idx, src, backend, HashMap::new(), true);
+    let mut dry = VcGen::new(f, idx, backend, HashMap::new(), true);
     dry.function();
     let learned = dry.learned_types();
-    let mut gen_ = VcGen::new(f, idx, src, backend, learned, false);
+    let mut gen_ = VcGen::new(f, idx, backend, learned, false);
     let (has_req, vacuous_req) = gen_.function();
     gen_.check_untyped();
     Outcome {
@@ -276,7 +276,6 @@ const SHIFTED: usize = 4;
 struct VcGen<'a> {
     f: &'a FnDecl,
     idx: &'a ProgramIndex<'a>,
-    src: &'a str,
     backend: SolverBackend,
     wants_bounds: bool,
     wants_arith: bool,
@@ -616,7 +615,6 @@ impl<'a> VcGen<'a> {
     fn new(
         f: &'a FnDecl,
         idx: &'a ProgramIndex<'a>,
-        src: &'a str,
         backend: SolverBackend,
         learned: HashMap<HoleKey, TypeExpr>,
         dry: bool,
@@ -624,7 +622,6 @@ impl<'a> VcGen<'a> {
         VcGen {
             f,
             idx,
-            src,
             backend,
             wants_bounds: fn_wants_bounds(f),
             wants_arith: fn_wants_arith(f),
@@ -1145,15 +1142,17 @@ impl<'a> VcGen<'a> {
     // Obligations
     // ------------------------------------------------------------------------
 
-    fn line_col(&self, byte_pos: usize) -> (usize, usize) {
-        let before = &self.src.as_bytes()[..byte_pos.min(self.src.len())];
+    fn line_col(&self, sp: Span) -> (usize, usize) {
+        let (file, sp) = self.idx.files.local(sp);
+        let before = &file.text.as_bytes()[..sp.start.min(file.text.len())];
         let line = 1 + before.iter().filter(|b| **b == b'\n').count();
         let col = 1 + before.iter().rev().take_while(|b| **b != b'\n').count();
         (line, col)
     }
 
     fn text(&self, sp: Span) -> String {
-        if sp.start < sp.end { self.src.get(sp.start..sp.end).unwrap_or("").trim().to_string() } else { String::new() }
+        let (file, sp) = self.idx.files.local(sp);
+        if sp.start < sp.end { file.text.get(sp.start..sp.end).unwrap_or("").trim().to_string() } else { String::new() }
     }
 
     /// The facts to prove `goal` with. Most goals follow from the types, or from what is said about their own
@@ -1266,7 +1265,7 @@ impl<'a> VcGen<'a> {
         let id = format!("{}#ob{}", self.f.sig.name, self.next_ob);
         self.next_ob += 1;
         let code = kind.diag_code().to_string();
-        let (line, col) = self.line_col(span.start);
+        let (line, col) = self.line_col(span);
         let cert = CertObligation {
             id: id.clone(),
             code: code.clone(),
@@ -2444,6 +2443,10 @@ impl<'a> VcGen<'a> {
                 return self.simd_load(simd, args, e, env, m);
             }
             let vals = self.args(None, args, env, m);
+            if m == Mode::Run && self.wants_bounds && vector_gather(callee, args).is_some() {
+                let (goal, hint) = (self.no_proof(), "the lanes of a vector are not known here: read `xs[i]` with an `i` that `req`, `inv` or a guard keeps in range");
+                self.oblige(env, ObligationKind::Bounds, "bounds_gather".to_string(), e.span, self.text(e.span), goal, hint, None);
+            }
             // `u32::pow(x, k)` is `x.pow(k)`.
             if let (Some(name), Some(_), Mode::Run) = (p.last(), p.first().and_then(|t| width(&named(t))), m) {
                 self.method_stops(name, None, e, env);
@@ -2780,15 +2783,15 @@ impl<'a> VcGen<'a> {
                 let data = Term::var(self.fresh("vec", None));
                 return V { ty, val: Val::Seq(data, n) };
             }
-            ("min_i64" | "min_u32" | "max_i64" | "max_u32", 2) => {
+            (_, 2) if int_limit(name).is_some_and(|(what, _)| what != "clamp") => {
                 let ty = named(&name[4..]);
                 let (a, b) = (self.typed(v(0), &ty, "a", false), self.typed(v(1), &ty, "b", false));
                 let (a, b) = (self.as_int(&a), self.as_int(&b));
                 let first = if name.starts_with("min") { Formula::Le(a.clone(), b.clone()) } else { Formula::Ge(a.clone(), b.clone()) };
                 return V { ty, val: Val::Int(ite(first, a, b)) };
             }
-            ("clamp_i64", 3) => {
-                let ty = named("i64");
+            (_, 3) if int_limit(name).is_some_and(|(what, _)| what == "clamp") => {
+                let ty = named(&name[6..]);
                 let [x, lo, hi] = [0, 1, 2].map(|i| {
                     let a = self.typed(v(i), &ty, "x", false);
                     self.as_int(&a)

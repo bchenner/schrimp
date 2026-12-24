@@ -1,0 +1,2 @@
+pub fn same(x: u32) u32 { ret x + 1; }
+pub fn also(x: u32) u32 { ret x + 2; }

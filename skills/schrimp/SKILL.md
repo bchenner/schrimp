@@ -23,10 +23,13 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 ## 2. Diagnostic Playbook (Exact Fixes)
 | Code | Meaning | Exact Fix |
 | :--- | :--- | :--- |
+| `SYN001–004` | Cannot be read; one error for each function | See the label. From other languages: `ret` not `return`, `cont` not `continue`, `Vec[f32]` not `Vec<f32>`, `xs: []f32` / `mut xs: []f32` not `&[f32]` / `&mut`, `f(mut v)` not `f(&mut v)`, `[1, 2]` not `vec![1, 2]`, `req` before the `{` |
 | `NAM001–006` | Undefined variable / function / method / field / type / enum variant | Use the suggested name, declare it, or import it with `use mod::{name};` |
 | `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
-| `NAM009` | Two functions, constants, types, fields, variants or parameters with one name | Rename one of them |
+| `NAM009` | Two functions, constants, types, fields, variants or parameters with one name, also an own item and an imported one | Rename one of them |
+| `IMP004` | `use shared;`, `use shared::twice;` or `shared::twice(x)` | List the name, `use shared::{twice};`, and use it alone: `twice(x)` |
+| `IMP002–003` | An imported name that the file does not have, or has without `pub` | Use one of the names the hint lists, or mark the item `pub` in its file |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
 | `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..` |
@@ -35,11 +38,11 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TYP011` | A struct or enum that contains itself | Put it in a `Vec`, or keep an `Id[T]` |
 | `TYP012` | A type parameter of a struct or enum that no field uses | Remove it, or use it in a field |
 | `TYP013` | A type that cannot do what is asked: a float as map key or in `sort`, `<` or `sort` on structs, a call of `fn f[T: Ord]` with a struct | `sort_f64` for a `Vec[f64]`; an integer or `str` as the key; in a generic function add the bound: `[T: Ord]` for `<`, `Eq` for `==`, `Num` for `+ - * / %`, `Clone` for `copy(x)`, `Debug` for `println` |
-| `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
+| `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
 | `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`) | `copy(x)`, or declare the parameter `move x` |
-| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])` |
+| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
 | `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name | Return `Vec[T]`; give the value a name first |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
 | `OWN006` | A returned slice that not exactly one parameter can own | Return `Vec[T]`; call a `comptime fn` that makes a table in a `const` or `comptime` block |
@@ -69,7 +72,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 ### Integer overflow
 `+ - *` and unary `-` on integers trap when the result does not fit, in debug, `--release` and `rust-module` alike. Write what you mean:
 - **Hashes, checksums, random numbers:** `h.wrapping_mul(16777619)`, `.wrapping_add`, `.wrapping_sub`.
-- **Pixels and samples that must clamp:** `.saturating_add`, `.saturating_sub`.
+- **Pixels and samples that must clamp:** `.saturating_add`, `.saturating_sub`. An index or a value into a range: `xs[clamp_i32(i + k, 0, last) as usize]`, `min_usize(i, xs.len - 1)`, for every integer type.
 - **Fast integer loops:** widen before you compute. `s += (a[i] as i64) * (b[i] as i64)` on `[]i16` needs no check in the loop and vectorizes. Arithmetic on full-range values (`s += xs[i]` on `[]i64`, `out[i] = a[i] * 3 + k` on `[]u32`) is checked once per block of 512 iterations and takes 1.4 to 2 times as long as wrapping. To keep it that fast, leave out of the loop: an index that comes from the data, an inner loop, `break`, `ret`, `?`, and a number carried to the next iteration (`h = h * 31 + x`). With any of those every operation is checked, which takes up to 9 times as long. Then use a wrapping method, or prove it with `@verify(bounds, arith)`.
 
 ## 3. Writing Verified Zero-Overhead Functions (`@verify(bounds, arith)` & `@total`)
@@ -135,11 +138,31 @@ pub fn peak(xs: []f32) f32 {
 }
 ```
 
+- Float vectors have `+ - * / -v` and `+=`, also with a number of the lane type: `v * 0.5 + w`. Integer vectors and masks have `& | ^ !` and shifts; their `add sub mul` wrap around and are methods. The same `+ - * /` work on `Vec2 Vec3 Vec4`. Vectors can be constants: `const UP: Vec3 = vec3(0.0, 1.0, 0.0);`.
+- Do not write a Taylor series: `F32x4` and `F64x2` have `sin cos tan sin_cos exp exp2 ln log2`, `F32x4` also `pow(y) atan2(x) asin acos`, with the same bits on every target and errors in `SPEC.md` (*Math on Vectors*). `let t = v.sin_cos();` has `t.sin` and `t.cos`. The scalar `sin_f32(x)`, `exp_f64(x)` .. are those of the system, and the last bits differ between systems.
+- A table: `F32x4::gather(xs, at)` with `at` a `U32x4` or `I32x4`. Keep some lanes: `v.pack(m).store(mut out, n); n += m.count() as usize;`. A sound that fades out: `y = (y * k).flush();`, also on a scalar.
 - `v.store(mut out, i)` needs the `mut`. Compare gives a mask: `v.lt(w).select(a, b)`. Lanes of `swizzle(2, 1, 0, 3)` are literals.
-- Use `a.mul(b).add(c)`; `fma` rounds once on every target and is slow software without FMA hardware.
+- Use `a * b + c`; `fma` rounds once on every target and is slow software without FMA hardware.
 - A plain loop over slices with no branch and no `f32` sum is often vectorized by LLVM already: measure with `node scripts/bench-simd.mjs` before you write it by hand.
 
-## 5. Multi-Target Build Cheat Sheet
+## 5. Several Files
+```schrimp
+// shared.smp
+pub struct Rng3 { state: u32 }
+pub fn next(mut r: Rng3) u32 { r.state = mix(r.state); ret r.state; }
+fn mix(x: u32) u32 { ret x.wrapping_mul(31) ^ 7; } // private: no other file sees it
+
+// kernel.smp, in the same folder (`use lib::shared::{..}` for lib/shared.smp)
+use shared::{Rng3, next};
+fn mix(a: f32, b: f32) f32 { ret a * 0.5 + b; } // no clash
+pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); }
+```
+
+- Check, build and test the kernel file; the imported file comes along. Its own `test` blocks need `smp test shared.smp`.
+- A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
+- A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
+
+## 6. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`
 - Browser/Node Wasm (`+simd128`): `smp build mod.smp --target=wasm --release -o out`
 - Rust module for another crate (safe functions over slices, no allocator, no `main`): `smp build mod.smp --target=rust-module [--extern-c] -o src`, then `mod mod_name;`

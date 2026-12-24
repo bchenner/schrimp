@@ -1,0 +1,3 @@
+use other::*;
+fn hidden(x: u32) u32 { ret x; }
+pub fn shown(x: u32) u32 { ret x; }

@@ -1,0 +1,184 @@
+mod hoist_fields;
+// A list in a struct is read without a bounds test only while nothing can give the struct another list, or the
+// index another meaning. Every function here must test the element it really reads.
+
+struct Part { xs: Vec[u32], n: usize }
+struct P { xs: Vec[u32], ys: Vec[u32], n: usize, k: usize, part: Part }
+
+fn made(xs: []u32, n: usize) P { ret P { xs: copy(xs), ys: vec_filled(1, xs.len), n: n, k: 0, part: Part { xs: copy(xs), n: 0 } }; }
+
+//= plain([1, 2, 3], 3) -> 9
+//= plain([1, 2, 3], 4) -> trap
+pub fn plain(xs: []u32, n: usize) u32 { ret both(made(xs, n)); }
+fn both(p: P) u32 { let mut s: u32 = 0; for i in 0..p.n { s += p.xs[i] + p.ys[i]; } ret s; }
+
+//= shadowed([1, 2, 3], 3) -> trap
+pub fn shadowed(xs: []u32, n: usize) u32 {
+  let p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[i]; let p = made([7], n); s += p.xs[i]; }
+  ret s;
+}
+//= list_replaced([1, 2, 3], 3) -> trap
+pub fn list_replaced(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[i]; p.xs = [7]; }
+  ret s;
+}
+//= struct_replaced([1, 2, 3], 3) -> trap
+pub fn struct_replaced(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[i]; p = made([7], n); }
+  ret s;
+}
+//= part_replaced([1, 2, 3], 3) -> trap
+pub fn part_replaced(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.part.xs[i]; p.part = Part { xs: [7], n: 0 }; }
+  ret s;
+}
+//= popped([1, 2, 3], 3) -> trap
+pub fn popped(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[i]; p.xs.pop(); }
+  ret s;
+}
+//= written_after_a_pop([1, 2, 3], 3) -> trap
+pub fn written_after_a_pop(xs: []u32, n: usize) usize {
+  let mut p = made(xs, n);
+  for i in 0..n { p.part.xs[i] = 9; p.part.xs.pop(); }
+  ret p.part.xs.len;
+}
+
+fn empty_list(mut xs: Vec[u32]) { xs.clear(); }
+fn empty_part(mut q: Part) { q.xs.clear(); }
+fn empty_struct(mut p: P) { p.xs.clear(); p.part.xs.clear(); }
+//= list_lent([1, 2, 3], 3) -> trap
+pub fn list_lent(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[i]; empty_list(mut p.xs); }
+  ret s;
+}
+//= part_lent([1, 2, 3], 3) -> trap
+pub fn part_lent(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.part.xs[i]; empty_part(mut p.part); }
+  ret s;
+}
+//= struct_lent([1, 2, 3], 3) -> trap
+pub fn struct_lent(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.part.xs[i]; empty_struct(mut p); }
+  ret s;
+}
+//= in_a_closure([1, 2, 3], 3) -> trap
+pub fn in_a_closure(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[i]; let mut f = || { p.xs.clear(); 1 }; s += f(); }
+  ret s;
+}
+
+// The index is made from a field.
+fn bump(mut k: usize) { k += 100; }
+fn bump_struct(mut p: P) { p.k += 100; }
+//= index_field_written([1, 2, 3], 3) -> trap
+pub fn index_field_written(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[p.k + i]; p.k += 50; }
+  ret s;
+}
+//= index_field_lent([1, 2, 3], 3) -> trap
+pub fn index_field_lent(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[p.k + i]; bump(mut p.k); }
+  ret s;
+}
+//= index_struct_lent([1, 2, 3], 3) -> trap
+pub fn index_struct_lent(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let q = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += q.xs[p.k + i]; bump_struct(mut p); }
+  ret s;
+}
+//= index_part_replaced([1, 2, 3], 3) -> trap
+pub fn index_part_replaced(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += p.xs[p.part.n + i]; p.part = Part { xs: [], n: 100 }; }
+  ret s;
+}
+//= index_struct_shadowed([1, 2, 3], 3) -> trap
+pub fn index_struct_shadowed(xs: []u32, n: usize) u32 {
+  let p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { s += xs[p.k + i]; let p = Part { xs: [], n: 100 }; s += xs[p.n + i]; }
+  ret s;
+}
+//= let_from_a_field([1, 2, 3], 3) -> trap
+pub fn let_from_a_field(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { p.k = i * 40; let at = p.k + i; s += p.xs[at]; }
+  ret s;
+}
+
+struct At { by: i32, wide: u32, w: u32 }
+//= below_zero([1, 2, 3], -1, 3) -> trap
+//= below_zero([1, 2, 3], 1, 2) -> 5
+pub fn below_zero(xs: []u32, by: i32, n: i32) u32 {
+  let at = At { by: by, wide: 0, w: 0 }; let mut s: u32 = 0;
+  for i in 0..n { s += xs[(i + at.by) as usize]; }
+  ret s;
+}
+// 65536 * 65536 is 0 in 32 bits, and element 0 is there.
+//= too_wide([1, 2, 3], 65536, 65536) -> trap
+//= too_wide([1, 2, 3], 1, 1) -> 5
+pub fn too_wide(xs: []u32, wide: u32, w: u32) u32 {
+  let at = At { by: 0, wide: wide, w: w }; let mut s: u32 = 0;
+  for i in 0..2 { s += xs[(at.wide * at.w + i as u32) as usize]; }
+  ret s;
+}
+
+// What does not touch the list or the index leaves the fast copy right.
+//= beside([1, 2, 3], 3) -> 1235
+//= beside([1, 2, 3], 4) -> trap
+pub fn beside(xs: []u32, n: usize) u32 {
+  let mut p = made(xs, n); let mut s: u32 = 0;
+  for i in 0..n { p.part.n += 1; p.ys[i] = p.xs[p.k + i]; p.part.xs.push(1); p.part = Part { xs: [], n: p.part.n + 1 }; s = s * 10 + p.ys[i]; }
+  ret s * 10 + p.part.n as u32 - 1;
+}
+//= many([3, 5, 7, 9, 11, 13], 2, 3) -> 48
+//= many([3, 5, 7, 9, 11], 2, 3) -> trap
+pub fn many(xs: []u32, w: usize, h: usize) u32 { let mut p = made(xs, w); p.k = h; ret rows(mut p); }
+fn rows(mut p: P) u32 {
+  for y in 0..p.k { for x in 0..p.n { p.ys[y * p.n + x] = p.xs[y * p.n + x]; } }
+  let mut s: u32 = 0;
+  for y in 0..p.k { let row = y * p.n; for x in 0..p.n { s += p.ys[row + x]; } }
+  ret s;
+}
+
+// The end of the loop is the length of one list, and another one is shorter.
+//= by_length([1, 2, 3], 3) -> 9
+//= by_length([1, 2, 3], 2) -> trap
+//= by_length([1, 2, 3], 4) -> 9
+pub fn by_length(xs: []u32, k: usize) u32 { let mut p = made(xs, 0); p.ys = vec_filled(1, k); ret to_its_end(p); }
+fn to_its_end(p: P) u32 { let mut s: u32 = 0; for i in 0..p.xs.len { s += p.xs[i] + p.ys[i]; } ret s; }
+
+// A struct in a list is behind a test of its own.
+//= in_a_list([1, 2, 3], 1) -> 6
+//= in_a_list([1, 2, 3], 2) -> trap
+pub fn in_a_list(xs: []u32, at: usize) u32 { let ps: Vec[P] = [made([], 0), made(xs, 3)]; let mut s: u32 = 0; for i in 0..3 { s += ps[at].xs[i]; } ret s; }
+
+struct Lanes { xs: Vec[f32], out: Vec[f32], at: usize }
+//= vectors(2, 8, 8, 0) -> 9
+//= vectors(2, 7, 8, 0) -> trap
+//= vectors(2, 8, 7, 0) -> trap
+//= vectors(2, 8, 8, 1) -> trap
+//= vectors(2, 9, 9, 1) -> 9
+pub fn vectors(n: usize, len: usize, out: usize, at: usize) f32 {
+  let mut v = Lanes { xs: vec_filled(4.5, len), out: vec_filled(0.0, out), at: at };
+  double(mut v, n);
+  ret v.out[at + 4 * n - 1];
+}
+fn double(mut v: Lanes, n: usize) { for b in 0..n { let x = F32x4::load(v.xs, v.at + 4 * b); x.add(x).store(mut v.out, v.at + 4 * b); } }
+//= vectors_after_a_change(2) -> trap
+pub fn vectors_after_a_change(n: usize) f32 {
+  let mut v = Lanes { xs: vec_filled(4.5, 4 * n), out: [], at: 0 }; let mut s: f32 = 0.0;
+  for b in 0..n { s += F32x4::load(v.xs, 4 * b).hsum(); v.xs.pop(); }
+  ret s;
+}

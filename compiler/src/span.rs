@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::sources::{SourceFile, Sources};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub start: usize,
@@ -15,6 +17,9 @@ impl Span {
             start: self.start.min(other.start),
             end: self.end.max(other.end),
         }
+    }
+    pub fn moved(self, by: usize) -> Span {
+        Span::new(self.start + by, self.end + by)
     }
 }
 
@@ -131,35 +136,48 @@ impl Diagnostic {
         self
     }
 
-    pub fn to_json(&self, file: &str, src: &str) -> String {
-        let (line, col) = byte_to_line_col(src, self.span.start);
+    /// Every place in the report, `by` bytes later.
+    pub fn move_by(&mut self, by: usize) {
+        let edits = self.suggestions.iter_mut().flat_map(|s| &mut s.edits).map(|e| &mut e.span);
+        let places = self.secondary.iter_mut().map(|s| &mut s.span).chain(edits);
+        places.chain([&mut self.span]).for_each(|s| *s = s.moved(by));
+    }
+
+    /// Places are offsets in the file they are in. That is `file`, unless a place has a `file` of its own.
+    pub fn to_json(&self, files: &Sources) -> String {
+        let (file, span) = files.local(self.span);
+        let (line, col) = byte_to_line_col(&file.text, span.start);
+        let other = |f: &SourceFile| if f.path == file.path { String::new() } else { format!("\"file\":{},", json_str(&f.path)) };
+        let shown = |s: &str| json_str(&files.show(s));
         let mut out = String::new();
         out.push('{');
         out.push_str(&format!(
             "\"code\":{},\"severity\":{},\"message\":{},\"file\":{},\"line\":{},\"col\":{},\"primary_span\":{{\"byte_start\":{},\"byte_end\":{},\"label\":{}}}",
             json_str(&self.code),
             json_str(self.severity.as_str()),
-            json_str(&self.message),
-            json_str(file),
+            shown(&self.message),
+            json_str(&file.path),
             line,
             col,
-            self.span.start,
-            self.span.end,
-            json_str(&self.label)
+            span.start,
+            span.end,
+            shown(&self.label)
         ));
         out.push_str(",\"secondary_spans\":[");
         for (i, sec) in self.secondary.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            let (sl, sc) = byte_to_line_col(src, sec.span.start);
+            let (f, at) = files.local(sec.span);
+            let (sl, sc) = byte_to_line_col(&f.text, at.start);
             out.push_str(&format!(
-                "{{\"byte_start\":{},\"byte_end\":{},\"line\":{},\"col\":{},\"label\":{}}}",
-                sec.span.start,
-                sec.span.end,
+                "{{{}\"byte_start\":{},\"byte_end\":{},\"line\":{},\"col\":{},\"label\":{}}}",
+                other(f),
+                at.start,
+                at.end,
                 sl,
                 sc,
-                json_str(&sec.label)
+                shown(&sec.label)
             ));
         }
         out.push_str("],\"suggestions\":[");
@@ -169,18 +187,20 @@ impl Diagnostic {
             }
             out.push_str(&format!(
                 "{{\"message\":{},\"applicability\":{},\"edits\":[",
-                json_str(&sug.message),
+                shown(&sug.message),
                 json_str(sug.applicability.as_str())
             ));
             for (j, ed) in sug.edits.iter().enumerate() {
                 if j > 0 {
                     out.push(',');
                 }
+                let (f, at) = files.local(ed.span);
                 out.push_str(&format!(
-                    "{{\"byte_start\":{},\"byte_end\":{},\"replacement\":{}}}",
-                    ed.span.start,
-                    ed.span.end,
-                    json_str(&ed.replacement)
+                    "{{{}\"byte_start\":{},\"byte_end\":{},\"replacement\":{}}}",
+                    other(f),
+                    at.start,
+                    at.end,
+                    json_str(&files.plain(&ed.replacement))
                 ));
             }
             out.push_str("]}");
@@ -189,26 +209,29 @@ impl Diagnostic {
         out
     }
 
-    pub fn to_human(&self, file: &str, src: &str) -> String {
-        let (line, col) = byte_to_line_col(src, self.span.start);
+    pub fn to_human(&self, files: &Sources) -> String {
+        let (file, span) = files.local(self.span);
+        let (line, col) = byte_to_line_col(&file.text, span.start);
         let mut out = format!(
             "{}[{}]: {}\n  --> {}:{}:{}\n",
             self.severity.as_str(),
             self.code,
-            self.message,
-            file,
+            files.show(&self.message),
+            file.path,
             line,
             col
         );
         if !self.label.is_empty() {
-            out.push_str(&format!("   | note: {}\n", self.label));
+            out.push_str(&format!("   | note: {}\n", files.show(&self.label)));
         }
         for sec in &self.secondary {
-            let (sl, sc) = byte_to_line_col(src, sec.span.start);
-            out.push_str(&format!("   | also ({}:{}): {}\n", sl, sc, sec.label));
+            let (f, at) = files.local(sec.span);
+            let (sl, sc) = byte_to_line_col(&f.text, at.start);
+            let other = if f.path == file.path { String::new() } else { format!("{}:", f.path) };
+            out.push_str(&format!("   | also ({}{}:{}): {}\n", other, sl, sc, files.show(&sec.label)));
         }
         for sug in &self.suggestions {
-            out.push_str(&format!("   | help [{}]: {}\n", sug.applicability.as_str(), sug.message));
+            out.push_str(&format!("   | help [{}]: {}\n", sug.applicability.as_str(), files.show(&sug.message)));
         }
         out
     }

@@ -228,7 +228,7 @@ impl Types<'_> {
         };
         let has_parts = match ty {
             Ty::Vec(_) | Ty::Array(..) | Ty::Option(_) | Ty::Result(..) => true,
-            Ty::Named(_, args) => !args.is_empty(),
+            Ty::Named(n, args) => !args.is_empty() || simd_type(n).is_some(),
             _ => false,
         };
         if !has_parts || parts_look_the_same || may_be_name(e) || !self.is_plain(ty) {

@@ -12,9 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store};
+use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_gather, vector_load, vector_store};
 use crate::builtins::{self, SelfUse};
-use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
+use crate::codegen_rust::{is_copy_value_type, parse_swizzle_lanes, returned_slice_has_owner};
 use crate::span::{Applicability, Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, closure_block};
 
@@ -66,7 +66,7 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
     // Compile-time code is gone before Rust sees the program, and so are the functions only it calls.
     let not_written = |f: &FnDecl| f.sig.is_comptime && !called.contains(&f.sig.name) && !(f.sig.is_pub && returned_slice_has_owner(&f.sig));
     let mut out = Ownership::default();
-    for (i, item) in prog.items.iter().enumerate() {
+    for item in &prog.items {
         let (name, body, sig) = match item {
             Item::Fn(f) if !f.sig.is_gpu && !has(&f.sig.attrs, "lemma") && !not_written(f) => (f.sig.name.clone(), &f.body, Some(&f.sig)),
             Item::Test(t) => (format!("test {}", t.name), &t.body, None),
@@ -84,13 +84,11 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
         b.passed_on = names_passed_on(body);
         b.function(body, sig);
         let mut diags = b.finish();
-        if !types.with_errors.contains(&name) && i >= prog.imported {
+        if !types.with_errors.contains(&name) {
             diags.sort_by_key(|d| d.span.start);
             out.diags.append(&mut diags);
         }
-        if i >= prog.imported {
-            out.copied.extend(b.copied);
-        }
+        out.copied.extend(b.copied);
         out.ref_arms.insert(name.clone(), b.ref_arms);
         out.taking.insert(name, b.taking);
     }
@@ -158,7 +156,16 @@ struct ClosureUse {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Step {
     Field(String),
+    /// An element of a slice or an array.
     Elem,
+    /// An element of a `Vec`: Rust borrows all of the `Vec` to get there.
+    VecElem,
+}
+
+impl Step {
+    fn is_elem(&self) -> bool {
+        matches!(self, Step::Elem | Step::VecElem)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -173,8 +180,16 @@ impl Place {
         self
     }
 
+    /// Which element an index means is not known, so two of them may be the same one.
     fn overlaps(&self, o: &Place) -> bool {
-        self.local == o.local && self.path.iter().zip(&o.path).all(|(a, b)| a == b)
+        let mut steps = self.path.iter().zip(&o.path);
+        let parts = steps.find(|(a, b)| **a == Step::VecElem || **b == Step::VecElem || a != b);
+        self.local == o.local && parts.is_none_or(|(a, b)| a.is_elem() && b.is_elem())
+    }
+
+    /// The two are different fields, so they overlap only because each borrows all of a `Vec`.
+    fn is_beside(&self, o: &Place) -> bool {
+        self.path.iter().zip(&o.path).any(|(a, b)| a != b && !(a.is_elem() && b.is_elem()))
     }
 }
 
@@ -504,7 +519,7 @@ impl<'a> Body<'a> {
                     s.push('.');
                     s.push_str(f);
                 }
-                Step::Elem => s.push_str("[..]"),
+                Step::Elem | Step::VecElem => s.push_str("[..]"),
             }
         }
         s
@@ -775,8 +790,11 @@ impl<'a> Body<'a> {
             self.act(Act::Read(place.clone(), target.span));
         }
         self.act(Act::Write(place.clone(), span));
-        if let Some(h) = held.filter(|_| !is_str) {
-            self.act(Act::Hold { local: place.local, srcs: vec![Src::Of(h)], add: !place.path.is_empty() });
+        match held {
+            Some(h) if !is_str => self.act(Act::Hold { local: place.local, srcs: vec![Src::Of(h)], add: !place.path.is_empty() }),
+            // `a[0] += part` reads `part` while `a[0]` grows. `a[0] += a[1]` makes the new text first.
+            Some(h) if !place_root(target).is_some_and(|r| mentions(value, r)) => self.act(Act::Use(h)),
+            _ => {}
         }
     }
 
@@ -789,13 +807,16 @@ impl<'a> Body<'a> {
             ExprKind::Ident(n) => self.find(n).map(|local| Place { local, path: Vec::new() }),
             ExprKind::Field(b, f) => {
                 let p = self.place(b)?;
-                Some(p.step(Step::Field(f.clone())))
+                let is_vector = matches!(self.ty(b), Ty::Named(n, _) if matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4"));
+                // `v.r` is `v.x`.
+                let lane = parse_swizzle_lanes(f).filter(|l| is_vector && l.len() == 1);
+                Some(p.step(Step::Field(lane.map_or(f.clone(), |l| l[0].to_string()))))
             }
             ExprKind::Index(b, i) => {
                 let p = self.place(b)?;
                 let p = self.through_slice(p, b);
                 self.value(i, "");
-                Some(p.step(Step::Elem))
+                Some(p.step(if matches!(self.ty(b), Ty::Vec(_)) { Step::VecElem } else { Step::Elem }))
             }
             _ => {
                 let srcs = self.plain_value(e, "");
@@ -866,7 +887,7 @@ impl<'a> Body<'a> {
             self.act(Act::Read(p, span));
             return;
         }
-        let in_elem = p.path.contains(&Step::Elem);
+        let in_elem = p.path.iter().any(Step::is_elem);
         if l.holder == Holder::Own && !in_elem {
             self.act(Act::Move(p, span, how));
             return;
@@ -1159,7 +1180,7 @@ impl<'a> Body<'a> {
                     id
                 }
                 Some(false) if may_borrow => {
-                    let whole = from == Holder::Own && !place.path.contains(&Step::Elem);
+                    let whole = from == Holder::Own && !place.path.iter().any(Step::is_elem);
                     let srcs = self.borrow_place(place, a.span);
                     let id = self.local(name, Holder::Ref, Origin::Pattern, false, a.span);
                     self.act(Act::Hold { local: id, srcs, add: false });
@@ -1253,7 +1274,7 @@ impl<'a> Body<'a> {
         let name = match &callee.kind {
             ExprKind::Ident(n) => n.as_str(),
             ExprKind::Path(segs) => {
-                let reads = vector_load(callee, args).is_some();
+                let reads = vector_load(callee, args).is_some() || vector_gather(callee, args).is_some();
                 let text = matches!(segs.as_slice(), [t, _] if builtins::is_number_type(t));
                 let uses: Vec<ArgUse> = args
                     .iter()
@@ -1482,17 +1503,20 @@ impl<'a> Body<'a> {
         if takes_all {
             self.taking.insert(key);
         }
+        // An index is not a part of what a closure borrows or takes: `|| ps[i].k += 1` holds all of `ps`.
         let whole = |p: &Place| {
-            let n = p.path.iter().position(|s| *s == Step::Elem).unwrap_or(p.path.len());
+            let n = p.path.iter().position(Step::is_elem).unwrap_or(p.path.len());
             Place { local: p.local, path: p.path[..n].to_vec() }
         };
+        let changed_in = |p: &Place| changed.iter().any(|(c, _)| c.local == p.local && whole(c).path.starts_with(&p.path));
         for (p, span) in &taken {
             self.act(Act::Move(whole(p), *span, "the closure takes it"));
         }
         let gone: Vec<LocalId> = taken.iter().map(|(p, _)| p.local).collect();
         let mut seen: Vec<Place> = Vec::new();
         for (is_mut, (p, span)) in changed.iter().map(|x| (true, x)).chain(read.iter().map(|x| (false, x))) {
-            let place = if takes_all { whole(p) } else { p.clone() };
+            let place = whole(p);
+            let is_mut = is_mut || changed_in(&place);
             if gone.contains(&p.local) || seen.contains(&place) {
                 continue;
             }
@@ -1738,7 +1762,12 @@ impl<'a> Body<'a> {
             self.report(IN_USE, span, msg, label, Some((loan.span, "the closure uses it here")));
             return;
         }
-        let (msg, label) = if loan.is_mut {
+        let (msg, label) = if loan.place.is_beside(p) {
+            (
+                format!("`{}` is used while `{}` is still in use", shown, self.show(&loan.place)),
+                "an element borrows all of its `Vec`: do it in a function that gets the `Vec` as a slice (`mut xs: []T`), or after the last use".to_string(),
+            )
+        } else if loan.is_mut {
             (format!("`{}` is used while a `mut` slice of it is still in use", shown), "use it after the last use of the slice".to_string())
         } else {
             (

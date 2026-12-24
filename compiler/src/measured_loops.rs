@@ -24,10 +24,14 @@
 //! whether its branch runs or not; an element is measured only if nothing in the loop writes it before it
 //! is read (`Walk::is_measurable`); and a range that is not known (`None`) fails every check that needs it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{NameEffects, ParamUses, Visit, callee_name, mentions, name_effects, place_root, vector_load, vector_store, walk_block, walk_expr};
+use crate::ast_walk::{
+    NameEffects, ParamUses, Visit, callee_name, field_path, is_in, name_effects, overlap, place_name, reads_place, vector_load, vector_store,
+    walk_block, walk_expr,
+};
+use crate::builtins::is_number_type;
 use crate::hoist::{HoistCheck, Poly};
 use crate::loop_sums::OpenSum;
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
@@ -152,9 +156,9 @@ pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>
     if w.failed || w.fits.is_empty() {
         return None;
     }
-    let mut written: Vec<String> = w.fx.written.iter().filter(|n| inp.env.knows(n) || !w.fx.bound.contains(*n)).cloned().collect();
-    written.sort();
-    let only_writes = written.iter().all(|n| inp.env.is_plain_number(n)).then_some(written);
+    let outside = w.fx.written.iter().filter(|n| inp.env.knows(n) || !w.fx.binds(n));
+    let written: Option<BTreeSet<String>> = outside.map(|n| inp.env.plain_number(n).map(String::from)).collect();
+    let only_writes = written.map(|w| w.into_iter().collect());
     let (steps, fits) = (needed(w.steps), w.fits);
     let mut lets = Vec::new();
     for s in &steps {
@@ -319,8 +323,8 @@ impl<'a> Walk<'_, 'a> {
     }
 
     fn assign(&mut self, target: &'a Expr, op: AssignOp, value: &'a Expr, span: Span) {
-        let name = if let ExprKind::Ident(n) = &target.kind { n.as_str() } else { "" };
-        if self.total(name, op, value, span) {
+        let name = field_path(target).unwrap_or_default();
+        if self.total(&name, op, value, span) {
             return;
         }
         let new = match op.bin().map(ArithOp::of_bin) {
@@ -331,7 +335,7 @@ impl<'a> Walk<'_, 'a> {
                 None
             }
         };
-        if let Some(k) = self.names.iter().rposition(|(x, _)| x == name) {
+        if let Some(k) = self.names.iter().rposition(|(x, _)| *x == name) {
             // Which branches run is not known, so the old value may still be there.
             self.names[k].1 = match (self.names[k].1, new) {
                 (Some(a), Some(b)) => Some(self.join(a, b)),
@@ -415,12 +419,13 @@ impl<'a> Walk<'_, 'a> {
             ExprKind::Int(n) => Some(Val::Known(Range { lo: *n, hi: *n })),
             ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Path(_) => None,
             ExprKind::Ident(n) => self.name(n, e, ty),
-            ExprKind::Field(x, f) => match &x.kind {
-                ExprKind::Ident(xs) if f == "len" && ty.is_some() && !self.fx.bound.contains(xs) && !self.fx.resized.contains(xs) => {
-                    Some(self.fixed(format!("{}.len", xs), e))
-                }
-                _ => None,
-            },
+            ExprKind::Field(..) => field_path(e).filter(|_| ty.is_some()).and_then(|p| {
+                let same = match p.strip_suffix(".len").filter(|xs| self.inp.env.is_list(xs)) {
+                    Some(xs) => !self.fx.binds(xs) && !self.fx.resizes(xs),
+                    None => self.fx.keeps(&p) && self.inp.env.int_type_of(&p).is_some(),
+                };
+                same.then(|| self.fixed(p, e))
+            }),
             ExprKind::Index(..) => self.load(e),
             ExprKind::Unary(UnOp::Neg, x) => {
                 let v = self.eval(x);
@@ -553,15 +558,15 @@ impl<'a> Walk<'_, 'a> {
     /// write the slice. Yes too if every iteration keeps to an element of its own (`xs[i] = xs[i] * 3`)
     /// and writes it at the very end.
     fn is_measurable(&self, e: &Expr, c: &HoistCheck) -> bool {
-        if c.lanes != 1 || !matches!(&e.kind, ExprKind::Index(xs, _) if matches!(xs.kind, ExprKind::Ident(_))) {
+        if c.lanes != 1 || !matches!(&e.kind, ExprKind::Index(..)) {
             return false;
         }
-        if !self.fx.written.contains(&c.slice) {
+        if !self.fx.writes(&c.slice) {
             return true;
         }
         let body = self.inp.body;
         let Some(Stmt::Assign { target, .. }) = body.stmts.last().filter(|_| body.tail.is_none()) else { return false };
-        let writes_last = matches!(&target.kind, ExprKind::Index(xs, _) if matches!(&xs.kind, ExprKind::Ident(n) if *n == c.slice));
+        let writes_last = matches!(&target.kind, ExprKind::Index(xs, _) if field_path(xs).is_some_and(|p| p == c.slice));
         let moves: Vec<_> = c.index.terms.iter().filter(|t| t.vars.iter().any(|v| v == self.inp.loop_var)).collect();
         let own_element = matches!(moves[..], [t] if t.vars.len() == 1);
         let mut a = Accesses { inp: self.inp, slice: &c.slice, index: &c.index, same: true, writes: 0 };
@@ -582,25 +587,23 @@ struct Accesses<'i, 'a> {
 impl Visit for Accesses<'_, '_> {
     fn stmt(&mut self, st: &Stmt) -> bool {
         if let Stmt::Assign { target, .. } = st {
-            self.writes += usize::from(place_root(target) == Some(self.slice));
+            self.writes += usize::from(place_name(target).is_some_and(|p| overlap(&p, self.slice)));
         }
         true
     }
 
     fn expr(&mut self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Index(xs, at) if matches!(&xs.kind, ExprKind::Ident(n) if n == self.slice) => {
+        if let ExprKind::Index(xs, at) = &e.kind {
+            if field_path(xs).is_some_and(|p| p == self.slice) {
                 self.same &= self.inp.covered(e).is_some_and(|c| c.lanes == 1 && c.index == *self.index);
                 walk_expr(self, at);
-                false
+                return false;
             }
-            ExprKind::Field(xs, f) if f == "len" && matches!(xs.kind, ExprKind::Ident(_)) => false,
-            ExprKind::Ident(n) => {
-                self.same &= n != self.slice;
-                true
-            }
-            _ => true,
         }
+        let Some(path) = field_path(e) else { return true };
+        // Its length is not one of its elements.
+        self.same &= !overlap(&path, self.slice) || path != *self.slice && is_in(&path, self.slice);
+        false
     }
 }
 
@@ -655,7 +658,7 @@ fn is_number(ty: &str) -> bool {
 fn is_quiet_builtin(name: &str) -> bool {
     matches!(name, "vec2" | "vec3" | "vec4" | "dot2" | "dot3" | "dot4" | "len2" | "len3" | "norm2" | "norm3" | "cross3")
         || name.rsplit_once('_').is_some_and(|(what, ty)| {
-            matches!(ty, "f32" | "f64" | "i64" | "u32" | "i32" | "u64" | "v2" | "v3" | "v4")
+            (is_number_type(ty) || matches!(ty, "v2" | "v3" | "v4"))
                 && matches!(
                     what,
                     "min" | "max" | "abs" | "clamp" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sqrt" | "sin" | "cos" | "tan"
@@ -667,7 +670,7 @@ fn is_quiet_builtin(name: &str) -> bool {
 fn is_quiet_method(name: &str) -> bool {
     matches!(
         name,
-        "min" | "max" | "clamp" | "abs" | "signum" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "mul_add" | "neg"
+        "min" | "max" | "clamp" | "abs" | "signum" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "mul_add" | "neg" | "flush"
             | "add" | "sub" | "mul" | "div" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or" | "xor" | "not" | "select"
             | "shl" | "shr" | "swizzle" | "shuffle" | "lane" | "with_lane" | "hsum" | "sat_add" | "sat_sub" | "widen_lo" | "widen_hi"
             | "narrow" | "to_f32" | "to_i32" | "to_u32" | "any" | "all" | "wrapping_add" | "wrapping_sub" | "wrapping_mul"
@@ -706,7 +709,7 @@ impl Quiet<'_, '_> {
             _ => false,
         };
         let again = match op {
-            AssignOp::Set => mentions(value, name) && !is_limit,
+            AssignOp::Set => reads_place(value, name) && !is_limit,
             AssignOp::BitAnd | AssignOp::BitOr | AssignOp::BitXor => false,
             _ => true,
         };
@@ -722,10 +725,7 @@ impl Visit for Quiet<'_, '_> {
         }
         self.ok &= match st {
             Stmt::Let { .. } | Stmt::If { .. } | Stmt::Cont(_) | Stmt::Expr(_) | Stmt::GhostBlock { .. } => true,
-            Stmt::Assign { target, op, value, span } => match &target.kind {
-                ExprKind::Ident(n) => !self.carries(n, *op, value, *span),
-                _ => true,
-            },
+            Stmt::Assign { target, op, value, span } => field_path(target).is_none_or(|p| !self.carries(&p, *op, value, *span)),
             Stmt::Ret { .. } => self.inp.is_none(),
             Stmt::Break(_) | Stmt::While { .. } | Stmt::ForRange { .. } => false,
         };

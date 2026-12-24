@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::sources::Sources;
 use crate::span::Span;
 
 #[derive(Debug, Clone)]
@@ -5,8 +8,9 @@ pub struct Program {
     pub mod_name: Option<String>,
     pub uses: Vec<UseDecl>,
     pub items: Vec<Item>,
-    /// The first `imported` items come from other files: their spans are offsets in those files.
+    /// The first `imported` items come from other files.
     pub imported: usize,
+    pub files: Arc<Sources>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +158,13 @@ pub fn simd_lanes<'a>(method: &str, args: &'a [CallArg]) -> Option<&'a [CallArg]
         "shuffle" if args.len() >= 3 => Some(&args[1..]),
         _ => None,
     }
+}
+
+/// `min_i32`, `max_usize`, `clamp_u8`, ...: what it does, and the integer type.
+pub fn int_limit(name: &str) -> Option<(&str, &str)> {
+    let (what, ty) = name.split_once('_')?;
+    let ints = matches!(ty, "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize");
+    (ints && matches!(what, "min" | "max" | "clamp")).then_some((what, ty))
 }
 
 /// `shl_u32`, `shr_i64`, ...: the width in bits, and whether it shifts right. The amount is a `u32`

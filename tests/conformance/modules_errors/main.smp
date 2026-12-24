@@ -1,0 +1,9 @@
+//! reject TYP001 x1
+//! reject TYP001 at lib/shared.smp:3
+//! reject NAM001 at lib/shared.smp:4
+//! reject OWN003 at lib/shared.smp:5
+mod errors;
+// A report names the file with the mistake, and the line in it.
+use lib::shared::{wrong, unknown, not_mut};
+pub fn all(x: u32) u32 { ret wrong(x) + unknown(x) + not_mut(x); }
+fn only_here(x: u32) u32 { ret x; }

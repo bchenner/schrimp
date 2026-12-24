@@ -1,0 +1,9 @@
+//! reject SYN004 at shared.smp:2
+//! reject SYN004 x1
+//! reject IMP002 x0
+//! reject TYP001 x0
+mod unreadable;
+// The names in a half that cannot be read are not reported as missing, and nothing else is.
+use shared::{first, second};
+pub fn both(x: u32) u32 { ret first(x) + second(x); }
+pub fn wrong(x: u32) u32 { ret true; }

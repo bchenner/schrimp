@@ -1,0 +1,25 @@
+//! reject SYN001 x6
+//! reject SYN002 x2
+//! reject SYN003 x2
+//! reject SYN004 x7
+mod syntax_errors;
+// One error for each function that cannot be read, and none about the rest of it.
+
+import maths;
+fn angle(xs: Vec<f32>, k: f32) f32 { ret xs[0] * k; }
+fn borrows(xs: &[f32]) f32 { let mut s = 0.0; for i in 0..xs.len { s += xs[i]; } ret s; }
+fn other_words(n: u32) u32 { if n > 2 { return 1; } for i in 0..n { if i == 2 { continue; } } ret n; }
+fn prints(x: f32) { println!("{}", x); }
+fn lends(mut v: Vec[f32]) { sort_f32(&mut v); v[0] = 1.0; }
+fn no_value() f32 { let x = ; ret x; }
+fn not_closed(xs: []f32) f32 { for x in xs { if x > 0.0 { ret x; } ret 0.0; }
+struct Point { x: f32, y f32, z: f32 }
+fn words(n: usize) usize { for i in 0 to n { println("x"); } ret n; }
+@verify(bounds)
+fn star(p: *f32) f32 { ret p; }
+const K = 3;
+fn list() usize { let v = vec![1, 2, 3]; ret v.len; }
+fn bracket(xs: []f32) f32 { ret xs[0 + xs[1]; }
+fn dereference(x: f32) f32 { ret *x; }
+fn right(x: f32) f32 { ret x; }
+let g: f32 = 9.81;

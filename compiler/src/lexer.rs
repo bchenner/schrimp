@@ -106,6 +106,35 @@ pub enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    /// How an error message names it.
+    pub fn shown(&self) -> String {
+        use TokenKind::*;
+        let text = match self {
+            Ident(n) => n,
+            Int(n) => return format!("`{}`", n),
+            Float(x) => return format!("`{:?}`", x),
+            Str(_) => return "a text".to_string(),
+            Eof => return "the end of the file".to_string(),
+            Mod => "mod", Use => "use", Pub => "pub", Type => "type", Struct => "struct", Enum => "enum", Trait => "trait",
+            Impl => "impl", Fn => "fn", Gpu => "gpu", Spec => "spec", Sealed => "sealed", Cap => "cap", Let => "let",
+            Mut => "mut", Move => "move", Out => "out", If => "if", Else => "else", Match => "match", For => "for", In => "in",
+            While => "while", Loop => "loop", Ret => "ret", Break => "break", Cont => "cont", True => "true", False => "false",
+            Unsafe => "unsafe", Extern => "extern", Comptime => "comptime", Test => "test", Req => "req", Ens => "ens",
+            Inv => "inv", As => "as", Const => "const", Plugin => "plugin", Interface => "interface", Supervise => "supervise",
+            Declare => "declare",
+            LParen => "(", RParen => ")", LBrace => "{", RBrace => "}", LBracket => "[", RBracket => "]",
+            Comma => ",", Colon => ":", ColonColon => "::", Semi => ";", Dot => ".", DotDot => "..", DotDotEq => "..=",
+            At => "@", Question => "?", Bang => "!", Arrow => "->", FatArrow => "=>", Plus => "+", Minus => "-", Star => "*",
+            Slash => "/", Percent => "%", Eq => "=", EqEq => "==", BangEq => "!=", Lt => "<", LtEq => "<=", Gt => ">",
+            GtEq => ">=", AndAnd => "&&", OrOr => "||", Amp => "&", Pipe => "|", Caret => "^", PlusEq => "+=", MinusEq => "-=",
+            StarEq => "*=", SlashEq => "/=", PercentEq => "%=", AmpEq => "&=", PipeEq => "|=", CaretEq => "^=", Shl => "<<",
+            Shr => ">>", ShlEq => "<<=", ShrEq => ">>=",
+        };
+        format!("`{}`", text)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Token {
     pub kind: TokenKind,
@@ -146,12 +175,24 @@ fn float_literal(text: &str, span: Span, diags: &mut Vec<Diagnostic>) -> f64 {
     }
 }
 
+pub struct Lexed {
+    pub tokens: Vec<Token>,
+    pub diags: Vec<Diagnostic>,
+    pub comments: Vec<Span>,
+}
+
 pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let all = lex_all(src);
+    (all.tokens, all.diags)
+}
+
+pub fn lex_all(src: &str) -> Lexed {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
     let mut tokens = Vec::new();
     let mut diags = Vec::new();
+    let mut comments = Vec::new();
 
     while i < len {
         let b = bytes[i];
@@ -162,10 +203,12 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         }
         // Line comment
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            let start = i;
             i += 2;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
+            comments.push(Span::new(start, i));
             continue;
         }
         // Block comment (nestable)
@@ -193,6 +236,7 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 ));
                 break;
             }
+            comments.push(Span::new(start, i));
             continue;
         }
 
@@ -436,5 +480,5 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         kind: TokenKind::Eof,
         span: Span::new(len, len),
     });
-    (tokens, diags)
+    Lexed { tokens, diags, comments }
 }

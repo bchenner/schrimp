@@ -1,0 +1,48 @@
+mod names_of_types;
+// A type of the program may have the name of a type of the runtime, of the language or of Rust.
+
+pub struct Net { w: f32, layers: Vec[f32] }
+fn run(net: Net, x: f32) f32 { ret net.w * x + net.layers[0]; }
+fn train(mut net: Net) { net.w += 1.0; net.layers.push(net.w); }
+pub fn trained(w: f32) Net { let mut n = Net { w: w, layers: [0.5] }; train(mut n); ret n; }
+//= net(2, 10) -> 33.5
+pub fn net(w: f32, x: f32) f32 { let n = trained(w); ret run(n, x) + n.layers[1]; }
+
+@copy struct Clock { ticks: u32 }
+fn later(c: Clock) Clock { ret Clock { ticks: c.ticks + 1 }; }
+//= clocks(3) -> 9
+pub fn clocks(n: u32) u32 { let c = Clock { ticks: n }; let list: Vec[Clock] = [c, later(c)]; let mut s: u32 = 2; for x in list { s += x.ticks; } ret s; }
+
+struct Vec3 { a: i32, b: i32 }
+fn swapped(v: Vec3) Vec3 { ret Vec3 { a: v.b, b: v.a }; }
+//= own_vec3(5, 7) -> 75
+pub fn own_vec3(a: i32, b: i32) i32 { let v = swapped(Vec3 { a: a, b: b }); ret v.a * 10 + v.b; }
+//= runtime_vec2(5) -> 10
+pub fn runtime_vec2(a: f32) f32 { let v = vec2(a, a) + vec2(0.0, 0.0); ret v.x + v.y; }
+
+struct Index { at: usize, wraps: bool }
+fn place(i: Index, len: usize) usize { ret if i.wraps { i.at % len } else { i.at }; }
+//= indexes([4, 5, 6], 4) -> 5
+//= indexes([4, 5, 6], 2) -> 6
+pub fn indexes(xs: []u32, at: usize) u32 { let i = Index { at: at, wraps: at > 2 }; ret xs[place(i, xs.len)]; }
+
+struct String { len_in_m: f32 }
+//= strings(2) -> 23
+pub fn strings(x: f32) f32 { let s = String { len_in_m: x }; let name: str = "x" + "yz"; ret s.len_in_m * 10.0 + name.len as f32; }
+
+enum Result { Win(u32), Loss }
+fn score(r: Result) u32 { ret match r { Result::Win(n) => n, Result::Loss => 0 }; }
+fn half(x: u32) u32!str { ret if x % 2 == 0 { Ok(x / 2) } else { Err("odd") }; }
+//= results(8) -> 4
+//= results(7) -> 0
+pub fn results(x: u32) u32 { ret score(match half(x) { Ok(n) => Result::Win(n), Err(e) => Result::Loss }); }
+
+enum Option { Low, High }
+fn pick(o: Option) u32? { ret match o { Option::Low => None, Option::High => Some(9) }; }
+//= options(1) -> 9
+//= options(0) -> 1
+pub fn options(k: u32) u32 { ret match pick(if k > 0 { Option::High } else { Option::Low }) { Some(x) => x, None => 1 }; }
+
+struct Task { cost: f32 }
+//= tasks(3) -> 6
+pub fn tasks(c: f32) f32 { let t = Task { cost: c }; ret t.cost * 2.0; }

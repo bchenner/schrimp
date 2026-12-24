@@ -1,0 +1,61 @@
+mod modules;
+// One program of several files. Every file has a private `mix`, and two have a `pub struct Pair`.
+use shared::{sin3, Rng3, next, SCALE, TABLE, Mode, pick, largest, made_of, clamp01};
+use left::{through_left};
+use right::{through_right, Pair, swapped};
+use lib::maths::{cube};
+use lib::shapes::{area};
+use loop::{again};
+
+fn mix(a: u32, b: u32) u32 { ret a * 100 + b; }
+// The names of parameters and locals are free, also where another file has an item with the same one.
+fn helper(hidden: u32) u32 { let secret: u32 = hidden + 1; ret secret; }
+
+//= own_mix(3, 4) -> 304
+pub fn own_mix(a: u32, b: u32) u32 { ret mix(a, b); }
+//= shared_mix(3, 4) -> 25
+pub fn shared_mix(a: u32, b: u32) u32 { ret sin3(a, b); }
+//= names(5) -> 6
+pub fn names(x: u32) u32 { ret helper(x); }
+
+//= random(1) -> 48
+pub fn random(seed: u32) u32 {
+  let mut r = Rng3 { state: seed, step: 3 };
+  let a = next(mut r);
+  let b = next(mut r);
+  ret a + b + r.state;
+}
+
+//= constant(2) -> 14
+pub fn constant(x: u32) u32 { ret x * SCALE; }
+//= table(3) -> 9
+//= table(4) -> trap
+pub fn table(i: usize) u32 { ret TABLE[i]; }
+
+//= mode(true) -> 11
+//= mode(false) -> 5
+pub fn mode(on: bool) u32 {
+  let m = if on { Mode::On(10) } else { Mode::Off };
+  ret match m { Mode::On(v) => v + 1, Mode::Off => pick(m) };
+}
+
+//= generic(3, 9) -> 9
+pub fn generic(a: u32, b: u32) u32 { ret largest(a, b); }
+//= generic_float(2.5, 1.5) -> 2.5
+pub fn generic_float(a: f64, b: f64) f64 { ret largest(a, b); }
+//= comptime_call() -> 21
+pub fn comptime_call() u32 { ret comptime { made_of(6) }; }
+
+// Both files use the same `base`: it is there once.
+//= diamond(1) -> 34
+pub fn diamond(x: u32) u32 { ret through_left(x) + through_right(x); }
+
+//= pairs(1, 2) -> 21
+pub fn pairs(a: u32, b: u32) u32 { let p = swapped(Pair { a: a, b: b }); ret p.a * 10 + p.b; }
+
+//= folders(2) -> 24
+pub fn folders(x: u32) u32 { ret cube(x) + area(x, 8); }
+//= rust_word(4) -> 8
+pub fn rust_word(x: u32) u32 { ret again(x); }
+//= limited(1.5) -> 1
+pub fn limited(x: f32) f32 { ret clamp01(x); }

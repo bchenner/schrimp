@@ -1,0 +1,17 @@
+//! reject BND001 x3
+mod verify_false_fields;
+// A call that gets two fields may change the ones it gets as `mut`, and only those.
+
+struct P { xs: Vec[u32], ys: Vec[u32], n: usize }
+fn empty(mut xs: Vec[u32], ys: []u32, n: usize) { xs.clear(); }
+fn empty_and_set(mut xs: Vec[u32], mut n: usize) { xs.clear(); n = 9; }
+
+@verify(bounds)
+pub fn list_changed(mut p: P) u32 req p.xs.len > 3 { empty(mut p.xs, p.ys, p.n); ret p.xs[0]; }
+@verify(bounds)
+pub fn both_changed(mut p: P) u32 req p.xs.len > 3 && p.n < 3 { empty_and_set(mut p.xs, mut p.n); ret p.xs[p.n]; }
+@verify(bounds)
+pub fn number_changed(mut p: P) u32 req p.ys.len > 3 && p.n < 3 { empty_and_set(mut p.xs, mut p.n); ret p.ys[p.n]; }
+
+@verify(bounds)
+pub fn fine(mut p: P) u32 req p.ys.len > 3 && p.n < 3 { empty(mut p.xs, p.ys, p.n); ret p.ys[p.n]; }

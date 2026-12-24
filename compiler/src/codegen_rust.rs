@@ -1,10 +1,14 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::ast_walk::{
+    ParamUse, Visit, callee_name, comptime_fns_called, field_path, mentions, place_root, plain_range, root_of, vector_gather, vector_load, vector_store,
+    walk_expr,
+};
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::harmless::Harmless;
@@ -12,9 +16,10 @@ use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, pl
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
-use crate::prelude_parts::{idents, prelude_for};
+use crate::prelude_parts::{idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
+use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
 use crate::typeck::{Ty, closure_block};
@@ -40,20 +45,6 @@ impl EmitKind {
 }
 
 pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
-    emit_rust_with_source(prog, kind, release, "", "")
-}
-
-pub fn emit_rust_with_file(prog: &Program, kind: EmitKind, release: bool, source_file: &str) -> String {
-    emit_rust_with_source(prog, kind, release, source_file, "")
-}
-
-pub fn emit_rust_with_source(
-    prog: &Program,
-    kind: EmitKind,
-    release: bool,
-    source_file: &str,
-    source_text: &str,
-) -> String {
     let mut verify_reports: HashMap<String, FnVerificationReport> = HashMap::new();
     let mut unchecked_entry_fns: HashSet<String> = HashSet::new();
     let mut implied: HashMap<String, Vec<Contract>> = HashMap::new();
@@ -63,7 +54,7 @@ pub fn emit_rust_with_source(
             if !f.sig.is_gpu && fn_needs_verification(f) && !f.sig.attrs.iter().any(|a| a.name == "lemma") {
                 implied.insert(f.sig.name.clone(), implied_reqs(f, &p_idx));
                 if release {
-                    let rep = verify_cpu_fn(f, &p_idx, source_text, SolverBackend::Builtin);
+                    let rep = verify_cpu_fn(f, &p_idx, SolverBackend::Builtin);
                     if rep.all_proved() && rep.used_req_for_bounds_proof && f.sig.type_params.is_empty() {
                         unchecked_entry_fns.insert(f.sig.name.clone());
                     }
@@ -80,7 +71,7 @@ pub fn emit_rust_with_source(
         indent: 0,
         kind,
         release,
-        source_file: source_file.to_string(),
+        files: prog.files.clone(),
         fn_params: HashMap::new(),
         fn_type_params: HashMap::new(),
         fn_rets: HashMap::new(),
@@ -329,19 +320,31 @@ fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
 }
 
-/// The start of `impl SmpInspect for` a struct or enum of the program.
-fn inspect_impl(name: &str, tps: &[TypeParam]) -> String {
+/// The start of `impl SmpInspect for` a struct or enum of the program, or of another trait.
+fn impl_for(of: &str, name: &str, tps: &[TypeParam]) -> String {
     if tps.is_empty() {
-        return format!("impl SmpInspect for {}", name);
+        return format!("impl {} for {}", of, name);
     }
-    let with_inspect = |t: &TypeParam| TypeParam { bounds: t.bounds.iter().cloned().chain(["SmpInspect".to_string()]).collect(), ..t.clone() };
-    let bounds = format_rust_type_params(&tps.iter().map(with_inspect).collect::<Vec<_>>());
+    let with_bound = |t: &TypeParam| TypeParam { bounds: t.bounds.iter().cloned().chain([of.to_string()]).collect(), ..t.clone() };
+    let bounds = format_rust_type_params(&tps.iter().map(with_bound).collect::<Vec<_>>());
     let names: Vec<&str> = tps.iter().map(|t| t.name.as_str()).collect();
-    format!("impl{} SmpInspect for {}<{}>", bounds, name, names.join(", "))
+    format!("impl{} {} for {}<{}>", bounds, of, name, names.join(", "))
 }
 
 fn value_derives(attrs: &[Attr]) -> &'static str {
     if is_copy_decl(attrs) { "#[derive(Clone, Copy, Debug, PartialEq)]" } else { "#[derive(Clone, Debug, PartialEq)]" }
+}
+
+/// The struct with this `derive` line in front. Rust's own `Debug` would show a longer name than the source has.
+pub fn with_debug(files: &Sources, derive: &str, name: &str, tps: &[TypeParam], fields: &[&str]) -> String {
+    let plain = files.plain(name);
+    if plain == name {
+        return derive.to_string();
+    }
+    let fields: String = fields.iter().map(|f| format!(".field(\"{0}\", &self.{0})", f)).collect();
+    let body = format!("f.debug_struct(\"{}\"){}.finish()", plain, fields);
+    let head = impl_for("std::fmt::Debug", name, tps);
+    format!("{} {{ fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ {} }} }} {}", head, body, derive.replace("Debug, ", ""))
 }
 
 fn is_ffi_scalar_sig(sig: &FnSig) -> bool {
@@ -564,7 +567,7 @@ struct RustGen {
     indent: usize,
     kind: EmitKind,
     release: bool,
-    source_file: String,
+    files: Arc<Sources>,
     fn_params: HashMap<String, Vec<Param>>,
     fn_type_params: HashMap<String, HashSet<String>>,
     fn_rets: HashMap<String, TypeExpr>,
@@ -742,7 +745,7 @@ impl RustGen {
         let lints = "unconditional_panic, arithmetic_overflow, unused, unused_comparisons, non_snake_case, non_camel_case_types, non_upper_case_globals, while_true, private_interfaces, unreachable_pub, missing_docs, clippy::all, clippy::pedantic";
         let module = match self.kind {
             EmitKind::Module { .. } => {
-                let name = module_ident(&self.source_file);
+                let name = module_ident(self.files.files.first().map_or("", |f| &f.path));
                 self.line("// One module without crate-level attributes, an allocator or a `main`: use it with `mod` or `include!`.");
                 self.line(&format!("#[allow({})]", lints));
                 self.line("#[rustfmt::skip]");
@@ -765,7 +768,7 @@ impl RustGen {
         } else {
             "const fn __smp_dst_on() -> bool { false }\n"
         };
-        let prelude = format!("{}{}", dst_on, CORE_RUNTIME_PRELUDE);
+        let prelude = format!("{}{}", dst_on, if is_test { CORE_RUNTIME_PRELUDE.into() } else { without_dst(CORE_RUNTIME_PRELUDE) });
         let mut runtime = prelude_for(&prelude, &format!("{}\n{}", user, ffi));
         if matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib) {
             runtime.push_str(FFI_ALLOCATOR);
@@ -811,6 +814,7 @@ impl RustGen {
     }
 
     /// The public face of a module: the program's `pub` items and the runtime types in their signatures.
+    /// Those of another file are types that a host needs for the items of this one.
     fn emit_reexports(&mut self, prog: &Program, module: &str, runtime: &str) {
         let mut names: Vec<&str> = Vec::new();
         let mut types = String::new();
@@ -844,6 +848,12 @@ impl RustGen {
             }))
             .collect();
         runtime_types.sort_unstable();
+        let mut taken: HashSet<String> = names.iter().chain(&runtime_types).map(|n| n.to_string()).collect();
+        let with_plain_name = |n: &&str| match self.files.plain(n) {
+            plain if plain != *n && taken.insert(plain.to_string()) => format!("{} as {}", n, plain),
+            _ => n.to_string(),
+        };
+        let names: Vec<String> = names.iter().map(with_plain_name).collect();
         self.line("#[allow(unused_imports)]");
         self.line(&format!("pub use self::{}::smp_user::{{{}}};", module, names.join(", ")));
         if !runtime_types.is_empty() {
@@ -898,10 +908,11 @@ impl RustGen {
     }
 
     fn emit_struct(&mut self, s: &StructDecl) {
-        if s.open_rest.is_none() {
-            self.line("#[repr(C)]");
-        }
-        self.line(value_derives(&s.attrs));
+        let repr = if s.open_rest.is_none() { format!("#[repr(C)]\n{}", "    ".repeat(self.indent)) } else { String::new() };
+        let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+        let all: Vec<&str> = fields.iter().copied().chain(s.open_rest.iter().map(|r| r.name.as_str())).collect();
+        let derives = with_debug(&self.files, &(repr + value_derives(&s.attrs)), &s.name, &s.type_params, &all);
+        self.line(&derives);
         let vis = if s.is_pub { "pub " } else { "" };
         let tps = format_rust_type_params(&s.type_params);
         self.line(&format!("{}struct {}{} {{", vis, s.name, tps));
@@ -931,9 +942,9 @@ impl RustGen {
             }
             self.inspect_impls.push_str(&format!(
                 "{} {{ fn smp_inspect(&self) -> String {{ let parts: Vec<String> = vec![{}]; format!(\"{}{{{{{}}}}}\", parts.join(\", \")) }} }}\n",
-                inspect_impl(&s.name, &s.type_params),
+                impl_for("SmpInspect", &s.name, &s.type_params),
                 fmt_parts.join(", "),
-                s.name,
+                self.files.plain(&s.name),
                 "{}"
             ));
         }
@@ -1050,7 +1061,9 @@ impl RustGen {
         // Emit `@soa` Soa_<Name> contiguous Structure-of-Arrays container if annotated
         if s.attrs.iter().any(|a| a.name == "soa") && s.type_params.is_empty() && s.open_rest.is_none() {
             let soa_name = format!("Soa_{}", s.name);
-            self.line("#[derive(Clone, Debug, PartialEq, Default)]");
+            let fields: &[&str] = if fields.is_empty() { &["__len"] } else { &fields };
+            let derives = with_debug(&self.files, "#[derive(Clone, Debug, PartialEq, Default)]", &soa_name, &[], fields);
+            self.line(&derives);
             self.line(&format!("{}struct {} {{", vis, soa_name));
             self.indent += 1;
             for f in &s.fields {
@@ -1119,7 +1132,7 @@ impl RustGen {
             None => format!("Self::{0} => \"{0}\".to_string()", v.name),
         });
         let body = if e.variants.is_empty() { "String::new()".to_string() } else { format!("match self {{ {} }}", arms.collect::<Vec<_>>().join(", ")) };
-        self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", inspect_impl(&e.name, &e.type_params), body));
+        self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", impl_for("SmpInspect", &e.name, &e.type_params), body));
         self.line("");
     }
 
@@ -1214,7 +1227,7 @@ impl RustGen {
         let implied = self.implied_reqs.get(&f.sig.name).cloned().unwrap_or_default();
         for c in f.sig.contracts.iter().chain(&implied).filter(|c| c.kind == ContractKind::Req) {
             let cond = self.expr_str(&c.expr);
-            self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, f.sig.name));
+            self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, self.files.plain(&f.sig.name)));
         }
         self.nums.assume_reqs(f);
         if has_fast_internal {
@@ -1337,7 +1350,8 @@ impl RustGen {
                 let cond = self.expr_str(&c.expr);
                 self.line(&format!(
                     "assert!({}, \"Schrimp postcondition failed in {}\");",
-                    cond, f.sig.name
+                    cond,
+                    self.files.plain(&f.sig.name)
                 ));
             }
             if f.sig.ret != TypeExpr::Void {
@@ -1402,7 +1416,7 @@ impl RustGen {
         self.line(&format!(
             "pub {}extern \"C\" fn {}({}){} {{",
             if slices.is_empty() { "" } else { "unsafe " },
-            sig.name,
+            self.files.plain(&sig.name),
             c_params.join(", "),
             ret_str
         ));
@@ -1581,6 +1595,10 @@ impl RustGen {
                 }
                 let v = self.expr_str(value);
                 let checked = op.bin().and_then(|b| self.check_of(b, target, value, *span));
+                // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
+                let value_first = *op != AssignOp::Set
+                    && matches!(self.ty(target), Ty::Named(..))
+                    && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
                 // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
                 if let ExprKind::Field(base, swiz) = &target.kind {
                     if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
@@ -1603,18 +1621,18 @@ impl RustGen {
                     }
                 }
                 if let ExprKind::Index(base, idx) = &target.kind {
-                    if let ExprKind::Ident(s) = &base.kind {
+                    if let Some(s) = field_path(base) {
                         let span_key = (target.span.start, target.span.end);
-                        let apart = mentions(idx, s) || !calls_nothing(idx) || !calls_nothing(value);
+                        let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
                         if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                             let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                             let i = self.proved_index_str(idx);
-                            self.line(&unchecked_store(s, apart, &i, &w.inline_tag(), checked, *op, &v));
+                            self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         } else if let Some(h) = self.hoisted.get(&span_key) {
                             let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
                             let i = self.expr_str(idx);
-                            self.line(&unchecked_store(s, apart, &i, &w.inline_tag(), checked, *op, &v));
+                            self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, *op, &v));
                             return;
                         }
                     }
@@ -1640,6 +1658,7 @@ impl RustGen {
                             "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
                             v, self.usize_str(idx), self.place_str(base), op.as_str()
                         ),
+                        _ if value_first => format!("{{ let __r = {}; {} {} __r; }}", v, t, op.as_str()),
                         _ => format!("{} {} {};", t, op.as_str(), v),
                     },
                 });
@@ -1992,7 +2011,7 @@ impl RustGen {
             end: head.end,
             inclusive: head.inclusive,
             body,
-            arrays: &self.names.arrays,
+            is_list: &|p| if p.contains('.') { self.nums.is_list(p) } else { self.names.arrays.contains(p) },
             // In blocks the index of a proved access is needed too.
             done: &|sp| self.hoisted.contains_key(sp) || !in_blocks && self.proved_index_spans.contains(sp),
             lemma_fns: &self.lemma_fns,
@@ -2022,12 +2041,22 @@ impl RustGen {
         if self.names.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
     }
 
+    /// Kind and bounds of a value. The type checker knows the type of more values than `nums`.
+    fn num(&self, e: &Expr) -> Num {
+        match (self.nums.num(e), self.ty(e)) {
+            (Num::Unknown, Ty::Int(t)) => IntTy::named(t).map_or(Num::Unknown, |t| Num::Int { ty: Some(t), range: t.values() }),
+            (Num::Unknown, Ty::Float(_) | Ty::AnyFloat) => Num::NotInt,
+            (Num::Unknown, Ty::Named(n, _)) if builtins::OPERATORS.iter().any(|o| o.on == n) => Num::NotInt,
+            (num, _) => num,
+        }
+    }
+
     /// How `l op r` has to be written so that an overflow stops the program; `None` if it cannot overflow.
     fn arith_check(&self, op: ArithOp, l: &Expr, r: &Expr, span: Span) -> Option<Checked> {
         if self.plain_arith || self.fits_proved.contains(&(span.start, span.end)) {
             return None;
         }
-        match (self.nums.num(l), self.nums.num(r)) {
+        match (self.num(l), self.num(r)) {
             (Num::NotInt, _) | (_, Num::NotInt) => None,
             (Num::Int { .. }, Num::Int { .. }) if self.nums.always_fits(op, l, r) => None,
             (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(match op {
@@ -2048,7 +2077,8 @@ impl RustGen {
         if self.plain_arith || self.fits_proved.contains(&(span.start, span.end)) {
             return None;
         }
-        match (self.nums.num(x), self.nums.num(k)) {
+        match (self.num(x), self.num(k)) {
+            (Num::NotInt, _) => None,
             (Num::Int { ty: Some(t), .. }, Num::Int { range, .. }) if range.lo >= 0 && range.hi < i128::from(t.sure_bits()) => None,
             (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(if right { "__smp_shr" } else { "__smp_shl" })),
             _ => Some(Checked::Any("__smp_shift_ok")),
@@ -2304,16 +2334,12 @@ impl RustGen {
                                 ExprKind::Str(s) => format!("{:?}", s),
                                 _ => self.expr_str(&a1.expr),
                             };
-                            return format!(
-                                "__smp_inspect_check({:?}, {}, {}, true, &({}), {})",
-                                self.source_file, a1.expr.span.start, a1.expr.span.end, val_str, exp_str
-                            );
+                            let (file, at) = self.files.local(a1.expr.span);
+                            return format!("__smp_inspect_check({:?}, {}, {}, true, &({}), {})", file.path, at.start, at.end, val_str, exp_str);
                         } else {
-                            let ins = expr.span.end.saturating_sub(1);
-                            return format!(
-                                "__smp_inspect_check({:?}, {}, {}, false, &({}), \"\")",
-                                self.source_file, ins, ins, val_str
-                            );
+                            let (file, at) = self.files.local(expr.span);
+                            let ins = at.end.saturating_sub(1);
+                            return format!("__smp_inspect_check({:?}, {}, {}, false, &({}), \"\")", file.path, ins, ins, val_str);
                         }
                     }
                     if (name == "buggify" || name == "dst_fault") && self.release && self.kind != EmitKind::TestRunner {
@@ -2465,6 +2491,9 @@ impl RustGen {
                         None => format!("{}(&{}[..], {})", c, xs, at),
                     };
                 }
+                if let Some((xs, at)) = vector_gather(callee, args) {
+                    return format!("{}(&{}[..], {})", c, self.expr_str_raw_ident(xs), self.expr_str(at));
+                }
                 // `i64::from_str_radix("7f", 16)`
                 let of_number = matches!(&callee.kind, ExprKind::Path(p) if p.len() == 2 && builtins::is_number_type(&p[0]));
                 let a: Vec<String> = args
@@ -2543,7 +2572,7 @@ impl RustGen {
                     format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
-                } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.nums.num(receiver), self.plain_arith || self.fits_proved.contains(&(expr.span.start, expr.span.end))) {
+                } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.num(receiver), self.plain_arith || self.fits_proved.contains(&(expr.span.start, expr.span.end))) {
                     // These wrap in Rust when the crate around them is built without overflow checks.
                     format!("{}.checked_{}({}).unwrap_or_else(|| __smp_overflow(\"{}\"))", r, method, a.join(", "), what)
                 } else {
@@ -2552,7 +2581,7 @@ impl RustGen {
             }
             ExprKind::Field(base, f) => {
                 let b = self.expr_str_raw_ident(base);
-                let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf");
+                let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf") || self.structs_with_len_field.contains(n);
                 if f == "len" && matches!(self.ty(base), Ty::Named(n, _) if has_field(n)) {
                     format!("{}.len", b)
                 } else if f == "len" && !self.is_struct_with_len_field(base) {
@@ -2575,7 +2604,7 @@ impl RustGen {
             }
             ExprKind::Index(base, idx) => {
                 let b = self.expr_str_raw_ident(base);
-                if let ExprKind::Ident(_) = &base.kind {
+                if field_path(base).is_some() {
                     let span_key = (expr.span.start, expr.span.end);
                     let read = |tag: String, i: String| {
                         if calls_nothing(idx) {
@@ -2715,7 +2744,11 @@ impl RustGen {
     fn place_str(&self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Ident(_) => self.expr_str_raw_ident(e),
-            ExprKind::Field(b, f) => format!("{}.{}", self.place_str(b), f),
+            ExprKind::Field(b, f) => match parse_swizzle_lanes(f).as_deref() {
+                // `v.r` is `v.x`.
+                Some([lane]) if self.infer_vec_rank(b).is_some() => format!("{}.{}", self.place_str(b), lane),
+                _ => format!("{}.{}", self.place_str(b), f),
+            },
             ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
             _ => self.plain_str(e),
         }
@@ -2893,7 +2926,9 @@ impl RustGen {
         let mode = |i: usize| params.and_then(|ps| ps.get(i)).map_or(args[i].mode, |p| p.mode);
         let is_mut = |i: usize| matches!(mode(i), ParamMode::Mut | ParamMode::Out);
         let borrowed: Vec<&str> = (0..args.len()).filter(|&i| is_mut(i)).filter_map(|i| place_root(&args[i].expr)).collect();
-        let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&');
+        // A `mut` parameter that is read here is a borrow already. A `let` would take it away.
+        let is_lent = |i: usize| matches!(&args[i].expr.kind, ExprKind::Ident(n) if self.names.mut_params.contains(n) && rendered[i] == *n);
+        let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&') && !is_lent(i);
         let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().copied().chain(closure).any(|b| mentions(&args[i].expr, b)));
         if !clash {
             return String::new();
@@ -2934,7 +2969,7 @@ impl RustGen {
         if self.plain_arith || matches!(x.kind, ExprKind::Int(_)) || self.fits_proved.contains(&(span.start, span.end)) {
             return None;
         }
-        match self.nums.num(x) {
+        match self.num(x) {
             Num::NotInt => None,
             Num::Int { .. } if self.nums.neg_always_fits(x) => None,
             Num::Int { .. } => Some(Checked::Same("__smp_neg")),
@@ -2948,7 +2983,7 @@ impl RustGen {
             indent: 0,
             kind: self.kind,
             release: self.release,
-            source_file: self.source_file.clone(),
+            files: self.files.clone(),
             fn_params: self.fn_params.clone(),
             fn_type_params: self.fn_type_params.clone(),
             fn_rets: self.fn_rets.clone(),
@@ -3011,6 +3046,9 @@ impl RustGen {
     }
 
     fn infer_vec_rank(&self, expr: &Expr) -> Option<u8> {
+        if let Ty::Named(n, _) = self.ty(expr) {
+            return vec_rank_of_type(&TypeExpr::Named(n.clone(), Vec::new()));
+        }
         match &expr.kind {
             ExprKind::Ident(name) => self.names.vec_vars.get(name).copied(),
             ExprKind::Call { callee, .. } => {
@@ -3037,7 +3075,7 @@ impl RustGen {
                     None
                 }
             }
-            ExprKind::Binary(_, l, _) => self.infer_vec_rank(l),
+            ExprKind::Binary(_, l, r) => self.infer_vec_rank(l).or_else(|| self.infer_vec_rank(r)),
             _ => None,
         }
     }
@@ -3282,7 +3320,7 @@ fn vec_rank_of_type(ty: &TypeExpr) -> Option<u8> {
     }
 }
 
-fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
+pub fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
     if name.is_empty() || name.len() > 4 {
         return None;
     }

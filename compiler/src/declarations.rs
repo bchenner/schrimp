@@ -37,9 +37,9 @@ fn decl(item: &Item) -> Option<Decl<'_>> {
 
 pub fn check_declarations(prog: &Program, diags: &mut Vec<Diagnostic>) {
     let decls: HashMap<&str, Decl> = prog.items.iter().filter_map(decl).map(|d| (d.name, d)).collect();
-    let (mut types, mut values): (HashMap<&str, usize>, HashMap<&str, usize>) = (HashMap::new(), HashMap::new());
-    for (i, item) in prog.items.iter().enumerate() {
-        let mut found = Vec::new();
+    let (mut types, mut values): (HashSet<&str>, HashSet<&str>) = (HashSet::new(), HashSet::new());
+    for item in &prog.items {
+        let found = &mut *diags;
         let (names, name, span) = match item {
             Item::Fn(f) => (&mut values, f.sig.name.as_str(), f.sig.span),
             Item::Const(c) => (&mut values, c.name.as_str(), c.span),
@@ -47,11 +47,10 @@ pub fn check_declarations(prog: &Program, diags: &mut Vec<Diagnostic>) {
             Item::Enum(e) => (&mut types, e.name.as_str(), e.span),
             _ => continue,
         };
-        if let Some(first) = names.insert(name, i) {
-            let label = if first < prog.imported { "another one with this name is imported" } else { "rename one of them" };
-            found.push(Diagnostic::error(DEFINED_TWICE, format!("`{}` is defined twice", name), span, label));
+        if !names.insert(name) {
+            found.push(Diagnostic::error(DEFINED_TWICE, format!("`{}` is defined twice", name), span, "rename one of them"));
         }
-        twice(item, &mut found);
+        twice(item, found);
         let tps: &[TypeParam] = match item {
             Item::Fn(f) => &f.sig.type_params,
             Item::Struct(s) => &s.type_params,
@@ -65,17 +64,8 @@ pub fn check_declarations(prog: &Program, diags: &mut Vec<Diagnostic>) {
             }
         }
         if let Some(d) = decl(item) {
-            check_parts(&d, &decls, &mut found);
+            check_parts(&d, &decls, found);
         }
-        if i < prog.imported {
-            // The span is an offset in the other file: show the import instead.
-            let by_name = prog.uses.iter().find(|u| u.names.iter().any(|n| n == name));
-            let at = by_name.or(prog.uses.first()).map_or(Span::new(0, 0), |u| u.span);
-            for d in &mut found {
-                *d = Diagnostic::error(&d.code, format!("in imported `{}`: {}", name, d.message), at, "run `smp check` on the imported file");
-            }
-        }
-        diags.append(&mut found);
     }
 }
 

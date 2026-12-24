@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Invalid, genArgs, genProgram, interpreter, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
+import { Invalid, genArgs, genProgram, interpreter, printInTwoFiles, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
 import { fuzzVerified } from './lib/smp-verify-fuzz.mjs';
 import { WasmModule, buildWasm, buildWasmModuleHost, parseExports, runSmp, sameOutcome, show, showOutcome } from './lib/smp-wasm.mjs';
 
@@ -39,6 +39,7 @@ if (opt.verify) {
 const CALLS_PER_FN = 12;
 const MAX_SHRINK_BUILDS = 120;
 
+const texts = (prog) => (prog.inTwoFiles ? printInTwoFiles(prog) : [printProgram(prog)]);
 let builds = 0;
 // Builds `prog` in each mode and makes every call. Returns the first disagreement, or null.
 function check(prog, calls, modes, stats) {
@@ -49,8 +50,9 @@ function check(prog, calls, modes, stats) {
   const dir = path.join(tmp, `p${builds++}`);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'fuzz.smp');
-  const src = printProgram(prog);
+  const [src, shared] = texts(prog);
   fs.writeFileSync(file, src);
+  if (shared) fs.writeFileSync(path.join(dir, 'shared.smp'), shared);
   const sigs = parseExports(src);
   try {
     for (const mode of modes) {
@@ -73,6 +75,7 @@ function check(prog, calls, modes, stats) {
         loops.measured += count(/let __smp_look = /g);
         loops.blocks += count(/while __smp_from </g);
         loops.hoisted += count(/let __smp_last = /g);
+        loops.fields += count(/\w\.\w+\.get_unchecked/g);
       }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };
       const mod = new WasmModule(b.wasm, sigs);
@@ -125,20 +128,23 @@ function shrink(prog, fail, inputs) {
 }
 
 const calls = { returned: 0, trapped: 0, skipped: 0 };
-// How many loops of the modules have indexes tested before them, have their numbers measured, and are measured in blocks.
-const loops = { hoisted: 0, measured: 0, blocks: 0 };
+// How many loops of the modules have indexes tested before them, have their numbers measured, and are measured in blocks,
+// and how many accesses to lists in structs have no test of their own.
+const loops = { hoisted: 0, measured: 0, blocks: 0, fields: 0 };
 let programs = 0;
 let failed = 0;
 for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
   const seed = SEED + programs;
   const R = rng(seed);
   let prog = genProgram(R, FNS);
+  // Every third program is two files, which must change nothing.
+  prog.inTwoFiles = seed % 3 === 0;
   const inputs = prog.fns.flatMap((f) => Array.from({ length: CALLS_PER_FN }, () => [f.name, genArgs(R, f, prog.cfg)]));
   let fail = check(prog, inputs, MODES, calls);
   if (!fail) continue;
   failed++;
   if (!opt['no-shrink']) ({ prog, fail } = shrink(prog, fail, inputs));
-  const text = printProgram(prog);
+  const text = texts(prog).join('\n// ---- shared.smp\n');
   if (opt.keep) {
     fs.mkdirSync(opt.keep, { recursive: true });
     fs.writeFileSync(path.join(opt.keep, `seed${seed}.smp`), text);
