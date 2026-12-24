@@ -948,6 +948,7 @@ class Fn {
       ['TYP007', () => 'let zz1 = Duo { left: 1 };'],
       ['TYP008', () => { const v = enumOf(); return `match ${v.name} { ${v.t.s}::V0 => {} }`; }],
       ['TYP008', () => `let zz1 = match ${ints()} { 0 => 1, 1 => 2 };`],
+      ['TYP014', () => R.pick(['break;', 'if true { cont; }'])],
     ];
     for (let i = 0; i < 40; i++) {
       const [code, make] = R.pick(makes);

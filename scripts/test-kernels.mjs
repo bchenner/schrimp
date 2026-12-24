@@ -117,7 +117,9 @@ function difference(k, line, cpu) {
 const onCpu = (wasm, k, { values }) => wasm.call(`r_${k.name}`, k.params.flatMap((p, i) => (lanes(p.ty) > 1 && !p.slice ? values[i] : [values[i]])));
 
 /// `pub fn r_<kernel>` for wasm. Its slices of vectors are slices of numbers.
-function wrapper(k) {
+function wrapper({ name, params }) {
+  // `gpu fn f(f: u32)` could not be called where `f` is that number.
+  const k = { name, params: params.map((p) => ({ ...p, name: `w_${p.name}` })) };
   const L = [...'xyzw'];
   const before = [];
   const after = [];

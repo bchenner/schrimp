@@ -41,6 +41,7 @@ pub const MISSING_FIELD: &str = "TYP007";
 pub const MISSING_ARM: &str = "TYP008";
 pub const NO_TYPE: &str = "TYP009";
 pub const NO_ABILITY: &str = "TYP013";
+pub const NO_LOOP: &str = "TYP014";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -714,6 +715,8 @@ struct Checker<'w> {
     ret: Option<Ty>,
     /// A `gpu fn`: a `usize` is a `u32` there, on the GPU and in the CPU version.
     gpu: bool,
+    /// How many loops of the function or closure are around this point.
+    loops: usize,
     /// The code after this point is not reached.
     diverged: bool,
     /// A Rust function that may not return was called: do not say that a value is missing.
@@ -755,6 +758,7 @@ impl<'w> Checker<'w> {
             loose_params: false,
             ret: None,
             gpu: false,
+            loops: 0,
             diverged: false,
             maybe_diverged: false,
             reported: HashSet::new(),
@@ -1623,13 +1627,17 @@ impl<'w> Checker<'w> {
                 self.check(cond, &Ty::Bool, Site::Cond);
                 invariants.iter().for_each(|c| self.contract(c));
                 decreases.iter().for_each(|e| self.proof(e));
+                self.loops += 1;
                 self.loop_body(body);
+                self.loops -= 1;
             }
             Stmt::ForRange { var, start, end, invariants, body, .. } => {
                 let t = self.range(start, end);
                 self.scopes.push(vec![(var.clone(), t)]);
                 invariants.iter().for_each(|c| self.contract(c));
+                self.loops += 1;
                 self.loop_body(body);
+                self.loops -= 1;
                 self.scopes.pop();
             }
             Stmt::Ret { value, span } => {
@@ -1651,7 +1659,13 @@ impl<'w> Checker<'w> {
                 }
                 self.diverged = true;
             }
-            Stmt::Break(_) | Stmt::Cont(_) => self.diverged = true,
+            Stmt::Break(span) | Stmt::Cont(span) => {
+                if self.loops == 0 {
+                    let word = if matches!(st, Stmt::Break(_)) { "break" } else { "cont" };
+                    self.report(NO_LOOP, format!("no loop is around this `{}`", word), *span, "write `ret` to leave a function or a closure");
+                }
+                self.diverged = true;
+            }
             Stmt::Expr(e) => drop(self.infer(e)),
         }
     }
@@ -1914,9 +1928,11 @@ impl<'w> Checker<'w> {
     /// Runs `f` for the body of a closure: `ret` leaves the closure, not the function.
     fn in_closure<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let ret = self.ret.take();
+        let loops = std::mem::take(&mut self.loops);
         let diverged = self.diverged;
         let r = f(self);
         self.ret = ret;
+        self.loops = loops;
         self.diverged = diverged;
         r
     }

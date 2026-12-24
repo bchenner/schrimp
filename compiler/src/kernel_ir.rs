@@ -809,6 +809,8 @@ impl<'a> Lower<'a> {
 
     fn param(&mut self, i: usize, p: &Param) {
         let writes = matches!(p.mode, ParamMode::Mut | ParamMode::Out);
+        // One error for a wrong parameter, and none where it is used.
+        self.bind(&p.name, Named::Broken);
         let kind = match &p.ty {
             TypeExpr::Slice(t) if self.k.is_kernel => match KTy::written(t) {
                 Some(KTy::Bool) => return drop(self.no::<()>(p.span, "a buffer of `bool`", "use a `[]u32` with 0 and 1")),

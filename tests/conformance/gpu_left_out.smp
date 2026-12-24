@@ -13,7 +13,7 @@ gpu fn cpu(mut out: []f32) { out[tid] = plain(1.0); }
 gpu fn renamed(mut out: []f32) { let z = out; }
 gpu fn place(mut out: []f32) { tid = 3; }
 gpu fn vecs(mut out: Vec[f32]) { }
-gpu fn structs(ps: []Point, mut out: []f32) { }
+gpu fn structs(ps: []Point, mut out: []f32) { out[tid] = ps[tid].x; }
 gpu fn list(mut out: []f32) { let t = [1.0, 2.0]; }
 gpu fn grows(mut out: []f32) { let mut v: Vec[f32] = vec_new(); v.push(1.0); }
 gpu fn point(mut out: []f32) { let p = Point { x: 1.0, y: 2.0 }; }
