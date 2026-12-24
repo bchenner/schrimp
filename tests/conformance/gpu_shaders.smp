@@ -61,6 +61,12 @@ gpu fn placed(array: []f32, filter: Vec3, flip: bool, mut out: []f32) {
 }
 //= placed_on_the_cpu([0, 2, 9], [0, 0, 0]) -> void; out=[17, 7, 17]
 pub fn placed_on_the_cpu(xs: []f32, mut out: []f32) { placed(xs, vec3(1.0, 5.0, 7.0), true, mut out); }
+// `var<uniform>` needs its word, and a slice is a name of the whole shader.
+gpu fn worded(uniform: []f32, storage: []f32, by: f32, mut read_write: []f32) {
+  read_write[tid] = uniform[tid] * by + storage[tid];
+}
+//= worded_on_the_cpu([1, 2], [3, 4], [0, 0]) -> void; out=[5, 8]
+pub fn worded_on_the_cpu(a: []f32, b: []f32, mut out: []f32) { worded(a, b, 2.0, mut out); }
 // The highest number of all is the last round of a loop.
 gpu fn last_rounds(from: u32, to: u32, mut out: []u32) {
   for i in from..=to { out[tid] += i & 7; }
@@ -79,9 +85,10 @@ pub fn k0_on_the_cpu(xs: []u32, by: u32, mut out: []u32) { k0(xs, by, mut out); 
 @workgroup(4)
 gpu fn summed(xs: []f32, mut out: []f32) {
   let all = plane_reduce_sum(xs[tid]);
+  let again = all;
   let before = plane_prefix_sum(xs[tid]);
   let first = if plane_elect() { 100.0 } else { 0.0 };
-  out[tid] = all * 10.0 + before + first + plane_shuffle(xs[tid], plane_lane_id() ^ 1);
+  out[tid] = again * 9.0 + all + before + first + plane_shuffle(xs[tid], plane_lane_id() ^ 1);
 }
 //= summed_on_the_cpu([1, 2, 3, 4, 5], [0, 0, 0, 0, 0]) -> void; out=[202, 102, 107, 109, 150]
 pub fn summed_on_the_cpu(xs: []f32, mut out: []f32) { summed(xs, mut out); }

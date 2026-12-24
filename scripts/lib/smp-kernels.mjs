@@ -410,7 +410,17 @@ function kernel(R, name, consts, helpers) {
   while (g.budget > 0) g.stmt(2);
   for (const o of g.outs) if (R.chance(0.8)) g.line(`${o.name}[tid] = ${g.value(o.loose ? 'loose' : o.ty, 3)};`);
   const decl = params.map((p) => `${p.mut ? 'mut ' : ''}${p.name}: ${p.slice ? '[]' : ''}${p.ty}`).join(', ');
-  return { name, params, size, planes, text: `${attrs.join('\n')}\ngpu fn ${name}(${decl}) {\n${g.lines.join('\n')}\n}\n` };
+  let text = `${attrs.join('\n')}\ngpu fn ${name}(${decl}) {\n${g.lines.join('\n')}\n}\n`;
+  if (R.chance(0.2)) {
+    // A slice is a name of the whole shader, where WGSL needs some words for itself.
+    const p = R.pick(params.filter((q) => q.slice));
+    const to = R.pick(['storage', 'workgroup', 'read_write', 'sampler', 'params']);
+    if (!new RegExp(`\\b${to}\\b(?!\\()`).test(text)) {
+      text = text.replace(new RegExp(`\\b${p.name}\\b`, 'g'), to);
+      p.name = to;
+    }
+  }
+  return { name, params, size, planes, text };
 }
 
 /// A program with `n` kernels.

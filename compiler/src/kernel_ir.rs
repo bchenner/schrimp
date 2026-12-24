@@ -416,7 +416,8 @@ const WGSL_NAMES: &str = "bool f16 f32 i32 u32 vec2 vec3 vec4 array atomic ptr s
 abs all any arrayLength atan2 ceil clamp cos countLeadingZeros countOneBits countTrailingZeros cross dot exp floor fract length log max \
 min mix normalize pow reverseBits round select sin smoothstep sqrt tan trunc storageBarrier workgroupBarrier subgroupAdd subgroupAll \
 subgroupAny subgroupBroadcast subgroupElect subgroupExclusiveAdd subgroupMax subgroupMin subgroupShuffle subgroupShuffleXor \
-textureDimensions textureLoad textureSampleLevel textureStore Params params Dual dual";
+textureDimensions textureLoad textureSampleLevel textureStore Params params Dual dual \
+storage uniform workgroup read write read_write rgba8unorm rgba8snorm rgba16float r32float rg32float rgba32float";
 
 const RUST_WORDS: &str = "as async await box break const continue crate do dyn else enum extern false final fn for gen if impl in let loop \
 macro match mod move mut override priv pub ref return self Self static struct super trait true try type typeof unsafe unsized use \
@@ -944,6 +945,7 @@ impl<'a> Lower<'a> {
         match st {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
             Stmt::Let { is_mut, name, ty, value, .. } => {
+                let before = self.out.len();
                 let v = self.expr(value).and_then(|v| match ty {
                     Some(t) if KTy::written(t).as_ref() != Some(&v.ty) => {
                         let Some(want) = KTy::written(t) else {
@@ -957,8 +959,9 @@ impl<'a> Lower<'a> {
                 match v {
                     Ok(v) if name == "_" => self.run(v),
                     Ok(mut v) => {
-                        // `let s = plane_any(p);` needs no second name.
-                        let last = self.out.pop_if(|s| matches!((s, &v.kind), (S::Let(t, KExpr { kind: Kind::Plane(..), .. }), Kind::Local(u)) if t == u));
+                        // `let s = plane_any(p);` needs no second name. In `let t = s;` the first one stays.
+                        let is_v = |s: &mut S| matches!((s, &v.kind), (S::Let(t, KExpr { kind: Kind::Plane(..), .. }), Kind::Local(u)) if t == u);
+                        let last = if self.out.len() > before { self.out.pop_if(is_v) } else { None };
                         if let Some(S::Let(_, plane)) = last {
                             v = plane;
                         }
