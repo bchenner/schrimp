@@ -1,0 +1,144 @@
+mod counted_while;
+// `while i + k < n { ..; i += s; }` becomes a `for` loop in --release. What it computes stays, up to the last overflow.
+
+//= up_to(3, 7) -> 7
+//= up_to(7, 7) -> 7
+//= up_to(9, 7) -> 9
+//= up_to(4294967290, 4294967295) -> 4294967295
+pub fn up_to(from: u32, n: u32) u32 { let mut i = from; while i < n { i += 1; } ret i; }
+
+//= through(3, 7) -> 8
+//= through(8, 7) -> 8
+//= through(4294967290, 4294967294) -> 4294967295
+//= through(4294967290, 4294967295) -> trap
+pub fn through(from: u32, n: u32) u32 { let mut i = from; while i <= n { i += 1; } ret i; }
+
+//= below_zero(-3, 2) -> 2
+//= below_zero(-2147483648, -2147483645) -> -2147483645
+//= below_zero(2147483645, 2147483647) -> 2147483647
+//= below_zero(5, 2) -> 5
+pub fn below_zero(from: i32, n: i32) i32 { let mut i = from; while i < n { i += 1; } ret i; }
+
+//= fours(0, 11) -> 8
+//= fours(1, 11) -> 9
+//= fours(0, 3) -> 0
+//= fours(0, 4) -> 4
+//= fours(4294967286, 4294967290) -> 4294967290
+//= fours(4294967286, 4294967295) -> trap
+//= fours(4294967293, 4294967295) -> trap
+pub fn fours(from: u32, n: u32) u32 { let mut i = from; while i + 4 <= n { i += 4; } ret i; }
+
+//= fives(0, 13) -> 10
+//= fives(0, 14) -> 15
+//= fives(2, 5) -> 2
+//= fives(2, 6) -> 7
+//= fives(4294967280, 4294967291) -> 4294967290
+//= fives(4294967280, 4294967295) -> trap
+pub fn fives(from: u32, n: u32) u32 { let mut i = from; while i + 3 < n { i += 5; } ret i; }
+
+//= small(250, 253) -> 253
+//= small(250, 255) -> trap
+//= small(251, 254) -> 254
+pub fn small(from: u8, n: u8) u8 { let mut i = from; while i < n { i += 3; } ret i; }
+
+//= pairs(1, 5) -> 4
+//= pairs(1, 2) -> 1
+//= pairs(4294967294, 4294967295) -> trap
+pub fn pairs(from: u32, n: u32) u32 { let mut i = from; while i + 2 <= n { i += 1; } ret i; }
+
+//= rounds() -> 1503
+pub fn rounds() u32 {
+  let mut s: u32 = 0;
+  let mut k: u32 = 0;
+  while k < 3 { s += 1; k += 1; }
+  let mut j: u32 = 9;
+  while j < 8 { s += 1000; j += 1; }
+  let mut m: u32 = 0;
+  while m + 9 <= 8 { s += 2000; m += 1; }
+  let mut p: u32 = 0;
+  while p + 2 <= 12 { s += 100; p += 1; }
+  let mut q: u32 = 0;
+  while q < 12 { s += 100; q += 3; }
+  ret s;
+}
+
+//= find([4, 5, 6], 5) -> 1
+//= find([4, 5, 6], 9) -> 3
+pub fn find(xs: []i32, x: i32) usize {
+  let mut i = 0;
+  while i < xs.len { if xs[i] == x { ret i; } i += 1; }
+  ret i;
+}
+
+fn skip(xs: []i32, mut at: usize) bool {
+  while at < xs.len { if xs[at] == 0 { ret true; } at += 1; }
+  ret false;
+}
+//= skipped([4, 5, 0, 7]) -> 102
+//= skipped([4, 5]) -> 2
+pub fn skipped(xs: []i32) usize { let mut at = 0; if skip(xs, mut at) { ret at + 100; } ret at; }
+
+//= grows([1, 2, 3]) -> 9
+pub fn grows(xs: []u32) usize {
+  let mut v: Vec[u32] = [];
+  let mut i = 0;
+  while i < xs.len { v.push(xs[i]); i += 1; }
+  let mut k = 0;
+  while k < v.len { if v[k] > 1 { v.push(v[k] - 1); } k += 1; }
+  ret v.len + (v[v.len - 1] as usize) + xs.len - 1;
+}
+
+//= grid([1, 2, 3, 4, 5, 6], 3, 2) -> 2060
+pub fn grid(xs: []i32, w: usize, h: usize) i32 {
+  let mut s = 0;
+  let mut y = 0;
+  while y < h {
+    let mut x = 0;
+    while x + 1 < w { s += xs[y * w + x] * xs[y * w + x + 1]; x += 1; }
+    y += 1;
+    s += (x as i32) * 1000 * (y as i32 - 1);
+  }
+  ret s + (y as i32);
+}
+
+//= too_far([1, 2, 3], 3) -> 6
+//= too_far([1, 2, 3], 4) -> trap
+pub fn too_far(xs: []i32, n: usize) i32 { let mut s = 0; let mut i = 0; while i < n { s += xs[i]; i += 1; } ret s; }
+
+//= saxpy([1, 2, 3, 4, 5, 6, 7], 2, [10, 20, 30, 40, 50, 60, 70]) -> 7; out=[12, 24, 36, 48, 60, 72, 84]
+//= saxpy([1, 2, 3, 4, 5, 6, 7], 2, [10, 20, 30, 40, 50]) -> trap
+pub fn saxpy(xs: []f32, k: f32, mut out: []f32) usize {
+  let kk = F32x4::splat(k);
+  let mut i = 0;
+  while i + 4 <= xs.len { (F32x4::load(out, i) + F32x4::load(xs, i) * kk).store(mut out, i); i += 4; }
+  while i < xs.len { out[i] += xs[i] * k; i += 1; }
+  ret i;
+}
+
+struct Part { from: usize, to: usize }
+fn wider(mut p: Part) { if p.to < 6 { p.to += 1; } }
+//= parts([1, 2, 3, 4, 5, 6, 7]) -> 26
+pub fn parts(xs: []i32) i32 {
+  let mut p = Part { from: 1, to: 3 };
+  let mut s = 0;
+  let mut i = p.from;
+  while i < p.to { s += xs[i]; i += 1; }
+  i = p.from;
+  while i < p.to { s += xs[i]; if i > 1 { wider(mut p); } i += 1; }
+  ret s + (p.to as i32) - 5;
+}
+
+// None of these comes to its last line in every round, or counts in the way it says at the top.
+//= first_even([3, 5, 6, 7]) -> 2
+pub fn first_even(xs: []i32) usize { let mut i = 0; while i < xs.len { if xs[i] % 2 == 0 { break; } i += 1; } ret i; }
+//= odd_sum([1, 2, 3, 4, 5]) -> 9
+pub fn odd_sum(xs: []i32) i32 {
+  let mut s = 0;
+  let mut i = 0;
+  while i < xs.len { if xs[i] % 2 == 0 { i += 1; cont; } s += xs[i]; i += 1; }
+  ret s;
+}
+//= halves(10) -> 5
+pub fn halves(n: u32) u32 { let mut m = n; let mut i: u32 = 0; while i < m { m -= 1; i += 1; } ret i; }
+//= jumps(10) -> 12
+pub fn jumps(n: u32) u32 { let mut i: u32 = 0; while i < n { if i == 4 { i += 3; } i += 2; } ret i + 1; }

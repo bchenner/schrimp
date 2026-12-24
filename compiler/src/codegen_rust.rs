@@ -11,6 +11,7 @@ use crate::ast_walk::{
 };
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
+use crate::counted_loops::count_while_loops;
 use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
@@ -64,6 +65,9 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         }
     }
     let (mut prog, facts) = with_number_types(prog);
+    if release {
+        count_while_loops(&mut prog, &facts);
+    }
     small_vecs_to_arrays(&mut prog);
     let prog = &prog;
     let mut g = RustGen {

@@ -14,6 +14,7 @@ mod codegen_wgsl;
 mod codegen_wheel;
 mod codegen_wit;
 mod comptime_eval;
+mod counted_loops;
 mod db;
 mod declarations;
 mod fmt;

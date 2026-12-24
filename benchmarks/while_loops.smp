@@ -1,0 +1,47 @@
+mod while_loops;
+// `while` loops that count, for scripts/bench-loops.mjs.
+pub fn saxpy4(xs: []f32, k: f32, mut out: []f32, n: usize) {
+  let kk = F32x4::splat(k);
+  let mut i = 0;
+  while i + 4 <= n { (F32x4::load(out, i) + F32x4::load(xs, i) * kk).store(mut out, i); i += 4; }
+  while i < n { out[i] += xs[i] * k; i += 1; }
+}
+pub fn wave(mut out: []f32, n: usize, step: f32) {
+  let up = F32x4::new(0.0, 1.0, 2.0, 3.0);
+  let mut i = 0;
+  while i + 4 <= n { ((F32x4::splat(i as f32) + up) * step).store(mut out, i); i += 4; }
+}
+pub fn scale(xs: []f32, mut out: []f32, n: usize, k: f32) {
+  let mut i = 0;
+  while i < n { out[i] = xs[i] * k + 1.0; i += 1; }
+}
+pub fn lines(text: []u8, n: usize) u32 {
+  let mut count: u32 = 0;
+  let mut i = 0;
+  while i < n { if text[i] == 10 { count += 1; } i += 1; }
+  ret count;
+}
+pub fn smooth(xs: []f32, mut out: []f32, w: usize, h: usize) {
+  let mut y = 1;
+  while y + 1 < h {
+    let mut x = 1;
+    while x + 1 < w {
+      let at = y * w + x;
+      out[at] = (xs[at - 1] + xs[at + 1] + xs[at - w] + xs[at + w]) * 0.25;
+      x += 1;
+    }
+    y += 1;
+  }
+}
+pub fn corners(xs: []f32, mut out: []f32, n: usize) {
+  let mut i = 0;
+  while i + 9 <= n {
+    out[i] = xs[i + 3] - xs[i]; out[i + 1] = xs[i + 4] - xs[i + 1]; out[i + 2] = xs[i + 5] - xs[i + 2];
+    i += 9;
+  }
+}
+pub fn first(xs: []u32, n: usize, x: u32) usize {
+  let mut i = 0;
+  while i < n { if xs[i] == x { ret i; } i += 1; }
+  ret n;
+}

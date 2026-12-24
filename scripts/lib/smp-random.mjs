@@ -348,7 +348,18 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     if (c < 84 && depth > 0 && (loops === 0 || cfg.nested)) return [loop(sc, depth, loops)];
     if (c < 88 && depth > 0 && cfg.whiles) {
       const w = { name: fresh('w'), ty: 'usize', kind: 'loop' };
-      const end = R.chance(0.5) ? num('usize', R.range(1, 9)) : bin('%', bound(sc), num('usize', 40));
+      const lists = vars(sc, isArray);
+      const end = lists.length && R.chance(0.4) ? len(R.pick(lists)) : R.chance(0.5) ? num('usize', R.range(1, 9)) : bin('%', bound(sc), num('usize', 40));
+      if (R.chance(0.6)) {
+        // Counts at the end of its body, so nothing in there may start the next round.
+        const [step, ahead, op] = [R.pick([1, 1, 2, 4, 5]), R.pick([0, 0, 1, 4]), R.pick(['<', '<='])];
+        const at = ahead ? bin('+', v(w), num('usize', ahead)) : v(w);
+        const count = { k: 'set', name: w.name, op: '+=', e: num('usize', step) };
+        const body = [...block([...sc, w], depth - 1, 0, R.range(1, 3)), count];
+        const first = R.chance(0.6) ? num('usize', 0) : bin('%', bound(sc), num('usize', 9));
+        if (R.chance(0.4)) sc.push(w);
+        return [{ k: 'let', name: w.name, mut: true, ty: 'usize', e: first }, { k: 'while', c: { k: 'cmp', op, l: at, r: end, ty: 'bool' }, body }];
+      }
       return [{ k: 'let', name: w.name, mut: true, ty: 'usize', e: num('usize', 0) }, {
         k: 'while', c: { k: 'cmp', op: '<', l: v(w), r: end, ty: 'bool' },
         body: [{ k: 'set', name: w.name, op: '+=', e: num('usize', 1) }, ...block([...sc, w], depth - 1, loops + 1, R.range(1, 2))],

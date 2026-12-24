@@ -140,6 +140,15 @@ const FILES = {
     ['diffuse', f32(256 * 256), 256, 256, 20, new Float32Array(256 * 256)],
     ['tally', i32(N, 30), i32(N, 30), 20],
   ],
+  while_loops: [
+    ['saxpy4', f32(N), 0.0001, f32(N), N],
+    ['wave', new Float32Array(N), N, 0.7],
+    ['scale', f32(N), new Float32Array(N), N, 0.7],
+    ['lines', u8(N), N],
+    ['smooth', f32(256 * 256), new Float32Array(256 * 256), 256, 256],
+    ['corners', f32(N), new Float32Array(N), N],
+    ['first', u32(N, 1000), N, 1000],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {

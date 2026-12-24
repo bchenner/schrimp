@@ -746,18 +746,28 @@ fn body_has_loop(b: &Block) -> bool {
     v.0
 }
 
-/// Finds statements that leave the enclosing loop (`exits`) or only this iteration (`cont`).
-struct Exits {
+/// How code leaves the loop around it (`breaks`), its function (`returns`) or only this iteration (`conts`).
+#[derive(Default)]
+pub struct Exits {
     loops: usize,
-    exits: bool,
-    conts: bool,
+    pub breaks: bool,
+    pub returns: bool,
+    pub conts: bool,
+}
+
+impl Exits {
+    pub fn of(b: &Block) -> Exits {
+        let mut v = Exits::default();
+        walk_block(&mut v, b);
+        v
+    }
 }
 
 impl Visit for Exits {
     fn stmt(&mut self, st: &Stmt) -> bool {
         match st {
-            Stmt::Ret { .. } => self.exits = true,
-            Stmt::Break(_) if self.loops == 0 => self.exits = true,
+            Stmt::Ret { .. } => self.returns = true,
+            Stmt::Break(_) if self.loops == 0 => self.breaks = true,
             Stmt::Cont(_) if self.loops == 0 => self.conts = true,
             Stmt::While { cond, body, .. } => {
                 walk_expr(self, cond);
@@ -779,21 +789,20 @@ impl Visit for Exits {
         true
     }
     fn expr(&mut self, e: &Expr) -> bool {
-        self.exits |= matches!(e.kind, ExprKind::Try(_));
+        self.returns |= matches!(e.kind, ExprKind::Try(_));
         true
     }
 }
 
 fn stmt_ends_iteration(st: &Stmt) -> bool {
-    let mut v = Exits { loops: 0, exits: false, conts: false };
+    let mut v = Exits::default();
     walk_stmt(&mut v, st);
-    v.exits || v.conts
+    v.breaks || v.returns || v.conts
 }
 
 fn body_leaves_loop(b: &Block) -> bool {
-    let mut v = Exits { loops: 0, exits: false, conts: false };
-    walk_block(&mut v, b);
-    v.exits
+    let v = Exits::of(b);
+    v.breaks || v.returns
 }
 
 /// Slices whose `.len` is compared with something that changes in the loop (`i < w.len`).
