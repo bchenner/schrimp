@@ -6,16 +6,20 @@
 // To agree is to trap in the same calls, and otherwise to return the same result and leave the same
 // slice contents behind. Guard bytes around every slice catch writes out of bounds.
 //
-// usage: node scripts/fuzz-release-diff.mjs [--seed=1] [--programs=10] [--fns=12] [--seconds=N]
+// With --verify the functions have `@verify` and contracts, and the question is whether `smp check` ever
+// proves something false: see lib/smp-verify-fuzz.mjs. --modes=none leaves out the --release build there.
+//
+// usage: node scripts/fuzz-release-diff.mjs [--verify] [--seed=1] [--programs=10] [--fns=12] [--seconds=N]
 //                                           [--modes=debug,release,module] [--keep=<dir>] [--no-shrink]
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Invalid, genArgs, genProgram, interpreter, printProgram, rng, smallerFn } from './lib/smp-random.mjs';
+import { fuzzVerified } from './lib/smp-verify-fuzz.mjs';
 import { WasmModule, buildWasm, buildWasmModuleHost, parseExports, sameOutcome, show, showOutcome } from './lib/smp-wasm.mjs';
 
-const opt = { seed: 1, programs: 10, fns: 12, seconds: Infinity, modes: 'debug,release,module', keep: null, 'no-shrink': false };
+const opt = { seed: 1, programs: 10, fns: 12, seconds: Infinity, modes: 'debug,release,module', keep: null, 'no-shrink': false, verify: false };
 for (const a of process.argv.slice(2)) {
   const m = /^--([\w-]+)(?:=(.*))?$/.exec(a);
   if (!m || !(m[1] in opt)) throw new Error(`unknown option ${a}`);
@@ -25,6 +29,11 @@ const [SEED, PROGRAMS, FNS] = [opt.seed, opt.programs, opt.fns].map(Number);
 const MODES = opt.modes.split(',');
 const deadline = Date.now() + Number(opt.seconds) * 1000;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-fuzz-'));
+if (opt.verify) {
+  const code = fuzzVerified(opt, tmp);
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(code);
+}
 const CALLS_PER_FN = 12;
 const MAX_SHRINK_BUILDS = 120;
 
