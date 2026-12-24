@@ -20,3 +20,6 @@ pub fn of_an_option(x: u32) u32 { ret or_zero(some(x)).unwrap_or(1); }
 //= of_a_list([12, 3], 0, 1) -> 11; xs=[12, -1]
 //= of_a_list([12, 0], 0, 1) -> trap
 pub fn of_a_list(mut xs: []i32, i: usize, j: usize) i32 { ratios(mut xs, i, j); ret xs[0] + xs[1]; }
+fn added[T: Num](mut a: T, b: T) T { a += b; ret a; }
+//= reads_what_it_changes(3) -> 6
+pub fn reads_what_it_changes(x: u32) u32 { let mut n = x; ret added(mut n, n); }
