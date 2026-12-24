@@ -249,11 +249,13 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     return args ? { k: 'call', fn: h.name, args: args.map((a, i) => a ?? expr(sc, h.params[i].ty, d - 1)), ty } : leaf();
   }
 
-  // `xs.iter().zip(ys.iter()).filter(|a, b| ..).map(|a, b| ..).sum()`. A parameter of a closure may hide a name of the
+  // `xs.iter().zip(ys.iter()).filter(|a, b| ..).map(|a, b| ..).sum()`, or the same over `rows[i]`. A parameter of a closure may hide a name of the
   // function, and is out of scope in the closures after it.
   function chain(sc, ty, d) {
     const all = vars(sc, isArray);
-    const a = R.pick(all);
+    const nested = cfg.rows ? vars(sc, (x) => x.kind === 'rows') : [];
+    const a = R.pick(nested.length && R.chance(0.4) ? nested : all);
+    const i = a.kind === 'rows' ? index(sc, a) : undefined;
     const other = R.chance(0.25) ? R.pick(all) : null;
     const count = !other && R.chance(0.35);
     const taken = sc.filter((x) => x.kind !== 'struct' && !isMember(x)).map((x) => x.name);
@@ -277,7 +279,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     if (R.chance(0.2)) map(anyTy());
     if (hand.length > 1 || hand[0].ty !== ty || R.chance(0.6)) map(ty);
     filter(0.15);
-    return { k: 'sum', arr: a.name, other: other?.name, count, steps, ty };
+    return { k: 'sum', arr: a.name, i, other: other?.name, count, steps, ty };
   }
 
   // The lists and structs a helper asks for, with null for its numbers. Null if there is nothing to give it, or
@@ -699,7 +701,7 @@ export function printProgram(prog) {
       case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'comptime': return `comptime { ${ex(e.x)} }`;
-      case 'sum': return `${e.arr}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.sum()`;
+      case 'sum': return `${e.arr}${e.i ? `[${ex(e.i)}]` : ''}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.sum()`;
       default: throw new Error(e.k);
     }
   }
@@ -860,7 +862,8 @@ export function interpreter(prog) {
         case 'call': step(); return run(callee(e.fn), e.args.map(ev));
         case 'comptime': return ev(e.x);
         case 'sum': {
-          const [a, b] = [e.arr, e.other].map((n) => n && find(n, null, true).data);
+          const [whole, b] = [e.arr, e.other].map((n) => n && find(n, null, true).data);
+          const a = e.i ? whole[at({ data: whole }, ev(e.i))] : whole;
           let total = 0n;
           for (let i = 0; i < Math.min(a.length, b ? b.length : a.length); i++) {
             step();
