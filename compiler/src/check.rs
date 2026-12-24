@@ -68,6 +68,7 @@ pub fn check_program_with_options(
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
     check_gpu_numbers(prog, &mut diags);
+    check_reserved_names(prog, &mut diags);
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -2243,6 +2244,72 @@ fn check_unsafe_gpu_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>
         }
         ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_unsafe_gpu_expr(inner, fn_name, diags),
         _ => {}
+    }
+}
+
+/// Words of Rust that Schrimp's own grammar takes as a name. Schrimp code becomes Rust code with the same names.
+const RUST_WORDS: &[&str] = &[
+    "Self", "abstract", "async", "await", "become", "box", "continue", "crate", "do", "dyn", "extern", "final", "gen", "impl", "loop",
+    "macro", "override", "priv", "ref", "return", "self", "static", "super", "trait", "try", "type", "typeof", "unsized", "virtual",
+    "where", "yield",
+];
+
+fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    struct Names(Vec<(String, Span)>);
+    impl Visit for Names {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            match st {
+                Stmt::Let { name, name_span, .. } => self.0.push((name.clone(), *name_span)),
+                Stmt::ForRange { var, span, .. } => self.0.push((var.clone(), *span)),
+                _ => {}
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Closure { params, .. } => self.0.extend(params.iter().map(|p| (p.clone(), e.span))),
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        if let Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } = &a.pattern {
+                            self.0.push((n.clone(), a.span));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+    let mut names = Names(Vec::new());
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                names.0.push((f.sig.name.clone(), f.sig.span));
+                names.0.extend(f.sig.params.iter().map(|p| (p.name.clone(), p.span)));
+                walk_block(&mut names, &f.body);
+            }
+            Item::Struct(s) => {
+                names.0.push((s.name.clone(), s.span));
+                names.0.extend(s.fields.iter().map(|f| (f.name.clone(), f.span)));
+            }
+            Item::Enum(e) => {
+                names.0.push((e.name.clone(), e.span));
+                names.0.extend(e.variants.iter().map(|v| (v.name.clone(), v.span)));
+            }
+            Item::Const(c) => names.0.push((c.name.clone(), c.span)),
+            Item::Test(t) => walk_block(&mut names, &t.body),
+            Item::Declare(_) | Item::Spec(_) | Item::PluginInterface(_) | Item::ExternC { .. } => {}
+        }
+    }
+    for (name, span) in names.0 {
+        if RUST_WORDS.contains(&name.as_str()) {
+            diags.push(Diagnostic::error(
+                "NAM007",
+                format!("`{}` cannot be a name: it is a word of Rust, which Schrimp code is compiled to", name),
+                span,
+                format!("write `{}_`, for example", name),
+            ));
+        }
     }
 }
 

@@ -65,7 +65,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
 
 ### Bit Operations (CPU)
 
@@ -201,7 +201,7 @@ mod video;use std::gpu{Buf,Dev,Gpu,View};
 sealed spec BlendSpec{gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0 @ref(blend_cpu)@prec(ulp<=1)}
 fn blend_cpu[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32){for i:Index[N] in 0..N{let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
 gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0{for i:Index[N] in tile::range(N){let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
-pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut do=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut do.view(),t);g.down(move do)}).join()}
+pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut dst=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut dst.view(),t);g.down(move dst)}).join()}
 ```
 
 ### Same Code After `Schrimp fmt --human` (Zero Semantic Diff)
@@ -251,9 +251,9 @@ pub fn render_frame[const N: usize](
   gpu.graph(|g| {
     let da = g.up(move a);
     let db = g.up(move b);
-    let mut do = g.alloc[u8, [N]]();
-    g.launch(blend, da.view(), db.view(), mut do.view(), t);
-    g.down(move do)
+    let mut dst = g.alloc[u8, [N]]();
+    g.launch(blend, da.view(), db.view(), mut dst.view(), t);
+    g.down(move dst)
   }).join()
 }
 ```

@@ -24,6 +24,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | Code | Meaning | Exact Fix |
 | :--- | :--- | :--- |
 | `NAM001–006` | Undefined variable / function / method / field / type / enum variant | Use the suggested name, declare it, or import it with `use mod::{name};` |
+| `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
 | `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
