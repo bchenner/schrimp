@@ -35,6 +35,8 @@ pub struct Ownership {
     pub ref_arms: HashMap<String, HashSet<ArmSpan>>,
     /// The closures without parameters that take what they use: `move ||` in Rust.
     pub taking: HashMap<String, HashSet<ArmSpan>>,
+    /// Arguments that a `move` parameter gets a copy of: the value copies, and the call does not say `move`.
+    pub copied: HashSet<ArmSpan>,
 }
 
 struct World<'a> {
@@ -85,6 +87,9 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
         if !types.with_errors.contains(&name) && i >= prog.imported {
             diags.sort_by_key(|d| d.span.start);
             out.diags.append(&mut diags);
+        }
+        if i >= prog.imported {
+            out.copied.extend(b.copied);
         }
         out.ref_arms.insert(name.clone(), b.ref_arms);
         out.taking.insert(name, b.taking);
@@ -178,6 +183,7 @@ struct Loan {
     place: Place,
     is_mut: bool,
     span: Span,
+    by_closure: bool,
 }
 
 /// What a value borrows: a loan of its own, or whatever a variable holds.
@@ -242,6 +248,8 @@ struct Body<'a> {
     /// Closures without parameters that stay in the function, and those that do not.
     staying: HashSet<ArmSpan>,
     taking: HashSet<ArmSpan>,
+    /// Numbers and the like that a `move` parameter gets a copy of.
+    copied: HashSet<ArmSpan>,
     /// Closures whose second parameter is a `mut` slice from the runtime.
     gets_chunks: HashSet<ArmSpan>,
     reported: HashSet<(String, usize)>,
@@ -358,6 +366,7 @@ impl<'a> Body<'a> {
             passed_on: HashSet::new(),
             staying: HashSet::new(),
             taking: HashSet::new(),
+            copied: HashSet::new(),
             reported: HashSet::new(),
         }
     }
@@ -894,7 +903,7 @@ impl<'a> Body<'a> {
     }
 
     fn loan(&mut self, place: Place, is_mut: bool, span: Span) -> Src {
-        self.loans.push(Loan { place, is_mut, span });
+        self.loans.push(Loan { place, is_mut, span, by_closure: false });
         let id = self.loans.len() - 1;
         self.act(Act::Borrow(id));
         Src::Loan(id)
@@ -1211,6 +1220,10 @@ impl<'a> Body<'a> {
         let mut held = vec![usize::MAX; args.len()];
         for i in order {
             let a = &args[i].expr;
+            let ty = self.ty(a);
+            if uses[i] == ArgUse::Take && args[i].mode != ParamMode::Move && !matches!(ty, Ty::Slice(_)) && self.copies(&ty) == Some(true) {
+                self.copied.insert((a.span.start, a.span.end));
+            }
             let srcs = match uses[i] {
                 // Codegen writes `&5`, but nothing that is returned can come from a number.
                 ArgUse::Read if matches!(self.ty(a), Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat) => self.value(a, ""),
@@ -1260,7 +1273,7 @@ impl<'a> Body<'a> {
                 Some(c) if c.once => self.act(Act::Move(place, callee.span, "the closure uses up what it took, so it runs only once")),
                 Some(c) if c.changes => {
                     let l = self.loan(place, true, callee.span);
-                    let t = self.temp(vec![l], callee.span);
+                    let t = self.temp(vec![l, Src::Of(f)], callee.span);
                     self.act(Act::Use(t));
                 }
                 _ => self.act(Act::Read(place, callee.span)),
@@ -1318,7 +1331,12 @@ impl<'a> Body<'a> {
     fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg], e: &Expr) -> Vec<Src> {
         let on = self.ty(receiver);
         let ret = self.ty(e);
-        if let Some((xs, at)) = vector_store(method, args) {
+        let store = match args {
+            // `mut` in front may be missing.
+            [xs, at] if method == "store" && matches!(&on, Ty::Named(n, _) if simd_type(n).is_some()) => Some((&xs.expr, &at.expr)),
+            _ => vector_store(method, args),
+        };
+        if let Some((xs, at)) = store {
             self.value(receiver, "");
             self.value(at, "");
             let (srcs, _) = self.borrow_mut(xs);
@@ -1429,6 +1447,7 @@ impl<'a> Body<'a> {
         self.ref_arms.extend(inner.ref_arms.iter().copied());
         self.value_arms.extend(inner.value_arms.iter().copied());
         self.taking.extend(inner.taking.iter().copied());
+        self.copied.extend(inner.copied.iter().copied());
         self.taken.extend(inner.taken.iter().copied().filter(|l| *l < outside));
 
         // What the body does with the variables around it.
@@ -1492,6 +1511,9 @@ impl<'a> Body<'a> {
                 }
                 _ => {
                     srcs.push(self.loan(place, is_mut, *span));
+                    if let Some(l) = self.loans.last_mut() {
+                        l.by_closure = true;
+                    }
                     srcs.push(Src::Of(p.local));
                 }
             }
@@ -1681,7 +1703,9 @@ impl<'a> Body<'a> {
         let Some(((_, path), (at, how))) = hit else { return };
         let part = path.len() > p.path.len();
         let (at, how) = (*at, *how);
-        self.moved(p, span, at, how, part);
+        // `v[1]` after `v` moved: `v` is what is gone.
+        let gone = Place { local: p.local, path: p.path[..path.len().min(p.path.len())].to_vec() };
+        self.moved(&gone, span, at, how, part);
     }
 
     fn moved(&mut self, p: &Place, span: Span, at: Span, how: &str, part: bool) {
@@ -1702,6 +1726,12 @@ impl<'a> Body<'a> {
             return;
         }
         let shown = self.show(p);
+        if loan.by_closure {
+            let msg = format!("`{}` {} while a closure that uses it is still in use", shown, if changes { "changes" } else { "is read" });
+            let label = "do it after the last call of the closure, or give the closure a parameter".to_string();
+            self.report(IN_USE, span, msg, label, Some((loan.span, "the closure uses it here")));
+            return;
+        }
         let (msg, label) = if loan.is_mut {
             (format!("`{}` is used while a `mut` slice of it is still in use", shown), "use it after the last use of the slice".to_string())
         } else {

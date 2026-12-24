@@ -1,4 +1,4 @@
-//! reject NAM003 x7
+//! reject NAM003 x8
 mod undefined_method;
 
 struct Point { x: i32 }
@@ -13,3 +13,4 @@ pub fn on_map() i32 { let mut m: DetMap[str, i32] = det_map_new(); m.put("a", 1)
 
 // Rust methods that work without a Schrimp signature.
 pub fn from_rust(v: Vec[u32]) u32 { let n: u32 = v.iter().map(|x| x.reverse_bits()).sum(); ret n.swap_bytes(); }
+pub fn on_a_point(p: Vec3) f32 { ret p.length(); }

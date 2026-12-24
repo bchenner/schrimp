@@ -69,6 +69,18 @@ pub fn get(i: usize) u32 { let v: Vec[u32] = [1, 2]; ret v.get(i).unwrap_or(0); 
 //= other_name([4, 5]) -> 9
 pub fn other_name(xs: []u32) u32 { let ys = xs; let s = S { n: 1, v: copy(ys) }; ret total(s); }
 fn total(s: S) u32 { let t = s; ret t.v[0] + t.v[1]; }
+fn same[T](move x: T) T { ret x; }
+fn less(move n: u32) u32 { ret n - 1; }
+//= numbers_copy(5) -> 34
+pub fn numbers_copy(k: u32) u32 { let mut n = k; n = same(n); n += same(n); let a = less(n); ret n + a + same(k) + less(k) + same(n) - 4; }
+//= cut(2) -> 3
+pub fn cut(n: usize) usize { let mut s = "abcdef"; s.truncate(n + 1); ret s.len; }
+//= compared_with_new() -> 11
+pub fn compared_with_new() u32 { let v: Vec[str] = ["a"]; let w: Vec[Vec[u8]] = [[]]; let a = if v == vec_new() || [] == v { 0 } else { 1 }; ret if w == [vec_new()] { a + 10 } else { a }; }
+//= key_from_itself() -> 14
+pub fn key_from_itself() u32 { let mut m: DetMap[str, u32] = DetMap::new(); let k = "k"; m.insert(copy(k), 4); m.insert("n", m.get_or(k, m.len() as u32) + 10); ret m.get_or("n", 0); }
+//= nested_numbers(1) -> 3
+pub fn nested_numbers(i: usize) i64 { let t = [[1, 2], [3, 4]]; let o = [some(1.5)]; let a = t[i][0].wrapping_mul(1); ret a + (o[0].unwrap().floor() as i64) - 1; }
 //= option_of_slice([4, 5]) -> 5
 pub fn option_of_slice(xs: []u32) u32 { let o: Option[[]u32] = tail(xs); ret match o { Some(p) => p[0], None => 0 }; }
 fn tail(xs: []u32) Option[[]u32] { if xs.len < 2 { ret None; } ret some(xs[1..]); }

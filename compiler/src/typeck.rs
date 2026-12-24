@@ -675,6 +675,8 @@ struct Checker<'w> {
     bindings: Vec<(Span, Ty)>,
     /// Variables without a declared type, and closures: what they are, and the type found.
     untyped: Vec<(Span, String, Ty)>,
+    /// Values whose type parameters come from their use: `vec_new()`, `None`, a call of a generic function.
+    made: Vec<(Span, String, Ty)>,
     waiting: Vec<Waiting>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
@@ -715,6 +717,7 @@ impl<'w> Checker<'w> {
             as_slices: HashSet::new(),
             bindings: Vec::new(),
             untyped: Vec::new(),
+            made: Vec::new(),
             waiting: Vec::new(),
             shifts: Vec::new(),
             tps: Vec::new(),
@@ -797,6 +800,7 @@ impl<'w> Checker<'w> {
         self.block(&f.body, Some((&ret, site)));
         if f.sig.is_comptime {
             self.untyped.clear();
+            self.made.clear();
         }
     }
 
@@ -836,7 +840,9 @@ impl<'w> Checker<'w> {
             return;
         }
         let mut told = HashSet::new();
-        for (span, what, ty) in std::mem::take(&mut self.untyped) {
+        let names = std::mem::take(&mut self.untyped);
+        let named = names.len();
+        for (i, (span, what, ty)) in names.into_iter().chain(std::mem::take(&mut self.made)).enumerate() {
             let mut open = Vec::new();
             self.open_vars(&ty, &mut open);
             if open.iter().any(|v| self.vars[*v].loose) || !open.iter().fold(false, |new, v| told.insert(*v) || new) {
@@ -845,6 +851,7 @@ impl<'w> Checker<'w> {
             let msg = format!("nothing in the function tells the type of {}", what);
             let label = match ty {
                 Ty::Fn(..) => "call it, or take the parameter out".to_string(),
+                _ if i >= named => format!("found `{}`: give the value a name with a type, as in `let x: Vec[u32] = ..`", self.deep(&ty)),
                 _ => format!("found `{}`: write the type after the name, as in `let x: Vec[u32] = ..`", self.deep(&ty)),
             };
             self.report(NO_TYPE, msg, span, label);
@@ -1618,7 +1625,13 @@ impl<'w> Checker<'w> {
             }
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Str(_) => Ty::Str,
-            ExprKind::Ident(n) => self.variable(n, e.span),
+            ExprKind::Ident(n) => {
+                let t = self.variable(n, e.span);
+                if n == "None" && self.local(n).is_none() {
+                    self.made.push((e.span, "`None`".to_string(), t.clone()));
+                }
+                t
+            }
             ExprKind::Path(segs) => self.path(segs, e.span),
             ExprKind::Unary(op, x) => self.unary(*op, x, e.span),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span),
@@ -1632,7 +1645,11 @@ impl<'w> Checker<'w> {
             ExprKind::ArrayLit(es) => {
                 let elem = self.fresh(Kind::Any);
                 self.elements(es, &elem);
-                Ty::Vec(Box::new(elem))
+                let t = Ty::Vec(Box::new(elem));
+                if es.is_empty() {
+                    self.made.push((e.span, "`[]`".to_string(), t.clone()));
+                }
+                t
             }
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, None),
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, None),
@@ -1645,6 +1662,12 @@ impl<'w> Checker<'w> {
             ExprKind::Closure { params, body } => self.closure(params, body, e.span, &[]),
             ExprKind::Try(x) => {
                 let t = self.infer(x);
+                if let Ty::Result(t, _) = self.shallow(&t) {
+                    if let Ty::Var(v) = self.shallow(&t) {
+                        // `err(e)?` leaves here, so its value needs no type.
+                        self.vars[v].loose = true;
+                    }
+                }
                 match self.seen(&t) {
                     Ty::Option(t) | Ty::Result(t, _) => *t,
                     t if is_number(&t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Vec(_) | Ty::Slice(_)) => {
@@ -1670,7 +1693,7 @@ impl<'w> Checker<'w> {
 
     /// Not evaluated yet. `ret` gives the value of the block.
     fn comptime(&mut self, b: &Block, want: &Ty, site: Site) -> Ty {
-        let untyped = self.untyped.len();
+        let (untyped, made) = (self.untyped.len(), self.made.len());
         self.in_closure(|c| {
             c.ret = Some(want.clone());
             let waiting = c.waiting.len();
@@ -1682,6 +1705,7 @@ impl<'w> Checker<'w> {
         });
         // Only the result reaches Rust.
         self.untyped.truncate(untyped);
+        self.made.truncate(made);
         want.clone()
     }
 
@@ -2203,7 +2227,16 @@ impl<'w> Checker<'w> {
             let want = self.runtime_closure(name, args, i).unwrap_or_else(|| subst(pty, &map));
             self.check(&a.expr, &want, Site::Arg(name, i, pname));
         }
-        subst(&sig.ret, &map)
+        let ret = subst(&sig.ret, &map);
+        let params = Ty::Named(name.to_string(), map.iter().filter(|(n, _)| *n != "Self").map(|(_, t)| t.clone()).collect());
+        let mut open = Vec::new();
+        self.open_vars(&params, &mut open);
+        if !open.is_empty() {
+            let what = format!("`{}({})`", name, if args.is_empty() { "" } else { ".." });
+            let of_ret = { let mut v = Vec::new(); self.open_vars(&ret, &mut v); !v.is_empty() };
+            self.made.push((span, what, if of_ret { ret.clone() } else { params }));
+        }
+        ret
     }
 
     /// What the runtime gives to argument `i`, if that is a closure.
@@ -2421,7 +2454,9 @@ impl<'w> Checker<'w> {
             return Lookup::NameOnly;
         }
         let own_type = self.is_user_type(t);
-        if groups.is_empty() && !own_type {
+        // `Vec3` and the like have fields and operators, and no methods.
+        let bare = !self.gpu && matches!(t, Ty::Named(n, _) if matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Vec2u" | "Vec3u"));
+        if groups.is_empty() && !own_type && !bare {
             return Lookup::NoIdea;
         }
         Lookup::Missing(groups.iter().flat_map(|(g, _)| g.rows.iter().map(|r| r.name()).chain(g.also.iter().copied())).collect())
@@ -2774,7 +2809,7 @@ mod tests {
             if let (Some(t), Some(n)) = (&of, l.trim_start().strip_prefix("pub ").and_then(|_| fn_name(l.trim_start()))) {
                 found += 1;
                 let g = ix.methods.get(t.as_str());
-                if !g.is_some_and(|g| g.rows.iter().chain(&g.statics).any(|r| r.name() == n)) {
+                if !n.starts_with("__smp") && !g.is_some_and(|g| g.rows.iter().chain(&g.statics).any(|r| r.name() == n)) {
                     missing.push(format!("{}.{}", t, n));
                 }
             }

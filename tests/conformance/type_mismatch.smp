@@ -1,4 +1,4 @@
-//! reject TYP001 x16
+//! reject TYP001 x17
 mod type_mismatch;
 
 struct Point { x: f32 }
@@ -10,6 +10,7 @@ pub fn declared() i32 { let x: i32 = "a"; ret 0; }
 pub fn argument(x: i64) u32 { ret takes(x, "a"); }
 pub fn builtin_argument(x: u64) u32 { ret shr_u32(x, 3); }
 pub fn method_argument(v: Vec[i32], k: i32) i32? { ret v.get(k).cloned(); }
+pub fn text_method_argument(mut s: str, k: u8) { s.truncate(k); }
 pub fn returned(x: f64) f32 { ret x; }
 pub fn returned_at_end(x: i32) bool { x }
 pub fn returned_from_branch(c: bool) i32 { if c { 1 } else { "b" } }

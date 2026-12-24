@@ -228,11 +228,18 @@ if (opt.wrong) {
   for (; stats.programs < opt.programs && Date.now() < deadline; stats.programs++) {
     const seed = opt.seed + stats.programs;
     const prog = genProgram(rng(seed), 'wrong', { fns: 2, reckless: 0, wrong: true });
-    const { code, text } = prog.wrong;
+    const { code, text, line } = prog.wrong;
     const last = prog.fns[prog.fns.length - 1].name;
     const errors = check(prog, prog.fns, path.join(tmp, 'wrong.smp'));
     stats.rejected[code] = (stats.rejected[code] ?? 0) + 1;
     if (errors.some((e) => e.fn === last && e.code === code)) continue;
+    // Another error in the function may hide this one, so without the statement it has to be right.
+    line.text = '';
+    if (check(prog, prog.fns, path.join(tmp, 'wrong.smp')).some((e) => e.fn === last)) {
+      stats.hidden = (stats.hidden ?? 0) + 1;
+      continue;
+    }
+    line.text = text;
     failed++;
     if (failed <= opt.show) console.log(`\n=== seed ${seed}: \`${text}\` must be ${code}, got [${errors.map((e) => e.code)}] ===\n${printProgram(prog)}`);
   }

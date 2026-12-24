@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -99,6 +100,7 @@ pub fn emit_rust_with_source(
         str_consts: HashSet::new(),
         slice_consts: HashSet::new(),
         facts: Rc::new(facts),
+        full_types: Cell::new(false),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -510,6 +512,8 @@ struct RustGen {
     slice_consts: HashSet<String>,
     /// What the type and ownership checks found out.
     facts: Rc<Facts>,
+    /// Inside a comparison: `vec_new()` gets its type.
+    full_types: Cell<bool>,
 }
 
 impl RustGen {
@@ -1797,8 +1801,25 @@ impl RustGen {
         }
     }
 
+    /// `Vec::<u32>` where Rust needs to be told, and `Vec` elsewhere.
+    fn vec_path(&self, e: &Expr) -> String {
+        let of = match self.ty(e) {
+            Ty::Vec(t) if self.full_types.get() => t.written(self.facts.is_complete(&self.current_fn_name)),
+            _ => None,
+        };
+        of.map_or("Vec".to_string(), |t| format!("Vec::<{}>", rust_type_in_scope(&t, ParamMode::Move, &self.current_type_params)))
+    }
+
     /// One side of a comparison, as a value of its own type.
     fn compared(&self, e: &Expr, equal: bool) -> String {
+        // Rust compares lists of different types, so the other side does not tell the type of `vec_new()`.
+        let before = self.full_types.replace(true);
+        let s = self.compared_str(e, equal);
+        self.full_types.set(before);
+        s
+    }
+
+    fn compared_str(&self, e: &Expr, equal: bool) -> String {
         match &e.kind {
             ExprKind::Str(s) if equal => format!("{:?}", s),
             ExprKind::Ident(n) if self.names.refs.contains(n) => format!("(*{})", n),
@@ -1998,11 +2019,11 @@ impl RustGen {
                         return format!("({}).to_owned()", self.expr_str_raw_ident(&args[0].expr));
                     }
                     if name == "vec_new" {
-                        return "Vec::new()".to_string();
+                        return format!("{}::new()", self.vec_path(expr));
                     }
                     if name == "vec_with_cap" {
                         let cap = args.first().map(|a| self.usize_str(&a.expr)).unwrap_or_else(|| "0".to_string());
-                        return format!("Vec::with_capacity({})", cap);
+                        return format!("{}::with_capacity({})", self.vec_path(expr), cap);
                     }
                     if name == "vec_filled" {
                         let val = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "0".to_string());
@@ -2088,18 +2109,22 @@ impl RustGen {
                 }
                 let mut a: Vec<String> = args.iter().enumerate().map(|(i, arg)| self.method_arg(class, method, i, arg)).collect();
                 let special = simd_lanes(method, args).is_some() || vector_store(method, args).is_some();
+                let lent_key = matches!(class, "DetMap" | "FastDetMap")
+                    && builtins::borrows_arg(class, method, 0)
+                    && a.first().is_some_and(|k| self.is_borrowed_key(&args[0], k));
+                let prefix = if lent_key { "__smp_" } else { "" };
                 if !special && self.args_before_receiver(receiver, class, method, args) {
                     let mut first = String::new();
                     for (i, x) in a.iter_mut().enumerate() {
                         first.push_str(&format!("let __a{} = {}; ", i, x));
                         *x = format!("__a{}", i);
                     }
-                    return format!("{{ {}{}.{}({}) }}", first, r, method, a.join(", "));
+                    return format!("{{ {}{}.{}{}({}) }}", first, r, prefix, method, a.join(", "));
                 }
                 if gives_value(receiver, method) {
                     return format!("{}.{}({}).cloned()", r, method, a.join(", "));
                 }
-                if matches!(class, "DetMap" | "FastDetMap") && builtins::borrows_arg(class, method, 0) && a.first().is_some_and(|k| self.is_borrowed_key(&args[0], k)) {
+                if lent_key {
                     return format!("{}.__smp_{}({})", r, method, a.join(", "));
                 }
                 if method == "len" && a.is_empty() {
@@ -2245,6 +2270,7 @@ impl RustGen {
                 }
                 format!("{} {{ {} }}", name, fs.join(", "))
             }
+            ExprKind::ArrayLit(elems) if elems.is_empty() && self.full_types.get() => format!("{}::new()", self.vec_path(expr)),
             ExprKind::ArrayLit(elems) => {
                 let es: Vec<String> = elems.iter().map(|e| self.part_str(e, expr)).collect();
                 format!("vec![{}]", es.join(", "))
@@ -2551,6 +2577,7 @@ impl RustGen {
             str_consts: self.str_consts.clone(),
             slice_consts: self.slice_consts.clone(),
             facts: Rc::clone(&self.facts),
+            full_types: self.full_types.clone(),
         }
     }
 

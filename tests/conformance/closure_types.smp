@@ -1,0 +1,23 @@
+mod closure_types;
+
+// The first call of a closure gives its parameters their types, and what is done in the body may need them.
+
+struct P { x: f32, v: Vec[i64] }
+
+//= method_of_a_number(3) -> 24
+pub fn method_of_a_number(k: u32) u32 { let f = |a, b| a.wrapping_mul(b) + a; ret f(k, 7); }
+//= method_of_a_float(2) -> 5
+pub fn method_of_a_float(k: i32) i32 { let f = |a| a.floor() + 1.0; ret f(k as f32 + 2.5) as i32; }
+//= field(2) -> 9
+pub fn field(k: i64) i64 { let f = |p, i| p.v[i] * k; ret f(P { x: 1.0, v: [4, 5] }, 1) - 1; }
+//= given_by_the_result(4) -> 1
+pub fn given_by_the_result(k: u8) u8 { let f = |a| if a > 3 { 1 } else { 0 }; let r: u8 = f(k); ret r; }
+//= changes_what_it_uses(3) -> 9
+pub fn changes_what_it_uses(k: u32) u32 { let mut n: u32 = 0; let mut f = || { n += k; n }; f(); f(); f(); ret n; }
+//= reads_and_leaves(3) -> 5
+pub fn reads_and_leaves(k: u32) u32 { let v: Vec[u32] = [1, k]; let f = || v[1]; ret f() + v[0] + v.len as u32 - 1; }
+//= of_a_parameter(3) -> 8
+pub fn of_a_parameter(k: u32) u32 { let mut n = k; add(mut n); ret n; }
+fn add(mut n: u32) { let mut f = |x| { n += x; n }; let a = f(2); n = n.max(a); n = n.min(n) + 3; }
+//= calls_another(2) -> 7
+pub fn calls_another(k: i64) i64 { let f = |x| x + k; let g = |y| f(y) * 2 - 1; ret g(2); }

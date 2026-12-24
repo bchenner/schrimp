@@ -682,7 +682,9 @@ pub fn check_program_with_options(
     // 5. Undefined names and type errors (NAM001-006, TYP001-008)
     let types = check_types(prog);
     // 6. Values that moved, are borrowed or are gone (OWN002, OWN003, OWN007-009)
-    for d in check_ownership(prog, &types).diags {
+    let ownership = check_ownership(prog, &types);
+    diags.retain(|d| d.code != "OWN002" || !d.secondary.iter().any(|s| ownership.copied.contains(&(s.span.start, s.span.end))));
+    for d in ownership.diags {
         if !diags.iter().any(|o| o.span.start == d.span.start && o.code.starts_with("OWN")) {
             diags.push(d);
         }

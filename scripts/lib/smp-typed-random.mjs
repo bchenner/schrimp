@@ -279,9 +279,10 @@ class Fn {
     return text;
   }
 
-  index() {
+  /// `x[i]` takes every integer type, and a method or a range only `usize`.
+  index(any = true) {
     if (this.R.chance(0.6)) return String(this.R.int(4));
-    const i = this.places('read', (t) => t.k === 'int').filter((p) => p.path === '' && this.readable(p.root));
+    const i = this.places('read', (t) => (any ? t.k === 'int' : t === USIZE)).filter((p) => p.path === '' && this.readable(p.root));
     if (!i.length || this.R.chance(0.2)) return 'STEPS';
     return this.use(this.R.pick(i), 'read');
   }
@@ -725,16 +726,22 @@ class Fn {
     const { R } = this;
     const p = this.placeToChange((x) => x.k === 'vec' || x.k === 'slice' || x.k === 'map' || x === STR || x.k === 'opt');
     const e = (t) => this.expr(t, 1);
-    const n = () => this.index();
+    const n = () => this.index(false);
+    // The receiver cannot be lent to its own method.
+    const beside = (make) => {
+      const { moved } = p.root;
+      p.root.moved = this.reckless === 0;
+      try { return make(); } finally { p.root.moved = moved; }
+    };
     const ways = {
       vec: () => R.pick([
         () => `push(${e(p.t.of)})`, () => `push(${e(p.t.of)})`, () => `insert(${n()}, ${e(p.t.of)})`, () => `remove(${n()})`, () => 'pop()',
         () => `truncate(${n()})`, () => 'clear()', () => `swap(${n()}, ${n()})`, () => 'reverse()', () => `resize(${n()}, ${e(p.t.of)})`,
-        () => `extend_from_slice(${this.borrowed(slice(p.t.of))})`,
+        () => `extend_from_slice(${beside(() => this.borrowed(slice(p.t.of)))})`,
       ])(),
       slice: () => R.pick([() => `swap(${n()}, ${n()})`, () => 'reverse()', () => `fill(${e(p.t.of)})`, () => `swap(0, ${p.text.includes('[]') ? 1 : `${p.text}.len - 1`})`])(),
       map: () => R.pick([() => `insert(${e(p.t.key)}, ${e(p.t.val)})`, () => `remove(${this.keyFor(p.t.key)})`])(),
-      str: () => R.pick([() => `push_str(${this.text()})`, () => 'clear()', () => `truncate(${n()})`])(),
+      str: () => R.pick([() => `push_str(${beside(() => this.text())})`, () => 'clear()', () => `truncate(${n()})`])(),
       opt: () => R.pick([() => 'take()', () => `replace(${e(p.t.of)})`])(),
     };
     const call = ways[p.t.k]();
@@ -767,7 +774,7 @@ class Fn {
   loop(d) {
     const { R } = this;
     const count = R.chance(0.7);
-    const head = count ? `0..${this.index()}` : `${this.cond(1)}`;
+    const head = count ? `0..${this.index(false)}` : `${this.cond(1)}`;
     this.loops++;
     try {
       return this.scoped(() => {
@@ -830,14 +837,15 @@ class Fn {
     if (ret.k === 'slice') params[0] = { name: params[0].name, t: R.chance(0.7) ? ret : vec(ret.of), mode: R.pick(['read', 'read', 'mut']) };
     this.sig = { ret };
     for (const x of params) {
-      const lets = x.mode !== 'read';
+      const lets = x.mode !== 'read' && !(x.mode === 'move' && x.t.k === 'slice');
       this.bind({ name: x.name, t: x.t, mut: lets, own: x.mode === 'move' || this.copies(x.t), kind: 'param' });
       if (x.t.k === 'slice') this.vars[this.vars.length - 1].own = false;
     }
     const body = this.stmts(3 + R.int(6), 2);
     if (this.wantWrong) {
       this.wrong = this.oneOf([() => this.wrongStmt()]);
-      body.push(line(this.wrong.text));
+      this.wrong.line = line(this.wrong.text);
+      body.push(this.wrong.line);
     }
     let last;
     for (let i = 0; !last; i++) {
@@ -863,7 +871,7 @@ class Fn {
     const enumOf = () => whole((v) => v.t.k === 'enum');
     const makes = [
       ['OWN002', () => { const v = owned().name; return `let zz1 = ${v}; let zz2 = ${v};`; }],
-      ['OWN002', () => { const v = whole((x) => x.own && x.t.k === 'vec' && !this.borrowers(x).length).name; return `let zz1 = || ${v}.len; let zz2 = zz1() + ${v}.len;`; }],
+      ['OWN002', () => { const v = whole((x) => x.own && x.t.k === 'vec' && !this.borrowers(x).length).name; return `let zz1 = || ${v}; let zz2 = zz1(); let zz3 = zz1();`; }],
       ['OWN002', () => { const v = owned().name; return `let mut zz1: Vec[${this.vars.find((x) => x.name === v && x.own).t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v}); }`; }],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'int').name} += 1;`],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'vec').name}.clear();`],

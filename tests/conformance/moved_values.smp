@@ -13,12 +13,12 @@ pub fn into_a_call() usize { let v: Vec[u32] = [1, 2]; ret takes(move v) + v.len
 pub fn into_a_list() usize { let v: Vec[u32] = [1, 2]; let mut all: Vec[Vec[u32]] = vec_new(); all.push(v); ret v.len; }
 pub fn into_an_option() bool { let s = "a"; let o = some(s); ret o == some("b") && s == "a"; }
 pub fn into_a_generic() usize { let s = "abc"; let t = same(s); ret s.len + t.len; }
-pub fn into_a_closure() usize { let v: Vec[u32] = [1, 2]; let f = || v.len; ret f() + v.len; }
+pub fn into_a_closure(cap io: Io) i64 { let v: Vec[i64] = [1, 2]; let t = io.spawn(|| v[0]); ret io.join(move t) + v[1]; }
 pub fn in_a_loop() usize { let v: Vec[u32] = [1, 2]; let mut n: usize = 0; for i in 0..3 { n += takes(move v); } ret n; }
 pub fn in_one_branch(c: bool) usize { let v: Vec[u32] = [1, 2]; let mut n: usize = 0; if c { n = takes(move v); } ret n + v.len; }
 pub fn one_of_two(c: bool) usize { let v: Vec[u32] = [1]; let w: Vec[u32] = [2]; let x = if c { v } else { w }; ret x.len + v.len; }
 pub fn a_part() usize { let p = Pair { a: [1], b: [2] }; let a = p.a; let q = p; ret a.len + q.b.len; }
-pub fn by_a_match() usize { let o = some("a"); let n = match o { Some(s) => { let t = s; t.len }, None => 0 }; ret n + o.unwrap().len; }
+pub fn by_a_match() usize { let o = some("a"); let t = match o { Some(s) => s, None => "" }; ret t.len + o.unwrap().len; }
 pub fn by_a_method() usize { let o = some("a"); let s = o.unwrap(); ret s.len + o.unwrap().len; }
 pub fn closure_twice() usize { let v: Vec[u32] = [1, 2]; let f = |n| { let w = v; w.len + n }; ret f(1) + f(2); }
 

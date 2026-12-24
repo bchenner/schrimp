@@ -1,4 +1,4 @@
-//! reject TYP009 x5
+//! reject TYP009 x9
 mod types_not_told;
 
 pub fn a_list() usize { let v = vec_new(); ret v.len; }
@@ -6,6 +6,12 @@ pub fn an_option() bool { let o = None; ret o.is_none(); }
 pub fn a_result() bool { let r = ok(1); ret r.is_ok(); }
 pub fn a_map() u32 { let m = DetMap::new(); ret 0; }
 pub fn a_closure() u32 { let f = |x| 3; ret 0; }
+fn count[T](xs: []T) usize { ret xs.len; }
+fn made[T]() Vec[T] { ret vec_new(); }
+pub fn without_a_name() bool { ret vec_new() == []; }
+pub fn in_a_generic_call() usize { ret count([DetMap::new(), DetMap::new()]); }
+pub fn of_a_generic_call() usize { ret made().len; }
+pub fn an_option_in_a_call() usize { ret count([None]); }
 
 pub fn fine() u32 {
     let mut v = vec_new();
@@ -13,5 +19,7 @@ pub fn fine() u32 {
     let f = |x| 3;
     let same = o == some(1);
     v.push(f(2));
+    let w: Vec[u32] = [];
+    if w != vec_new() || count([o, None]) != 2 || made() != w { ret 0; }
     ret v[0] as u32;
 }

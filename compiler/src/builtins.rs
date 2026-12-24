@@ -354,7 +354,7 @@ to_ne_bytes total_cmp",
         rows: &[
             "fn len() usize", "fn is_empty() bool", "fn clone() Self", "fn to_string() str", "fn as_str() str",
             "fn to_uppercase() str", "fn to_lowercase() str", "fn repeat(n: usize) str", "fn trim() str",
-            "fn as_bytes() []u8", "fn into_bytes() Vec[u8]", "fn clear()", "fn push_str(s: Any)", "fn contains(s: Any) bool",
+            "fn as_bytes() []u8", "fn into_bytes() Vec[u8]", "fn clear()", "fn truncate(n: usize)", "fn push_str(s: Any)", "fn contains(s: Any) bool",
             "fn starts_with(s: Any) bool", "fn ends_with(s: Any) bool",
         ],
         statics: &["fn new() str", "fn with_capacity(n: usize) str", "fn from(s: Any) str"],
@@ -369,7 +369,7 @@ split_ascii_whitespace split_at split_at_checked split_at_mut split_at_mut_check
 split_once split_terminator split_whitespace splitn strip_circumfix strip_prefix strip_suffix substr_range \
 to_ascii_lowercase to_ascii_uppercase trim_ascii trim_ascii_end trim_ascii_start trim_end trim_end_matches \
 trim_left trim_left_matches trim_matches trim_prefix trim_right trim_right_matches trim_start \
-trim_start_matches trim_suffix truncate try_reserve try_reserve_exact",
+trim_start_matches trim_suffix try_reserve try_reserve_exact",
     },
     Methods {
         on: "Vec[T]",
