@@ -19,7 +19,7 @@ pub fn halves(xs: []i32) usize { ret xs.split_at(1).len; } //! NAM003 write the 
 pub fn changed_parts(mut xs: []i32) { xs.chunks_mut(2); } //! NAM003 pass a part as `f(mut xs[a..b])`
 pub fn get_a_reference(xs: []i32) i32 { ret xs.get(0).copied().unwrap_or(0); } //! NAM003 the value is no reference
 pub fn join_numbers(xs: []i32) str { ret xs.join(", "); } //! NAM003 only a list of `str` has `join(sep)`
-pub fn copy_too_many(mut xs: []i32) { xs.copy_within(0..2, 1); } //! TYP003 `copy_within` takes 3 arguments
+pub fn copy_too_many(mut xs: []i32) { xs.copy_within(0, 1); } //! TYP003 `copy_within` takes 3 arguments
 pub fn length_field(xs: []i32) usize { ret xs.lenn(); } //! NAM003 did you mean `len`?
 
 // Pointers, and what is behind them.

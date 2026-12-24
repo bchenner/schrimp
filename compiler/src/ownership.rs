@@ -983,14 +983,15 @@ impl<'a> Body<'a> {
 
     /// `&mut e`
     fn borrow_mut(&mut self, e: &Expr) -> (Vec<Src>, Option<Place>) {
-        let e = match &e.kind {
-            // `mut xs[a..b]` borrows from `xs`; its ends are read first.
-            ExprKind::SliceIndex { base, args } if plain_range(args).is_some() => {
-                self.slice_ends(args);
-                base
+        let mut e = e;
+        // `mut xs[a..b]` borrows from `xs`; its ends are read first.
+        while let ExprKind::SliceIndex { base, args } = &e.kind {
+            if plain_range(args).is_none() {
+                break;
             }
-            _ => e,
-        };
+            self.slice_ends(args);
+            e = base;
+        }
         let Some(p) = self.place(e) else { return (Vec::new(), None) };
         let p = if matches!(self.ty(e), Ty::Slice(_)) { self.through_slice(p, e) } else { p };
         if !self.can_change(&p) {
@@ -1422,7 +1423,12 @@ impl<'a> Body<'a> {
         }
         let use_of_self = builtins::self_use(class, method);
         // A chain like `f(x).g(y)` runs `f` first; codegen runs arguments that change `v` before `v.g(..)`.
-        let is_place = matches!(receiver.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let is_place = match &receiver.kind {
+            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => true,
+            // `xs[a..b].sort()`
+            ExprKind::SliceIndex { args, .. } => use_of_self == SelfUse::Change && plain_range(args).is_some(),
+            _ => false,
+        };
         let early = if is_place { None } else { Some(self.value(receiver, "")).map(|s| (self.temp(s.clone(), receiver.span), s)) };
         let uses: Vec<ArgUse> = args
             .iter()

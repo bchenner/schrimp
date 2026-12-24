@@ -145,8 +145,11 @@ export function methodCalls(table, R) {
         if (k.n === 'usize' && R.chance(0.5)) return `${this.iter(v, true)}.enumerate()`;
         return `${this.iter(k, true)}.zip(${this.iter(v, true)})`;
       }
-      if (t.n === '[]') this.params.push(`mut x: ${show(t)}`);
-      else if (['Clock', 'Rng', 'Io'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
+      if (t.n === '[]') {
+        this.params.push(`mut x: ${show(t)}`);
+        return R.pick(['x', 'x', 'x[0..2]', 'x[1..][..1]']);
+      }
+      if (['Clock', 'Rng', 'Io'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
       else if (t.n === 'ViewMut') {
         this.params.push(`mut x0: []${show(t.a[0])}`);
         this.before.push('let mut x = view_mut(x0);');

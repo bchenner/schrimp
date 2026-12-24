@@ -2821,7 +2821,10 @@ impl RustGen {
                 if is_ref && !self.names.slice_params.contains(n) { format!("(*{})", n) } else { n.clone() }
             }
             ExprKind::Field(..) | ExprKind::Index(..) if changes => self.place_str(e),
-            _ => self.expr_str_raw_ident(e),
+            _ => match self.part_mut(e).filter(|_| changes) {
+                Some(part) => format!("({})", part),
+                None => self.expr_str_raw_ident(e),
+            },
         }
     }
 
@@ -3262,6 +3265,17 @@ impl RustGen {
         format!("[{}]", xs.join(", "))
     }
 
+    /// `xs[a..b]` that changes.
+    fn part_mut(&self, e: &Expr) -> Option<String> {
+        let ExprKind::SliceIndex { base, args } = &e.kind else { return None };
+        let (start, end, inclusive) = plain_range(args)?;
+        // The ends may read `xs.len`, so they come before the borrow of `xs`.
+        Some(format!(
+            "{{ let (__s, __e): (Option<isize>, Option<isize>) = ({}, {}); {}.__smp_part_mut(__s, __e, {}) }}",
+            self.slice_end(start), self.slice_end(end), self.part_mut(base).unwrap_or_else(|| self.place_str(base)), inclusive
+        ))
+    }
+
     fn emit_call_arg(&self, arg: &CallArg, expected: Option<&Param>, callee_tps: Option<&HashSet<String>>) -> String {
         let mode = expected.map(|p| p.mode).unwrap_or(arg.mode);
         let expect_slice = expected.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_)));
@@ -3280,14 +3294,8 @@ impl RustGen {
 
         match mode {
             ParamMode::Mut | ParamMode::Out => {
-                if let (ExprKind::SliceIndex { base, args }, true) = (&arg.expr.kind, expect_slice) {
-                    if let Some((start, end, inclusive)) = plain_range(args) {
-                        // The ends may read `xs.len`, so they come before the borrow of `xs`.
-                        return format!(
-                            "{{ let (__s, __e): (Option<isize>, Option<isize>) = ({}, {}); {}.__smp_part_mut(__s, __e, {}) }}",
-                            self.slice_end(start), self.slice_end(end), self.place_str(base), inclusive
-                        );
-                    }
+                if let Some(part) = self.part_mut(&arg.expr).filter(|_| expect_slice) {
+                    return part;
                 }
                 if is_already_mut_param { raw } else { format!("&mut {}", self.place_str(&arg.expr)) }
             }

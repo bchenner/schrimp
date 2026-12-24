@@ -3632,7 +3632,7 @@ pub fn h36(s: str, b: []u8) u32? {
                 "bool" => vec![Ty::Bool],
                 "str" => vec![Ty::Str],
                 "Vec" => vec![Ty::Vec(Box::new(Ty::Int("i64")))],
-                "[]" => vec![Ty::Slice(Box::new(Ty::Int("i64"))), Ty::Slice(Box::new(Ty::Str))],
+                "[]" => vec![Ty::Slice(Box::new(Ty::Int("i64")))],
                 "*" => vec![Ty::Int("u8"), Ty::Float("f64"), Ty::Bool, Ty::Str, Ty::Vec(Box::new(Ty::Str)), Ty::Option(Box::new(Ty::Bool))],
                 "sized" => INTS.iter().filter(|n| !n.ends_with("size")).map(|n| Ty::Int(n)).chain([Ty::Float("f32"), Ty::Float("f64")]).collect(),
                 // `h32` and `h33` call these.
@@ -3649,9 +3649,6 @@ pub fn h36(s: str, b: []u8) u32? {
             for me in receivers {
                 let mut map: Vec<(&str, Ty)> = args.iter().cloned().chain([("Self", me.clone())]).collect();
                 map.extend(["Unsigned", "Bytes"].into_iter().zip(number_sizes(&me)));
-                if let Ty::Slice(of) = &me {
-                    map[0].1 = (**of).clone();
-                }
                 if let Some(v) = builtins::VECTORS.iter().find(|v| matches!(&me, Ty::Named(n, _) if n == v.name)) {
                     map.retain(|(n, _)| *n != "T");
                     map.extend(["T", "M"].into_iter().zip(vector_args(v)));

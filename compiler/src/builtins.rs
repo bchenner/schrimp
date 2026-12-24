@@ -753,7 +753,7 @@ const INSTEAD: &[(&str, &str, &str)] = &[
     ("[]", "is_ascii to_ascii_* utf8_chunks", "go through the bytes: `xs.iter().map(|b| b.to_ascii_lowercase()).collect()`"),
     ("[]", "min max clamp", "write `xs.iter().min()` or `xs.iter().max()`"),
     ("[]",
-     "split* rsplit* chunk_by trim_* strip_* first_chunk last_chunk as_chunks as_rchunks as_array subslice_range element_offset",
+     "split* rsplit* chunk_by trim_* strip_* first_chunk last_chunk as_chunks as_rchunks as_array as_mut_array subslice_range element_offset",
      "write the parts as `xs[..i]` and `xs[i..]`; `xs.iter().position(|x| ..)` finds a place"),
     ("Pairs", "enumerate zip find position nth collect sum product min max", "an element is two values here: make one of them with `map(|a, b| ..)`"),
     ("Iter Pairs", "for_each inspect", "write a loop `for x in xs { .. }`"),

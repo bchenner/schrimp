@@ -14,6 +14,13 @@ pub fn below(xs: []i32, y: i32) usize { ret xs.partition_point(|x| x < y); }
 //= moved([1, 2, 3], 1, 3, 2) -> trap
 //= moved([1, 2, 3], 2, 1, 0) -> trap
 pub fn moved(mut xs: []i32, from: usize, to: usize, at: usize) { xs.copy_within(from, to, at); }
+//= in_part([5, 4, 3, 2, 1]) -> void; xs=[5, 2, 3, 4, 9]
+//= in_part([5, 4, 3]) -> void; xs=[5, 3, 9]
+pub fn in_part(mut xs: []i32) { xs[1..4].sort(); xs[1..4].swap(0, 0); xs[xs.len - 1..].fill(9); }
+//= part_of_a_part([1, 2, 3, 4], 0) -> void; xs=[1, 2, 2, 4]
+pub fn part_of_a_part(mut xs: []i32, i: usize) { xs[1..4][1..2].fill(xs[1..][i]); }
+//= part_of_a_vec([3, 2, 1]) -> 312
+pub fn part_of_a_vec(xs: []i32) i32 { let mut v: Vec[i32] = copy(xs); v[1..].sort(); ret v[0] * 100 + v[1] * 10 + v[2]; }
 //= by_size([3, -1, -2]) -> void; xs=[-1, -2, 3]
 pub fn by_size(mut xs: []i32) { xs.sort_by_key(|x| x.abs()); }
 //= falling([1.5, 3.5, 2.5]) -> void; xs=[3.5, 2.5, 1.5]
