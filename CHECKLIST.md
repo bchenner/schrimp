@@ -95,6 +95,7 @@
 - [x] **First-class bit-exact `f16` / `bf16` / `f8e4` (OCP E4M3FN, NO Inf, max `448.0`, NaN `0x7F`) / `f8e5` (OCP E5M2)** RNE storage & math *(verified on exact IEEE/OCP bit vectors & tie boundaries in v0.5 Wave 4)*
 - [x] **Operators on vectors** — `v * 0.5 + w`, `-v`, `v += w`, `mask & other`, `bits >> 4` on SIMD vectors, masks and `Vec2 Vec3 Vec4`, with a number for all lanes on either side, and constants of vector types *(tests/conformance/vector_operators.smp, simd_type_errors.smp; random programs that rustc must accept)*
 - [x] **Explicit portable SIMD vector intrinsics (`f32x4`, `u8x16`, `#[repr(C, align(16))]`) & multi-threaded `cpu_parallel_chunks_mut` / `cpu_parallel_for`** (multi-core native + deterministic sequential under `--dst` and Wasm32) *(verified in v0.5 Wave 4)*
+- [x] **Math on vectors (`sin cos tan sin_cos exp exp2 ln log2`, `pow atan2 asin acos` on `F32x4`), `gather`, `pack`, `flush`, and an `f64` twin of every `f32` function** *(error, edges and a fixed digest of the bits: `scripts/test-math.mjs`; the same bits in debug, `--release`, wasm and native: `scripts/test-simd.mjs`; `tests/conformance/float_f64.smp`, `simd_places.smp`)*
 - [x] **Prebuilt 3-OS release binary distribution (`.github/workflows/release.yml` + `scripts/install.sh` + `scripts/install.ps1`)** packaging `schrimp`, `smp`, and `schrimp-gpu` for macOS arm64 (post-strip `codesign -s -`), Ubuntu 22.04 glibc 2.35+, and Windows x64 + `SHA256SUMS.txt` *(ready & verified in v0.5 Wave 4)*
 
 ---

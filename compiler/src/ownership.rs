@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store};
+use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_gather, vector_load, vector_store};
 use crate::builtins::{self, SelfUse};
 use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
 use crate::span::{Applicability, Diagnostic, Span};
@@ -1254,7 +1254,7 @@ impl<'a> Body<'a> {
         let name = match &callee.kind {
             ExprKind::Ident(n) => n.as_str(),
             ExprKind::Path(segs) => {
-                let reads = vector_load(callee, args).is_some();
+                let reads = vector_load(callee, args).is_some() || vector_gather(callee, args).is_some();
                 let text = matches!(segs.as_slice(), [t, _] if builtins::is_number_type(t));
                 let uses: Vec<ArgUse> = args
                     .iter()

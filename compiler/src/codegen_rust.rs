@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_gather, vector_load, vector_store, walk_expr};
 use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::harmless::Harmless;
@@ -13,7 +13,7 @@ use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, pl
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
-use crate::prelude_parts::{idents, prelude_for};
+use crate::prelude_parts::{idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
@@ -765,7 +765,7 @@ impl RustGen {
         } else {
             "const fn __smp_dst_on() -> bool { false }\n"
         };
-        let prelude = format!("{}{}", dst_on, CORE_RUNTIME_PRELUDE);
+        let prelude = format!("{}{}", dst_on, if is_test { CORE_RUNTIME_PRELUDE.into() } else { without_dst(CORE_RUNTIME_PRELUDE) });
         let mut runtime = prelude_for(&prelude, &format!("{}\n{}", user, ffi));
         if matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib) {
             runtime.push_str(FFI_ALLOCATOR);
@@ -2487,6 +2487,9 @@ impl RustGen {
                         Some(tag) => format!("({} unsafe {{ {}_unchecked(&{}[..], {}) }})", tag, c, xs, at),
                         None => format!("{}(&{}[..], {})", c, xs, at),
                     };
+                }
+                if let Some((xs, at)) = vector_gather(callee, args) {
+                    return format!("{}(&{}[..], {})", c, self.expr_str_raw_ident(xs), self.expr_str(at));
                 }
                 // `i64::from_str_radix("7f", 16)`
                 let of_number = matches!(&callee.kind, ExprKind::Path(p) if p.len() == 2 && builtins::is_number_type(&p[0]));

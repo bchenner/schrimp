@@ -174,6 +174,17 @@ test overflows { assert(next(255) < 1, "255 + 1"); }
     assert.notEqual(r.status, 0);
   },
 
+  // The math library of the system may round in another way, so `--dst` takes the functions that vectors have.
+  'smp test --dst: sin, exp and the others are the same on every system'() {
+    const f = path.join(tmp, 'same.smp');
+    const same = (t, v, calls) => calls.map(([scalar, vector]) => `    assert(${scalar}.to_bits() == ${vector}.lane(0).to_bits(), "${scalar}");\n`).join('')
+      .replace(/^/, `test all_${t} {\n  for i in 0..400 {\n    let x: ${t} = (i as ${t}) * 0.37 - 70.0;\n    let v = ${v}::splat(x);\n`) + '  }\n}\n';
+    const both = (t) => [...['sin', 'cos', 'tan', 'exp'].map((n) => [`${n}_${t}(x)`, `v.${n}()`]), [`log_${t}(x.abs())`, 'v.abs().ln()']];
+    fs.writeFileSync(f, `mod same;\n${same('f32', 'F32x4', [...both('f32'), ['pow_f32(x.abs(), 1.7)', 'v.abs().pow(F32x4::splat(1.7))'], ['atan2_f32(x, 3.0)', 'v.atan2(F32x4::splat(3.0))']])}${same('f64', 'F64x2', both('f64'))}`);
+    const r = runSmp(['test', f, '--dst', '--seed=1']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  },
+
   'build: unknown options and targets are errors'() {
     const rust = (...more) => runSmp(['build', SRC, '-o', path.join(tmp, 'opts'), '--target=rust', ...more]).status;
     assert.equal(rust(), 0);

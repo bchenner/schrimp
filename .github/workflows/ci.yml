@@ -126,6 +126,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-simd.mjs
 
+      - name: The error, the edges and the bits of sin, cos, exp, ln and the others on vectors
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-math.mjs
+
       - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -349,6 +353,10 @@ jobs:
           printf '\nWhat the tests cost: the output of `new`, then without its overflow tests, then without bounds tests too\n' | tee -a speed.txt
           node scripts/bench-loops.mjs --runs=60 "--safety=$RUNNER_TEMP/new/release/schrimp" | tee -a speed.txt
           { echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Kernels with vectors against the same ones without
+        shell: bash
+        run: SMP="$RUNNER_TEMP/new/release/schrimp" node scripts/bench-simd.mjs | tee -a "$GITHUB_STEP_SUMMARY"
 
   verify-lean4:
     name: Independent Zero-Mathlib Lean 4 Kernel Audit (ubuntu-latest)
