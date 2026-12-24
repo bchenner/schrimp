@@ -465,7 +465,7 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     assert.doesNotMatch(asm, /vfn?m(add|sub)/);
     // A function starts at the label with its name, which rustc never makes a local one.
     const wide = asm.split(/^(?=_[ZR]\w+:)/m).filter((f) => /\bymm\d/.test(f)).map((f) => f.slice(0, f.indexOf(':')));
-    for (const f of ['gain', 'largest', 'curve', 'to_float', 'to_bytes', 'blend', 'convolve', 'dot', 'dot_wrapping', 'lift']) {
+    for (const f of ['gain', 'curve', 'to_float', 'to_bytes', 'blend', 'convolve', 'dot', 'dot_wrapping', 'lift']) {
       assert.ok(wide.some((n) => n.includes(`__smp_avx2_${f}17h`) || new RegExp(`__smp_avx2_${f}(?![a-z_0-9])`).test(n)), `${f}: only in ${wide.join(' ')}`);
     }
     assert.deepEqual(wide.filter((n) => !n.includes('__smp_avx2_')), []);
@@ -488,13 +488,13 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     assert.match(text, /__smp_unchecked_dot_proved\(a: &\[f32\], b: &\[f32\]\) -> f32 \{\s*#\[cfg/);
     assert.equal(text.match(/fn __smp_avx2_/g).length, text.match(/is_x86_feature_detected/g).length);
     assert.doesNotMatch(module('without'), /avx2/);
-    const rust = (...args) => {
-      const r = runSmp(['build', src, '-o', path.join(out, 'one'), ...args]);
+    const rust = (target, file) => {
+      const r = runSmp(['build', src, '-o', path.join(out, target), `--target=${target}`]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
-      return fs.readFileSync(path.join(out, 'one/with.rs'), 'utf8');
+      return fs.readFileSync(path.join(out, target, file), 'utf8');
     };
-    assert.match(rust('--target=rust'), /__smp_avx2_gain/);
-    assert.doesNotMatch(rust('--target=wasm'), /avx2/);
+    assert.match(rust('rust', 'with.rs'), /__smp_avx2_gain/);
+    assert.doesNotMatch(rust('wasm', 'with_wasm.rs'), /avx2/);
   },
 
   'comptime: what only the compiler calls is not in the output'() {

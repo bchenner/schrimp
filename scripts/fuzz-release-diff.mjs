@@ -2,7 +2,8 @@
 //
 //   1. the interpreter in lib/smp-random.mjs    2. a debug wasm build
 //   3. a --release wasm build                   4. a --target=rust-module in another crate
-//   5. on x86-64, that module as native code, next to one of the same text without its `@target(avx2)`
+//   5. every fourth program on x86-64: that module as native code, next to one of the same text
+//      without its `@target(avx2)`
 //
 // Some calls are made by the compiler itself, in `comptime`. The ones that trap must be errors there.
 //
@@ -155,7 +156,8 @@ for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
   // Every third program is two files, which must change nothing.
   prog.inTwoFiles = seed % 3 === 0;
   const inputs = prog.fns.flatMap((f) => Array.from({ length: CALLS_PER_FN }, () => [f.name, genArgs(R, f, prog.cfg)]));
-  let fail = check(prog, inputs, MODES, calls);
+  // The native builds take longer than all others together, so not every program gets them.
+  let fail = check(prog, inputs, MODES.filter((m) => m !== 'native' || seed % 4 === 1), calls);
   if (!fail) continue;
   failed++;
   if (!opt['no-shrink']) ({ prog, fail } = shrink(prog, fail, inputs));
