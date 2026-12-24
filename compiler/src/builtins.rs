@@ -695,7 +695,7 @@ pub enum SelfUse {
 }
 
 /// Receiver, the methods that change it, the methods that use it up. All others only read, and so does
-/// everything on a type that is not here. The tests in `typeck.rs` ask rustc about every row above.
+/// everything on a type that is not here. A test in `typeck.rs` asks rustc about the rows above.
 const SELF_USES: &[(&str, &str, &str)] = &[
     ("Vec",
      "push pop insert remove swap_remove truncate clear reserve resize extend_from_slice split_off dedup as_mut_slice append \

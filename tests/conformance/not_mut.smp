@@ -1,0 +1,18 @@
+//! reject OWN003 x9
+mod not_mut;
+
+struct S { n: u32, v: Vec[u32] }
+
+fn set(mut xs: []u32) { xs[0] = 1; }
+
+pub fn let_as_mut() u32 { let v: Vec[u32] = [1, 2]; set(mut v); ret v[0]; }
+pub fn let_by_a_method() usize { let v: Vec[u32] = [1, 2]; v.push(3); ret v.len; }
+pub fn read_parameter(xs: []u32) { set(mut xs); }
+pub fn read_parameter_by_a_method(s: S) usize { s.v.push(1); ret s.v.len; }
+pub fn a_slice(mut xs: []u32) { let mut part = xs[1..]; part[0] = 3; }
+pub fn closure_parameter() u32 { let f = |x| { x += 1; x }; ret f(2); }
+pub fn matched_name(o: u32) u32 { ret match o { 0 => 1, n => { n += 1; n } }; }
+pub fn matched_value(o: u32?) u32 { ret match o { Some(n) => { n = 3; n }, None => 0 }; }
+pub fn matched_list(o: Vec[u32]?) usize { ret match o { Some(v) => { v.push(1); v.len }, None => 0 }; }
+
+pub fn fine(mut xs: []u32) { set(mut xs[1..]); let mut own = copy(xs); own.push(2); set(mut own); }

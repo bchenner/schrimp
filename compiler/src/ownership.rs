@@ -33,6 +33,8 @@ pub struct Ownership {
     /// Per function (or `test <name>`): the match arms whose name only borrows the value, because the
     /// arm does not take it. They become `ref x` patterns.
     pub ref_arms: HashMap<String, HashSet<ArmSpan>>,
+    /// The closures without parameters that take what they use: `move ||` in Rust.
+    pub taking: HashMap<String, HashSet<ArmSpan>>,
 }
 
 struct World<'a> {
@@ -77,13 +79,15 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
             as_slices: types.as_slices.get(&name).unwrap_or(&none),
         };
         let mut b = Body::new(&w, facts);
+        b.passed_on = names_passed_on(body);
         b.function(body, sig);
         let mut diags = b.finish();
         if !types.with_errors.contains(&name) && i >= prog.imported {
             diags.sort_by_key(|d| d.span.start);
             out.diags.append(&mut diags);
         }
-        out.ref_arms.insert(name, b.ref_arms);
+        out.ref_arms.insert(name.clone(), b.ref_arms);
+        out.taking.insert(name, b.taking);
     }
     out
 }
@@ -233,6 +237,11 @@ struct Body<'a> {
     taken: HashSet<LocalId>,
     /// Bindings that may become values if the arm takes them.
     may_take: HashSet<LocalId>,
+    /// Names that are used for more than a call: a closure with such a name may leave the function.
+    passed_on: HashSet<String>,
+    /// Closures without parameters that stay in the function, and those that do not.
+    staying: HashSet<ArmSpan>,
+    taking: HashSet<ArmSpan>,
     /// Closures whose second parameter is a `mut` slice from the runtime.
     gets_chunks: HashSet<ArmSpan>,
     reported: HashSet<(String, usize)>,
@@ -346,6 +355,9 @@ impl<'a> Body<'a> {
             taken: HashSet::new(),
             may_take: HashSet::new(),
             gets_chunks: HashSet::new(),
+            passed_on: HashSet::new(),
+            staying: HashSet::new(),
+            taking: HashSet::new(),
             reported: HashSet::new(),
         }
     }
@@ -700,6 +712,9 @@ impl<'a> Body<'a> {
                 }
             }
         }
+        if matches!(value.kind, ExprKind::Closure { .. }) && !self.passed_on.contains(name) {
+            self.staying.insert((value.span.start, value.span.end));
+        }
         // `let v: []u32 = f();` keeps the value of `f()` to the end of the block, but not what `f` was given.
         let keeps = self.is_lent_vec(value);
         let srcs = match srcs {
@@ -736,6 +751,7 @@ impl<'a> Body<'a> {
         let held = (!srcs.is_empty()).then(|| self.temp(srcs, value.span));
         let Some(place) = self.place(target) else { return };
         let l = &self.locals[place.local];
+        let through_ref = place.path.is_empty() && l.holder == Holder::MutRef;
         if place.path.is_empty() && l.holder == Holder::Ref && l.is_slice && l.origin == Origin::Let && op == AssignOp::Set {
             // Another slice for the variable. Whether it is `mut` is checked in check.rs.
             self.act(Act::Hold { local: place.local, srcs: held.map(Src::Of).into_iter().collect(), add: false });
@@ -745,7 +761,8 @@ impl<'a> Body<'a> {
         if (l.is_mut || l.origin == Origin::Pattern) && !self.can_change(&place) {
             self.not_mut(&place, target.span);
         }
-        if op != AssignOp::Set {
+        // `x = ..` of a `mut` parameter writes through it, so it must still be there.
+        if op != AssignOp::Set || through_ref {
             self.act(Act::Read(place.clone(), target.span));
         }
         self.act(Act::Write(place.clone(), span));
@@ -1313,6 +1330,10 @@ impl<'a> Body<'a> {
             self.gets_chunks.insert((f.expr.span.start, f.expr.span.end));
         }
         let class = on.class();
+        if matches!(class, "Option" | "Result" | "Vec" | "[]" | "str") {
+            // `o.unwrap_or_else(|| ..)` runs it at once, or never.
+            self.staying.extend(args.iter().map(|a| (a.expr.span.start, a.expr.span.end)));
+        }
         let use_of_self = builtins::self_use(class, method);
         // A chain like `f(x).g(y)` runs `f` first; codegen runs arguments that change `v` before `v.g(..)`.
         let is_place = matches!(receiver.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
@@ -1366,6 +1387,7 @@ impl<'a> Body<'a> {
         inner.locals.iter_mut().for_each(|l| l.outside = true);
         inner.scopes = self.scopes.clone();
         inner.value_arms = self.value_arms.clone();
+        inner.passed_on = self.passed_on.clone();
         inner.may_take = self.may_take.clone();
         let outside = inner.locals.len();
         inner.scopes.push(Vec::new());
@@ -1406,6 +1428,7 @@ impl<'a> Body<'a> {
         self.reported.extend(inner.reported.iter().cloned());
         self.ref_arms.extend(inner.ref_arms.iter().copied());
         self.value_arms.extend(inner.value_arms.iter().copied());
+        self.taking.extend(inner.taking.iter().copied());
         self.taken.extend(inner.taken.iter().copied().filter(|l| *l < outside));
 
         // What the body does with the variables around it.
@@ -1428,8 +1451,12 @@ impl<'a> Body<'a> {
         }
         let how = ClosureUse { changes: !changed.is_empty(), once: !taken.is_empty() };
         let mut srcs = Vec::new();
-        // Codegen writes `move ||` for a closure without parameters: it takes all it names.
-        let takes_all = params.is_empty();
+        // Codegen writes `move ||` for a closure that may leave the function: it takes all it names.
+        let key = (e.span.start, e.span.end);
+        let takes_all = params.is_empty() && !self.staying.contains(&key);
+        if takes_all {
+            self.taking.insert(key);
+        }
         let whole = |p: &Place| {
             let n = p.path.iter().position(|s| *s == Step::Elem).unwrap_or(p.path.len());
             Place { local: p.local, path: p.path[..n].to_vec() }
@@ -1452,12 +1479,12 @@ impl<'a> Body<'a> {
                     srcs.push(Src::Of(p.local));
                 }
                 Holder::MutRef if takes_all => {
-                    self.act(Act::Move(Place { local: p.local, path: Vec::new() }, *span, "a closure without parameters takes all it uses"));
+                    self.act(Act::Move(Place { local: p.local, path: Vec::new() }, *span, "a closure that is passed on takes all it uses"));
                 }
                 Holder::Own if takes_all => {
                     // A number copies; the type of the part tells, and it is known only at its use.
                     if self.place_copies(body, &place) == Some(false) {
-                        self.act(Act::Move(place, *span, "a closure without parameters takes all it uses"));
+                        self.act(Act::Move(place, *span, "a closure that is passed on takes all it uses"));
                     } else {
                         self.act(Act::Read(place, *span));
                     }
@@ -1705,6 +1732,29 @@ enum ArgUse {
     Take,
 }
 
+/// The names that `body` uses for more than a call.
+fn names_passed_on(body: &Block) -> HashSet<String> {
+    #[derive(Default)]
+    struct Uses(HashMap<String, (usize, usize)>);
+    impl crate::ast_walk::Visit for Uses {
+        fn expr(&mut self, e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Ident(n) => self.0.entry(n.clone()).or_default().0 += 1,
+                ExprKind::Call { callee, .. } => {
+                    if let ExprKind::Ident(n) = &callee.kind {
+                        self.0.entry(n.clone()).or_default().1 += 1;
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+    let mut v = Uses::default();
+    crate::ast_walk::walk_block(&mut v, body);
+    v.0.into_iter().filter(|(_, (all, calls))| all > calls).map(|(n, _)| n).collect()
+}
+
 fn mentions(e: &Expr, name: &str) -> bool {
     struct V<'x>(&'x str, bool);
     impl crate::ast_walk::Visit for V<'_> {
@@ -1716,4 +1766,26 @@ fn mentions(e: &Expr, name: &str) -> bool {
     let mut v = V(name, false);
     crate::ast_walk::walk_expr(&mut v, e);
     v.1
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codegen_rust::{EmitKind, emit_rust};
+    use crate::{CheckMode, SchrimpManifest, parse_and_check_mode};
+
+    /// `scripts/fuzz-check-rustc.mjs --rejected` asks rustc about programs that `smp check` rejects. No
+    /// command writes Rust for those, so this does.
+    #[test]
+    #[ignore = "a tool for scripts/fuzz-check-rustc.mjs"]
+    fn emit_without_check() {
+        let dir = std::env::var("SMP_UNCHECKED").expect("SMP_UNCHECKED names the folder with the programs");
+        for entry in std::fs::read_dir(dir).expect("the folder with the programs").flatten() {
+            let file = entry.path();
+            if file.extension().is_some_and(|e| e == "smp") {
+                let src = std::fs::read_to_string(&file).expect("a program");
+                let (prog, _) = parse_and_check_mode(&file.to_string_lossy(), &src, &SchrimpManifest::default(), CheckMode::Strict);
+                std::fs::write(file.with_extension("rs"), emit_rust(&prog, EmitKind::Module { extern_c: false }, false)).expect("write the Rust module");
+            }
+        }
+    }
 }

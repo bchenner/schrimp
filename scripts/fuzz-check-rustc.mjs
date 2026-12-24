@@ -8,8 +8,12 @@
 // --wrong turns it around: one statement of each program breaks a rule on purpose, and `smp check` has to
 // report it with the right code.
 //
+// --rejected looks for the opposite: functions that `smp check` reports, and rustc accepts. A list, not a
+// test: `smp check` is stricter in places on purpose. It needs cargo, because no command of `smp` writes
+// Rust for a program with errors.
+//
 // usage: node scripts/fuzz-check-rustc.mjs [--seed=1] [--programs=200] [--fns=8] [--seconds=N] [--reckless=0.02]
-//                                          [--batch=40] [--wrong] [--show=5] [--no-shrink]
+//                                          [--batch=40] [--wrong | --rejected] [--show=5] [--no-shrink] [--log=FILE]
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,11 +23,11 @@ import { rng } from './lib/smp-random.mjs';
 import { genProgram, printProgram } from './lib/smp-typed-random.mjs';
 import { runSmp } from './lib/smp-wasm.mjs';
 
-const opt = { seed: 1, programs: 200, fns: 8, seconds: Infinity, reckless: 0.02, batch: 40, show: 5, wrong: false, 'no-shrink': false };
+const opt = { seed: 1, programs: 200, fns: 8, seconds: Infinity, reckless: 0.02, batch: 40, show: 5, log: '', wrong: false, rejected: false, 'no-shrink': false };
 for (const a of process.argv.slice(2)) {
   const m = /^--([\w-]+)(?:=(.*))?$/.exec(a);
   if (!m || !(m[1] in opt)) throw new Error(`unknown option ${a}`);
-  opt[m[1]] = m[2] === undefined ? true : Number(m[2]);
+  opt[m[1]] = m[2] === undefined ? true : m[1] === 'log' ? m[2] : Number(m[2]);
 }
 const deadline = Date.now() + opt.seconds * 1000;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-check-'));
@@ -76,14 +80,20 @@ function accepted(prog, keep, file, rejected) {
 /// Asks rustc about all `cases` ({ prog, keep, name }) at once. Returns its errors, each with its case and
 /// function. It looks at moves and borrows only where the types are right, so the caller asks again
 /// without the functions that had an error.
-function rustc(cases, dir) {
+function rustc(cases, dir, unchecked = false) {
   const mods = [];
   for (const c of cases) {
     const file = path.join(dir, `${c.name}.smp`);
     fs.writeFileSync(file, printProgram({ ...c.prog, name: c.name }, c.keep));
+    mods.push(`#[path = "${c.name}.rs"] mod ${c.name};`);
+    if (unchecked) continue;
     const b = smp(['build', file, '--target=rust-module', '-o', dir]);
     if (b.status !== 0) throw new Error(`smp build failed after smp check passed (exit ${b.status})\n${printProgram(c.prog, c.keep)}\n${b.stdout}${b.stderr}`);
-    mods.push(`#[path = "${c.name}.rs"] mod ${c.name};`);
+  }
+  if (unchecked) {
+    const tool = ['test', '--manifest-path', path.resolve(import.meta.dirname, '../compiler/Cargo.toml'), 'emit_without_check', '--', '--ignored'];
+    const t = spawnSync('cargo', tool, { encoding: 'utf8', env: { ...process.env, SMP_UNCHECKED: dir } });
+    if (t.status !== 0) throw new Error(`cargo test emit_without_check failed\n${t.stdout}${t.stderr}`);
   }
   const root = path.join(dir, 'lib.rs');
   fs.writeFileSync(root, `#![allow(warnings)]\n${mods.join('\n')}\n`);
@@ -121,6 +131,23 @@ function disagreements(cases, dir) {
     }).filter((c) => c.keep.length);
   }
   return found;
+}
+
+/// The functions that `smp check` reports and rustc accepts.
+function tooStrict(cases, dir) {
+  let left = cases;
+  for (let i = 0; i < 12 && left.length; i++) {
+    const errors = rustc(left, dir, true);
+    if (!errors.length) break;
+    left = left.map((c) => {
+      const mine = errors.filter((e) => e.case === c);
+      return { ...c, keep: mine.some((e) => !e.fn) ? [] : without(c.prog, c.keep, new Set(mine.map((e) => e.fn))) };
+    }).filter((c) => c.keep.length);
+  }
+  return left.flatMap((c) => c.keep.flatMap((f) => {
+    const errors = c.errors.filter((e) => e.fn === f.name);
+    return errors.length ? [{ name: c.name, f, errors, prog: c.prog }] : [];
+  }));
 }
 
 /// The function of `bad` with as few statements as still give the same error.
@@ -174,6 +201,25 @@ function shrink(bad) {
   return printProgram(prog, keep).split('\n').filter((l) => !/^(mod|fn|const)\b/.test(l) || uses(/^\w+ (\w+)/.exec(l)[1], f.body)).join('\n');
 }
 
+/// Everything that was found, short, for the file of --log.
+const log = [];
+/// What `smp check` reports: how often, and where first.
+const reports = new Map();
+function report(name, e) {
+  const kind = `${e.code} ${e.message}`.replace(/`[^`]*`/g, '`_`');
+  const r = reports.get(kind) ?? { n: 0, at: [] };
+  r.n++;
+  if (r.at.length < 6) r.at.push(`${name}: ${e.message}\n        ${e.text}`);
+  reports.set(kind, r);
+}
+/// The start of an error of rustc, with the code around the place it points at.
+function short(e) {
+  const at = /^ *(\^+|-+)?.*?\^/m.exec(e.rendered.split('\n').slice(4, 6).join('\n'));
+  const lines = e.rendered.split('\n').slice(0, 14);
+  const col = Math.max(0, (at ? lines[5]?.indexOf('^') ?? 0 : 0) - 120);
+  return lines.map((l) => (l.length > 260 ? l.slice(0, 6) + l.slice(col + 6, col + 260) : l)).join('\n');
+}
+
 const stats = { programs: 0, functions: 0, accepted: 0, rejected: {} };
 let failed = 0;
 const kinds = new Map();
@@ -190,6 +236,28 @@ if (opt.wrong) {
     failed++;
     if (failed <= opt.show) console.log(`\n=== seed ${seed}: \`${text}\` must be ${code}, got [${errors.map((e) => e.code)}] ===\n${printProgram(prog)}`);
   }
+} else if (opt.rejected) {
+  while (stats.programs < opt.programs && Date.now() < deadline) {
+    const dir = fs.mkdtempSync(path.join(tmp, 'r'));
+    const cases = [];
+    for (; cases.length < opt.batch && stats.programs < opt.programs; stats.programs++) {
+      const seed = opt.seed + stats.programs;
+      const name = `m${seed}`;
+      const prog = genProgram(rng(seed), name, { fns: opt.fns, reckless: opt.reckless });
+      const errors = check(prog, prog.fns, path.join(dir, `${name}.smp`));
+      for (const e of errors) stats.rejected[e.code] = (stats.rejected[e.code] ?? 0) + 1;
+      stats.functions += prog.fns.length;
+      if (errors.length && errors.every((e) => e.fn)) cases.push({ prog, keep: prog.fns, name, errors });
+    }
+    for (const x of tooStrict(cases, dir)) {
+      const kind = `${x.errors[0].code} ${x.errors[0].message}`.replace(/`[^`]*`/g, '`_`');
+      kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      if (kinds.get(kind) > opt.show) continue;
+      const about = x.errors.map((e) => `${e.code} ${e.message}\n    ${e.text}`).join('\n');
+      console.log(`\n=== ${x.name}: rustc accepts what smp check rejects ===\n${about}\n${printProgram({ ...x.prog, decls: [] }, [x.f])}`);
+    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
 } else {
   while (stats.programs < opt.programs && Date.now() < deadline) {
     const dir = fs.mkdtempSync(path.join(tmp, 'b'));
@@ -200,7 +268,7 @@ if (opt.wrong) {
       const prog = genProgram(rng(seed), name, { fns: opt.fns, reckless: opt.reckless });
       const keep = accepted(prog, prog.fns, path.join(dir, `${name}.smp`), (e) => {
         stats.rejected[e.code] = (stats.rejected[e.code] ?? 0) + 1;
-        if (process.env.SMP_FUZZ_REJECTED) console.log(`${name} ${e.code} ${e.message}\n        ${e.text}`);
+        report(name, e);
       });
       stats.functions += prog.fns.length;
       stats.accepted += keep.length;
@@ -210,6 +278,7 @@ if (opt.wrong) {
       failed++;
       const kind = `${e.code} ${e.message}`.replace(/`[^`]*`/g, '`_`');
       kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      if (kinds.get(kind) <= 25) log.push(`=== ${e.case.name} ${e.fn} ===\n${short(e)}`);
       if (kinds.get(kind) > 1 || kinds.size > opt.show) continue;
       const text = opt['no-shrink'] ? printProgram(e.case.prog, e.case.keep.filter((f) => f.name === e.fn)) : shrink(e);
       console.log(`\n=== ${e.case.name}: smp check accepts this, rustc does not ===\n${text}\n${e.rendered}`);
@@ -218,6 +287,10 @@ if (opt.wrong) {
   }
 }
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+if (opt.log) {
+  const list = [...reports].sort((a, b) => b[1].n - a[1].n).map(([k, r]) => `${String(r.n).padStart(5)}  ${k}\n      ${r.at.join('\n      ')}`);
+  fs.writeFileSync(opt.log, `${log.join('\n\n')}\n\n=== what smp check reports ===\n${list.join('\n')}\n`);
+}
 if (kinds.size) console.log([...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${String(n).padStart(5)}  ${k}`).join('\n'));
 console.log(JSON.stringify({ ok: failed === 0, failed, seeds: [opt.seed, opt.seed + stats.programs - 1], ...stats }));
 process.exit(failed ? 1 : 0);

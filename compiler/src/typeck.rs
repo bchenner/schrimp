@@ -82,11 +82,14 @@ impl Ty {
         }
     }
 
-    /// The type as it is written in a program. `None` if a part of it is not known.
-    pub fn written(&self) -> Option<TypeExpr> {
-        let go = |t: &Ty| t.written();
+    /// The type as it is written in a program. `None` if a part of it is not known. `complete`: every type in
+    /// the function is known, so a number that nothing gives a type is an `i32` or `f64`.
+    pub fn written(&self, complete: bool) -> Option<TypeExpr> {
+        let go = |t: &Ty| t.written(complete);
         let named = |n: &str, args: Vec<TypeExpr>| TypeExpr::Named(n.to_string(), args);
         Some(match self {
+            Ty::AnyInt if complete => named("i32", vec![]),
+            Ty::AnyFloat if complete => named("f64", vec![]),
             Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Fn(..) | Ty::AnyInt | Ty::AnyFloat => return None,
             Ty::Unit => TypeExpr::Void,
             Ty::Bool => named("bool", vec![]),
@@ -648,6 +651,17 @@ enum Lookup<'a> {
     NoIdea,
 }
 
+/// `let f = |x| ..;`: the body is checked at the first call, which tells the types of the parameters.
+struct Waiting {
+    /// The variable for what a call gives. It names the closure.
+    ret: usize,
+    params: Vec<String>,
+    types: Vec<Ty>,
+    body: Expr,
+    span: Span,
+    scopes: Vec<Vec<(String, Ty)>>,
+}
+
 struct Checker<'w> {
     w: &'w World,
     diags: Vec<Diagnostic>,
@@ -661,6 +675,7 @@ struct Checker<'w> {
     bindings: Vec<(Span, Ty)>,
     /// Variables without a declared type, and closures: what they are, and the type found.
     untyped: Vec<(Span, String, Ty)>,
+    waiting: Vec<Waiting>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
@@ -700,6 +715,7 @@ impl<'w> Checker<'w> {
             as_slices: HashSet::new(),
             bindings: Vec::new(),
             untyped: Vec::new(),
+            waiting: Vec::new(),
             shifts: Vec::new(),
             tps: Vec::new(),
             ret: None,
@@ -786,6 +802,9 @@ impl<'w> Checker<'w> {
 
     /// Reports what is only known at the end, and returns the type of every expression.
     fn finish(&mut self) -> HashMap<(usize, usize), Ty> {
+        while let Some(w) = self.waiting.pop() {
+            self.waiting_closure(w);
+        }
         for (span, ty) in std::mem::take(&mut self.negated) {
             if let Ty::Int(n) = self.shallow(&ty) {
                 if n.starts_with('u') && !self.gpu {
@@ -1131,6 +1150,7 @@ impl<'w> Checker<'w> {
 
     fn variable(&mut self, n: &str, span: Span) -> Ty {
         if let Some(t) = self.name_type(n) {
+            self.use_closure(&t);
             return t;
         }
         let mut others: Vec<String> = self.scopes.iter().flatten().map(|(n, _)| n.clone()).collect();
@@ -1365,7 +1385,14 @@ impl<'w> Checker<'w> {
                         self.check(value, &t, Site::Let(name));
                         t
                     }
-                    None => self.infer(value),
+                    None => match &value.kind {
+                        ExprKind::Closure { params, body } if !params.is_empty() => {
+                            let t = self.named_closure(params, body, value.span);
+                            self.spans.push((value.span, t.clone()));
+                            t
+                        }
+                        _ => self.infer(value),
+                    },
                 };
                 let t = if t == Ty::Never { Ty::Unknown } else { t };
                 if ty.is_none() {
@@ -1524,8 +1551,13 @@ impl<'w> Checker<'w> {
         for (t, w) in types.iter().zip(wanted) {
             self.unify(t, w);
         }
-        self.scopes.push(params.iter().cloned().zip(types.iter().cloned()).collect());
         let ret = self.fresh(Kind::Any);
+        self.closure_body(params, &types, &ret, body, span);
+        Ty::Fn(types, Box::new(ret))
+    }
+
+    fn closure_body(&mut self, params: &[String], types: &[Ty], ret: &Ty, body: &Expr, span: Span) {
+        self.scopes.push(params.iter().cloned().zip(types.iter().cloned()).collect());
         self.in_closure(|c| {
             c.ret = Some(ret.clone());
             let t = match closure_block(body) {
@@ -1533,16 +1565,43 @@ impl<'w> Checker<'w> {
                 None => c.infer(body),
             };
             if t != Ty::Never {
-                c.unify(&ret, &t);
+                c.unify(ret, &t);
             } else {
-                c.loose(&ret);
+                c.loose(ret);
             }
         });
         self.scopes.pop();
-        for (p, t) in params.iter().zip(&types) {
+        for (p, t) in params.iter().zip(types) {
             self.untyped.push((span, format!("the closure's `{}`", p), Ty::Fn(vec![t.clone()], Box::new(Ty::Unit))));
         }
+    }
+
+    /// The type of a closure that gets a name. Its body waits for the first use of the name.
+    fn named_closure(&mut self, params: &[String], body: &Expr, span: Span) -> Ty {
+        let types: Vec<Ty> = params.iter().map(|_| self.fresh(Kind::Any)).collect();
+        let ret = self.fresh(Kind::Any);
+        let Ty::Var(id) = ret else { unreachable!("`fresh` gives a variable") };
+        let scopes = self.scopes.clone();
+        self.waiting.push(Waiting { ret: id, params: params.to_vec(), types: types.clone(), body: body.clone(), span, scopes });
         Ty::Fn(types, Box::new(ret))
+    }
+
+    /// The name of a closure with this type is used.
+    fn use_closure(&mut self, t: &Ty) {
+        let Ty::Fn(_, ret) = t else { return };
+        let Ty::Var(id) = **ret else { return };
+        if let Some(i) = self.waiting.iter().position(|w| w.ret == id) {
+            let w = self.waiting.remove(i);
+            self.waiting_closure(w);
+        }
+    }
+
+    fn waiting_closure(&mut self, w: Waiting) {
+        let scopes = std::mem::replace(&mut self.scopes, w.scopes);
+        let diverged = std::mem::replace(&mut self.diverged, false);
+        self.closure_body(&w.params, &w.types, &Ty::Var(w.ret), &w.body, w.span);
+        self.diverged = diverged;
+        self.scopes = scopes;
     }
 
     fn infer_kind(&mut self, e: &Expr) -> Ty {
@@ -1614,7 +1673,12 @@ impl<'w> Checker<'w> {
         let untyped = self.untyped.len();
         self.in_closure(|c| {
             c.ret = Some(want.clone());
+            let waiting = c.waiting.len();
             c.block(b, Some((want, site)));
+            while c.waiting.len() > waiting {
+                let w = c.waiting.pop().expect("the loop condition");
+                c.waiting_closure(w);
+            }
         });
         // Only the result reaches Rust.
         self.untyped.truncate(untyped);
@@ -2074,6 +2138,7 @@ impl<'w> Checker<'w> {
             for (i, (a, p)) in args.iter().zip(&params).enumerate() {
                 self.check(&a.expr, p, Site::Closure(name, i));
             }
+            self.use_closure(&t);
             return *ret;
         }
         if self.w.lemmas.contains(name) || (name == "proof_assert" && !self.w.fns.contains_key(name)) {
@@ -2650,6 +2715,7 @@ fn edits(a: &str, b: &str) -> usize {
 mod tests {
     use super::*;
     use crate::codegen_rust::{EmitKind, emit_rust};
+    use crate::builtins::SelfUse;
     use crate::runtime_prelude::CORE_RUNTIME_PRELUDE;
 
     fn all_rows() -> Vec<&'static Row> {
@@ -2913,17 +2979,131 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
         out
     }
 
-    /// Runs rustc on what codegen writes for the program.
-    fn rustc_errors(prog: &Program) -> String {
-        let dir = std::env::temp_dir().join(format!("smp-rows-{}", std::process::id()));
+    /// Runs rustc on some Rust code and returns its errors.
+    fn rustc_errors(code: &str, format: &str) -> String {
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("smp-rows-{}-{}", std::process::id(), run));
         std::fs::create_dir_all(&dir).expect("a folder for the test");
         let file = dir.join("rows.rs");
-        std::fs::write(&file, emit_rust(prog, EmitKind::NativeExe, false)).expect("write the test program");
+        std::fs::write(&file, code).expect("write the test program");
         let mut rustc = std::process::Command::new(crate::find_rustc());
-        rustc.args(["--edition=2024", "--crate-type=lib", "--emit=metadata", "-A", "warnings", "--out-dir"]).arg(&dir).arg(&file);
-        let out = rustc.output().expect("run rustc");
+        rustc.args(["--edition=2024", "--crate-type=lib", "--emit=metadata", "-A", "warnings", "--error-format", format, "--out-dir"]);
+        let out = rustc.arg(&dir).arg(&file).output().expect("run rustc");
         let _ = std::fs::remove_dir_all(&dir);
         if out.status.success() { String::new() } else { String::from_utf8_lossy(&out.stderr).into_owned() }
+    }
+
+    fn rust_code(source: &str) -> String {
+        let (tokens, lex_diags) = lex(source);
+        let mut parser = Parser::new(tokens);
+        let prog = parser.parse_program();
+        assert!(lex_diags.is_empty() && parser.diags.is_empty(), "{:?} {:?}", lex_diags, parser.diags);
+        emit_rust(&prog, EmitKind::NativeExe, false)
+    }
+
+    /// The codes that rustc has for each of the functions, which do not need each other. It looks at moves and
+    /// borrows once all types are right, so a function with a type error gives `None` and goes.
+    fn codes_of(functions: &[(String, String)]) -> Vec<(String, Option<Vec<String>>)> {
+        let mut left: Vec<usize> = (0..functions.len()).collect();
+        let mut out: Vec<(String, Option<Vec<String>>)> = functions.iter().map(|(label, _)| (label.clone(), None)).collect();
+        for _ in 0..4 {
+            let source: Vec<String> = left.iter().map(|i| format!("pub fn t{}{}", i, functions[*i].1)).collect();
+            let code = rust_code(&source.join("\n"));
+            let lines: Vec<&str> = code.lines().collect();
+            let mut found: HashMap<usize, Vec<String>> = HashMap::new();
+            for l in rustc_errors(&code, "short").lines().filter(|l| l.contains(": error[E")) {
+                let at = l.split("rows.rs:").nth(1).and_then(|l| l.split(':').next()?.parse::<usize>().ok()).expect("a line number");
+                let in_fn = |l: &&str| l.split("fn t").nth(1)?.split(['(', '<']).next()?.parse::<usize>().ok();
+                let of = lines[..at].iter().rev().find_map(|l| in_fn(l)).expect("the function of the error");
+                let code = l.split("error[").nth(1).and_then(|l| l.split(']').next()).unwrap_or_default();
+                found.entry(of).or_default().push(code.to_string());
+            }
+            let of_borrows = |c: &String| ["E0382", "E0499", "E0502", "E0505", "E0507", "E0596", "E0716"].contains(&c.as_str());
+            if found.values().flatten().all(of_borrows) {
+                left.iter().for_each(|i| out[*i].1 = Some(found.remove(i).unwrap_or_default()));
+                return out;
+            }
+            left.retain(|i| !found.contains_key(i));
+        }
+        panic!("rustc finds new type errors every time");
+    }
+
+    /// With a receiver that is only borrowed, rustc says which methods change it and which use it up.
+    #[test]
+    fn methods_use_their_receiver_as_the_table_says() {
+        let ix = index();
+        let args = [("T", Ty::Str), ("K", Ty::Str), ("V", Ty::Int("i64")), ("E", Ty::Str)];
+        let (mut calls, mut wanted) = (Vec::new(), Vec::new());
+        for (on, g) in &ix.methods {
+            let me = match *on {
+                "str" => Ty::Str,
+                "Vec" => Ty::Vec(Box::new(Ty::Str)),
+                "[]" => Ty::Slice(Box::new(Ty::Str)),
+                "Option" => Ty::Option(Box::new(Ty::Str)),
+                "Result" => Ty::Result(Box::new(Ty::Str), Box::new(Ty::Str)),
+                _ if runtime_type_args(on).is_some() => {
+                    subst(&Ty::Named(on.to_string(), g.params.iter().map(|p| Ty::Param(p.to_string())).collect()), &args)
+                }
+                _ => continue,
+            };
+            let map: Vec<(&str, Ty)> = args.iter().cloned().chain([("Self", me.clone())]).collect();
+            for row in &g.rows {
+                let label = format!("{}.{}", on, row.name());
+                let mut made = Vec::new();
+                call_row(&mut made, &label, &format!("y.{}", row.name()), Some(&me), row.sig(), &map);
+                let Some(call) = made.pop() else { continue };
+                // Only the receiver matters: lend it.
+                let call = call.replace("move x: ", "y: ").replace("mut y: []", "y: []").replace("let mut y = x; ", "");
+                calls.push((label, call[call.find('(').expect("the parameters")..].to_string()));
+                let takes_a_copy = builtins::copies(on) == Some(true);
+                wanted.push(match builtins::self_use(on, row.name()) {
+                    SelfUse::Take if takes_a_copy => SelfUse::Read,
+                    u => u,
+                });
+            }
+        }
+        let mut seen = 0;
+        let mut wrong = Vec::new();
+        for ((label, codes), want) in codes_of(&calls).into_iter().zip(wanted) {
+            let Some(codes) = codes else { continue };
+            seen += 1;
+            let is = match codes.first().map(|c| c.as_str()) {
+                None => SelfUse::Read,
+                Some("E0596") => SelfUse::Change,
+                Some(_) => SelfUse::Take,
+            };
+            if is != want {
+                wrong.push(format!("{}: {:?} in `SELF_USES`, {:?} for rustc {:?}", label, want, is, codes));
+            }
+        }
+        assert!(wrong.is_empty(), "{:#?}", wrong);
+        assert!(seen > 150, "only {} of {} calls", seen, calls.len());
+    }
+
+    /// `let a = x; let b = x;` is an error in Rust unless `x` copies by itself.
+    #[test]
+    fn runtime_types_copy_as_the_table_says() {
+        let ix = index();
+        let args = [Ty::Int("i64"), Ty::Int("i64")];
+        let mut names: Vec<&str> = ix.types.keys().map(|n| n.as_str()).chain(ix.methods.keys().copied()).collect();
+        names.extend(builtins::VECTORS.iter().map(|v| v.name));
+        names.sort_unstable();
+        names.dedup();
+        let functions: Vec<(String, String)> = names
+            .into_iter()
+            .filter_map(|n| Some((n, runtime_type_args(n)?)))
+            .map(|(n, count)| (n.to_string(), format!("(move x: {}) {{ let a = x; let b = x; }}", Ty::Named(n.to_string(), args[..count].to_vec()))))
+            .collect();
+        let mut wrong = Vec::new();
+        for (name, codes) in codes_of(&functions) {
+            let is = codes.map(|c| c.is_empty());
+            if is.is_some() && builtins::copies(&name).is_some() && is != builtins::copies(&name) {
+                wrong.push(format!("{}: {:?} in `copies`, {:?} for rustc", name, builtins::copies(&name), is));
+            }
+        }
+        assert!(wrong.is_empty(), "{:#?}", wrong);
+        assert!(functions.len() > 30, "only {} types", functions.len());
     }
 
     #[test]
@@ -2951,7 +3131,7 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
             .map(|d| format!("{} {}: {}", d.code, d.message, &source[d.span.start..d.span.end]))
             .collect();
         assert!(wrong.is_empty(), "the type checker rejects its own table: {:#?}", wrong);
-        let errors = rustc_errors(&prog);
+        let errors = rustc_errors(&emit_rust(&prog, EmitKind::NativeExe, false), "human");
         assert!(errors.is_empty(), "rustc rejects a call of a row in builtins.rs:\n{}", errors);
     }
 }

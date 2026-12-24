@@ -1,0 +1,74 @@
+mod borrowed_and_lent;
+
+// Values that Rust passes by reference, and values that Rust would move: the text of the program says
+// neither, and all of these must build.
+
+struct S { n: u32, v: Vec[u32] }
+enum Shape { Dot, Circle(i64), Many(Vec[u32]) }
+
+fn first(xs: []u32) u32 { ret xs[0]; }
+fn set(mut xs: []u32, x: u32) { xs[0] = x; }
+fn grow(mut v: Vec[u32]) { v.push(9); }
+fn twice(mut s: S) { bump(mut s); bump(mut s); }
+fn bump(mut s: S) { s.n += 1; }
+fn lengths(all: [][]u32) u32 { let mut n: u32 = 0; for i in 0..all.len { n = n * 10 + all[i].len as u32; } ret n; }
+fn or_zero(o: u32?) u32 { ret match o { Some(v) => v, None => 0 }; }
+fn length_or(o: str?, n: u32) u32 { ret match o { Some(s) => s.len as u32, None => n }; }
+fn area(s: Shape) i64 { ret match s { Shape::Circle(r) => r * r, Shape::Many(v) => v.len as i64, Shape::Dot => 0 }; }
+fn parsed(k: u32) u32!str { if k == 0 { ret err("zero"); } ret ok(k); }
+fn both(k: u32) u32!str { let a = parsed(k)?; let b = parsed(a - 1)?; ret ok(a + b); }
+
+//= a_field_as_slice() -> 7
+pub fn a_field_as_slice() u32 { let mut s = S { n: 0, v: [1, 2] }; set(mut s.v, 7); grow(mut s.v); ret first(s.v); }
+//= an_element_as_slice() -> 52
+pub fn an_element_as_slice() u32 { let mut all: Vec[Vec[u32]] = [[1], [2]]; set(mut all[0], 5); ret first(all[0]) * 10 + first(all[1]); }
+//= changed_twice() -> 2
+pub fn changed_twice() u32 { let mut s = S { n: 0, v: [] }; twice(mut s); ret s.n; }
+//= lists_as_slices() -> 213
+pub fn lists_as_slices() u32 { let v: Vec[u32] = [1]; ret lengths([[1, 2], v, [4, 5, 6]]); }
+//= options(3) -> 306
+pub fn options(k: u32) u32 { let o = some(k); let t = some("abcdef"); ret or_zero(o) * 100 + or_zero(None) + length_or(t, 1); }
+//= option_twice(4) -> 8
+pub fn option_twice(k: u32) u32 { let o = some(S { n: k, v: [] }); let a = match o { Some(s) => s.n, None => 0 }; ret a + match o { Some(s) => s.n, None => 1 }; }
+//= enums(3) -> 13
+pub fn enums(r: i64) i64 { let c = Shape::Circle(r); let m = Shape::Many([1, 2, 3, 4]); ret area(c) + area(m) + area(Shape::Dot); }
+//= results(5) -> 9
+//= results(1) -> 4
+pub fn results(k: u32) u32 { ret match both(k) { Ok(v) => v, Err(e) => e.len as u32 }; }
+//= text(2) -> 11116
+pub fn text(k: u32) u32 {
+    let a = "ab";
+    let mut b = a + "c";
+    b += a;
+    b.push_str(k.to_string().as_str());
+    let same = if b == "abcab2" { 1 } else { 0 };
+    let found = if b.contains(a) && b.starts_with("ab") { 10 } else { 0 };
+    let at = match a { "ab" => 100, _ => 0 };
+    let less = if a < "b" { 1000 } else { 0 };
+    ret 10000 + less + at + found + same + b.len as u32 - 1;
+}
+//= map_by_text() -> 31
+pub fn map_by_text() i64 {
+    let mut m: DetMap[str, i64] = DetMap::new();
+    let k = "one";
+    m.insert(copy(k), 1);
+    m.insert("three", 3);
+    let has = m.contains_key(k);
+    ret if has { m.get("three").unwrap_or(0) * 10 + m.get(k).unwrap_or(0) } else { 0 };
+}
+//= closures(4) -> 24
+pub fn closures(k: u32) u32 { let mut n: u32 = 0; let mut add = |i| { n += i; n }; add(k); add(k); let mul = |a, b| a * b; ret n + mul(k, 4); }
+//= list_from_itself() -> 122
+pub fn list_from_itself() u32 { let mut v: Vec[u32] = [1, 2]; v.push(v[1]); v.push(v.pop().unwrap()); v.push(v.len as u32); v.pop(); ret v[0] * 100 + v[1] * 10 + v[2]; }
+//= negative(-1) -> 10
+//= negative(5) -> 5
+pub fn negative(x: i32) i32 { ret match x { -1 => 10, -2 => 20, n => n }; }
+//= get(1) -> 2
+//= get(9) -> 0
+pub fn get(i: usize) u32 { let v: Vec[u32] = [1, 2]; ret v.get(i).unwrap_or(0); }
+//= other_name([4, 5]) -> 9
+pub fn other_name(xs: []u32) u32 { let ys = xs; let s = S { n: 1, v: copy(ys) }; ret total(s); }
+fn total(s: S) u32 { let t = s; ret t.v[0] + t.v[1]; }
+//= option_of_slice([4, 5]) -> 5
+pub fn option_of_slice(xs: []u32) u32 { let o: Option[[]u32] = tail(xs); ret match o { Some(p) => p[0], None => 0 }; }
+fn tail(xs: []u32) Option[[]u32] { if xs.len < 2 { ret None; } ret some(xs[1..]); }

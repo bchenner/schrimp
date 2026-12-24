@@ -127,7 +127,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p out/ci
-          node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240 | tee out/ci/fuzz-check-rustc.txt
+          node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240 --log=out/ci/fuzz-log.txt | tee out/ci/fuzz-check-rustc.txt
 
       - name: Programs with one mistake made on purpose must be rejected by smp check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -135,6 +135,11 @@ jobs:
         run: |
           mkdir -p out/ci
           node scripts/fuzz-check-rustc.mjs --wrong --seed=1 --programs=400 --seconds=60 | tee out/ci/fuzz-wrong.txt
+
+      - name: List what smp check rejects and rustc accepts (random typed programs)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: node scripts/fuzz-check-rustc.mjs --rejected --seed=1 --programs=120 --seconds=120 --show=4 | tee out/ci/fuzz-rejected.txt
 
       - name: Keep what the random programs found
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

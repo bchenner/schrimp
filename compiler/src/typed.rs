@@ -19,6 +19,7 @@ pub struct Facts {
     ownership: Ownership,
     consts: HashSet<String>,
     copy_types: HashSet<String>,
+    complete: HashSet<String>,
 }
 
 impl Facts {
@@ -39,6 +40,16 @@ impl Facts {
     /// The name in the pattern of this arm only borrows the value.
     pub fn is_ref_arm(&self, function: &str, arm: Span) -> bool {
         self.ownership.ref_arms.get(function).is_some_and(|s| s.contains(&(arm.start, arm.end)))
+    }
+
+    /// The closure takes what it uses, because it outlives the statement or the function.
+    pub fn closure_takes(&self, function: &str, closure: Span) -> bool {
+        self.ownership.taking.get(function).is_some_and(|s| s.contains(&(closure.start, closure.end)))
+    }
+
+    /// The type of every expression in the function is known.
+    pub fn is_complete(&self, function: &str) -> bool {
+        self.complete.contains(function)
     }
 
     pub fn is_const(&self, name: &str) -> bool {
@@ -69,7 +80,7 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
     let info = check_types(prog);
     let ownership = check_ownership(prog, &info);
     let mut prog = prog.clone();
-    let (mut consts, mut copy_types) = (HashSet::new(), HashSet::new());
+    let (mut consts, mut copy_types, mut all_known) = (HashSet::new(), HashSet::new(), HashSet::new());
     for item in &prog.items {
         let is_copy = |attrs: &[Attr]| attrs.iter().any(|a| a.name == "copy");
         match item {
@@ -88,10 +99,13 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
         if let Some(of) = info.types.get(&name) {
             let inside = |s: &(usize, usize)| body.span.start <= s.0 && s.1 <= body.span.end;
             let complete = of.iter().filter(|(s, _)| inside(s)).all(|(_, t)| is_known(t));
+            if complete {
+                all_known.insert(name.clone());
+            }
             Types { of, complete }.block(body);
         }
     }
-    (prog, Facts { types: info, ownership, consts, copy_types })
+    (prog, Facts { types: info, ownership, consts, copy_types, complete: all_known })
 }
 
 /// The value may be a variable itself. In Rust that may be a reference to a `Vec`.

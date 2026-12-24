@@ -1421,7 +1421,7 @@ impl RustGen {
                 target, op, value, span,
             } => {
                 if *op == AssignOp::Add && *self.ty(target) == Ty::Str {
-                    let (t, v) = (self.expr_str(target), self.text(value));
+                    let (t, v) = (self.target_str(target), self.text(value));
                     self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
                         true => format!("{} = __smp_join({}, {});", t, self.text(target), v),
                         false => format!("{}.push_str({});", t, v),
@@ -1434,7 +1434,7 @@ impl RustGen {
                 if let ExprKind::Field(base, swiz) = &target.kind {
                     if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
                         if let Some(lanes) = parse_swizzle_lanes(swiz) {
-                            let b = self.expr_str_raw_ident(base);
+                            let b = self.place_str(base);
                             if lanes.len() == 1 {
                                 self.line(&format!("{}.{} = {};", b, lanes[0], v));
                                 return;
@@ -1475,7 +1475,7 @@ impl RustGen {
                         }
                     }
                 }
-                let t = self.expr_str(target);
+                let t = self.target_str(target);
                 self.line(&match checked {
                     // Reading a name twice is free; Rust evaluates the right side of `x += f()` first.
                     Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
@@ -1484,7 +1484,7 @@ impl RustGen {
                     Some(c) => match &target.kind {
                         ExprKind::Index(base, idx) => c.assign(
                             &format!("let __i = {}; ", self.usize_str(idx)),
-                            &format!("&mut {}[__i]", self.expr_str_raw_ident(base)),
+                            &format!("&mut {}[__i]", self.place_str(base)),
                             *op,
                             &v,
                         ),
@@ -1494,7 +1494,7 @@ impl RustGen {
                         // `v[v.len - 1] = x`: the index reads what the store borrows.
                         ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
                             "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
-                            v, self.usize_str(idx), self.expr_str_raw_ident(base), op.as_str()
+                            v, self.usize_str(idx), self.place_str(base), op.as_str()
                         ),
                         _ => format!("{} {} {};", t, op.as_str(), v),
                     },
@@ -2079,13 +2079,13 @@ impl RustGen {
             } => {
                 // `v.get(i)` borrows in Rust, and gives a value here.
                 let gives_value = |on: &Expr, m: &str| matches!(self.ty(on), Ty::Vec(_) | Ty::Slice(_)) && matches!(m, "get" | "first" | "last");
-                let mut r = self.expr_str_raw_ident(receiver);
+                let class = self.ty(receiver).class();
+                let mut r = self.receiver_str(receiver, builtins::self_use(class, method) == SelfUse::Change);
                 if let ExprKind::MethodCall { receiver: on, method: m, .. } = &receiver.kind {
                     if matches!(method.as_str(), "copied" | "cloned") && gives_value(on, m) {
                         r = r.strip_suffix(".cloned()").map(str::to_string).unwrap_or(r);
                     }
                 }
-                let class = self.ty(receiver).class();
                 let mut a: Vec<String> = args.iter().enumerate().map(|(i, arg)| self.method_arg(class, method, i, arg)).collect();
                 let special = simd_lanes(method, args).is_some() || vector_store(method, args).is_some();
                 if !special && self.args_before_receiver(receiver, class, method, args) {
@@ -2129,7 +2129,7 @@ impl RustGen {
                 } else if let Some((xs, _)) = vector_store(method, args) {
                     // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
                     // the index come first: both may read `xs`, as in `xs.len - 4`.
-                    let xs = self.expr_str_raw_ident(xs);
+                    let xs = self.place_str(xs);
                     let store = match self.hoisted_tag(expr.span) {
                         Some(tag) => format!("{} unsafe {{ __v.store_unchecked(&mut {}[..], __at) }}", tag, xs),
                         None => format!("__v.store(&mut {}[..], __at)", xs),
@@ -2289,6 +2289,34 @@ impl RustGen {
         }
     }
 
+    /// A place that is changed. An element is not read with `get_unchecked` there, which gives a `&`.
+    fn place_str(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Ident(_) => self.expr_str_raw_ident(e),
+            ExprKind::Field(b, f) => format!("{}.{}", self.place_str(b), f),
+            ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
+            _ => self.plain_str(e),
+        }
+    }
+
+    /// The left side of an assignment.
+    fn target_str(&self, e: &Expr) -> String {
+        if let ExprKind::Ident(_) = e.kind { self.expr_str(e) } else { self.place_str(e) }
+    }
+
+    /// `x` in `x.f()`. A `&mut u64` has a `min` of its own, so the value itself is named where Rust has a
+    /// method for both.
+    fn receiver_str(&self, e: &Expr, changes: bool) -> String {
+        match &e.kind {
+            ExprKind::Ident(n) if !matches!(self.ty(e), Ty::Vec(_) | Ty::Slice(_)) => {
+                let is_ref = self.names.refs.contains(n) || self.names.copy_params.contains(n) || self.names.mut_params.contains(n);
+                if is_ref && !self.names.slice_params.contains(n) { format!("(*{})", n) } else { n.clone() }
+            }
+            ExprKind::Field(..) | ExprKind::Index(..) if changes => self.place_str(e),
+            _ => self.expr_str_raw_ident(e),
+        }
+    }
+
     fn method_arg(&self, class: &str, method: &str, i: usize, arg: &CallArg) -> String {
         let ty = self.ty(&arg.expr);
         if method == "dispatch_1d" && i == 3 {
@@ -2379,16 +2407,17 @@ impl RustGen {
 
     /// The types of a closure's parameters, where they are known.
     fn closure_types(&self, closure: &Expr, count: usize) -> Vec<Option<TypeExpr>> {
+        let complete = self.facts.is_complete(&self.current_fn_name);
         match self.ty(closure) {
             // Rust cannot tell which argument a returned slice comes from.
-            Ty::Fn(params, ret) if params.len() == count && !matches!(**ret, Ty::Slice(_)) => params.iter().map(|t| t.written()).collect(),
+            Ty::Fn(params, ret) if params.len() == count && !matches!(**ret, Ty::Slice(_)) => params.iter().map(|t| t.written(complete)).collect(),
             _ => vec![None; count],
         }
     }
 
     /// `writes`: the parameter that the runtime lends to the closure as a `mut` slice.
     fn closure_str(&self, closure: &Expr, params: &[String], body: &Expr, writes: Option<usize>) -> String {
-        let mv = if params.is_empty() { "move " } else { "" };
+        let mv = if self.facts.closure_takes(&self.current_fn_name, closure.span) { "move " } else { "" };
         let mut inner = self.sub_gen();
         let types = self.closure_types(closure, params.len());
         let params: Vec<String> = params
@@ -2600,6 +2629,7 @@ impl RustGen {
         // The `&` or `&mut` of a lent `Vec` is written here.
         let raw = match &arg.expr.kind {
             ExprKind::Ident(_) => self.expr_str_raw_ident(&arg.expr),
+            _ if matches!(mode, ParamMode::Mut | ParamMode::Out) => self.place_str(&arg.expr),
             _ => self.plain_str(&arg.expr),
         };
         let is_already_mut_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.mut_params.contains(n));
@@ -2612,7 +2642,7 @@ impl RustGen {
                         // The ends may read `xs.len`, so they come before the borrow of `xs`.
                         return format!(
                             "{{ let (__s, __e): (Option<isize>, Option<isize>) = ({}, {}); {}.__smp_part_mut(__s, __e, {}) }}",
-                            self.slice_end(start), self.slice_end(end), self.expr_str_raw_ident(base), inclusive
+                            self.slice_end(start), self.slice_end(end), self.place_str(base), inclusive
                         );
                     }
                 }
