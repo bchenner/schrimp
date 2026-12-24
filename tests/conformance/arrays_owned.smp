@@ -10,6 +10,6 @@ mod arrays_owned;
 pub fn moved() usize { let a: [Vec[u32]; 2] = [[1], [2, 3]]; let b = a; ret a[1].len + b[0].len; }
 fn taken_out(a: [Vec[u32]; 2]) Vec[u32] { ret a[0]; }
 pub fn changed(x: u32) u32 { let mut a: [u32; 3] = [1, 2, 3]; let s = a[0..2]; a[0] = x; ret s[0]; }
-fn outlives() []u32 { let a: [u32; 3] = [1, 2, 3]; ret a[0..2]; }
+fn outlives(xs: []u32) []u32 { let a: [u32; 3] = [1, 2, 3]; ret a[0..2]; }
 struct Tree { value: u32, parts: [Tree; 2] }
 pub fn no_order() f32 { let mut v: Vec[[f32; 2]] = [[2.0, 1.0], [1.0, 2.0]]; v.sort(); ret v[0][0]; }

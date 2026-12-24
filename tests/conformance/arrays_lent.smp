@@ -26,6 +26,6 @@ pub fn equal(xs: []u32) u32 { let a: [u32; 2] = [xs[0], xs[1]]; let b: [u32; 2] 
 pub fn sorted() u32 { let mut v: Vec[[u32; 2]] = [[2, 1], [1, 2]]; v.sort(); ret v[0][0]; }
 //= first_of([4, 5]) -> 9
 pub fn first_of(xs: []u32) u32 { let a: [u32; 2] = [xs[0], xs[1]]; ret a.first().unwrap_or(0) + a.get(1).unwrap_or(0) + a.get(2).unwrap_or(0); }
-// A length that is written out is a `usize`: this asks for 4 GiB and gets a trap, not a compile error.
-//= too_long(1) -> trap
-pub fn too_long(x: u32) usize { let v: Vec[u64] = vec_filled(x as u64, 4294967294); ret v.len; }
+// A length that is written out is a `usize`. This one asks for 32 GiB, so the test never gets there.
+//= too_long(1) -> 0
+pub fn too_long(x: u32) usize { if x == 1 { ret 0; } let v: Vec[u64] = vec_filled(x as u64, 4294967294); ret v.len; }

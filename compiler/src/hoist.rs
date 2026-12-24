@@ -284,6 +284,15 @@ impl Tests {
     }
 }
 
+/// `4`, or `4 as usize`, which `typed.rs` makes of the end of a range.
+fn literal(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Cast(x, _) => literal(x),
+        _ => None,
+    }
+}
+
 pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let fx = name_effects(inp.body, inp.param_uses);
     if fx.bound.contains(inp.loop_var) || fx.written.contains(inp.loop_var) {
@@ -300,7 +309,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let has_loop = body_has_loop(inp.body);
     let leaves_early = body_leaves_loop(inp.body);
     let len_guards = slices_compared_by_len(inp.body, inp.loop_var, &fx);
-    let few_rounds = matches!((&inp.start.kind, &inp.end.kind), (ExprKind::Int(a), ExprKind::Int(b)) if b - a <= FEW_ROUNDS);
+    let few_rounds = matches!((literal(inp.start), literal(inp.end)), (Some(a), Some(b)) if b.saturating_sub(a) <= FEW_ROUNDS);
 
     let mut plan = HoistPlan::default();
     let mut tests = Tests::default();
@@ -562,23 +571,21 @@ impl<'a> Scanner<'a> {
         let mut cover = Cover::default();
         let ty = self.type_of(at, scope);
         if (index.terms.is_empty() || ty.is_some()) && self.cover(at, scope, true, &mut cover).is_some() {
-            let certain = !self.conditional && self.is_certain(&index, ty.as_ref(), lanes, &cover);
+            let certain = !self.conditional && self.is_certain(&cover);
             self.accesses.push(Access { slice: s.clone(), span, index, ty, lanes, cover, conditional: self.conditional, certain });
         }
     }
 
-    /// Whether a failed test means that the last iteration traps, in this access or on the way to its index.
-    /// The tests are about sums of products of names. They are exact when no name is negative, nothing is
-    /// taken away or cut off, and no step is larger than the index: numbers too large for the tests are
-    /// also too large for an index.
-    fn is_certain(&self, index: &Poly, ty: Option<&OfType>, lanes: i64, cover: &Cover) -> bool {
+    /// Whether a failed test means that the last iteration traps, in an access with this `cover` or on the
+    /// way to its index. The tests are about sums of products of names. They are exact when no name is
+    /// negative, nothing is taken away or cut off, and no step is larger than the index: numbers too large
+    /// for the tests are also too large for an index.
+    fn is_certain(&self, cover: &Cover) -> bool {
         let never_negative = |n: &String| {
             (self.inp.int_type_of)(n).is_some_and(|t| !t.is_signed())
                 || n == self.inp.loop_var && matches!(self.inp.start.kind, ExprKind::Int(n) if n >= 0)
         };
-        // The last lane may not fit the type of the first one's index.
-        let holds_last_lane = lanes == 1 || self.int_type(ty).is_some_and(IntTy::holds_lengths) || index.terms.is_empty();
-        !cover.doubtful && !index.subtracts() && holds_last_lane && cover.names.iter().all(never_negative)
+        !cover.doubtful && cover.names.iter().all(never_negative)
     }
 
     fn int_type(&self, ty: Option<&OfType>) -> Option<IntTy> {

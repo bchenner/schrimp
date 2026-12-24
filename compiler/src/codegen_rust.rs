@@ -92,6 +92,7 @@ pub fn emit_rust_with_source(
         no_hoist: false,
         quiet_fns: Rc::new(quiet_fns(prog)),
         harmless: Rc::new(Harmless::new(prog)),
+        seen_after_trap: false,
         nums: NumEnv::new(prog),
         fits_proved: HashSet::new(),
         plain_arith: false,
@@ -578,6 +579,8 @@ struct RustGen {
     no_hoist: bool,
     quiet_fns: Rc<QuietFns>,
     harmless: Rc<Harmless>,
+    /// Set in `supervise` blocks and closures: the names they write can be read after they trap.
+    seen_after_trap: bool,
     /// Integer types and value bounds of the names in scope.
     nums: NumEnv,
     /// Arithmetic that a proof or a test before the loop showed to fit its type.
@@ -1997,7 +2000,7 @@ impl RustGen {
             lanes_of: &|name| self.nums.lanes_of(name),
             in_blocks,
             int_type_of: &|name| self.nums.int_type_of(name),
-            harmless: self.harmless.block(body),
+            harmless: !self.seen_after_trap && self.harmless.block(body),
         })
     }
 
@@ -2681,6 +2684,7 @@ impl RustGen {
             ExprKind::Match { scrutinee, arms } => self.match_str(scrutinee, arms),
             ExprKind::Supervise { body, on_err } => {
                 let mut g_body = self.sub_gen();
+                g_body.seen_after_trap = true;
                 g_body.emit_block_body(body);
                 if let Some(fb) = on_err {
                     let mut g_err = self.sub_gen();
@@ -2837,6 +2841,7 @@ impl RustGen {
     fn closure_str(&self, closure: &Expr, params: &[String], body: &Expr, writes: Option<usize>) -> String {
         let mv = if self.facts.closure_takes(&self.current_fn_name, closure.span) { "move " } else { "" };
         let mut inner = self.sub_gen();
+        inner.seen_after_trap = true;
         let types = self.closure_types(closure, params.len());
         let params: Vec<String> = params
             .iter()
@@ -2955,6 +2960,7 @@ impl RustGen {
             no_hoist: self.no_hoist,
             quiet_fns: self.quiet_fns.clone(),
             harmless: self.harmless.clone(),
+            seen_after_trap: self.seen_after_trap,
             nums: self.nums.clone(),
             fits_proved: self.fits_proved.clone(),
             plain_arith: self.plain_arith,

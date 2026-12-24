@@ -75,6 +75,13 @@ pub fn too_large_for_u8(xs: []u32, n: u8) u32 { let mut s: u32 = 0; for i in 0..
 //= last_lane(255, 250, 254) -> trap
 pub fn last_lane(len: usize, from: u8, to: u8) f32 { let xs: Vec[f32] = vec_filled(0.25, len); let mut s: f32 = 0.0; for i in from..to { s += F32x4::load(xs, i as usize).hsum(); } ret s; }
 
+// What a `supervise` block or a closure wrote before a trap can be read after it.
+//= after_a_crash([1, 2, 3], 3) -> 3
+//= after_a_crash([1, 2, 3], 5) -> 4
+pub fn after_a_crash(xs: []u32, n: usize) u32 { let mut c: u32 = 0; let r = supervise { let mut s: u32 = 0; for i in 0..n { c += 1; s += xs[i]; } s }; ret c; }
+//= after_a_closure([1, 2, 3], 5) -> 4
+pub fn after_a_closure(xs: []u32, n: usize) u32 { let mut c: u32 = 0; let mut f = |to| { let mut s: u32 = 0; for i in 0..n { c += to; s += xs[i]; } s }; let r = supervise { f(1) }; ret c; }
+
 // Lists of a fixed length, and loops that always run.
 //= small([1, 2, 3, 4], 0) -> 10
 //= small([1, 2, 3, 4], 1) -> trap
