@@ -123,6 +123,11 @@ impl IntTy {
         if self.ptr { 32 } else { self.bits }
     }
 
+    /// Bits it has on some target.
+    pub fn most_bits(self) -> u32 {
+        self.bits
+    }
+
     pub fn is_signed(self) -> bool {
         self.signed
     }

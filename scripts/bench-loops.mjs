@@ -167,6 +167,15 @@ const FILES = {
     ['counted_loop', u32(N, 1000)],
     ['product_loop', i32(N, 100), i32(N, 100)],
   ],
+  pixel_sums: [
+    ['dark', u8(N), 60],
+    ['dark_chain', u8(N), 60],
+    ['brightness', u8(N)],
+    ['difference', u8(N), u8(N)],
+    ['error', u8(N), u8(N)],
+    ['loud', f32(N), 0.4],
+    ['short_rows', u8(N), 12],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {

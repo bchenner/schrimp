@@ -19,7 +19,8 @@ use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears,
 use crate::kernel_ir::{Kernels, lower_kernels};
 use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
-use crate::loop_sums::{SumPlan, plan_sums};
+use crate::loop_sums::{SumPlan, change_of, plan_sums};
+use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
@@ -91,6 +92,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         open_rest_fields: HashMap::new(),
         names: Names::default(),
         hoisted: HashMap::new(),
+        narrowed: HashMap::new(),
         no_hoist: false,
         quiet_fns: Rc::new(quiet_fns(prog)),
         harmless: Rc::new(Harmless::new(prog)),
@@ -535,6 +537,8 @@ struct RustGen {
     names: Names,
     /// Accesses inside the current loop copy whose check already ran before the loop.
     hoisted: HashMap<(usize, usize), HoistCheck>,
+    /// The additions that go to the total of a block, with its name and type: see `narrow_sums`.
+    narrowed: HashMap<(usize, usize), (String, &'static str)>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
     quiet_fns: Rc<QuietFns>,
@@ -1578,6 +1582,9 @@ impl RustGen {
                 }
             }
             Stmt::Assign { target, op, value, span } => {
+                if let Some(line) = self.narrow_step(target, *op, value, *span) {
+                    return self.line(&line);
+                }
                 let joins = *op == AssignOp::Add && *self.ty(target) == Ty::Str;
                 let v = if joins { self.text(value) } else { self.expr_str(value) };
                 // Text that reads the list it is in writes the place twice.
@@ -1780,6 +1787,9 @@ impl RustGen {
         if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
             return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_measured(head, from, body, &m));
         }
+        if let Some(n) = self.plan_narrow(head, body, &sums) {
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_narrow(head, from, body, &n));
+        }
         let plan = self.plan_hoist(head, body, false).unwrap_or_default();
         if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() {
             self.emit_loop(head, &head.from, &head.to, body);
@@ -1856,6 +1866,64 @@ impl RustGen {
         }
         self.indent -= 1;
         self.line("}");
+    }
+
+    fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
+        // Code that runs after a trap would see a total without the last block.
+        if head.inclusive || self.seen_after_trap {
+            return None;
+        }
+        if let (Num::Int { range: from, .. }, Num::Int { range: to, .. }) = (self.nums.num(head.start), self.nums.num(head.end)) {
+            if to.hi.saturating_sub(from.lo) <= SHORT {
+                return None;
+            }
+        }
+        plan_narrow(&sums.sums, body, &|e| match self.ty(e) {
+            Ty::Int(n) => IntTy::named(n).map_or(64, IntTy::most_bits),
+            Ty::Bool => 8,
+            Ty::Float(n) if *n == "f64" => 64,
+            _ => 32,
+        })
+    }
+
+    /// Blocks of rounds that add to totals of their own (`narrow_sums`).
+    fn emit_narrow(&mut self, head: &ForHead, from: &str, body: &Block, n: &NarrowPlan) {
+        self.line(&format!("let mut __smp_from = {};", from));
+        self.line("while __smp_from < __smp_end {");
+        self.indent += 1;
+        self.line(&format!("let __smp_to = __smp_block_of(__smp_from, __smp_end, {});", n.rounds));
+        for (k, s) in n.sums.iter().enumerate() {
+            self.line(&format!("let mut __smp_s{}: {} = 0;", k, s.narrow));
+            self.narrowed.extend(s.steps.iter().map(|sp| (*sp, (format!("__smp_s{}", k), s.narrow))));
+        }
+        self.emit_loop(head, "__smp_from", "__smp_to", body);
+        // A narrow loop has no loop inside.
+        self.narrowed.clear();
+        for (k, s) in n.sums.iter().enumerate() {
+            let total = self.read_name(&s.name);
+            self.line(&format!("{} = {}.wrapping_add(__smp_s{} as {});", total, total, k, s.wide));
+        }
+        self.line("__smp_from = __smp_to;");
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// `total += x` in a loop where the total of the block takes it.
+    fn narrow_step(&self, target: &Expr, op: AssignOp, value: &Expr, span: Span) -> Option<String> {
+        if self.narrowed.is_empty() {
+            return None;
+        }
+        let change = change_of(&field_path(target)?, op, value, span)?;
+        let (small, ty) = self.narrowed.get(&change.span)?;
+        let x = self.expr_str(change.amount);
+        // A number whose type only the total tells would become an `i32`.
+        let x = match (self.ty(change.amount), self.ty(target)) {
+            (Ty::Int(_), _) => x,
+            (_, Ty::Int(wide)) => format!("{{ let __x: {} = {}; __x }}", wide, x),
+            _ => return None,
+        };
+        let f = if change.op == ArithOp::Sub { "wrapping_sub" } else { "wrapping_add" };
+        Some(format!("{} = {}.{}(({}) as {});", small, small, f, x, ty))
     }
 
     /// A loop whose overflow checks a look at its numbers can replace, block by block (`measured_loops`).
@@ -3178,6 +3246,7 @@ impl RustGen {
             open_rest_fields: self.open_rest_fields.clone(),
             names: self.names.clone(),
             hoisted: self.hoisted.clone(),
+            narrowed: self.narrowed.clone(),
             no_hoist: self.no_hoist,
             quiet_fns: self.quiet_fns.clone(),
             harmless: self.harmless.clone(),

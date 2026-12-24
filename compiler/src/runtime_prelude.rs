@@ -360,17 +360,19 @@ impl SmpSpan {
 // A loop that looks at its elements runs in blocks of this many iterations. A shorter one is not worth a look.
 const SMP_BLOCK: u32 = 512;
 const SMP_WORTH: u32 = 32;
-trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self) -> Self; }
+trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self, most: u64) -> Self; }
 // `MOST` is the largest `f64` that is not above the largest number of the type.
 macro_rules! __smp_whole { ($($t:ident $u:ident)*) => { $(impl SmpWhole for $t {
     const LEAST: f64 = $t::MIN as f64; const MOST: f64 = ($t::MAX - (($t::MAX as u128) >> 53) as $t) as f64;
     #[inline(always)] fn whole(self) -> f64 { self as f64 }
     #[inline(always)] fn long_enough(self, end: Self) -> bool { self < end && end.wrapping_sub(self) as $u as u64 >= SMP_WORTH as u64 }
-    #[inline(always)] fn block_end(self, end: Self) -> Self { if end.wrapping_sub(self) as $u as u64 > SMP_BLOCK as u64 { self + SMP_BLOCK as $t } else { end } }
+    #[inline(always)] fn block_end(self, end: Self, most: u64) -> Self { if end.wrapping_sub(self) as $u as u64 > most { self.wrapping_add(most as $t) } else { end } }
 })* } }
 __smp_whole! { i8 u8 i16 u16 i32 u32 i64 u64 isize usize u8 u8 u16 u16 u32 u32 u64 u64 usize usize }
 #[inline(always)] fn __smp_long_enough<T: SmpWhole>(from: T, end: T) -> bool { from.long_enough(end) }
-#[inline(always)] fn __smp_block_end<T: SmpWhole>(from: T, end: T) -> T { from.block_end(end) }
+#[inline(always)] fn __smp_block_end<T: SmpWhole>(from: T, end: T) -> T { from.block_end(end, SMP_BLOCK as u64) }
+// The end of a block of at most `most` iterations. `from` is before `end`.
+#[inline(always)] fn __smp_block_of<T: SmpWhole>(from: T, end: T, most: u64) -> T { from.block_end(end, most) }
 #[inline(always)] fn __smp_fixed<T: SmpWhole>(x: T) -> SmpSpan { SmpSpan::new(x.whole(), x.whole()) }
 #[inline(always)] fn __smp_loop_span<T: SmpWhole>(from: T, end: T) -> SmpSpan { SmpSpan::new(from.whole(), end.whole() - 1.0) }
 // The elements a block reads. Vectors of 64-bit numbers have no minimum on most targets, so there `most`

@@ -16,15 +16,20 @@ use crate::ast::*;
 use crate::ast_walk::{
     ParamUse, ParamUses, Visit, callee_name, field_path, name_effects, overlap, place_name, use_of_arg, walk_block,
 };
-use crate::num_ranges::{ArithOp, Num, NumEnv, Range};
+use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 use crate::span::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopSum {
     pub name: String,
+    pub ty: IntTy,
     /// The most one iteration can take away (not positive) and add (not negative).
     pub lo: i128,
     pub hi: i128,
+    /// The additions, each made at most once in an iteration.
+    pub steps: Vec<(usize, usize)>,
+    /// Nothing else in the loop reads the total.
+    pub alone: bool,
 }
 
 /// A total whose changes have no useful bounds before the loop.
@@ -71,17 +76,19 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
         if steps.iter().any(|s| dup.contains(&s.span)) {
             continue;
         }
+        let reads: usize = steps.iter().map(|s| s.reads).sum();
+        let alone = count(&writes.seen) == reads;
         if hi > limit || lo < -limit {
-            let reads: usize = steps.iter().map(|s| s.reads).sum();
             let only_grows = steps.iter().all(|s| s.op == ArithOp::Add);
             let is_wide = ty.sure_bits() >= 32;
-            if is_wide && count(&writes.seen) == reads && steps.iter().all(|s| s.total_first) && (only_grows || ty.is_signed()) {
+            if is_wide && alone && steps.iter().all(|s| s.total_first) && (only_grows || ty.is_signed()) {
                 plan.open.push(OpenSum { name, steps: steps.iter().map(|s| s.span).collect() });
             }
             continue;
         }
-        plan.spans.extend(steps.iter().map(|s| s.span));
-        plan.sums.push(LoopSum { name, lo, hi });
+        let steps: Vec<_> = steps.iter().map(|s| s.span).collect();
+        plan.spans.extend(steps.iter().copied());
+        plan.sums.push(LoopSum { name, ty, lo, hi, steps, alone });
     }
     plan
 }
@@ -138,6 +145,35 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
     (!v.repeats).then_some(v.w)
 }
 
+/// What `total += x`, `total -= x`, `total = total + x` and the like do to the total `name`.
+pub struct Change<'e> {
+    pub op: ArithOp,
+    pub amount: &'e Expr,
+    /// The arithmetic: the assignment, or the value of a plain one.
+    pub span: (usize, usize),
+    /// How often it names the total.
+    reads: usize,
+    total_first: bool,
+}
+
+pub fn change_of<'e>(name: &str, op: AssignOp, value: &'e Expr, span: Span) -> Option<Change<'e>> {
+    let is_total = |e: &Expr| field_path(e).is_some_and(|p| p == name);
+    match (op, &value.kind) {
+        (AssignOp::Add | AssignOp::Sub, _) => {
+            Some(Change { op: ArithOp::of_bin(op.bin()?)?, amount: value, span: (span.start, span.end), reads: 1, total_first: true })
+        }
+        (AssignOp::Set, ExprKind::Binary(b @ (BinOp::Add | BinOp::Sub), l, r)) => {
+            let total_first = is_total(l);
+            if !total_first && !(is_total(r) && *b == BinOp::Add) {
+                return None;
+            }
+            let amount = if total_first { r } else { l };
+            Some(Change { op: ArithOp::of_bin(*b)?, amount, span: (value.span.start, value.span.end), reads: 2, total_first })
+        }
+        _ => None,
+    }
+}
+
 struct Step {
     change: Range,
     span: (usize, usize),
@@ -185,24 +221,9 @@ impl Walk {
     }
 
     fn step(&self, name: &str, op: AssignOp, value: &Expr, span: Span) -> Option<Step> {
-        let is_total = |e: &Expr| field_path(e).is_some_and(|p| p == name);
-        let (op, amount, span, reads) = match (op, &value.kind) {
-            (AssignOp::Add | AssignOp::Sub, _) => (ArithOp::of_bin(op.bin()?)?, value, span, 1),
-            (AssignOp::Set, ExprKind::Binary(b @ (BinOp::Add | BinOp::Sub), l, r)) => {
-                let amount = if is_total(l) {
-                    r
-                } else if is_total(r) && *b == BinOp::Add {
-                    l
-                } else {
-                    return None;
-                };
-                (ArithOp::of_bin(*b)?, &**amount, value.span, 2)
-            }
-            _ => return None,
-        };
+        let Change { op, amount, span, reads, total_first } = change_of(name, op, value, span)?;
         let Num::Int { range, .. } = self.env.num(amount) else { return None };
         let change = if op == ArithOp::Sub { range.negated() } else { range };
-        let total_first = reads == 1 || matches!(&value.kind, ExprKind::Binary(_, l, _) if is_total(l));
-        Some(Step { change, span: (span.start, span.end), op, total_first, reads })
+        Some(Step { change, span, op, total_first, reads })
     }
 }
