@@ -480,7 +480,9 @@ fn only_reads(method: &str) -> bool {
     matches!(
         method,
         "len" | "is_empty" | "get" | "contains" | "first" | "last" | "iter" | "as_slice" | "clone" | "to_vec" | "lane" | "store" | "at" | "row"
-            | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits"
+            | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits" | "capacity" | "is_sorted" | "starts_with" | "ends_with"
+            | "binary_search" | "binary_search_by" | "binary_search_by_key" | "partition_point" | "windows" | "chunks"
+            | "chunks_exact" | "split_at" | "split_first" | "split_last" | "concat" | "repeat"
     )
 }
 
@@ -3039,7 +3041,7 @@ impl<'a> VcGen<'a> {
             }
             _ => {}
         }
-        if m == Mode::Run && self.is_unknown(&ty) {
+        if m == Mode::Run && self.is_unknown(&ty) && !Self::iterates_floats(receiver, env) {
             self.method_stops(method, None, e, env);
         }
         // A method without a model may change anything in the receiver.
@@ -3060,6 +3062,13 @@ impl<'a> VcGen<'a> {
         };
         self.learn_result(e, &out, m);
         self.unknown("method", &out, false)
+    }
+
+    /// `xs.iter()` for a variable with floats: its `sum()` always fits.
+    fn iterates_floats(e: &Expr, env: &Env) -> bool {
+        let ExprKind::MethodCall { receiver, method, .. } = &e.kind else { return false };
+        let ExprKind::Ident(n) = &receiver.kind else { return false };
+        method == "iter" && env.find(n).is_some_and(|i| elem_type(&env.slots[i].v.ty).is_some_and(is_float))
     }
 
     /// What an integer method needs so that it does not stop: a divisor that is not zero and a result that
