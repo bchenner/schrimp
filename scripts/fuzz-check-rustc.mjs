@@ -248,10 +248,11 @@ if (opt.methods) {
     }
     return cases;
   };
-  const complain = (kind, f, about) => {
+  const complain = (what, f, about) => {
     failed++;
+    const kind = `${label.get(f).split(',')[0]}: ${what}`;
     kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
-    if (kinds.get(kind) <= opt.show) console.log(`\n=== ${label.get(f)}: ${kind} ===\n${f.head} { ${f.body[0].text} }\n${about}`);
+    if (kinds.get(kind) === 1 && kinds.size <= 8 * opt.show) console.log(`\n=== ${label.get(f)}: ${what} ===\n${f.head} { ${f.body[0].text} }\n${about}`);
   };
   const dir = fs.mkdtempSync(path.join(tmp, 'm'));
   const cases = programs(right, dir);

@@ -48,9 +48,9 @@ function parseRow(row) {
   const params = [];
   let s = rest;
   while (s[0] !== ')') {
-    const m = /^(?:, )?(\w+): /.exec(s);
+    const m = /^(?:, )?(mut )?(\w+): /.exec(s);
     const [t, left] = parseType(s.slice(m[0].length));
-    params.push({ name: m[1], t });
+    params.push({ name: m[2], t, changes: !!m[1] });
     s = left;
   }
   s = s.slice(1).trim();
@@ -120,9 +120,9 @@ export function methodCalls(table, R) {
       return name;
     }
 
-    list(t) {
+    list(t, mode = '') {
       const name = `v${this.params.length + this.before.length}`;
-      this.params.push(`${name}: ${show({ n: R.pick(['[]', 'Vec']), a: [t] })}`);
+      this.params.push(`${mode}${name}: ${show({ n: R.pick(['[]', 'Vec']), a: [t] })}`);
       return name;
     }
 
@@ -181,7 +181,11 @@ export function methodCalls(table, R) {
       return `|${takes.map((_, i) => NAMES[i]).join(', ')}| ${R.chance(0.2) ? `{ let r = ${body}; r }` : body}`;
     }
 
-    arg(t, row) {
+    arg(t, row, changes) {
+      if (changes) {
+        const name = this.list(t.a[0], 'mut ');
+        return R.pick(['', 'mut ']) + name;
+      }
       if (t.n === 'Fn') return this.closure(t, ['retain', 'sort_by_key', 'partition_point', 'filter', 'find'].includes(row.name));
       if (t.n === 'Iter') return this.iter(t.a[0], true);
       // The lanes are a part of the instruction.
@@ -241,7 +245,7 @@ export function methodCalls(table, R) {
     const takes = row.params.map((p) => subst(p.t, names));
     const around = new Around();
     const on = callee ?? `${around.receiver(me)}.${row.name}`;
-    const args = takes.map((t) => around.arg(t, row));
+    const args = takes.map((t, i) => around.arg(t, row, row.params[i].changes));
     const ret = row.ret && subst(row.ret, names);
     let after = '';
     let shown = ret && show(ret);

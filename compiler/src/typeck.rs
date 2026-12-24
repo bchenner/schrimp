@@ -1156,8 +1156,8 @@ impl<'w> Checker<'w> {
             (_, w, g) if is_number(w) && is_number(g) && *w != Ty::AnyInt && *w != Ty::AnyFloat => {
                 label = format!("{}; convert with `as {}`", label, w)
             }
-            (_, Ty::Option(w), g) if **w == *g => label = format!("{}; wrap it in `some(..)`", label),
-            (_, w, Ty::Option(g)) if *w == **g => label = format!("{}; `unwrap_or(x)` takes the value out, or gives `x` if there is none", label),
+            (_, Ty::Option(w), g) if **w == *g || **w == Ty::Unknown => label = format!("{}; wrap it in `some(..)`", label),
+            (_, w, Ty::Option(g)) if *w == **g || **g == Ty::Unknown => label = format!("{}; `unwrap_or(x)` takes the value out, or gives `x` if there is none", label),
             (_, Ty::Array(..), Ty::Vec(_)) => label = format!("{}; `[a, b]` is a `Vec` unless its variable has the type `[T; N]`", label),
             (_, Ty::Vec(_), Ty::Array(..)) => label = format!("{}; `copy(x[..])` makes a `Vec`", label),
             _ => {}
@@ -2580,8 +2580,8 @@ impl<'w> Checker<'w> {
                 (_, Ty::Str) => "use `.to_string()`",
                 (_, Ty::Named(n, _)) if simd_type(n).is_some() => "use `splat(x)`, as in `F32x4::splat(x)`",
                 (_, Ty::Named(n, _)) if builtins::TYPE_ALIASES.iter().any(|(_, t)| t == n) => "use `F16::from_f32(x)` and its like",
-                (Ty::Named(n, _), _) if builtins::TYPE_ALIASES.iter().any(|(_, t)| t == n) => "use `x.to_f32()`",
                 (Ty::Named(n, _), _) if simd_type(n).is_some() => "use `v.to_i32()` and its like, or one lane: `v.lane(0)`",
+                (Ty::Named(n, _), _) if builtins::TYPE_ALIASES.iter().any(|(_, t)| t == n) => "use `x.to_f32()`",
                 (Ty::Named(n, _), _) if n.starts_with("Vec") => "convert the parts: `v.x as u32`",
                 _ => "`as` works between numbers only",
             };
@@ -2716,7 +2716,6 @@ impl<'w> Checker<'w> {
         if self.w.fns.contains_key(name) {
             return None;
         }
-        let floats = || Ty::Slice(Box::new(Ty::Float("f32")));
         let types = match (name, i) {
             ("cpu_parallel_for", 2) => vec![Ty::Int("usize")],
             ("cpu_parallel_chunks_mut", 2) => {
@@ -2728,7 +2727,6 @@ impl<'w> Checker<'w> {
                 };
                 vec![Ty::Int("usize"), Ty::Slice(elem)]
             }
-            ("dispatch_1d", 3) => vec![floats(), floats()],
             _ => return None,
         };
         Some(Ty::Fn(types, Box::new(Ty::Unknown)))

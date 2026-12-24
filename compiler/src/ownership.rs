@@ -1502,16 +1502,18 @@ impl<'a> Body<'a> {
         for (i, p) in params.iter().enumerate() {
             let chunk = i == 1 && self.gets_chunks.contains(&(e.span.start, e.span.end));
             let is_slice = matches!(types.get(i), Some(Ty::Slice(_)));
+            // `gpu_graph` lends it to build with.
+            let builder = matches!(types.get(i), Some(Ty::Named(n, _)) if n == "GpuGraphBuilder");
             let lent = self.lent.contains(&(e.span.start, e.span.end));
             let holder = match types.get(i) {
-                _ if chunk => Holder::MutRef,
+                _ if chunk || builder => Holder::MutRef,
                 _ if is_slice => Holder::Ref,
                 // Codegen makes a `str` of its own, if it is used for more than a look.
                 Some(t) if lent && *t != Ty::Str && self.copies(t) == Some(false) => Holder::Ref,
                 Some(t) if self.copies(t).is_some() => Holder::Own,
                 _ => Holder::Open,
             };
-            let id = inner.local(p, holder, Origin::Pattern, chunk, e.span);
+            let id = inner.local(p, holder, Origin::Pattern, chunk || builder, e.span);
             inner.locals[id].is_slice = chunk || is_slice;
             inner.bind(p, id);
         }

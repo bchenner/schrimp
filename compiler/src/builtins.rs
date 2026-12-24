@@ -125,7 +125,7 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn cpu_parallel_chunks_mut(cpu: CpuPool, data: Any, body: Any)",
     ]),
     group("GPU", &[
-        "fn gpu_graph(dev: Gpu, build: Any) GpuGraph",
+        "fn gpu_graph(dev: Gpu, build: Fn[GpuGraphBuilder, void]) GpuGraph",
         "fn sync_block()",
         "fn tex_sample_2d(t: Tex2D, s: Sampler, uv: Vec2, lod: f32) Vec4",
         "fn tex_sample_3d(t: Tex3D, s: Sampler, uvw: Vec3, lod: f32) Vec4",
@@ -551,7 +551,7 @@ pub const METHODS: &[Methods] = &[
         on: "GpuGraphBuilder",
         rows: &[
             "fn up(data: Vec[f32]) DevBuf", "fn alloc(len: usize) DevBuf",
-            "fn dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Any)", "fn down(buf: DevBuf) DevBuf",
+            "fn dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Fn[[]f32, []f32, void])", "fn down(buf: DevBuf) DevBuf",
         ],
         statics: &["fn new() GpuGraphBuilder"],
     },
@@ -575,7 +575,7 @@ pub const METHODS: &[Methods] = &[
     Methods {
         on: "vector[T, M]",
         rows: &[
-            "fn store(xs: []T, at: usize)", "fn lane(i: usize) T", "fn with_lane(i: usize, x: T) Self",
+            "fn store(mut xs: []T, at: usize)", "fn lane(i: usize) T", "fn with_lane(i: usize, x: T) Self",
             "fn add(o: Self) Self", "fn sub(o: Self) Self", "fn min(o: Self) Self", "fn max(o: Self) Self",
             "fn hmin() T", "fn hmax() T",
             "fn eq(o: Self) M", "fn ne(o: Self) M", "fn lt(o: Self) M", "fn le(o: Self) M", "fn gt(o: Self) M", "fn ge(o: Self) M",
@@ -699,6 +699,7 @@ const INSTEAD: &[(&str, &str, &str)] = &[
     ("*", "eq ne lt le gt ge cmp partial_cmp", "write `a == b` or `a < b`"),
     ("*", "fmt smp_inspect type_id format_into", "`println(x)` prints a value, `x.to_string()` makes text of a number"),
     ("int float", "to_le_bytes to_be_bytes", "write `(x as u64).to_le_bytes()`: not every number has the same size on every system"),
+    ("int float", "from_le_bytes from_be_bytes", "write `u64::from_le_bytes(b) as usize`: not every number has the same size on every system"),
     ("int float", "to_ne_bytes to_le to_be", "`to_le_bytes()` and `to_be_bytes()` say the order of the bytes"),
     ("int float", "midpoint", "write `a + (b - a) / 2`"),
     ("int", "overflowing_*", "`checked_add` and its like give `None` when the result does not fit, `wrapping_add` drops the bits that do not"),

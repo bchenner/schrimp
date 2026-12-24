@@ -152,13 +152,13 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `Tex3D`: `set_voxel(x: u32, y: u32, z: u32, v: Vec4)`, `load(xyz: Vec3u, lod: u32) Vec4`, `sample_level(s: Sampler, uvw: Vec3, lod: f32) Vec4`; functions `new(width: u32, height: u32, depth: u32) Tex3D`
 - `StorageTex2D`: `store(xy: Vec2u, val: Vec4)`, `load(xy: Vec2u) Vec4`; functions `new(width: u32, height: u32) StorageTex2D`
 - `PlaneSim`: `reduce_sum(lanes: []f32) f32`, `prefix_sum(lanes: []f32) Vec[f32]`, `shuffle(lanes: []f32, src_lane: usize) f32`, `ballot(preds: []bool) [u32; 4]`; functions `new(width: usize) PlaneSim`, `with_active(width: usize, active_mask: u64) PlaneSim`
-- `GpuGraphBuilder`: `up(data: Vec[f32]) DevBuf`, `alloc(len: usize) DevBuf`, `dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Any)`, `down(buf: DevBuf) DevBuf`; functions `new() GpuGraphBuilder`
+- `GpuGraphBuilder`: `up(data: Vec[f32]) DevBuf`, `alloc(len: usize) DevBuf`, `dispatch_1d(kernel: str, input: DevBuf, output: DevBuf, body: Fn[[]f32, []f32, void])`, `down(buf: DevBuf) DevBuf`; functions `new() GpuGraphBuilder`
 - `GpuGraph`: `node_count() usize`, `to_dag_json() str`, `join() Vec[f32]`
 - `F16`: `to_f32() f32`, `to_bits() u16`; functions `from_f32(v: f32) F16`, `from_bits(b: u16) F16`
 - `Bf16`: `to_f32() f32`, `to_bits() u16`; functions `from_f32(v: f32) Bf16`
 - `F8E4`: `to_f32() f32`, `to_bits() u8`; functions `from_f32 from_f32_ovf(v: f32) F8E4`, `from_f32_sat(v: f32, saturate: bool) F8E4`
 - `F8E5`: `to_f32() f32`, `to_bits() u8`; functions `from_f32(v: f32) F8E5`, `from_f32_sat(v: f32, saturate: bool) F8E5`
-- `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: `store(xs: []T, at: usize)`, `lane(i: usize) T`, `with_lane(i: usize, x: T) Self`, `add sub min max(o: Self) Self`, `hmin hmax() T`, `eq ne lt le gt ge(o: Self) M`; functions `splat(x: T) Self`, `load(xs: []T, at: usize) Self`
+- `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: `store(mut xs: []T, at: usize)`, `lane(i: usize) T`, `with_lane(i: usize, x: T) Self`, `add sub min max(o: Self) Self`, `hmin hmax() T`, `eq ne lt le gt ge(o: Self) M`; functions `splat(x: T) Self`, `load(xs: []T, at: usize) Self`
 - `F64x2`: `swizzle(a: usize, b: usize) Self`, `shuffle(w: Self, a: usize, b: usize) Self`; functions `new(a: T, b: T) Self`
 - `F32x4 I32x4 U32x4`: `swizzle(a: usize, b: usize, c: usize, d: usize) Self`, `shuffle(w: Self, a: usize, b: usize, c: usize, d: usize) Self`, `pack(m: M) Self`; functions `new(a: T, b: T, c: T, d: T) Self`, `gather[I: Places](xs: []T, at: I) Self`
 - `I16x8`: `swizzle(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) Self`, `shuffle(w: Self, a: usize, .., h: usize) Self`; functions `new(a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) Self`

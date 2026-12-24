@@ -2429,8 +2429,8 @@ impl RustGen {
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
                     if name == "view_mut" && args.len() == 1 {
-                        let a0 = self.expr_str_raw_ident(&args[0].expr);
-                        return format!("view_mut(&mut {})", a0);
+                        let list = self.part_mut(&args[0].expr).unwrap_or_else(|| format!("&mut {}[..]", self.place_str(&args[0].expr)));
+                        return format!("view_mut({})", list);
                     }
                     if matches!(name.as_str(), "tex_sample_2d" | "tex_sample_3d" | "tex_load_2d" | "tex_load_3d" | "tex_load_storage_2d" | "tex_dims_2d" | "tex_dims_3d") && !args.is_empty() {
                         let a0 = self.expr_str_raw_ident(&args[0].expr);
@@ -3025,8 +3025,8 @@ impl RustGen {
                 list.push((p.clone(), String::new()));
                 continue;
             }
-            // The scope of `cpu_scope` is only lent.
-            let written = ty.written(complete).filter(|_| !matches!(ty, Ty::Named(n, _) if n == "SmpCpuScope"));
+            // What `cpu_scope` and `gpu_graph` give is only lent.
+            let written = ty.written(complete).filter(|_| !matches!(ty, Ty::Named(n, _) if n == "SmpCpuScope" || n == "GpuGraphBuilder"));
             match &written {
                 None => inner.nums.bind_unknown(p),
                 Some(ty) => {
