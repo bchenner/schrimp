@@ -46,6 +46,7 @@ mod sha256;
 mod sources;
 mod span;
 mod stack_vecs;
+mod table_loops;
 mod typeck;
 mod typed;
 mod verify_arith;

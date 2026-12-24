@@ -9,6 +9,8 @@
 //! The amounts of `s += xs[i]` are only known when the loop runs. If nothing else in the loop reads `s`,
 //! the total is `OpenSum`: codegen runs the loop in blocks and measures the amounts of a block first
 //! (`measured_loops`). A total can be a field of a struct (`p.sum += 1`), and is known by its path then.
+//!
+//! In `counts[x] += 1` every element is such a total (`ListSum`). The test before the loop looks at the largest one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +18,7 @@ use crate::ast::*;
 use crate::ast_walk::{
     ParamUse, ParamUses, Visit, callee_name, field_path, name_effects, overlap, place_name, use_of_arg, walk_block,
 };
-use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
+use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range, same_number};
 use crate::span::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,26 +42,57 @@ pub struct OpenSum {
     pub steps: Vec<(usize, usize)>,
 }
 
+/// Elements of a list that the loop does nothing with but add numbers with known bounds, and read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListSum {
+    pub list: String,
+    /// The most one iteration can change an element.
+    pub lo: i128,
+    pub hi: i128,
+    pub steps: Vec<(usize, usize)>,
+}
+
 #[derive(Debug, Default)]
 pub struct SumPlan {
     pub sums: Vec<LoopSum>,
     /// The additions that need no check once the test has passed.
     pub spans: HashSet<(usize, usize)>,
     pub open: Vec<OpenSum>,
+    /// Not in `spans`: the test takes some time, so it is up to the caller.
+    pub lists: Vec<ListSum>,
 }
 
 /// `env` holds the names in scope just before the loop body, the loop variable included.
 pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
     let Some(writes) = count_writes(body, uses) else { return SumPlan::default() };
     let fx = name_effects(body, uses);
-    let mut w = Walk { env: env.clone(), steps: HashMap::new() };
+    let mut w = Walk { env: env.clone(), steps: HashMap::new(), list_steps: HashMap::new() };
     w.block(body);
 
     let mut seen = HashSet::new();
     let dup: HashSet<(usize, usize)> =
-        w.steps.values().flatten().map(|s| s.span).filter(|s| !seen.insert(*s)).collect();
+        w.steps.values().chain(w.list_steps.values()).flatten().map(|s| s.span).filter(|s| !seen.insert(*s)).collect();
+    let per_round = |steps: &[Step]| {
+        let lo = steps.iter().map(|s| s.change.lo.min(0)).fold(0i128, i128::saturating_add);
+        let hi = steps.iter().map(|s| s.change.hi.max(0)).fold(0i128, i128::saturating_add);
+        (lo, hi)
+    };
 
     let mut plan = SumPlan::default();
+    let mut lists: Vec<_> = w.list_steps.into_iter().collect();
+    lists.sort_by(|a, b| a.0.cmp(&b.0));
+    for (list, steps) in lists {
+        let any = |places: &[String]| places.iter().any(|p| overlap(p, &list));
+        let changes = writes.assigns.iter().filter(|p| overlap(p, &list)).count();
+        if changes != steps.len() || any(&writes.passed) || any(&writes.receivers) || fx.binds(&list) || fx.resizes(&list) {
+            continue;
+        }
+        let (lo, hi) = per_round(&steps);
+        let room = |s: &Step| s.ty.is_some_and(|t| hi <= t.limits().hi / 1024 && lo >= -(t.limits().hi / 1024));
+        if (lo, hi) != (0, 0) && steps.iter().all(|s| room(s) && !dup.contains(&s.span)) {
+            plan.lists.push(ListSum { list, lo, hi, steps: steps.iter().map(|s| s.span).collect() });
+        }
+    }
     let mut names: Vec<_> = w.steps.into_iter().collect();
     names.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, steps) in names {
@@ -69,8 +102,7 @@ pub fn plan_sums(body: &Block, env: &NumEnv, uses: ParamUses) -> SumPlan {
             continue;
         }
         let Some(ty) = env.int_type_of(&name) else { continue };
-        let lo = steps.iter().map(|s| s.change.lo.min(0)).fold(0i128, i128::saturating_add);
-        let hi = steps.iter().map(|s| s.change.hi.max(0)).fold(0i128, i128::saturating_add);
+        let (lo, hi) = per_round(&steps);
         // The test must have a chance to pass for a loop of ordinary length.
         let limit = ty.limits().hi / 1024;
         if steps.iter().any(|s| dup.contains(&s.span)) {
@@ -99,6 +131,8 @@ struct Writes {
     assigns: Vec<String>,
     /// Handed to a call that may write them.
     passed: Vec<String>,
+    /// Asked to do something other than tell their length.
+    receivers: Vec<String>,
     seen: Vec<String>,
 }
 
@@ -122,7 +156,12 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
             match &e.kind {
                 ExprKind::Closure { .. } | ExprKind::Supervise { .. } => self.repeats = true,
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
-                ExprKind::MethodCall { args, .. } => self.args("", args),
+                ExprKind::MethodCall { receiver, method, args } => {
+                    self.args("", args);
+                    if method != "len" {
+                        self.w.receivers.extend(place_name(receiver));
+                    }
+                }
                 _ => {}
             }
             let path = field_path(e);
@@ -145,7 +184,7 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
     (!v.repeats).then_some(v.w)
 }
 
-/// What `total += x`, `total -= x`, `total = total + x` and the like do to the total `name`.
+/// What `total += x`, `total -= x`, `total = total + x` and the like do to `total`.
 pub struct Change<'e> {
     pub op: ArithOp,
     pub amount: &'e Expr,
@@ -156,8 +195,8 @@ pub struct Change<'e> {
     total_first: bool,
 }
 
-pub fn change_of<'e>(name: &str, op: AssignOp, value: &'e Expr, span: Span) -> Option<Change<'e>> {
-    let is_total = |e: &Expr| field_path(e).is_some_and(|p| p == name);
+pub fn change_of<'e>(total: &Expr, op: AssignOp, value: &'e Expr, span: Span) -> Option<Change<'e>> {
+    let is_total = |e: &Expr| same_number(e, total);
     match (op, &value.kind) {
         (AssignOp::Add | AssignOp::Sub, _) => {
             Some(Change { op: ArithOp::of_bin(op.bin()?)?, amount: value, span: (span.start, span.end), reads: 1, total_first: true })
@@ -175,6 +214,8 @@ pub fn change_of<'e>(name: &str, op: AssignOp, value: &'e Expr, span: Span) -> O
 }
 
 struct Step {
+    /// The type of the total, where it is known.
+    ty: Option<IntTy>,
     change: Range,
     span: (usize, usize),
     op: ArithOp,
@@ -188,6 +229,8 @@ struct Step {
 struct Walk {
     env: NumEnv,
     steps: HashMap<String, Vec<Step>>,
+    /// The same for elements, by their list.
+    list_steps: HashMap<String, Vec<Step>>,
 }
 
 impl Walk {
@@ -208,10 +251,12 @@ impl Walk {
                     self.env.assume_after(st, &b.stmts[i + 1..], b.tail.as_deref());
                 }
                 Stmt::Assign { target, op, value, span } => {
-                    if let Some(p) = field_path(target) {
-                        if let Some(step) = self.step(&p, *op, value, *span) {
-                            self.steps.entry(p).or_default().push(step);
-                        }
+                    let (place, steps) = match &target.kind {
+                        ExprKind::Index(list, _) => (field_path(list), &mut self.list_steps),
+                        _ => (field_path(target), &mut self.steps),
+                    };
+                    if let (Some(p), Some(step)) = (place, step(&self.env, target, *op, value, *span)) {
+                        steps.entry(p).or_default().push(step);
                     }
                 }
                 _ => {}
@@ -219,11 +264,11 @@ impl Walk {
         }
         self.env.leave(mark);
     }
+}
 
-    fn step(&self, name: &str, op: AssignOp, value: &Expr, span: Span) -> Option<Step> {
-        let Change { op, amount, span, reads, total_first } = change_of(name, op, value, span)?;
-        let Num::Int { range, .. } = self.env.num(amount) else { return None };
-        let change = if op == ArithOp::Sub { range.negated() } else { range };
-        Some(Step { change, span, op, total_first, reads })
-    }
+fn step(env: &NumEnv, total: &Expr, op: AssignOp, value: &Expr, span: Span) -> Option<Step> {
+    let Change { op, amount, span, reads, total_first } = change_of(total, op, value, span)?;
+    let (Num::Int { ty, .. }, Num::Int { range, .. }) = (env.num(total), env.num(amount)) else { return None };
+    let change = if op == ArithOp::Sub { range.negated() } else { range };
+    Some(Step { ty, change, span, op, total_first, reads })
 }

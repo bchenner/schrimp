@@ -42,6 +42,7 @@ use crate::ast_walk::{NameEffects, ParamUses, Visit, field_path, name_effects, v
 use crate::harmless::Harmless;
 use crate::num_ranges::IntTy;
 use crate::span::Span;
+use crate::table_loops::Bounded;
 
 /// Largest literal allowed in a hoisted index, so the emitted arithmetic fits its wide type.
 const MAX_LIT: i64 = i32::MAX as i64;
@@ -203,10 +204,13 @@ impl Poly {
 pub struct HoistCheck {
     pub slice: String,
     pub loop_var: String,
-    /// The last element the access touches, in each round of the small loops around it that the test stands before.
+    /// The last element the access touches, in each round of the small loops around it that the test stands before. For
+    /// a table (`table_loops`) no round touches a later one.
     pub index: Vec<Poly>,
     /// How many elements it touches: the lanes of a vector, else 1.
     pub lanes: i64,
+    /// The index comes from the data.
+    pub table: bool,
 }
 
 #[derive(Debug, Default)]
@@ -219,6 +223,8 @@ pub struct HoistPlan {
     pub spans: HashMap<(usize, usize), HoistCheck>,
     /// Arithmetic in those indexes that cannot leave its type then.
     pub fits: HashSet<(usize, usize)>,
+    /// `tests` are about nothing but tables.
+    pub only_tables: bool,
 }
 
 pub struct HoistInput<'a> {
@@ -240,6 +246,8 @@ pub struct HoistInput<'a> {
     pub in_blocks: bool,
     /// The integer type of the loop variable or a name or path from outside the body, if it is known to have one.
     pub int_type_of: &'a dyn Fn(&str) -> Option<IntTy>,
+    /// Accesses whose index comes from the data and has a known largest number.
+    pub tables: BTreeMap<(usize, usize), Bounded>,
     /// The body comes to an end, and nobody outside the program sees how much of it ran before a trap.
     pub harmless: bool,
 }
@@ -288,6 +296,10 @@ struct Tests {
 }
 
 impl Tests {
+    fn is_empty(&self) -> bool {
+        self.below.is_empty() && self.fits.is_empty() && self.smallest.is_empty() && self.names.is_empty()
+    }
+
     fn add(&mut self, t: LoopTest) {
         match t {
             LoopTest::Below { index, ty, slice } => {
@@ -353,6 +365,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let mut plan = HoistPlan::default();
     let mut tests = Tests::default();
     let mut must = Tests::default();
+    let known: HashSet<(usize, usize)> = accesses.iter().map(|a| a.span).collect();
     for a in accesses {
         if dup.contains(&a.span) || (inp.done)(&a.span) {
             continue;
@@ -391,8 +404,23 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         }
         a.cover.tests.into_iter().for_each(|t| tests.add(t));
         plan.fits.extend(a.cover.fits);
-        let check = HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: Vec::new(), lanes: a.lanes };
+        let check = HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: Vec::new(), lanes: a.lanes, table: false };
         plan.spans.entry(a.span).or_insert(check).index.push(a.index);
+    }
+    // Where other tests can fail in a correct program, one more would only make that likelier.
+    if tests.is_empty() {
+        for (span, t) in &inp.tables {
+            let slice = &t.list;
+            let fixed = !fx.binds(slice) && !fx.resizes(slice) && (inp.is_list)(slice) && !len_guards.contains(slice);
+            if !fixed || known.contains(span) || dup.contains(span) || (inp.done)(span) {
+                continue;
+            }
+            let index = Poly { terms: Vec::new(), konst: t.most };
+            tests.add(LoopTest::Below { index: index.clone(), ty: None, slice: slice.clone() });
+            let check = HoistCheck { slice: slice.clone(), loop_var: inp.loop_var.to_string(), index: vec![index], lanes: 1, table: true };
+            plan.spans.insert(*span, check);
+        }
+        plan.only_tables = true;
     }
     let implied = |t: &LoopTest| match t {
         LoopTest::Below { index, ty, slice } => {

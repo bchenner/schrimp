@@ -766,7 +766,7 @@ impl NumEnv {
 }
 
 /// Both are the same names, numbers, arithmetic and elements of lists, so they have the same value at one moment.
-fn same_number(a: &Expr, b: &Expr) -> bool {
+pub fn same_number(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Int(x), ExprKind::Int(y)) => x == y,
         (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
