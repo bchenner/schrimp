@@ -1,0 +1,31 @@
+mod arrays_lent;
+// Arrays where slices are needed, and the rules of values for them.
+
+//= as_a_slice(5) -> 7
+pub fn as_a_slice(x: u32) u32 { let a: [u32; 3] = [1, x, 1]; let s: []u32 = a; ret s[0] + s[1] + s[2]; }
+fn lent_again(a: [u32; 3]) u32 { let s: []u32 = a; ret s[1] + s.len as u32; }
+//= from_a_parameter(5) -> 8
+pub fn from_a_parameter(x: u32) u32 { ret lent_again([0, x, 0]); }
+fn sum(xs: []u32) u32 { let mut s: u32 = 0; for i in 0..xs.len { s += xs[i]; } ret s; }
+fn passes_on(a: [u32; 3], mut b: [u32; 2]) u32 { b[0] = 7; ret sum(a) * 100 + sum(b); }
+//= through_two_calls() -> 608
+pub fn through_two_calls() u32 { let mut b: [u32; 2] = [0, 1]; ret passes_on([1, 2, 3], mut b); }
+//= both_stay(9) -> 109
+pub fn both_stay(x: u32) u32 { let mut a: [u32; 2] = [x, 0]; let b = a; a[0] = 100; ret a[0] + b[0]; }
+struct Pair[T] { xs: [T; 2] }
+//= of_a_parameter() -> 5
+pub fn of_a_parameter() u32 { let p = Pair { xs: [2, 3] }; ret p.xs[0] + p.xs[1]; }
+fn half(x: f32) [f32; 2]? { if x < 0.0 { ret None; } ret some([x / 2.0, x]); }
+//= maybe(3.0) -> 4.5
+//= maybe(-3.0) -> -1
+pub fn maybe(x: f32) f32 { ret match half(x) { Some(p) => p[0] + p[1], None => 0.0 - 1.0 }; }
+//= equal([1, 2]) -> 3
+//= equal([1, 3]) -> 0
+pub fn equal(xs: []u32) u32 { let a: [u32; 2] = [xs[0], xs[1]]; let b: [u32; 2] = [1, 2]; let mut n: u32 = 0; if a == b { n += 1; } if b == xs { n += 2; } ret n; }
+//= sorted() -> 1
+pub fn sorted() u32 { let mut v: Vec[[u32; 2]] = [[2, 1], [1, 2]]; v.sort(); ret v[0][0]; }
+//= first_of([4, 5]) -> 9
+pub fn first_of(xs: []u32) u32 { let a: [u32; 2] = [xs[0], xs[1]]; ret a.first().unwrap_or(0) + a.get(1).unwrap_or(0) + a.get(2).unwrap_or(0); }
+// A length that is written out is a `usize`: this asks for 4 GiB and gets a trap, not a compile error.
+//= too_long(1) -> trap
+pub fn too_long(x: u32) usize { let v: Vec[u64] = vec_filled(x as u64, 4294967294); ret v.len; }

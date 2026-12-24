@@ -2500,6 +2500,12 @@ impl<'w> Checker<'w> {
             return subst(&sig.ret, &map);
         }
         for (i, (a, (pname, pty))) in args.iter().zip(&sig.params).enumerate() {
+            // Any integer will do as a length, and one that is written out is a `usize`.
+            let is_length = matches!((name, i), ("vec_filled", 1) | ("vec_with_cap", 0)) && !self.w.fns.contains_key(name);
+            if is_length && matches!(a.expr.kind, ExprKind::Int(_)) {
+                self.index_value(&a.expr, "usize");
+                continue;
+            }
             let want = self.runtime_closure(name, args, i).unwrap_or_else(|| subst(pty, &map));
             self.check(&a.expr, &want, Site::Arg(name, i, pname));
         }
