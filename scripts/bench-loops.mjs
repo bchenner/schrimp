@@ -152,6 +152,12 @@ const FILES = {
     ['corners', f32(N), new Float32Array(N), N],
     ['first', u32(N, 1000), N, 1000],
   ],
+  chains: [
+    ['total', f32(N)],
+    ['squares', f32(N)],
+    ['counted', u32(N, 1000)],
+    ['scaled', u32(N, 1000)],
+  ],
 };
 
 function load([name, smp, edit], file, loops) {
