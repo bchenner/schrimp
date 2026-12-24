@@ -124,7 +124,8 @@ jobs:
 
       - name: What smp check proves about random functions must be true
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/fuzz-release-diff.mjs --verify --seed=1 --programs=60 --seconds=180
+        # Each system tests other programs.
+        run: node scripts/fuzz-release-diff.mjs --verify --seed=${{ strategy.job-index }}001 --programs=200 --seconds=150
 
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
