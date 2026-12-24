@@ -34,6 +34,7 @@ mod method_list;
 mod mid_ir;
 mod mid_tv;
 mod narrow_sums;
+mod num_forms;
 mod num_ranges;
 mod ownership;
 mod parser;
