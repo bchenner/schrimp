@@ -19,7 +19,7 @@ pub gpu fn short(mut out: []f32) { out[tid] = 1.0; }
 
 // An index that is out of range whatever the data is. Shader compilers refuse such a shader.
 //! reject BND001 x5
-//! reject BND001 at gpu_sizes.smp:26
+//! reject BND001 at gpu_sizes.smp:27
 const LOW: i32 = -3;
 @workgroup(4)
 @shared(line, f32, 4)
