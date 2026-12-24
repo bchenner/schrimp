@@ -81,3 +81,7 @@ pub fn an_error(x: u32) u32!str { ret ok(maybe(x)?); } //! TYP002 say which erro
 pub fn an_option(x: u32) u32? { ret some(tried(x)?); } //! TYP002 drop the error: `x.ok()?`
 pub fn other_error(x: u32) u32!i32 { ret ok(tried(x)?); } //! TYP002 make the same error of it: `x.map_err(|e| ..)?`
 pub fn in_a_closure(xs: []u32) u32? { ret some(xs.iter().map(|x| maybe(x)?).sum()); } //! TYP002 leaves a function that returns
+
+// A mask picks lanes of vectors with as many lanes as it has.
+pub fn select_numbers(m: M32x4) f32 { ret m.select(1.0, 2.0); } //! TYP001 must be one of `F32x4`, `I32x4`, `U32x4`
+pub fn select_others(m: M32x4, v: I16x8) I16x8 { ret m.select(v, v); } //! TYP001 cannot take lanes of `I16x8`

@@ -733,6 +733,8 @@ struct Checker<'w> {
     needs: Vec<Need>,
     waiting: Vec<Waiting>,
     later: Vec<Later>,
+    /// `mask.select(a, b)`: the place, the type of the mask and that of the result.
+    selects: Vec<(Span, String, Ty)>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
@@ -780,6 +782,7 @@ impl<'w> Checker<'w> {
             needs: Vec::new(),
             waiting: Vec::new(),
             later: Vec::new(),
+            selects: Vec::new(),
             shifts: Vec::new(),
             tps: Vec::new(),
             bounds: Vec::new(),
@@ -886,6 +889,14 @@ impl<'w> Checker<'w> {
         }
         for l in std::mem::take(&mut self.later) {
             self.method_of_open_type(l);
+        }
+        for (span, mask, ty) in std::mem::take(&mut self.selects) {
+            let vectors: Vec<&str> = builtins::VECTORS.iter().filter(|v| v.mask == mask && v.name != mask).map(|v| v.name).collect();
+            let ty = self.deep(&ty);
+            if !matches!(ty, Ty::Unknown) && !matches!(&ty, Ty::Named(n, _) if vectors.contains(&n.as_str())) {
+                let msg = format!("`select` of an `{}` cannot take lanes of `{}`", mask, ty);
+                self.report(MISMATCH, msg, span, format!("both arguments must be one of `{}`", vectors.join("`, `")));
+            }
         }
         for (span, ty) in std::mem::take(&mut self.negated) {
             if let Ty::Int(n) = self.shallow(&ty) {
@@ -2969,7 +2980,11 @@ impl<'w> Checker<'w> {
                 if !sizes.is_empty() || matches!(element, Ty::Unknown | Ty::AnyFloat) {
                     self.later.push(Later { span, on: t.clone(), method: name.to_string(), sizes });
                 }
-                self.apply_rows(name, &rows, &map, args, span)
+                let result = self.apply_rows(name, &rows, &map, args, span);
+                if let (Ty::Named(mask, _), "select", 2) = (&seen, name, args.len()) {
+                    self.selects.push((span, mask.clone(), result.clone()));
+                }
+                result
             }
             Lookup::NoIdea => {
                 self.infer_args(args);
