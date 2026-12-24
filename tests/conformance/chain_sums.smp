@@ -89,6 +89,21 @@ pub fn names_after(xs: []u32, x: u32) u32 { let t: u32 = xs.iter().map(|x| x).su
 pub fn of_a_struct(n: u32) u32 { let items = [Item { count: n, price: 1.0 }, Item { count: n * 3, price: 2.0 }]; ret items.iter().map(|p| p.count).sum(); }
 //= of_floats([1.5, 2.5, -1.0]) -> 3
 pub fn of_floats(xs: []f32) u32 { ret xs.iter().map(|x| x as u32).sum(); }
+struct Row { xs: Vec[u32], few: [u32; 3] }
+//= rows(0) -> 32
+//= rows(1) -> 33
+//= rows(2) -> trap
+pub fn rows(i: usize) u32 {
+  let r: Vec[Vec[u32]] = [[1, 2, 3], [4, 5]];
+  let few: Vec[[u32; 3]] = [[1, 1, 1], [2, 2, 2]];
+  let all: Vec[Row] = [Row { xs: [1, 2], few: [3, 4, 5] }, Row { xs: [6], few: [7, 1, 2] }];
+  let sum = r[i].iter().map(|x| x + r.len as u32).sum() + few[i].iter().sum() + all[i].xs.iter().sum() + all[i].few.iter().zip(few[i].iter()).filter(|a, b| a > b).map(|a, b| a - b + 1).sum();
+  ret sum + r[0][0] + few[0][0] + all[0].xs[0] - 1;
+}
+fn row_of(n: u32) Row { ret Row { xs: [n, 2], few: [3, n, 5] }; }
+fn rest(xs: []u32) []u32 { ret xs[1..]; }
+//= parts_of_calls(4) -> 34
+pub fn parts_of_calls(n: u32) u32 { ret row_of(n).xs.iter().sum() + row_of(n).few.iter().sum() + rest([n, n + 1, 2]).iter().sum() + rest(row_of(n).few[0..2]).iter().sum() + [n, 1].iter().sum(); }
 //= part([1, 2, 3, 4], 1, 3) -> 5
 //= part([1, 2, 3, 4], 1, 5) -> 9
 //= part([1, 2, 3, 4], 2, 2) -> 0

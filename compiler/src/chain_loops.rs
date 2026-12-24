@@ -23,7 +23,7 @@
 //! Every number is computed, and tested, in the order of the chain. Sums of floats have no tests and stay as they are.
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, VisitMut, field_path, mentions, walk_block_mut, walk_expr, walk_expr_mut};
+use crate::ast_walk::{Visit, VisitMut, field_path, mentions, place_root, walk_block_mut, walk_expr, walk_expr_mut};
 use crate::counted_loops::Maker;
 use crate::span::Span;
 use crate::typeck::{Ty, closure_block};
@@ -122,13 +122,13 @@ impl Chains<'_> {
         // A list that is no variable gets a name, so that it is made once.
         let mut lists = Vec::new();
         for (which, (list, item)) in [Some(first), second].into_iter().flatten().enumerate() {
-            let list = match field_path(list) {
-                Some(_) => list.clone(),
-                None => {
-                    let name = format!("__of_{id}_{which}");
-                    stmts.push(let_(&name, false, None, list.clone()));
-                    m.name(&name)
-                }
+            let list = if field_path(list).is_some() {
+                list.clone()
+            } else {
+                let name = format!("__of_{id}_{which}");
+                let value = self.lent(list, &item, &mut m)?;
+                stmts.push(let_(&name, false, None, value));
+                m.name(&name)
             };
             lists.push((list, item));
         }
@@ -165,6 +165,23 @@ impl Chains<'_> {
         stmts.push(Stmt::ForRange { var: at, start, end, inclusive: false, invariants: Vec::new(), body, span: e.span });
         self.made += 1;
         Some(Block { stmts, tail: Some(Box::new(tail)), span: e.span })
+    }
+
+    /// What a name for the list `e` can hold: `rows[i]` stays where it is, so that is `rows[i][..]`. None for a part
+    /// of something that would be gone after the `let`.
+    fn lent(&mut self, e: &Expr, item: &Ty, m: &mut Maker) -> Option<Expr> {
+        let borrows = matches!(self.facts.type_of(self.of, e.span), Ty::Slice(_));
+        let part = matches!(e.kind, ExprKind::Index(..) | ExprKind::Field(..));
+        if (borrows || part) && place_root(e).is_none() {
+            return None;
+        }
+        if borrows || !part {
+            return Some(e.clone());
+        }
+        let all = SliceArg::Range { start: None, end: None, step: None, inclusive: false, span: e.span };
+        let whole = m.new(ExprKind::SliceIndex { base: Box::new(e.clone()), args: vec![all] });
+        self.facts.set_type(self.of, whole.span, Ty::Slice(Box::new(item.clone())));
+        Some(whole)
     }
 
     /// `xs.iter()` of a list, with the type of its elements.

@@ -1580,9 +1580,21 @@ impl RustGen {
             Stmt::Assign { target, op, value, span } => {
                 let joins = *op == AssignOp::Add && *self.ty(target) == Ty::Str;
                 let v = if joins { self.text(value) } else { self.expr_str(value) };
-                // The last index has a name of its own where it needs one.
-                let named = self.name_indexes(if let ExprKind::Index(list, _) = &target.kind { list } else { target });
-                if named.lets.is_empty() {
+                // Text that reads the list it is in writes the place twice.
+                let twice = joins && place_root(target).is_some_and(|r| mentions(value, r));
+                let named = match &target.kind {
+                    // The last index has a name of its own where it needs one.
+                    ExprKind::Index(list, _) if !joins => self.name_indexes(list, false),
+                    _ => self.name_indexes(target, twice),
+                };
+                if joins && (twice || !named.lets.is_empty()) {
+                    // `match` keeps alive what `v` is a part of.
+                    self.line(&format!("match {} {{ __value => {{ {}", v, named.lets));
+                    self.indent += 1;
+                    self.emit_assign(target, *op, value, *span, "__value".to_string());
+                    self.indent -= 1;
+                    self.line("} }");
+                } else if named.lets.is_empty() {
                     self.emit_assign(target, *op, value, *span, v);
                 } else {
                     self.line(&format!("{{ let __value = {}; {}", v, named.lets));
@@ -2390,7 +2402,7 @@ impl RustGen {
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
                     if name == "view_mut" && args.len() == 1 {
-                        let named = self.name_indexes(&args[0].expr);
+                        let named = self.name_indexes(&args[0].expr, false);
                         let list = self.part_mut(&args[0].expr).unwrap_or_else(|| format!("&mut {}[..]", self.place_str(&args[0].expr)));
                         self.unname(&named);
                         return format!("view_mut({})", named.before(list));
@@ -2537,7 +2549,7 @@ impl RustGen {
                 let self_use = builtins::self_use(class, method);
                 let part = self.part_of_text(receiver).filter(|_| self_use == SelfUse::Read && method != "clone");
                 let changes = self_use == SelfUse::Change;
-                let named = if changes { self.name_indexes(receiver) } else { Named::default() };
+                let named = if changes { self.name_indexes(receiver, false) } else { Named::default() };
                 let r = part.unwrap_or_else(|| self.receiver_str(receiver, changes));
                 self.unname(&named);
                 let mut a: Vec<String> = args.iter().enumerate().map(|(i, arg)| self.method_arg(class, method, i, arg)).collect();
@@ -2583,7 +2595,7 @@ impl RustGen {
                     // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
                     // the index come first: both may read `xs`, as in `xs.len - 4`.
                     let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs));
-                    let named = self.name_indexes(xs);
+                    let named = self.name_indexes(xs, false);
                     let xs = self.place_str(xs);
                     self.unname(&named);
                     let store = match tag {
@@ -2777,15 +2789,15 @@ impl RustGen {
     }
 
     /// For a place that is going to change. Rust borrows `r` before it looks at the indexes in `r[r.len - 1].xs`, so
-    /// those that read `r` get a name first, which `place_str` uses until `unname`.
-    fn name_indexes(&self, place: &Expr) -> Named {
+    /// those that read `r` (`all`: every index) get a name first, which `place_str` uses until `unname`.
+    fn name_indexes(&self, place: &Expr, all: bool) -> Named {
         let Some(root) = place_root(place) else { return Named::default() };
         let mut found = Vec::new();
         let mut at = place;
         loop {
             at = match &at.kind {
                 ExprKind::Index(list, i) => {
-                    if mentions(i, root) {
+                    if all || mentions(i, root) {
                         found.push(&**i);
                     }
                     list
@@ -3302,7 +3314,7 @@ impl RustGen {
                 if is_already_mut_param {
                     return raw;
                 }
-                let named = self.name_indexes(&arg.expr);
+                let named = self.name_indexes(&arg.expr, false);
                 let part = self.part_mut(&arg.expr).filter(|_| expect_slice);
                 let lent = part.unwrap_or_else(|| format!("&mut {}", self.place_str(&arg.expr)));
                 self.unname(&named);

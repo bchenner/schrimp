@@ -57,6 +57,17 @@ pub fn parts() u32 { let mut v: Vec[u32] = [1, 2, 3]; raise(mut v[1..v.len], v[0
 pub fn lanes() u32 { let mut r: Vec[Vec[f32]] = [[1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 0.0, 0.0]]; F32x4::load(r[0], 0).store(mut r[r.len - 1], r[0].len - 4); ret r[1][3] as u32; }
 //= text() -> 4
 pub fn text() usize { let mut names: Vec[str] = ["a", "b"]; names[names.len - 1] += "cd"; names[names[0].len] += names[0]; ret names[1].len; }
+fn grown(mut names: Vec[str]) str { names.push("z"); ret "yz"; }
+//= text_first() -> 416
+pub fn text_first() usize {
+  let mut names: Vec[str] = ["a", "b"];
+  names[names.len - 1] += grown(mut names);
+  names[0] += names[2] + names[names.len - 1];
+  let mut s = "a";
+  s += s + s;
+  names[2] += names[1];
+  ret names[2].len * 100 + names[1].len * 10 + names[0].len + s.len - 1 - names.len;
+}
 fn change(mut g: []Vec[u32]) { g[g[0].len - 1][g.len - 1] = 7; g[g[0][0] as usize].clear(); }
 //= in_a_slice() -> 20
 pub fn in_a_slice() usize { let mut g: Vec[Vec[u32]] = [[1, 2], [3, 4]]; change(mut g); ret g[0].len * 10 + g[1].len; }
