@@ -511,6 +511,17 @@ pub fn wave(x: f64) f64 { ret sin3(x); }
     assert.equal(runSmp(['check', src]).status, 0);
   },
 
+  'imports: test --update writes each snapshot into its own file'() {
+    const { out, src, run } = program('snapshots', {
+      'k.smp': 'mod k;\nuse shared::{seen};\ntest both { seen(4); inspect(seen(1) + 1, "old"); }\n',
+      'shared.smp': '// A longer first line, so that no place is the same in both files.\npub fn seen(x: u32) u32 { inspect(x > 0, "old"); ret x * 2; }\n',
+    });
+    run('test', '--update');
+    assert.match(fs.readFileSync(src, 'utf8'), /^mod k;\nuse shared::\{seen\};\ntest both \{ seen\(4\); inspect\(seen\(1\) \+ 1, "3"\); \}\n$/);
+    assert.match(fs.readFileSync(path.join(out, 'shared.smp'), 'utf8'), /in both files\.\npub fn seen\(x: u32\) u32 \{ inspect\(x > 0, "true"\); ret x \* 2; \}\n$/);
+    assert.match(run('test').stdout, /"passed":1,"failed":0/);
+  },
+
   'imports: test, verify and query look at the right file'() {
     const { out, src, run } = program('tools', {
       'k.smp': `mod k;
