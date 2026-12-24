@@ -1,0 +1,15 @@
+//! reject TYP001 x3
+//! reject TYP002 x3
+//! reject NAM003 x1
+//! reject NAM002 x1
+mod simd_type_errors;
+// Vectors have methods and no operators, and each has its own lane type and mask.
+
+fn plus(a: F32x4, b: F32x4) F32x4 { ret a + b; }
+fn both(a: M32x4, b: M32x4) M32x4 { ret a & b; }
+fn from_a_number(x: f32) F32x4 { ret x as F32x4; }
+fn other_width(a: F32x4, b: F64x2) F32x4 { ret a.add(b); }
+fn other_lane(xs: []u32) F32x4 { ret F32x4::load(xs, 0); }
+fn a_mask_is_no_vector(a: I32x4, b: I32x4) I32x4 { ret a.lt(b); }
+fn no_division(a: I32x4, b: I32x4) I32x4 { ret a.div(b); }
+fn no_such_function() F32x4 { ret F32x4::zero(); }

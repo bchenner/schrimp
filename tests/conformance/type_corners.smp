@@ -1,0 +1,132 @@
+mod type_corners;
+// Correct programs that a type checker can get wrong. All of them must pass `smp check`.
+
+struct Pair[A, B] { a: A, b: B }
+struct Bag { len: u32, items: Vec[i64] }
+enum Tree { Leaf(i64), Two(i64), Empty }
+
+// A literal takes its type from its use, also a use further down.
+//= literals(1) -> 4000000001
+pub fn literals(y: u32) u32 {
+    let big = 4000000000;
+    let small: u8 = 255;
+    if small == 255 && 1.0e30 as f64 > 0.0 { ret y + big; }
+    ret 0;
+}
+//= lowest() -> -9223372036854775808n
+pub fn lowest() i64 { ret -9223372036854775808; }
+//= limits() -> 255
+pub fn limits() i64 { ret (u8::MAX as i64) + (i8::MIN as i64) + (u32::BITS as i64) + 96; }
+
+// Methods that rustc has and Schrimp does not define.
+//= bits(8, 3) -> 25
+pub fn bits(x: u32, k: u32) u32 { ret x.wrapping_mul(k).count_ones() + (x.leading_zeros() - 3) + x.rotate_right(k) - k; }
+//= round_trip(1.5) -> 1.5
+pub fn round_trip(x: f64) f64 { ret f64::from_bits(x.to_bits()); }
+//= is_digit(53) -> true
+pub fn is_digit(c: u8) bool { ret c.is_ascii_digit(); }
+
+// Every path returns, so nothing is missing at the end.
+//= first_over([1, 5, 9], 4) -> 5
+//= first_over([1], 4) -> -1
+pub fn first_over(xs: []i64, k: i64) i64 {
+    let mut i: usize = 0;
+    while true {
+        if i >= xs.len { ret -1; }
+        if xs[i] > k { ret xs[i]; }
+        i = i + 1;
+    }
+    ret 0;
+}
+//= sign(-7) -> -1
+//= sign(0) -> 0
+pub fn sign(x: i64) i32 {
+    if x < 0 { ret -1; } else if x == 0 { ret 0; } else { ret 1; }
+}
+//= pick(true) -> 2
+pub fn pick(c: bool) i32 {
+    let n = if c { 1 } else { 5 };
+    n + if c { 1 } else { 0 }
+}
+
+fn half(x: i64) i64? {
+    if x % 2 != 0 { ret None; }
+    ret some(x / 2);
+}
+fn quarter(x: i64) i64? { ret half(half(x)?); }
+fn checked(x: i64) i64!str {
+    if x < 0 { ret err("negative"); }
+    ret ok(x);
+}
+//= options(12) -> 3
+//= options(6) -> -1
+pub fn options(x: i64) i64 { ret quarter(x).unwrap_or(-1); }
+//= results(4) -> 5
+//= results(-4) -> 0
+pub fn results(x: i64) i64 {
+    let r = checked(x);
+    ret match r { Ok(v) => v + 1, Err(_) => 0 };
+}
+
+fn swap_pair[A, B](move p: Pair[A, B]) Pair[B, A] { ret Pair { a: p.b, b: p.a }; }
+//= generics(3) -> 4.5
+pub fn generics(n: i32) f64 {
+    let p = swap_pair(Pair { a: n, b: 1.5 });
+    ret p.a * (p.b as f64);
+}
+
+fn weigh(t: Tree) i64 {
+    match t { Tree::Leaf(v) => v + 0, Tree::Two(v) => v * 2, Tree::Empty => 0 }
+}
+//= trees(5) -> 15
+pub fn trees(v: i64) i64 { ret weigh(Tree::Leaf(v)) + weigh(Tree::Two(v)) + weigh(Tree::Empty); }
+
+// `len` is a field here and a length there; an index can have any integer type.
+//= lengths([4, 5, 6]) -> 13
+pub fn lengths(xs: []i64) i64 {
+    let mut b = Bag { len: 7, items: vec_new() };
+    b.items.push(xs[2]);
+    let last: i32 = 0;
+    ret (b.len as i64) + b.items[last] + (b.items.len as i64) - 1;
+}
+// The new `x` has another type than the old one.
+//= shadow(3) -> 8
+pub fn shadow(x: i32) i64 {
+    let x = x as i64;
+    let x = [x, 5];
+    ret x[0] + x[1];
+}
+//= closures([1, 2, 3]) -> 12
+pub fn closures(xs: []i64) i64 {
+    let mut total: i64 = 0;
+    let doubled: Vec[i64] = xs.iter().map(|x| x * 2).collect();
+    for i in 0..doubled.len { total += doubled[i]; }
+    ret total;
+}
+//= element([7, 8], 1) -> 8
+//= element([7, 8], 2) -> -1
+pub fn element(xs: []i64, i: usize) i64 { ret xs.get(i).copied().unwrap_or(-1); }
+//= lanes(1.0, 2.0) -> 5
+pub fn lanes(x: f32, y: f32) f32 {
+    let v = vec2(x, y) + vec2(1.0, 1.0);
+    ret v.yx.x + v.x;
+}
+// Two booleans have `&`, `|` and `^` too.
+//= logic(true, false) -> true
+pub fn logic(a: bool, b: bool) bool { ret (a ^ b) & (a | b) & !b; }
+//= text(41) -> 3
+pub fn text(n: i64) usize {
+    let mut s = n.to_string();
+    s.push_str(n.to_string().as_str());
+    s.truncate(3);
+    ret s.len;
+}
+
+//= joined([1, 2], [3, 4]) -> 10
+pub fn joined(xs: []u32, ys: []u32) u32 {
+  let mut a: Vec[u32] = copy(xs); let mut b: Vec[u32] = copy(ys);
+  a.append(mut b);
+  let mut s: u32 = b.len as u32;
+  for i in 0..a.len { s += a[i]; }
+  ret s;
+}

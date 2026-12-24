@@ -1,0 +1,8 @@
+//! reject NAM007 x7
+mod names_reserved;
+// These are words of the generated Rust code. They used to pass `smp check`, and rustc complained about its own file.
+struct Item { type: u32, kind: u32 }
+fn box(x: u32) u32 { ret x + 1; }
+fn param(ref: u32) u32 { ret ref; }
+fn local(x: u32) u32 { let do = x; let mut loop = do; for gen in 0..x { loop += gen; } ret loop; }
+fn matched(x: u32?) u32 { ret match x { Some(final) => final, None => 0 }; }

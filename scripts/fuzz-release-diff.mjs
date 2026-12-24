@@ -1,21 +1,23 @@
-// Differential fuzzer: random programs, run four ways that must agree.
+// Differential fuzzer: random programs, run in ways that must agree.
 //
 //   1. the interpreter in lib/smp-random.mjs    2. a debug wasm build
 //   3. a --release wasm build                   4. a --target=rust-module in another crate
+//
+// Some calls are made by the compiler itself, in `comptime`. The ones that trap must be errors there.
 //
 // To agree is to trap in the same calls, and otherwise to return the same result and leave the same
 // slice contents behind. Guard bytes around every slice catch writes out of bounds.
 //
 // usage: node scripts/fuzz-release-diff.mjs [--seed=1] [--programs=10] [--fns=12] [--seconds=N]
-//                                           [--modes=debug,release,module] [--keep=<dir>] [--no-shrink]
+//                                           [--modes=check,debug,release,module] [--keep=<dir>] [--no-shrink]
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Invalid, genArgs, genProgram, interpreter, printProgram, rng, smallerFn } from './lib/smp-random.mjs';
-import { WasmModule, buildWasm, buildWasmModuleHost, parseExports, sameOutcome, show, showOutcome } from './lib/smp-wasm.mjs';
+import { Invalid, genArgs, genProgram, interpreter, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
+import { WasmModule, buildWasm, buildWasmModuleHost, parseExports, runSmp, sameOutcome, show, showOutcome } from './lib/smp-wasm.mjs';
 
-const opt = { seed: 1, programs: 10, fns: 12, seconds: Infinity, modes: 'debug,release,module', keep: null, 'no-shrink': false };
+const opt = { seed: 1, programs: 10, fns: 12, seconds: Infinity, modes: 'check,debug,release,module', keep: null, 'no-shrink': false };
 for (const a of process.argv.slice(2)) {
   const m = /^--([\w-]+)(?:=(.*))?$/.exec(a);
   if (!m || !(m[1] in opt)) throw new Error(`unknown option ${a}`);
@@ -43,6 +45,17 @@ function check(prog, calls, modes, stats) {
   const sigs = parseExports(src);
   try {
     for (const mode of modes) {
+      if (mode === 'check') {
+        if (!prog.traps.length) continue;
+        const traps = path.join(dir, 'traps.smp');
+        fs.writeFileSync(traps, printTraps(prog));
+        const r = runSmp(['check', traps, '--json']);
+        const codes = [...r.stdout.matchAll(/"code":"(\w+)"/g)].map((m) => m[1]);
+        if (r.status === 0 || codes.length !== prog.traps.length || codes.some((c) => c !== 'CMP005')) {
+          return { kind: `${prog.traps.length} calls trap, and as constants they report [${codes}]`, mode, log: `${printTraps(prog)}\n${r.stdout}` };
+        }
+        continue;
+      }
       const out = path.join(dir, mode);
       const b = mode === 'module' ? buildWasmModuleHost(file, out) : buildWasm(file, out, mode === 'release');
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };

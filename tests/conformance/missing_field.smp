@@ -1,0 +1,10 @@
+//! reject TYP007 x2
+mod missing_field;
+
+struct Point { x: f32, y: f32 }
+struct Msg { id: i64, ..rest: str }
+
+pub fn one() Point { ret Point { x: 1.0 }; }
+pub fn all() f32 { let p = Point {}; ret p.x; }
+
+pub fn open_record() i64 { let m = Msg { id: 3 }; ret m.id; }

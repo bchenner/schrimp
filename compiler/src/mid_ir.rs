@@ -374,6 +374,9 @@ impl FnLower<'_> {
             AssignOp::Sub => self.emit(MidType::I64, MidOp::Sub(prev, rhs)),
             AssignOp::Mul => self.emit(MidType::I64, MidOp::Mul(prev, rhs)),
             AssignOp::Div => self.emit(MidType::I64, MidOp::Div(prev, rhs)),
+            AssignOp::Mod | AssignOp::BitAnd | AssignOp::BitOr | AssignOp::BitXor | AssignOp::Shl | AssignOp::Shr => {
+                self.missing(format!("`{}`", op.as_str()))
+            }
         }
     }
 
@@ -425,7 +428,7 @@ impl FnLower<'_> {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         self.emit(MidType::Bool, MidOp::Cmp(*op, lv, rv))
                     }
-                    BinOp::And | BinOp::Or | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    BinOp::And | BinOp::Or | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                         self.missing(format!("`{}`", op.as_str()))
                     }
                 }

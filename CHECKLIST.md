@@ -16,7 +16,7 @@
 - [x] **Generics & trait-bounded polymorphism** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T`) without C++ template errors or turbofish *(verified in v0.4)*
 - [x] **Outline-first `declare` spec skeletons** for multi-agent planning (`--outline` mode + `DEC001–008`) *(verified in v0.5 Wave 1)*
 - [x] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** with reverse byte-order surgical patching, FNV-1a staleness guard & `TST001–002` *(verified in v0.5 Wave 1)*
-- [x] **Pure sandboxed `comptime`** (fuel-bounded interpreter, zero I/O, `CMP001–005`, `sizeof`/`alignof`) *(verified in v0.5 Wave 1)*
+- [x] **Pure sandboxed `comptime`** (fuel-bounded interpreter, zero I/O, `CMP001–006`, `sizeof`/`alignof`): integers and `f32` behave as at run time, and constants can be tables (`const T: []u32 = table();`) *(tests/conformance/comptime_tables.smp, comptime_numbers.smp, comptime_rejected.smp; random calls in scripts/fuzz-release-diff.mjs)*
 - [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with lossless JSON round-trip & `GPU005` POD guard *(verified in v0.5 Wave 1)*
 - [x] **Zero-copy multidimensional stride slicing (`a[1..5, ::2]`, `[::-1]`)** & broadcasting (`StridedView1`/`StridedView2`, `SLC001–003`) *(verified in v0.5 Wave 1)*
 - [x] **XGrammar 2 / Semantics- & Type-Aware Token Pruning (`schrimp query grammar --ebnf --tag-dispatch --cursor=N`)** pruning out-of-scope & capability-blocked symbols *(verified in v0.5 Wave 1)*
@@ -75,7 +75,8 @@
 ---
 
 ## 5. Polyglot Interop, Optimization & Zero-Dependency Distribution (Tracks 6, 9, 10)
-- [x] **Release bounds-check hoisting by loop versioning** — one test before the loop covers every index of the form `a*i + b*c + d`, also through immutable `let`s and on local `Vec`s; if it fails, a fully checked copy of the loop runs, so the result and the cases that trap match a debug build *(tests/conformance/hoist_*.smp, and random programs against an interpreter in scripts/fuzz-release-diff.mjs; the earlier upfront `assert!` trapped on guarded code and could read out of bounds)*
+- [x] **`req` is tested at the entry of a function in every build** *(tests/conformance/preconditions.smp)*
+- [x] **Release bounds-check hoisting by loop versioning** — one test before the loop covers every index of the form `a*i + b*c + d`, also through immutable `let`s, on local `Vec`s and for the lanes of vector `load`/`store`; if it fails, a fully checked copy of the loop runs, so the result and the cases that trap match a debug build *(tests/conformance/hoist_*.smp, and random programs against an interpreter in scripts/fuzz-release-diff.mjs; the earlier upfront `assert!` trapped on guarded code and could read out of bounds)*
 - [x] **Integer overflow stops the program in every build** — `--release`, `rust-module` and `smp test` used to wrap silently. Checks are left out where value ranges or `@verify(arith)` rule an overflow out, and running totals with bounded steps are tested once before the loop *(tests/conformance/overflow.smp, 97 cases in debug, release and module; cost on two real geometry kernels: 0-8%, on loops that add full-range integers: up to 4x)*
 - [x] **Rust module for another crate (`--target=rust-module [--extern-c]`)** — safe functions over slices, only the runtime items in use, edition 2021 and 2024 *(scripts/test-targets.mjs; every conformance case also runs this way)*
 - [x] **WebAssembly SIMD128 (`-C target-feature=+simd128`)** + auto-generated zero-dep `.mjs` wrapper (`loadSchrimpWasm`) that loads from a file, a URL, a `Response` or bytes *(scripts/test-targets.mjs)*

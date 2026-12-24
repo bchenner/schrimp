@@ -1,0 +1,11 @@
+//! reject NAM006 x4
+mod undefined_variant;
+
+enum Shape { Dot, Circle(f32) }
+
+pub fn value() i32 { let s = Shape::Square; ret 0; }
+pub fn call() i32 { let s = Shape::Cirlce(1.0); ret 0; }
+pub fn pattern(s: Shape) i32 { ret match s { Shape::Dott => 1, _ => 0 }; }
+pub fn without_enum(s: Shape) i32 { ret match s { Circle(r) => 1, _ => 0 }; }
+
+pub fn fine(s: Shape) f32 { ret match s { Shape::Circle(r) => r + 0.5, Shape::Dot => 0.0 }; }

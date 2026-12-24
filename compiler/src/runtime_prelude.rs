@@ -371,6 +371,17 @@ fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
 // a release build. A constant amount leaves no test behind. `shr_i32` and `shr_i64` copy the sign bit.
 #[cold] #[inline(never)] const fn __smp_bad_shift() -> ! { panic!("shift amount is not below the width of the value") }
 #[inline(always)] const fn __smp_shift_by(s: u32, bits: u32) -> u32 { if s >= bits { __smp_bad_shift() } s }
+// `x << k` and `x >> k` for an amount that may be too large. The amount can have another type than `x`.
+trait SmpShift { const WIDTH: u32; fn amount(&self) -> u32; }
+impl<T: SmpShift> SmpShift for &T { const WIDTH: u32 = T::WIDTH; #[inline(always)] fn amount(&self) -> u32 { (**self).amount() } }
+macro_rules! __smp_shift_int { ($($t:ty)*) => { $(impl SmpShift for $t {
+    const WIDTH: u32 = <$t>::BITS;
+    #[inline(always)] fn amount(&self) -> u32 { u32::try_from(*self).unwrap_or(u32::MAX) }
+})* } }
+__smp_shift_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+#[inline(always)] fn __smp_shift_ok<T: SmpShift, K: SmpShift>(_: &T, k: &K) { if k.amount() >= T::WIDTH { __smp_bad_shift() } }
+#[inline(always)] fn __smp_shl<T: SmpShift + std::ops::Shl<u32, Output = T>, K: SmpShift>(x: T, k: K) -> T { __smp_shift_ok(&x, &k); x << k.amount() }
+#[inline(always)] fn __smp_shr<T: SmpShift + std::ops::Shr<u32, Output = T>, K: SmpShift>(x: T, k: K) -> T { __smp_shift_ok(&x, &k); x >> k.amount() }
 #[inline(always)] const fn shl_u32(x: u32, s: u32) -> u32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
 #[inline(always)] const fn shr_u32(x: u32, s: u32) -> u32 { x.wrapping_shr(__smp_shift_by(s, 32)) }
 #[inline(always)] const fn shl_i32(x: i32, s: u32) -> i32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
@@ -1418,6 +1429,10 @@ mod __smp_simd {
                 #[inline(always)] pub fn new($($p: $t),+) -> Self { Self::of([$($p),+]) }
                 #[inline(always)] pub fn load(xs: &[$t], at: usize) -> Self { Self::of(*window(xs, at)) }
                 #[inline(always)] pub fn store(self, xs: &mut [$t], at: usize) { *window_mut(xs, at) = self.out().arr(); }
+                /// # Safety: all lanes must be inside `xs`.
+                #[inline(always)] pub unsafe fn load_unchecked(xs: &[$t], at: usize) -> Self { Self::of(unsafe { *xs.as_ptr().add(at).cast() }) }
+                /// # Safety: all lanes must be inside `xs`.
+                #[inline(always)] pub unsafe fn store_unchecked(self, xs: &mut [$t], at: usize) { unsafe { *xs.as_mut_ptr().add(at).cast() = self.out().arr() } }
                 #[inline(always)] pub fn lane(self, i: usize) -> $t { Self::one_nan(self.arr()[i]) }
                 #[inline(always)] pub fn with_lane(self, i: usize, x: $t) -> Self { let mut a = self.arr(); a[i] = x; Self::of(a) }
             }

@@ -1,0 +1,68 @@
+mod comptime_tables;
+// A constant can be a table: written out, or made by code that runs in the compiler.
+
+const PRIMES: []u32 = [2, 3, 5, 7, 11];
+//= prime(0) -> 2
+//= prime(4) -> 11
+//= prime(5) -> trap
+pub fn prime(i: usize) u32 { ret PRIMES[i]; }
+
+//= prime_count() -> 5
+pub fn prime_count() usize { ret PRIMES.len; }
+
+//= prime_total(5) -> 28
+//= prime_total(2) -> 5
+//= prime_total(6) -> trap
+pub fn prime_total(n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += PRIMES[i]; } ret s; }
+
+// The table of the CRC-32 checksum.
+comptime fn crc_table() Vec[u32] {
+  let mut table: Vec[u32] = vec_new();
+  for n in 0..256 {
+    let mut c: u32 = n as u32;
+    for k in 0..8 { c = if (c & 1) != 0 { (c >> 1) ^ 3988292384 } else { c >> 1 }; }
+    table.push(c);
+  }
+  ret table;
+}
+const CRC: []u32 = crc_table();
+//= crc([49,50,51,52,53,54,55,56,57]) -> 3421780262
+//= crc([]) -> 0
+pub fn crc(bytes: []u8) u32 {
+  let mut c: u32 = 4294967295;
+  for i in 0..bytes.len { c = CRC[((c ^ (bytes[i] as u32)) & 255) as usize] ^ (c >> 8); }
+  ret c ^ 4294967295;
+}
+
+// It is a slice like any other: whole or in part, as an argument, copied.
+fn total(xs: []u32) u32 { let mut s: u32 = 0; for i in 0..xs.len { s += xs[i]; } ret s; }
+//= passed() -> 28
+pub fn passed() u32 { ret total(PRIMES); }
+//= part() -> 15
+pub fn part() u32 { ret total(PRIMES[1..4]); }
+//= changed_copy() -> 128
+pub fn changed_copy() u32 { let mut own = copy(PRIMES); own[0] = 102; ret total(own); }
+
+// Tables of tables and of structs.
+const EDGES: [][]u8 = [[0, 1], [1, 2, 3], []];
+//= edge(1, 2) -> 3
+//= edge(0, 2) -> trap
+//= edge(2, 0) -> trap
+pub fn edge(row: usize, i: usize) u8 { ret EDGES[row][i]; }
+
+struct Step { dx: i32, dy: i32 }
+const STEPS: []Step = [Step { dx: 1, dy: 0 }, Step { dx: 0, dy: -1 }];
+//= step_sum(0) -> 1
+//= step_sum(1) -> -1
+pub fn step_sum(i: usize) i32 { ret STEPS[i].dx + STEPS[i].dy; }
+
+const NAME: str = "table";
+//= name_len() -> 5
+pub fn name_len() usize { ret NAME.len; }
+
+// Compile-time code reads them too, and gives a table in the middle of a function its type.
+//= folded() -> 38
+pub fn folded() u32 {
+  let squares = comptime { let mut t = vec_filled(0, PRIMES.len); for i in 0..PRIMES.len { t[i] = PRIMES[i] * PRIMES[i]; } t };
+  ret squares[0] + squares[1] + squares[2];
+}

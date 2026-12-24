@@ -1,0 +1,10 @@
+//! reject OWN006 x3
+mod returned_slices;
+// The signature must say whose slice it is.
+fn the_only_one(xs: []f32) []f32 { ret xs; }
+fn one_slice_and_a_number(xs: []f32, n: usize) []f32 { ret xs[0..n]; }
+fn of_nobody() []f32 { ret [1.0, 2.0]; }
+fn of_two(a: []f32, b: []f32) []f32 { ret a; }
+comptime fn table() []f32 { ret [1.0, 2.0]; }
+const FINE: []f32 = table();
+pub fn at_run_time() usize { let t = table(); ret t.len + the_only_one(FINE).len + one_slice_and_a_number(FINE, 1).len; }

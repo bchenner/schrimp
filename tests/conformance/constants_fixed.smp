@@ -1,0 +1,15 @@
+//! reject OWN003 x4
+//! reject NAM008 x4
+mod constants_fixed;
+// Nothing changes a constant, and no other name hides one.
+const T: []u32 = [1, 2];
+const N: usize = 2;
+fn set(mut xs: []u32) { xs[0] = 5; }
+pub fn by_element() u32 { T[0] = 7; ret T[0]; }
+pub fn by_operator() usize { N += 1; ret N; }
+pub fn by_argument() u32 { set(mut T); ret T[0]; }
+pub fn by_part() u32 { set(mut T[1..2]); ret T[0]; }
+pub fn a_parameter(N: usize) usize { ret N; }
+pub fn a_local() usize { let N = 3; ret N; }
+pub fn a_loop() usize { let mut s: usize = 0; for N in 0..3 { s += 1; } ret s; }
+pub fn a_payload(x: u32?) u32 { ret match x { Some(T) => 1, None => 0 }; }

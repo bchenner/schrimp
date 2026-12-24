@@ -556,7 +556,7 @@ fn emit_wgsl_block(
                     pad,
                     wgsl_expr(target, renames, tiles),
                     op.as_str(),
-                    wgsl_expr(value, renames, tiles)
+                    if op.bin().is_some_and(BinOp::is_shift) { wgsl_amount(value, renames, tiles) } else { wgsl_expr(value, renames, tiles) }
                 ));
             }
             Stmt::If {
@@ -658,6 +658,14 @@ fn wgsl_tile_index(
     }
 }
 
+/// A shift amount: WGSL takes a `u32` only.
+fn wgsl_amount(k: &Expr, renames: &HashMap<String, String>, tiles: &HashMap<String, SharedTileMeta>) -> String {
+    match k.kind {
+        ExprKind::Int(n) => format!("{}u", n),
+        _ => format!("u32({})", wgsl_expr(k, renames, tiles)),
+    }
+}
+
 fn wgsl_expr(
     expr: &Expr,
     renames: &HashMap<String, String>,
@@ -693,7 +701,7 @@ fn wgsl_expr(
             "({} {} {})",
             wgsl_expr(l, renames, tiles),
             op.as_str(),
-            wgsl_expr(r, renames, tiles)
+            if op.is_shift() { wgsl_amount(r, renames, tiles) } else { wgsl_expr(r, renames, tiles) }
         ),
         ExprKind::Cast(inner, ty) => format!("{}({})", wgsl_value_type(ty), wgsl_expr(inner, renames, tiles)),
         ExprKind::Index(base, idx) => format!(

@@ -1,0 +1,29 @@
+mod preconditions;
+// `req` is tested at the entry of a function in every build.
+
+//= mean([1,2,3,4], 2) -> 2
+//= mean([1,2,3,4], 0) -> trap
+//= mean([1], 2) -> trap
+pub fn mean(xs: []f32, step: usize) f32 req step > 0 && xs.len >= step {
+  let n = xs.len / step;
+  let mut s: f32 = 0.0;
+  for i in 0..n { s += xs[i * step]; }
+  ret s / (n as f32);
+}
+
+// Nothing in the body would trap here.
+//= doubled(4) -> 8
+//= doubled(5) -> trap
+pub fn doubled(x: u32) u32 req x < 5 { ret x * 2; }
+
+// Of a private function as well.
+fn half(x: u32) u32 req x % 2 == 0 { ret x / 2; }
+//= halved(6) -> 3
+//= halved(7) -> trap
+pub fn halved(x: u32) u32 { ret half(x); }
+
+// Two conditions, each with its own test.
+//= inside(3, 9, 5) -> 1
+//= inside(9, 3, 5) -> trap
+//= inside(3, 9, 10) -> trap
+pub fn inside(lo: i32, hi: i32, x: i32) u32 req lo <= hi req x <= hi { ret (x >= lo) as u32; }

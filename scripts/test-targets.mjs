@@ -243,6 +243,75 @@ gpu fn b(mut out: []i32) { out[tid] = FIRST; }
     assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i']);
   },
 
+  'hoist: loops over vectors have a copy without bounds tests'() {
+    const src = path.join(tmp, 'vloop.smp');
+    fs.writeFileSync(src, `mod vloop;
+fn weights(n: usize) Vec[f32] { ret vec_filled(0.5, n); }
+pub fn scale(mut xs: []f32, n: usize) { for b in 0..n { F32x4::load(xs, 4 * b).add(F32x4::splat(1.0)).store(mut xs, 4 * b); } }
+pub fn total(n: usize) f32 { let v = weights(n); let mut s: f32 = 0.0; for b in 0..n { s += F32x4::load(v, b).hsum(); } ret s; }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'vloop')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'vloop/vloop.rs'), 'utf8');
+    const uses = (name) => text.match(new RegExp(`unsafe \\{ [\\w:.]*${name}\\(`, 'g'))?.length;
+    assert.deepEqual([uses('load_unchecked'), uses('store_unchecked')], [2, 1]);
+  },
+
+  'hoist: a pixel of three or four bytes, with the size known at run time only'() {
+    const src = path.join(tmp, 'pixels.smp');
+    fs.writeFileSync(src, `mod pixels;
+pub fn gray(rgb: []u8, step: usize, mut out: []u8) req step >= 3 {
+  for i in 0..rgb.len / step {
+    if i < out.len { out[i] = (((rgb[i * step] as u32) + (rgb[i * step + 1] as u32) * 2 + (rgb[i * step + 2] as u32)) >> 2) as u8; }
+  }
+}
+pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n { out[i] = xs[i + 1]; } } }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'pixels')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'pixels/pixels.rs'), 'utf8');
+    const reads = (name) => text.match(new RegExp(`${name}\\.get_unchecked\\(`, 'g'))?.length ?? 0;
+    // The test for `xs[i + 1]` fails in every call, so a loop without it would never run.
+    assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
+  },
+
+  'comptime: what only the compiler calls is not in the output'() {
+    const src = path.join(tmp, 'tables.smp');
+    fs.writeFileSync(src, `mod tables;
+comptime fn squares(n: usize) Vec[u32] { let mut t: Vec[u32] = vec_new(); for i in 0..n { t.push((i * i) as u32); } ret t; }
+comptime fn twice(x: u32) u32 { ret x * 2; }
+const SQUARES: []u32 = squares(5);
+pub fn at(i: usize) u32 { ret twice(SQUARES[i]); }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'tables')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'tables/tables.rs'), 'utf8');
+    assert.match(text, /const SQUARES: &\[u32\] = &\[0, 1, 4, 9, 16\];/);
+    assert.match(text, /fn twice\(/);
+    assert.doesNotMatch(text, /fn squares\(/);
+  },
+
+  'wgsl: shifts and compound assignments, with an amount of any integer type'() {
+    const src = path.join(tmp, 'gbits.smp');
+    fs.writeFileSync(src, `mod gbits;
+gpu fn mix(xs: []u32, ks: []i32, mut out: []u32) {
+  let mut h: u32 = xs[tid];
+  h ^= h << 13; h ^= h >> 17; h |= xs[tid] << ks[tid]; h <<= ks[tid]; h &= 255; h %= 7;
+  out[tid] = h << 1 + 2;
+}
+`);
+    const r = runSmp(['build', src, '--target=wgsl', '-o', tmp]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'gbits.wgsl'), 'utf8');
+    // WGSL takes a u32 amount only, and wants parentheses where it mixes shifts with other operators.
+    assert.match(text, /h ?<< ?13u/);
+    assert.match(text, /h ?>> ?17u/);
+    assert.equal(text.match(/<< ?u32\(ks\[/g)?.length, 1, text);
+    assert.match(text, /<<= ?u32\(ks\[/);
+    assert.match(text, /h &= /);
+    assert.match(text, /h %= /);
+  },
+
   'import-c: an enum value it cannot compute is an error, a named constant is not'() {
     const h = path.join(tmp, 'e.h');
     const values = (body) => {

@@ -1,0 +1,20 @@
+mod untyped_numbers;
+// A number without a written type has the one its use gives it, wherever that use is.
+
+//= late(5) -> 4294967290
+pub fn late(x: u32) u32 { let h = 5; let g = h.wrapping_mul(858993459); ret g ^ x; }
+//= between(1000000000) -> 1410065408
+pub fn between(x: u32) u32 { let mut s: u32 = 0; for i in 0..5 { s = s.wrapping_add(i.wrapping_mul(x)); } ret s; }
+//= below_zero(9223372036854775807n) -> -9223372036854775805n
+pub fn below_zero(x: i64) i64 { let mut s: i64 = 0; for i in -2..1 { s = s.wrapping_add(i.wrapping_mul(x)); } ret s; }
+//= on_a_literal(3) -> 2147483662
+pub fn on_a_literal(k: u32) u32 { ret (1).rotate_right(1) + (7).wrapping_mul(2) * (k - 2); }
+//= nothing_fixes_it() -> 1
+pub fn nothing_fixes_it() u32 { let a = 2147483647; if a.wrapping_add(1) < 0 { ret 1; } ret 0; }
+//= root(3) -> 4.242640495300293
+pub fn root(x: f32) f32 { let two = 2.0; let r = two.sqrt(); ret r * x; }
+//= narrow(1) -> trap
+//= narrow(0) -> 255
+pub fn narrow(x: u8) u8 { let top = 255; let sum = top + x; ret sum; }
+//= from_a_block(4) -> 536870912
+pub fn from_a_block(x: u32) u32 { let h = if x > 3 { 1 } else { 2 }; ret h.rotate_right(x - 1); }

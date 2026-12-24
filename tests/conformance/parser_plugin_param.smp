@@ -1,0 +1,3 @@
+//! reject SYN002
+mod parser_plugin_param;
+plugin interface Filter { fn apply(-1: i64) i64; }

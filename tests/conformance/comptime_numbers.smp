@@ -1,0 +1,45 @@
+mod comptime_numbers;
+// Compile-time code gives the bits that the same code gives at run time.
+
+comptime fn curve(x: f32, y: f32) f32 { let a = x * 0.3 + y / 3.0; ret a * a - x * 1.7 + 0.1; }
+const CURVE: f32 = curve(0.1, 2.7);
+//= curve_agrees() -> 1
+pub fn curve_agrees() u32 { ret (CURVE == curve(0.1, 2.7)) as u32; }
+
+comptime fn wide(x: f64, y: f64) f64 { let a = x * 0.3 + y / 3.0; ret a * a - x * 1.7 + 0.1; }
+//= wide_agrees() -> 1
+pub fn wide_agrees() u32 { ret (comptime { wide(0.1, 2.7) } == wide(0.1, 2.7)) as u32; }
+
+// 16777217 lies between two `f32`s, and 9007199791611905 would be rounded twice through `f64`.
+comptime fn to_f32(x: i64) f32 { ret x as f32; }
+//= from_int() -> 16777216
+pub fn from_int() f32 { ret comptime { to_f32(16777217) }; }
+//= from_large_int() -> 1
+pub fn from_large_int() u32 { ret (comptime { to_f32(9007199791611905) } == to_f32(9007199791611905)) as u32; }
+
+comptime fn roots(x: f32) f32 { ret sqrt_f32(x) + x.sqrt() + abs_f32(0.0 - x) + floor_f32(x) + x.ceil() + min_f32(x, 0.3) + max_f32(x, 0.3) + clamp_f32(x, 0.0, 1.0) + fract_f32(x); }
+//= roots_agree() -> 1
+pub fn roots_agree() u32 { ret (comptime { roots(2.3) } == roots(2.3)) as u32; }
+
+// The type of a number decides where it wraps, and `!` flips the bits of that type.
+comptime fn hash(x: u32) u32 { let h = x.wrapping_mul(2654435769); ret !(h ^ (h >> 15)); }
+//= hash_agrees() -> 1
+pub fn hash_agrees() u32 { ret (comptime { hash(12345) } == hash(12345)) as u32; }
+//= flipped() -> 250
+pub fn flipped() u8 { let x = comptime { let a: u8 = 5; !a }; ret x; }
+//= shifted_out() -> 128
+pub fn shifted_out() u8 { ret comptime { 3 << 7 }; }
+
+// The value keeps its type where nothing else says it.
+//= keeps_type() -> 200
+pub fn keeps_type() u32 { let big = comptime { hash(7) / hash(7) * 200 }; let sum = big + 4294967095 - 4294967095; ret sum; }
+
+//= limits() -> 255
+pub fn limits() u8 { ret comptime { u8::MAX }; }
+//= from_bool() -> 1
+pub fn from_bool() u32 { ret comptime { true as u32 }; }
+
+// A type parameter stands for the type of the argument.
+comptime fn thirds[T: Num](x: T, third: T) T { ret x * third + third; }
+//= generic_agrees() -> 1
+pub fn generic_agrees() u32 { let k: f32 = 0.33; let x: f32 = 0.7; ret (comptime { let k: f32 = 0.33; let x: f32 = 0.7; thirds(x, k) } == x * k + k) as u32; }

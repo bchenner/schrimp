@@ -331,6 +331,7 @@ fn compute_fn_body_sha256(f: &FnDecl) -> String {
         mod_name: None,
         uses: vec![],
         items: vec![Item::Fn(f.clone())],
+        imported: 0,
     };
     let canon = format_program(&dummy, FmtMode::Compact);
     sha256_hex(canon.as_bytes())

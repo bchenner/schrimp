@@ -94,6 +94,14 @@ pub enum TokenKind {
     MinusEq,
     StarEq,
     SlashEq,
+    PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    Shl,
+    Shr,
+    ShlEq,
+    ShrEq,
 
     Eof,
 }
@@ -361,6 +369,15 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
             (b'=', b'>') => (TokenKind::FatArrow, 2),
             (b'=', b'=') => (TokenKind::EqEq, 2),
             (b'!', b'=') => (TokenKind::BangEq, 2),
+            (b'<', b'<') | (b'>', b'>') => {
+                let assigns = i + 2 < len && bytes[i + 2] == b'=';
+                match (b, assigns) {
+                    (b'<', false) => (TokenKind::Shl, 2),
+                    (b'<', true) => (TokenKind::ShlEq, 3),
+                    (_, false) => (TokenKind::Shr, 2),
+                    (_, true) => (TokenKind::ShrEq, 3),
+                }
+            }
             (b'<', b'=') => (TokenKind::LtEq, 2),
             (b'>', b'=') => (TokenKind::GtEq, 2),
             (b'&', b'&') => (TokenKind::AndAnd, 2),
@@ -369,6 +386,10 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
             (b'-', b'=') => (TokenKind::MinusEq, 2),
             (b'*', b'=') => (TokenKind::StarEq, 2),
             (b'/', b'=') => (TokenKind::SlashEq, 2),
+            (b'%', b'=') => (TokenKind::PercentEq, 2),
+            (b'&', b'=') => (TokenKind::AmpEq, 2),
+            (b'|', b'=') => (TokenKind::PipeEq, 2),
+            (b'^', b'=') => (TokenKind::CaretEq, 2),
             (b'(', _) => (TokenKind::LParen, 1),
             (b')', _) => (TokenKind::RParen, 1),
             (b'{', _) => (TokenKind::LBrace, 1),

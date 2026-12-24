@@ -1,0 +1,65 @@
+mod hoist_vectors;
+// The bounds test of a vector load or store in a loop is made once before it, for the last lane of the
+// last iteration. A bad index still traps, and one that is never used does not.
+
+//= scale([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], 2) -> void; xs=[2, 4, 6, 8, 10, 12, 14, 16, 9]
+//= scale([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 2) -> trap
+//= scale([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 1) -> void; xs=[2, 4, 6, 8, 5, 6, 7]
+//= scale([], 0) -> void; xs=[]
+//= scale([1.0, 2.0], 4294967295) -> trap
+pub fn scale(mut xs: []f32, n: usize) {
+  let two = F32x4::splat(2.0);
+  for b in 0..n { F32x4::load(xs, 4 * b).mul(two).store(mut xs, 4 * b); }
+}
+// Neighbouring loads overlap: the last one starts at `n - 1 + 1`.
+//= pairs([1.0, 2.0, 4.0, 8.0, 16.0], 3) -> 18
+//= pairs([1.0, 2.0, 4.0, 8.0, 16.0], 4) -> trap
+pub fn pairs(xs: []f64, n: usize) f64 {
+  let mut s = F64x2::splat(0.0);
+  for i in 0..n { s = s.max(F64x2::load(xs, i).add(F64x2::load(xs, i + 1))); }
+  ret s.hsum() - 18.0;
+}
+//= rows([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 5, 1) -> 88
+//= rows([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 5, 4) -> trap
+//= rows([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 2, 4294967295, 1) -> trap
+pub fn rows(xs: []i32, h: usize, w: usize, off: usize) i32 {
+  let mut s = I32x4::splat(0);
+  for y in 0..h { let at: usize = y * w + off; s = s.add(I32x4::load(xs, at)); }
+  ret s.hsum() + 40;
+}
+//= bytes(32) -> 496
+//= bytes(31) -> trap
+pub fn bytes(n: usize) u32 {
+  let mut v: Vec[u8] = vec_filled(0, n);
+  for i in 0..n { v[i] = i as u8; }
+  let mut s: u32 = 0;
+  for k in 0..2 { s += U8x16::load(v, 16 * k).hsum(); }
+  ret s;
+}
+// A `Vec` that gets shorter keeps its tests.
+//= shrinking(8) -> trap
+pub fn shrinking(n: usize) f32 {
+  let mut v: Vec[f32] = vec_filled(1.0, n);
+  let mut s: f32 = 0.0;
+  for k in 0..2 { s += F32x4::load(v, 4 * k).hsum(); v.pop(); }
+  ret s;
+}
+//= guarded([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2) -> 10
+//= guarded([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 9) -> 10
+pub fn guarded(xs: []f32, n: usize) f32 {
+  let mut s: f32 = 0.0;
+  for b in 0..n { if 4 * b + 4 <= xs.len { s += F32x4::load(xs, 4 * b).hsum(); } }
+  ret s;
+}
+//= leaves_early([1.0, 2.0, 3.0, 4.0, 5.0], 9) -> 10
+pub fn leaves_early(xs: []f32, n: usize) f32 {
+  let mut s: f32 = 0.0;
+  for b in 0..n { s += F32x4::load(xs, b).hsum(); if s > 0.0 { break; } }
+  ret s;
+}
+// The store writes what the load of the next iteration reads.
+//= ripple([1, 1, 1, 1, 0, 0, 0, 0, 0, 0], 6) -> 7
+pub fn ripple(mut xs: []u32, n: usize) u32 {
+  for i in 0..n { U32x4::load(xs, i).add(U32x4::splat(1)).store(mut xs, i + 1); }
+  ret xs[n];
+}

@@ -2,7 +2,7 @@
 //! "does this body ever do X?" is unsound the moment it skips an expression kind, so adding a new
 //! `Stmt` or `ExprKind` must fail to compile until it is handled here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 
@@ -25,6 +25,42 @@ pub fn walk_block(v: &mut dyn Visit, blk: &Block) {
     if let Some(t) = &blk.tail {
         walk_expr(v, t);
     }
+}
+
+/// The `comptime fn`s that code which runs still calls, once compile-time code is evaluated.
+pub fn comptime_fns_called(prog: &Program) -> HashSet<String> {
+    struct Called<'a> {
+        comptime: HashMap<&'a str, &'a FnDecl>,
+        found: Vec<&'a FnDecl>,
+        names: HashSet<String>,
+    }
+    impl Visit for Called<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Ident(n) = &e.kind {
+                if let Some(f) = self.comptime.get(n.as_str()).filter(|_| !self.names.contains(n)) {
+                    self.names.insert(n.clone());
+                    self.found.push(f);
+                }
+            }
+            true
+        }
+    }
+    let mut v = Called { comptime: HashMap::new(), found: Vec::new(), names: HashSet::new() };
+    let mut blocks = Vec::new();
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) if f.sig.is_comptime => drop(v.comptime.insert(&f.sig.name, f)),
+            Item::Fn(f) => blocks.push((&f.body, &f.sig.contracts[..])),
+            Item::Test(t) => blocks.push((&t.body, &[])),
+            _ => {}
+        }
+    }
+    while let Some((body, contracts)) = blocks.pop() {
+        walk_block(&mut v, body);
+        contracts.iter().for_each(|c| walk_expr(&mut v, &c.expr));
+        blocks.extend(std::mem::take(&mut v.found).into_iter().map(|f| (&f.body, &f.sig.contracts[..])));
+    }
+    v.names
 }
 
 pub fn walk_stmt(v: &mut dyn Visit, st: &Stmt) {
@@ -184,6 +220,25 @@ pub fn use_of_arg(callee: &str, i: usize, arg: &CallArg, uses: ParamUses) -> Par
     })
 }
 
+/// The slice, the place and the number of lanes in `F32x4::load(xs, at)`.
+pub fn vector_load<'a>(callee: &Expr, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr, i64)> {
+    match (&callee.kind, args) {
+        (ExprKind::Path(p), [xs, at]) if p.len() == 2 && p[1] == "load" => {
+            let (_, lanes) = simd_type(&p[0])?.split_once('x')?;
+            Some((&xs.expr, &at.expr, lanes.parse().ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// The slice and the place in `v.store(mut xs, at)`. Only vectors have a method like that.
+pub fn vector_store<'a>(method: &str, args: &'a [CallArg]) -> Option<(&'a Expr, &'a Expr)> {
+    match args {
+        [xs, at] if method == "store" && xs.mode == ParamMode::Mut => Some((&xs.expr, &at.expr)),
+        _ => None,
+    }
+}
+
 /// The name of a called function, or `""` for anything else.
 pub fn callee_name(callee: &Expr) -> &str {
     match &callee.kind {
@@ -255,7 +310,10 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                     if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
                         self.fx.resized.insert(n.clone());
                     }
-                    self.args("", args);
+                    match vector_store(method, args) {
+                        Some((xs, _)) => self.fx.written.extend(place_root(xs).map(String::from)),
+                        None => self.args("", args),
+                    }
                 }
                 ExprKind::Closure { params, .. } => self.fx.bound.extend(params.iter().cloned()),
                 ExprKind::Match { arms, .. } => {

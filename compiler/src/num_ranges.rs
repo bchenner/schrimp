@@ -89,6 +89,11 @@ impl IntTy {
         Self::range_of(self.signed, if self.ptr { 32 } else { self.bits })
     }
 
+    /// Bits it has on every target: a shift by less than this never traps.
+    pub fn sure_bits(self) -> u32 {
+        if self.ptr { 32 } else { self.bits }
+    }
+
     pub fn is_signed(self) -> bool {
         self.signed
     }
@@ -123,23 +128,6 @@ impl ArithOp {
             BinOp::Sub => Some(ArithOp::Sub),
             BinOp::Mul => Some(ArithOp::Mul),
             _ => None,
-        }
-    }
-
-    pub fn of_assign(op: AssignOp) -> Option<ArithOp> {
-        match op {
-            AssignOp::Add => Some(ArithOp::Add),
-            AssignOp::Sub => Some(ArithOp::Sub),
-            AssignOp::Mul => Some(ArithOp::Mul),
-            AssignOp::Set | AssignOp::Div => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ArithOp::Add => "add",
-            ArithOp::Sub => "sub",
-            ArithOp::Mul => "mul",
         }
     }
 
@@ -301,6 +289,26 @@ impl NumEnv {
         }
     }
 
+    /// How many elements of the slice or `Vec` `name` make a 128-bit vector.
+    pub fn lanes_of(&self, name: &str) -> Option<i64> {
+        let Ty::Known(ty) = &self.var(name)?.ty else { return None };
+        let of = match ty {
+            TypeExpr::Slice(t) => t.as_ref(),
+            TypeExpr::Named(n, args) if n == "Vec" => args.first()?,
+            _ => return None,
+        };
+        match of {
+            TypeExpr::Named(n, args) if args.is_empty() => match n.as_str() {
+                "f64" => Some(2),
+                "f32" | "i32" | "u32" => Some(4),
+                "i16" => Some(8),
+                "u8" => Some(16),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn num_of(&self, ty: &Ty) -> Num {
         match ty {
             Ty::Known(TypeExpr::Named(n, args)) if args.is_empty() => match IntTy::named(n) {
@@ -327,6 +335,7 @@ impl NumEnv {
             ExprKind::Unary(_, x) => self.ty(x),
             ExprKind::Binary(op, l, r) => match op {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or => Ty::NotInt,
+                BinOp::Shl | BinOp::Shr => self.ty(l),
                 _ => match (self.ty(l), self.ty(r)) {
                     // `scalar * vector` and the like: only a number on the left decides alone.
                     (a, b) if matches!(self.num_of(&a), Num::NotInt) || matches!(self.num_of(&b), Num::NotInt) => Ty::NotInt,
@@ -433,6 +442,24 @@ impl NumEnv {
                     BinOp::BitAnd if a.lo >= 0 && b.lo >= 0 => Some(Range { lo: 0, hi: a.hi.min(b.hi) }),
                     BinOp::BitAnd if a.lo >= 0 => Some(Range { lo: 0, hi: a.hi }),
                     BinOp::BitAnd if b.lo >= 0 => Some(Range { lo: 0, hi: b.hi }),
+                    // No bit above the highest one of both sides can be set.
+                    BinOp::BitOr | BinOp::BitXor if a.lo >= 0 && b.lo >= 0 => {
+                        let bits = 128 - a.hi.max(b.hi).leading_zeros();
+                        (bits <= 64).then(|| Range { lo: 0, hi: (1i128 << bits) - 1 })
+                    }
+                    // An amount outside the width traps, so there is no value then.
+                    BinOp::Shr => {
+                        let (few, many) = (b.lo.clamp(0, 127), b.hi.clamp(0, 127));
+                        let lo = if a.lo >= 0 { a.lo >> many } else { a.lo >> few };
+                        let hi = if a.hi >= 0 { a.hi >> few } else { a.hi >> many };
+                        Some(Range { lo, hi })
+                    }
+                    // A bit that is shifted out is dropped: nothing is known then.
+                    BinOp::Shl if a.lo >= 0 && b.lo >= 0 && b.hi < 64 && a.hi < 1i128 << 63 => {
+                        let Num::Int { ty, .. } = self.num(l) else { return None };
+                        let r = Range { lo: a.lo << b.lo, hi: a.hi << b.hi };
+                        r.within(limits(ty)).then_some(r)
+                    }
                     _ => None,
                 }
             }

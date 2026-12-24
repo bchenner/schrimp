@@ -2,10 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::check_autodiff;
-use crate::codegen_rust::is_copy_value_type;
+use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
+use crate::ast_walk::{Visit, comptime_fns_called, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::typeck::check_types;
 use crate::verify_gpu::verify_gpu_program;
 
 use crate::fmt::{FmtMode, format_program};
@@ -65,6 +67,10 @@ pub fn check_program_with_options(
 
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
+    check_gpu_numbers(prog, &mut diags);
+    check_reserved_names(prog, &mut diags);
+    check_constants(prog, &mut diags);
+    check_returned_slices(prog, &mut diags);
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -672,6 +678,9 @@ pub fn check_program_with_options(
     check_autodiff(prog, &mut diags);
     let _ = verify_gpu_program(prog, &mut diags);
 
+    // 5. Undefined names and type errors (NAM001-006, TYP001-007)
+    diags.extend(check_types(prog).diags);
+
     diags
 }
 
@@ -688,6 +697,7 @@ fn canonical_contracts(contracts: &[Contract]) -> HashSet<String> {
                 value: c.expr.clone(),
                 span: c.span,
             })],
+            imported: 0,
         };
         let compact = format_program(&dummy, FmtMode::Compact);
         set.insert(format!("{}:{}", c.kind.as_kw(), compact));
@@ -2236,6 +2246,230 @@ fn check_unsafe_gpu_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>
         }
         ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_unsafe_gpu_expr(inner, fn_name, diags),
         _ => {}
+    }
+}
+
+/// Words of Rust that Schrimp's own grammar takes as a name. Schrimp code becomes Rust code with the same names.
+const RUST_WORDS: &[&str] = &[
+    "Self", "abstract", "async", "await", "become", "box", "continue", "crate", "do", "dyn", "extern", "final", "gen", "impl", "loop",
+    "macro", "override", "priv", "ref", "return", "self", "static", "super", "trait", "try", "type", "typeof", "unsized", "virtual",
+    "where", "yield",
+];
+
+fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    #[derive(Default)]
+    struct Names {
+        locals: Vec<(String, Span)>,
+        others: Vec<(String, Span)>,
+    }
+    impl Visit for Names {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            match st {
+                Stmt::Let { name, name_span, .. } => self.locals.push((name.clone(), *name_span)),
+                Stmt::ForRange { var, span, .. } => self.locals.push((var.clone(), *span)),
+                _ => {}
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Closure { params, .. } => self.locals.extend(params.iter().map(|p| (p.clone(), e.span))),
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        match &a.pattern {
+                            // The name of a constant is compared with it.
+                            Pattern::Ident(n) => self.others.push((n.clone(), a.span)),
+                            Pattern::EnumVariant { bind: Some(n), .. } => self.locals.push((n.clone(), a.span)),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+    let mut names = Names::default();
+    let mut consts: HashMap<&str, Span> = HashMap::new();
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                names.others.push((f.sig.name.clone(), f.sig.span));
+                names.locals.extend(f.sig.params.iter().map(|p| (p.name.clone(), p.span)));
+                walk_block(&mut names, &f.body);
+            }
+            Item::Struct(s) => {
+                names.others.push((s.name.clone(), s.span));
+                names.others.extend(s.fields.iter().map(|f| (f.name.clone(), f.span)));
+            }
+            Item::Enum(e) => {
+                names.others.push((e.name.clone(), e.span));
+                names.others.extend(e.variants.iter().map(|v| (v.name.clone(), v.span)));
+            }
+            Item::Const(c) => {
+                names.others.push((c.name.clone(), c.span));
+                consts.insert(&c.name, c.span);
+            }
+            Item::Test(t) => walk_block(&mut names, &t.body),
+            Item::Declare(_) | Item::Spec(_) | Item::PluginInterface(_) | Item::ExternC { .. } => {}
+        }
+    }
+    for (name, span) in &names.locals {
+        if let Some(at) = consts.get(name.as_str()) {
+            let msg = format!("`{}` is the name of a constant, so nothing else can have it", name);
+            diags.push(Diagnostic::error("NAM008", msg, *span, "use another name").with_secondary(*at, "the constant"));
+        }
+    }
+    for (name, span) in names.locals.into_iter().chain(names.others) {
+        if RUST_WORDS.contains(&name.as_str()) {
+            diags.push(Diagnostic::error(
+                "NAM007",
+                format!("`{}` cannot be a name: it is a word of Rust, which Schrimp code is compiled to", name),
+                span,
+                format!("write `{}_`, for example", name),
+            ));
+        }
+    }
+}
+
+/// A constant is part of the program: it owns no memory, and nothing changes it.
+fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    /// The part of the type that would need memory of its own.
+    fn owned<'a>(ty: &'a TypeExpr, structs: &HashMap<&str, &'a StructDecl>, depth: usize) -> Option<&'a TypeExpr> {
+        match ty {
+            TypeExpr::Slice(t) => owned(t, structs, depth + 1),
+            TypeExpr::Named(n, _) => match n.as_str() {
+                "str" if depth == 0 => None,
+                "str" | "Vec" | "DetMap" | "FastDetMap" | "Arena" | "DenseArena" | "Signal" | "SoaVec" => Some(ty),
+                // A struct in a struct in a struct is deep enough to stop at a type that contains itself.
+                _ if depth > 8 => None,
+                _ => structs.get(n.as_str())?.fields.iter().find_map(|f| owned(&f.ty, structs, depth + 1)),
+            },
+            _ => None,
+        }
+    }
+    struct Writes<'a> {
+        consts: HashSet<&'a str>,
+        found: Vec<(String, Span)>,
+    }
+    impl Writes<'_> {
+        fn to(&mut self, e: &Expr) {
+            if let Some(n) = root_ident(e).filter(|n| self.consts.contains(n.as_str())) {
+                self.found.push((n, e.span));
+            }
+        }
+    }
+    impl Visit for Writes<'_> {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            if let Stmt::Assign { target, .. } = st {
+                self.to(target);
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &e.kind {
+                args.iter().filter(|a| a.mode == ParamMode::Mut).for_each(|a| self.to(&a.expr));
+            }
+            true
+        }
+    }
+    let mut structs = HashMap::new();
+    let mut writes = Writes { consts: HashSet::new(), found: Vec::new() };
+    for item in &prog.items {
+        match item {
+            Item::Struct(s) => drop(structs.insert(s.name.as_str(), s)),
+            Item::Const(c) => drop(writes.consts.insert(&c.name)),
+            _ => {}
+        }
+    }
+    for item in &prog.items {
+        match item {
+            Item::Const(c) => {
+                if let Some(part) = owned(&c.ty, &structs, 0) {
+                    let msg = format!("constant `{}` cannot hold a `{}`, which owns memory", c.name, part.format());
+                    diags.push(Diagnostic::error("CMP006", msg, c.span, "a table is a slice: `const T: []f32 = [1.0, 2.0];`"));
+                }
+            }
+            Item::Fn(f) => walk_block(&mut writes, &f.body),
+            Item::Test(t) => walk_block(&mut writes, &t.body),
+            _ => {}
+        }
+    }
+    for (name, span) in writes.found {
+        diags.push(Diagnostic::error("OWN003", format!("cannot change constant `{}`", name), span, "copy it first: `let mut own = copy(..);`"));
+    }
+}
+
+/// A slice is a part of something the caller has: which parameter that is must be clear from the signature.
+fn check_returned_slices(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    let called = comptime_fns_called(prog);
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if returned_slice_has_owner(&f.sig) || f.sig.is_comptime && !called.contains(&f.sig.name) {
+            continue;
+        }
+        let msg = format!("`{}` returns a `{}`, and not exactly one parameter can own it", f.sig.name, f.sig.ret.format());
+        let hint = if f.sig.is_comptime {
+            "call it in a `comptime` block or a constant, where the result becomes part of the program"
+        } else {
+            "return a `Vec[T]`, or take one slice or struct by reference only"
+        };
+        diags.push(Diagnostic::error("OWN006", msg, f.sig.span, hint));
+    }
+}
+
+/// The part of a type that shader code has no number for. It would become a 32-bit one without a word, and
+/// a `[]u8` a buffer of `u32`.
+fn not_on_gpu(ty: &TypeExpr) -> Option<&str> {
+    match ty {
+        TypeExpr::Named(n, args) if args.is_empty() => {
+            let others = ["i8", "u8", "i16", "u16", "i64", "u64", "isize", "f64", "f16", "bf16", "f8e4", "f8e5"];
+            others.contains(&n.as_str()).then_some(n.as_str())
+        }
+        TypeExpr::Named(_, args) => args.iter().find_map(not_on_gpu),
+        TypeExpr::Slice(t) | TypeExpr::Option(t) => not_on_gpu(t),
+        TypeExpr::Result(t, e) => not_on_gpu(t).or_else(|| not_on_gpu(e)),
+        TypeExpr::Void => None,
+    }
+}
+
+fn check_gpu_numbers(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    struct Written(Vec<(TypeExpr, Span)>);
+    impl Visit for Written {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            if let Stmt::Let { ty: Some(ty), span, .. } = st {
+                self.0.push((ty.clone(), *span));
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Cast(_, ty) = &e.kind {
+                self.0.push((ty.clone(), e.span));
+            }
+            true
+        }
+    }
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if !f.sig.is_gpu && !f.sig.attrs.iter().any(|a| a.name == "gpu_helper") {
+            continue;
+        }
+        let mut types = Written(f.sig.params.iter().map(|p| (p.ty.clone(), p.span)).collect());
+        types.0.push((f.sig.ret.clone(), f.sig.span));
+        for a in f.sig.attrs.iter().filter(|a| a.name == "shared" || a.name == "shared_tile") {
+            types.0.extend(a.args.get(1).map(|t| (TypeExpr::Named(t.value.clone(), vec![]), a.span)));
+        }
+        walk_block(&mut types, &f.body);
+        for (ty, span) in &types.0 {
+            if let Some(n) = not_on_gpu(ty) {
+                diags.push(Diagnostic::error(
+                    "GPU012",
+                    format!("`{}` uses `{}`, which GPU code has no number for", f.sig.name, n),
+                    *span,
+                    "use `f32`, `i32`, `u32` or `usize`; pack smaller numbers into a `u32`",
+                ));
+            }
+        }
     }
 }
 
