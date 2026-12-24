@@ -2503,7 +2503,7 @@ pub fn h22(x: i64?, msg: str) i64 { ret x.expect(msg.as_str()); }
 pub fn h23(mut r: Rec) bool { let s: str? = r.get_extra("k"); let t: str = r.to_json(); let b: bool = r.has_extra("k"); ret r.set_extra("k", "1") && b; }
 pub fn h24() Rec!str { ret Rec::from_json("{}"); }
 @soa struct Cell { x: f32, n: i64 }
-pub fn h26(move c: Cell, move d: Cell) i64 {
+pub fn h30(move c: Cell, move d: Cell) i64 {
     let mut v: SoaVec[Cell] = Soa_Cell::new();
     let mut w: SoaVec[Cell] = Soa_Cell::with_capacity(4);
     v.push(c);
