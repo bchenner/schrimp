@@ -126,6 +126,8 @@ function genFn(R, cfg, name, helpers, isHelper) {
     if (i.k === 'lit' && arr.n) i.v %= BigInt(arr.n);
     return i.k !== 'lit' && arr.size < 100 && R.chance(0.6) ? bin('%', i, num(i.ty, arr.size)) : i;
   }
+  // An index as an argument, which must be a `usize`.
+  const place = (sc, arr) => { const i = index(sc, arr); return i.k === 'lit' ? num('usize', i.v) : i.ty === 'usize' ? i : cast(i, 'usize'); };
   // A column is mostly a constant, as in the rows of a matrix.
   const column = (sc, x) => (R.chance(0.6) ? num('usize', R.int(x.m)) : index(sc, { name: null, n: x.m, size: x.m }));
   // Usually in bounds: affine in the loop variables, or taken from data.
@@ -311,7 +313,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
     if (cfg.methods && c < 40 && stores.length) {
       const a = R.pick(stores);
       const m = R.pick(['swap', 'swap', 'fill', 'reverse', ...(isInt(a.ty) ? ['sort'] : [])]);
-      return { k: 'method', arr: a.name, m, args: m === 'swap' ? [index(sc, a), index(sc, a)] : m === 'fill' ? [expr(sc, a.ty, 1)] : [] };
+      return { k: 'method', arr: a.name, m, args: m === 'swap' ? [place(sc, a), place(sc, a)] : m === 'fill' ? [expr(sc, a.ty, 1)] : [] };
     }
     const arrays = vars(sc, (x) => x.kind === 'vec' && x.n);
     if (cfg.arrays && c < 65 && arrays.length) {

@@ -52,7 +52,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 - **Composites:**
   - `struct S{a:u32,b:f32}` (value type; `@repr(c)` for C ABI layout)
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
-  - `[]T` (borrowed slice), `[a, b, c]` (array literal; an array has no type name to write), `Vec[T]` (owned flat buffer)
+  - `[]T` (borrowed slice), `[T; N]` (array of a fixed length, a plain value; see *Arrays*), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
   - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
@@ -65,7 +65,19 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant) `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field) and `TYP010` (the length of an array). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+
+### Arrays
+
+`[T; N]` holds `N` values of type `T` in place: on the stack, inside a struct, or one after the other in a `Vec`. It needs no allocation.
+
+- `let mut m: [f32; 12] = [0.0; 12];`, `let m = [0.0; 12];` (the value is computed once), `let row: [u8; 3] = [1, 2, 3];`. `[a, b, c]` becomes the type that its place asks for: an array, a `Vec` or a `[]T`. Without one it is a `Vec`.
+- `N` is a number, or a `const` made of whole numbers with `+ - * / %`. An unknown or negative length, more than 256 KiB, and a literal index past the end are `TYP010`. Any other bad index traps, as in a slice.
+- Arrays go into parameters (`xs: [f32; 3]` reads, `mut xs: [f32; 3]` changes the caller's), results, struct fields, `Vec[[f32; 3]]` and other arrays (`m[i][j]`). An array of values that copy is copied by `let b = a;`.
+- `xs.len`, `xs[a..b]`, `for`, and the methods of slices work on arrays, and an array fits a `[]T` parameter.
+- `gpu fn`s cannot hold arrays yet (`GPU013`), and a `pub fn` with an array in its signature has no C or wasm export.
+
+A `Vec` of numbers that keeps its length needs no allocation either. The compiler makes an array of `let t: Vec[u32] = vec_filled(0, 16);` or `let t: Vec[u32] = [1, 2, 3];` if the length is constant, the list has at most 8 KiB (32 KiB for all lists of a function), the function does not call itself, and the rest of the block only uses elements, parts, `len`, `swap`, `fill`, `reverse`, `sort`, and `[]T` parameters. The program behaves the same.
 
 ### Constants, Tables and `comptime`
 
