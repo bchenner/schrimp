@@ -195,3 +195,6 @@ pub fn only_read(xs: []u32, ys: []u32) u32 req xs.len > 5 { let a = xs[1..5]; if
 @verify(bounds, arith)
 //= float_sum([1.0, 2.5]) -> 3.5
 pub fn float_sum(xs: []f32) f32 { let s: f32 = xs.iter().sum(); ret s; }
+@verify(bounds, arith)
+//= negated_twice() -> 128
+pub fn negated_twice() i16 { ret -(-128); }

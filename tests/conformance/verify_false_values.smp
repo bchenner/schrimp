@@ -1,5 +1,5 @@
 //! reject BND001 x29
-//! reject OVF001 x10
+//! reject OVF001 x13
 mod verify_false_values;
 // Values that come out of a branch, a closure or an operator.
 
@@ -79,6 +79,12 @@ pub fn literals() u16 { let x: u16 = 3 - 5; ret x; }
 pub fn literals_returned(c: bool) u8 { if c { ret 200 + 100; } ret 0; }
 @verify(bounds, arith)
 pub fn least(c: bool) i8 { let x: i8 = -128; if c { ret -x; } ret x; }
+@verify(bounds, arith)
+pub fn negated_twice() i8 { ret -(-128); }
+@verify(bounds, arith)
+pub fn negated_sum() i8 { let x: i8 = -((-127) - 1); ret x; }
+@verify(bounds, arith)
+pub fn negated_later(a: i8) bool { ret a < -(-128); }
 @verify(bounds, arith)
 pub fn shifted_later() u8 { let k: u32 = 9; let x: u8 = 1 << k; ret x; }
 // `vec_filled` takes a size of any integer type, so `n` is an `i32`.

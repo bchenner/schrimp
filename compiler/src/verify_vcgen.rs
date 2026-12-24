@@ -1959,8 +1959,13 @@ impl<'a> VcGen<'a> {
             }
             (UnOp::Neg, Val::Int(t)) => {
                 let w = width(&ty);
-                let literal = w.is_none() && matches!(t, Term::Const(_));
-                if m == Mode::Run && self.wants_arith && !literal && !w.is_some_and(IntWidth::is_unsigned) {
+                // `-128` is one number and is checked as one; `-(-128)` is arithmetic.
+                let number = matches!(&e.kind, ExprKind::Unary(_, x) if matches!(x.kind, ExprKind::Int(_)));
+                let run = m == Mode::Run && self.wants_arith && !number && !w.is_some_and(IntWidth::is_unsigned);
+                if run && w.is_none() && matches!(t, Term::Const(_)) {
+                    let negated = fold(Term::Neg(Box::new(t.clone())));
+                    self.untyped.push((env.clone(), ty.clone(), negated, "neg_overflow".to_string(), e.span));
+                } else if run {
                     let goal = Self::above_lowest(t, w);
                     let hint = "negation of signed MIN overflows; constrain operand `x > T::MIN`";
                     self.oblige(env, ObligationKind::Overflow, "neg_overflow".to_string(), e.span, self.text(e.span), goal, hint, None);
