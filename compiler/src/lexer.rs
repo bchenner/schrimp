@@ -106,6 +106,35 @@ pub enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    /// How an error message names it.
+    pub fn shown(&self) -> String {
+        use TokenKind::*;
+        let text = match self {
+            Ident(n) => n,
+            Int(n) => return format!("`{}`", n),
+            Float(x) => return format!("`{:?}`", x),
+            Str(_) => return "a text".to_string(),
+            Eof => return "the end of the file".to_string(),
+            Mod => "mod", Use => "use", Pub => "pub", Type => "type", Struct => "struct", Enum => "enum", Trait => "trait",
+            Impl => "impl", Fn => "fn", Gpu => "gpu", Spec => "spec", Sealed => "sealed", Cap => "cap", Let => "let",
+            Mut => "mut", Move => "move", Out => "out", If => "if", Else => "else", Match => "match", For => "for", In => "in",
+            While => "while", Loop => "loop", Ret => "ret", Break => "break", Cont => "cont", True => "true", False => "false",
+            Unsafe => "unsafe", Extern => "extern", Comptime => "comptime", Test => "test", Req => "req", Ens => "ens",
+            Inv => "inv", As => "as", Const => "const", Plugin => "plugin", Interface => "interface", Supervise => "supervise",
+            Declare => "declare",
+            LParen => "(", RParen => ")", LBrace => "{", RBrace => "}", LBracket => "[", RBracket => "]",
+            Comma => ",", Colon => ":", ColonColon => "::", Semi => ";", Dot => ".", DotDot => "..", DotDotEq => "..=",
+            At => "@", Question => "?", Bang => "!", Arrow => "->", FatArrow => "=>", Plus => "+", Minus => "-", Star => "*",
+            Slash => "/", Percent => "%", Eq => "=", EqEq => "==", BangEq => "!=", Lt => "<", LtEq => "<=", Gt => ">",
+            GtEq => ">=", AndAnd => "&&", OrOr => "||", Amp => "&", Pipe => "|", Caret => "^", PlusEq => "+=", MinusEq => "-=",
+            StarEq => "*=", SlashEq => "/=", PercentEq => "%=", AmpEq => "&=", PipeEq => "|=", CaretEq => "^=", Shl => "<<",
+            Shr => ">>", ShlEq => "<<=", ShrEq => ">>=",
+        };
+        format!("`{}`", text)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Token {
     pub kind: TokenKind,

@@ -53,6 +53,8 @@ struct Ball { at: Vec3, speed: Vec3, lanes: F32x4 }
 pub fn moved(dt: f32) f32 { let mut b = Ball { at: vec3(1.0, 1.0, 1.0), speed: vec3(2.0, 4.0, 6.0), lanes: STEPS }; b.at += b.speed * dt; b.lanes *= dt; ret b.at.x + b.at.y + b.at.z + b.lanes.hsum() - 2.5; }
 //= in_a_list([1, 2, 3, 4, 5, 6, 7, 8]) -> 80
 pub fn in_a_list(xs: []f32) f32 { let mut v: Vec[F32x4] = vec_filled(F32x4::splat(1.0), 2); for i in 0..v.len { v[i] += F32x4::load(xs, 4 * i); v[i] *= 2.0; } let n = v.len; v[n - 1] -= 1.0; v[0] += v[1] * 0.0; ret v[0].hsum() + v[1].hsum() - 4.0; }
+//= from_the_same_list(3) -> -3
+pub fn from_the_same_list(n: usize) f32 { let mut ps: Vec[Vec3] = vec_filled(vec3(1.0, 2.0, 3.0), n); ps[1] -= 4.0 - ps[0]; for i in 0..n { ps[i] += ps[0] * 1.0; ps[i] -= ps[0]; } ret ps[1].x + ps[1].y + ps[1].z - 3.0; }
 //= in_a_loop([1, 2, 3, 4, 5, 6, 7, 8], 2) -> 108
 //= in_a_loop([1, 2, 3, 4, 5, 6, 7], 2) -> trap
 pub fn in_a_loop(xs: []f32, n: usize) f32 { let mut s = F32x4::splat(0.0); let mut count: i32 = 0; for i in 0..n { let v = F32x4::load(xs, 4 * i); s += v * 3.0; count += 1; } ret s.hsum() * count as f32 / 2.0; }
@@ -62,6 +64,6 @@ pub fn by_a_closure(xs: []f32) f32 { let scaled = |v, k| v * k + 1.0; ret scaled
 //= by_a_match(-1) -> 0
 pub fn by_a_match(x: f32) f32 { let v = if x > 0.0 { some(vec3(x, x, x)) } else { None }; ret match v { Some(p) => { let q = p * 2.0; q.x + q.y + q.z }, None => 0.0 }; }
 @verify(bounds, arith)
-fn proved(xs: []f32, k: f32) f32 { req xs.len >= 4; let v = F32x4::load(xs, 0) * k + 1.0; let m = v.lt(-v) | v.gt(HALF); ret (m.select(v, -v) / 2.0).hsum() + (U32x4::splat(7) & 3).lane(0) as f32; }
+fn proved(xs: []f32, k: f32) f32 req xs.len >= 4 { let v = F32x4::load(xs, 0) * k + 1.0; let m = v.lt(-v) | v.gt(HALF); ret (m.select(v, -v) / 2.0).hsum() + (U32x4::splat(7) & 3).lane(0) as f32; }
 //= checked([1, 2, 3, 4], 2) -> 15
 pub fn checked(xs: []f32, k: f32) f32 { ret if xs.len >= 4 { proved(xs, k) } else { 0.0 }; }

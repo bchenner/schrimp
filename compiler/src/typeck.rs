@@ -1345,13 +1345,14 @@ impl<'w> Checker<'w> {
             self.use_closure(&t);
             return t;
         }
-        let mut others: Vec<String> = self.scopes.iter().flatten().map(|(n, _)| n.clone()).collect();
+        let mut others: Vec<String> = self.scopes.iter().flatten().map(|(n, _)| n.clone()).filter(|n| !n.starts_with("__")).collect();
         others.extend(self.w.consts.keys().cloned());
         if self.gpu {
             others.extend(builtins::GPU_VARS.iter().map(|s| s.to_string()));
         }
         let hint = match n {
             "null" | "nil" | "none" => Some("the empty option is `None`".to_string()),
+            "req" | "ens" => Some(format!("`{}` stands before the `{{` of the function: `fn f(xs: []f32) f32 {} xs.len > 0 {{ .. }}`", n, n)),
             _ => self.variant_hint(n),
         };
         let at = (span.end.saturating_sub(span.start) == n.len()).then_some(span);
@@ -2266,6 +2267,10 @@ impl<'w> Checker<'w> {
             }
             _ if sign.starts_with("<<") || sign.starts_with(">>") => {
                 "a shift works on an integer by any integer, and on `I32x4`, `U32x4` and `I16x8` by a `u32`; the bits of a float are `x.to_bits()`".to_string()
+            }
+            // `n & 1 == 0`: as in C, and unlike Rust.
+            (_, Expr { kind: ExprKind::Binary(op, ..), .. }) if matches!(sign, "&" | "|" | "^") && b == Ty::Bool && matches!(a, Ty::Int(_) | Ty::AnyInt) => {
+                format!("`{0}` comes before `{1}` here: write `(a {1} b) {0} c`", op.as_str(), sign)
             }
             (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b) || lane.starts_with('f')) => "write the number with a decimal point: `2.0`".to_string(),
             _ if self.is_param(&a) || self.is_param(&b) => {

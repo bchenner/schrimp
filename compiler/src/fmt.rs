@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::parser::for_each;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FmtMode {
@@ -504,7 +505,29 @@ impl Formatter {
         self.out.push('}');
     }
 
+    fn write_loop_invariants(&mut self, invariants: &[Contract]) {
+        for inv in invariants {
+            self.out.push_str(" inv ");
+            if let Some(lbl) = &inv.label {
+                self.out.push_str(lbl);
+                self.out.push_str(": ");
+            }
+            self.write_expr(&inv.expr);
+        }
+    }
+
     fn write_stmt(&mut self, st: &Stmt, need_semi_compact: bool) {
+        if let Some(each) = for_each(st) {
+            self.out.push_str("for ");
+            self.out.push_str(each.var);
+            self.out.push_str(" in ");
+            self.write_expr(each.list);
+            self.write_loop_invariants(each.invariants);
+            self.sp();
+            let body = Block { stmts: each.body.stmts[1..].to_vec(), ..each.body.clone() };
+            self.write_block(&body);
+            return;
+        }
         match st {
             Stmt::Let {
                 is_mut,
@@ -568,14 +591,7 @@ impl Formatter {
             Stmt::While { cond, invariants, decreases, body, .. } => {
                 self.out.push_str("while ");
                 self.write_expr(cond);
-                for inv in invariants {
-                    self.out.push_str(" inv ");
-                    if let Some(lbl) = &inv.label {
-                        self.out.push_str(lbl);
-                        self.out.push_str(": ");
-                    }
-                    self.write_expr(&inv.expr);
-                }
+                self.write_loop_invariants(invariants);
                 if !decreases.is_empty() {
                     self.out.push_str(" decreases ");
                     if decreases.len() == 1 {
@@ -607,14 +623,7 @@ impl Formatter {
                 self.write_expr(start);
                 self.out.push_str(if *inclusive { "..=" } else { ".." });
                 self.write_expr(end);
-                for inv in invariants {
-                    self.out.push_str(" inv ");
-                    if let Some(lbl) = &inv.label {
-                        self.out.push_str(lbl);
-                        self.out.push_str(": ");
-                    }
-                    self.write_expr(&inv.expr);
-                }
+                self.write_loop_invariants(invariants);
                 self.sp();
                 self.write_block(body);
             }

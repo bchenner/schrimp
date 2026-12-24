@@ -775,8 +775,11 @@ impl<'a> Body<'a> {
             self.act(Act::Read(place.clone(), target.span));
         }
         self.act(Act::Write(place.clone(), span));
-        if let Some(h) = held.filter(|_| !is_str) {
-            self.act(Act::Hold { local: place.local, srcs: vec![Src::Of(h)], add: !place.path.is_empty() });
+        match held {
+            Some(h) if !is_str => self.act(Act::Hold { local: place.local, srcs: vec![Src::Of(h)], add: !place.path.is_empty() }),
+            // `a[0] += part` reads `part` while `a[0]` grows. `a[0] += a[1]` makes the new text first.
+            Some(h) if !place_root(target).is_some_and(|r| mentions(value, r)) => self.act(Act::Use(h)),
+            _ => {}
         }
     }
 

@@ -20,6 +20,8 @@
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 - **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
 - **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
+- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. Elements must copy; go over the indexes of a `Vec[str]`.
+- **Syntax errors:** `smp check` reports the first one of each function or other item (`SYN001`-`SYN004`) and nothing else until the file can be read. `return` and `continue` are reported each time, with the edit that `smp fix` applies.
 
 ### Minimal EBNF Core
 
@@ -35,6 +37,7 @@ Param      := [ "cap" | "mut" | "move" | "out" ] Ident ":" Type ;
 Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { "," Expr } ;
 Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
+ForStmt    := "for" Ident "in" Expr [ ( ".." | "..=" ) Expr ] { "inv" [ Ident ":" ] Expr } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
 Type       := Prim | "[]" Type | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
 Block      := "{" { Stmt } [ Expr ] "}" ;
@@ -114,7 +117,7 @@ A `Vec` of numbers that keeps its length needs no allocation either. The compile
 - A shift amount that is not below the lane width traps. The integer `add sub mul neg abs` wrap by definition: they never trap.
 - **NaN:** a NaN read out of a vector (`lane store to_bits hsum hmin hmax`) always has all bits set (`0xffffffff`), whatever NaN went in, because CPUs do not agree on the bits of a NaN. `min` and `max` give the second operand when one is a NaN, like `min_f32(a, b)`; `clamp` leaves a NaN a NaN. `to_i32` rounds toward zero, saturates, and gives `0` for a NaN.
 - **`fma` is `a*b + c` with one rounding, on every target.** Wasm and SSE2 have no such instruction, and the relaxed one of wasm may round once or twice, so there it is computed in software and is slow. In a kernel write `a * b + c`; use `fma` for its precision.
-- `hsum` of an `F32x4` is `(l0+l1)+(l2+l3)`.
+- `hsum` of an `F32x4` is `(l0+l1)+(l2+l3)`. Of an `I32x4` or `U32x4` it wraps around, like `add`: where the sum could be too large, sum up `v.lane(i) as i64`.
 
 ---
 

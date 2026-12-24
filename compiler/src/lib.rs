@@ -181,6 +181,10 @@ fn parse_and_check_mode(
     let mut parser = Parser::new(tokens);
     let raw_prog = parser.parse_program();
     diags.extend(parser.diags);
+    // What cannot be read cannot be checked: the rest would be errors about the missing half.
+    if has_errors(&diags) {
+        return (raw_prog, diags);
+    }
     let (mut prog, res_diags) = resolve_program(file, raw_prog);
     diags.extend(res_diags);
     evaluate_program(&mut prog, &mut diags);

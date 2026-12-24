@@ -1523,7 +1523,7 @@ impl RustGen {
                     return;
                 }
                 let mut_kw = if *is_mut { "mut " } else { "" };
-                let rank = ty.as_ref().and_then(vec_rank_of_type).or_else(|| self.infer_vec_rank(value));
+                let rank = ty.as_ref().and_then(|t| self.vec_rank(t)).or_else(|| self.infer_vec_rank(value));
                 let has_len = self.expr_or_ty_has_len_field(ty.as_ref(), value);
                 let ty_str = ty
                     .as_ref()
@@ -1581,6 +1581,10 @@ impl RustGen {
                 }
                 let v = self.expr_str(value);
                 let checked = op.bin().and_then(|b| self.check_of(b, target, value, *span));
+                // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
+                let value_first = *op != AssignOp::Set
+                    && matches!(self.ty(target), Ty::Named(..))
+                    && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
                 // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
                 if let ExprKind::Field(base, swiz) = &target.kind {
                     if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
@@ -1605,7 +1609,7 @@ impl RustGen {
                 if let ExprKind::Index(base, idx) = &target.kind {
                     if let ExprKind::Ident(s) = &base.kind {
                         let span_key = (target.span.start, target.span.end);
-                        let apart = mentions(idx, s) || !calls_nothing(idx) || !calls_nothing(value);
+                        let apart = value_first || mentions(idx, s) || !calls_nothing(idx) || !calls_nothing(value);
                         if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
                             let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
                             let i = self.proved_index_str(idx);
@@ -1640,6 +1644,7 @@ impl RustGen {
                             "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
                             v, self.usize_str(idx), self.place_str(base), op.as_str()
                         ),
+                        _ if value_first => format!("{{ let __r = {}; {} {} __r; }}", v, t, op.as_str()),
                         _ => format!("{} {} {};", t, op.as_str(), v),
                     },
                 });
@@ -3020,9 +3025,14 @@ impl RustGen {
         self.is_struct_with_len_field(val)
     }
 
+    /// `None` for a struct of the program that has the name `Vec3`.
+    fn vec_rank(&self, ty: &TypeExpr) -> Option<u8> {
+        vec_rank_of_type(ty).filter(|_| !matches!(ty, TypeExpr::Named(n, _) if self.struct_fields.contains_key(n)))
+    }
+
     fn infer_vec_rank(&self, expr: &Expr) -> Option<u8> {
         if let Ty::Named(n, _) = self.ty(expr) {
-            return vec_rank_of_type(&TypeExpr::Named(n.clone(), Vec::new()));
+            return self.vec_rank(&TypeExpr::Named(n.clone(), Vec::new()));
         }
         match &expr.kind {
             ExprKind::Ident(name) => self.names.vec_vars.get(name).copied(),
@@ -3032,7 +3042,7 @@ impl RustGen {
                         "vec2" | "scale_v2" | "norm2" => Some(2),
                         "vec3" | "scale_v3" | "norm3" | "cross3" | "mix_v3" | "clamp_v3" => Some(3),
                         "vec4" | "scale_v4" | "tex_sample_2d" | "tex_sample_3d" | "tex_load_2d" | "tex_load_3d" | "tex_load_storage_2d" => Some(4),
-                        other => self.fn_rets.get(other).and_then(vec_rank_of_type),
+                        other => self.fn_rets.get(other).and_then(|t| self.vec_rank(t)),
                     }
                 } else {
                     None

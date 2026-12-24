@@ -23,6 +23,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 ## 2. Diagnostic Playbook (Exact Fixes)
 | Code | Meaning | Exact Fix |
 | :--- | :--- | :--- |
+| `SYN001–004` | Cannot be read; one error for each function | See the label. From other languages: `ret` not `return`, `cont` not `continue`, `Vec[f32]` not `Vec<f32>`, `xs: []f32` / `mut xs: []f32` not `&[f32]` / `&mut`, `f(mut v)` not `f(&mut v)`, `[1, 2]` not `vec![1, 2]`, `req` before the `{` |
 | `NAM001–006` | Undefined variable / function / method / field / type / enum variant | Use the suggested name, declare it, or import it with `use mod::{name};` |
 | `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
