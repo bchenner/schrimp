@@ -1923,7 +1923,10 @@ impl RustGen {
                 args,
             } => {
                 let r = self.expr_str_raw_ident(receiver);
-                let a: Vec<String> = args.iter().map(|arg| self.expr_str(&arg.expr)).collect();
+                let a: Vec<String> = args
+                    .iter()
+                    .map(|arg| if arg.mode == ParamMode::Mut { self.emit_call_arg(arg, None, None) } else { self.expr_str(&arg.expr) })
+                    .collect();
                 if method == "len" && a.is_empty() {
                     format!("{}.len()", r)
                 } else if method == "push" {

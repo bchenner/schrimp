@@ -121,3 +121,12 @@ pub fn text(n: i64) usize {
     s.truncate(3);
     ret s.len;
 }
+
+//= joined([1, 2], [3, 4]) -> 10
+pub fn joined(xs: []u32, ys: []u32) u32 {
+  let mut a: Vec[u32] = copy(xs); let mut b: Vec[u32] = copy(ys);
+  a.append(mut b);
+  let mut s: u32 = b.len as u32;
+  for i in 0..a.len { s += a[i]; }
+  ret s;
+}
