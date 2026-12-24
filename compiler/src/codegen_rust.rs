@@ -1,9 +1,11 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
 use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::builtins::{self, SelfUse};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
@@ -15,7 +17,8 @@ use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
-use crate::typed::with_number_types;
+use crate::typeck::{Ty, closure_block};
+use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
 use crate::verify_vcgen::implied_reqs;
@@ -69,7 +72,7 @@ pub fn emit_rust_with_source(
             }
         }
     }
-    let mut prog = with_number_types(prog);
+    let (mut prog, facts) = with_number_types(prog);
     small_vecs_to_arrays(&mut prog);
     let prog = &prog;
     let mut g = RustGen {
@@ -108,6 +111,8 @@ pub fn emit_rust_with_source(
         slice_consts: HashSet::new(),
         array_consts: HashSet::new(),
         struct_fields: HashMap::new(),
+        facts: Rc::new(facts),
+        full_types: Cell::new(false),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -308,6 +313,11 @@ fn is_scalar_type(ty: &TypeExpr) -> bool {
 }
 
 pub fn is_copy_value_type(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Option(t) => return is_copy_value_type(t),
+        TypeExpr::Result(t, e) => return is_copy_value_type(t) && is_copy_value_type(e),
+        _ => {}
+    }
     is_scalar_type(ty)
         || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Sampler" | "DevBuf" | "Dual" | "Vec2u" | "Vec3u" | "f16" | "bf16" | "f8e4" | "f8e5" | "F16" | "Bf16" | "F8E4" | "F8E5"))
         || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && simd_type(n).is_some())
@@ -316,6 +326,17 @@ pub fn is_copy_value_type(ty: &TypeExpr) -> bool {
 
 fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
+}
+
+/// The start of `impl SmpInspect for` a struct or enum of the program.
+fn inspect_impl(name: &str, tps: &[TypeParam]) -> String {
+    if tps.is_empty() {
+        return format!("impl SmpInspect for {}", name);
+    }
+    let with_inspect = |t: &TypeParam| TypeParam { bounds: t.bounds.iter().cloned().chain(["SmpInspect".to_string()]).collect(), ..t.clone() };
+    let bounds = format_rust_type_params(&tps.iter().map(with_inspect).collect::<Vec<_>>());
+    let names: Vec<&str> = tps.iter().map(|t| t.name.as_str()).collect();
+    format!("impl{} SmpInspect for {}<{}>", bounds, name, names.join(", "))
 }
 
 fn value_derives(attrs: &[Attr]) -> &'static str {
@@ -511,6 +532,8 @@ struct Names {
     mut_params: HashSet<String>,
     /// Read parameters of a `@copy` type: `&T` in Rust, so a use of the value is written `*x` too.
     copy_params: HashSet<String>,
+    /// Other names that are `&T` in Rust: read parameters, and names of a match arm that only reads.
+    refs: HashSet<String>,
     slice_params: HashSet<String>,
     /// Slices, `Vec`s and arrays: `x[i]` is an element and `x.len()` counts them.
     arrays: HashSet<String>,
@@ -526,6 +549,7 @@ impl Names {
     fn hide(&mut self, name: &str) {
         self.mut_params.remove(name);
         self.copy_params.remove(name);
+        self.refs.remove(name);
         self.slice_params.remove(name);
         self.arrays.remove(name);
         self.array_refs.remove(name);
@@ -580,6 +604,10 @@ struct RustGen {
     /// Constants of type `[T; N]`: `&[T; N]` in Rust.
     array_consts: HashSet<String>,
     struct_fields: HashMap<String, Vec<FieldDecl>>,
+    /// What the type and ownership checks found out.
+    facts: Rc<Facts>,
+    /// Inside a comparison: `vec_new()` gets its type.
+    full_types: Cell<bool>,
 }
 
 impl RustGen {
@@ -626,15 +654,6 @@ impl RustGen {
                 }
                 _ => {}
             }
-        }
-    }
-
-    /// Whether a value of this type is copied by `let b = a`.
-    fn copies(&self, ty: &TypeExpr) -> bool {
-        match ty {
-            TypeExpr::Array(t, _) => self.copies(t),
-            TypeExpr::Named(n, a) => is_copy_value_type(ty) || a.is_empty() && self.copy_types.contains(n),
-            _ => false,
         }
     }
 
@@ -899,7 +918,7 @@ impl RustGen {
         self.line("}");
 
         // Auto SmpInspect impl for deterministic `inspect(val, "...")`
-        if s.type_params.is_empty() {
+        {
             let mut fmt_parts = Vec::new();
             for f in &s.fields {
                 fmt_parts.push(format!("format!(\"{}: {{}}\", self.{}.smp_inspect())", f.name, f.name));
@@ -908,8 +927,8 @@ impl RustGen {
                 fmt_parts.push(format!("format!(\"..{}: {{}}\", self.{}.smp_inspect())", rest.name, rest.name));
             }
             self.inspect_impls.push_str(&format!(
-                "impl SmpInspect for {} {{ fn smp_inspect(&self) -> String {{ let parts = vec![{}]; format!(\"{}{{{{{}}}}}\", parts.join(\", \")) }} }}\n",
-                s.name,
+                "{} {{ fn smp_inspect(&self) -> String {{ let parts: Vec<String> = vec![{}]; format!(\"{}{{{{{}}}}}\", parts.join(\", \")) }} }}\n",
+                inspect_impl(&s.name, &s.type_params),
                 fmt_parts.join(", "),
                 s.name,
                 "{}"
@@ -1039,6 +1058,7 @@ impl RustGen {
             }
             self.indent -= 1;
             self.line("}");
+            self.inspect_impls.push_str(&format!("impl SmpInspect for {} {{ fn smp_inspect(&self) -> String {{ format!(\"{{:?}}\", self) }} }}\n", soa_name));
             self.line(&format!("impl {} {{", soa_name));
             self.indent += 1;
             let init_empty: Vec<String> = if s.fields.is_empty() {
@@ -1091,6 +1111,12 @@ impl RustGen {
         }
         self.indent -= 1;
         self.line("}");
+        let arms = e.variants.iter().map(|v| match &v.payload {
+            Some(_) => format!("Self::{0}(x) => format!(\"{0}({{}})\", x.smp_inspect())", v.name),
+            None => format!("Self::{0} => \"{0}\".to_string()", v.name),
+        });
+        let body = if e.variants.is_empty() { "String::new()".to_string() } else { format!("match self {{ {} }}", arms.collect::<Vec<_>>().join(", ")) };
+        self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", inspect_impl(&e.name, &e.type_params), body));
         self.line("");
     }
 
@@ -1137,7 +1163,7 @@ impl RustGen {
             if p.mode == ParamMode::Mut || p.mode == ParamMode::Out {
                 self.names.mut_params.insert(p.name.clone());
             }
-            if p.mode == ParamMode::Read && !is_copy_value_type(&p.ty) && self.copies(&p.ty) {
+            if p.mode == ParamMode::Read && !is_copy_value_type(&p.ty) && self.copies_in_rust(&p.ty) {
                 self.names.copy_params.insert(p.name.clone());
             }
             if matches!(p.mode, ParamMode::Read | ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Array(..)) {
@@ -1150,6 +1176,10 @@ impl RustGen {
                 self.names.arrays.insert(p.name.clone());
             }
             let rty = rust_type_in_scope(&p.ty, p.mode, &self.current_type_params);
+            let is_ref = p.mode == ParamMode::Read && rty.starts_with('&');
+            if is_ref && !self.names.copy_params.contains(&p.name) && !self.names.slice_params.contains(&p.name) {
+                self.names.refs.insert(p.name.clone());
+            }
             let mut_kw = if p.mode == ParamMode::Move { "mut " } else { "" };
             params_str.push(format!("{}{}: {}", mut_kw, p.name, rty));
         }
@@ -1396,6 +1426,7 @@ impl RustGen {
         }
         for t in &tests {
             self.names = Names::default();
+            self.current_fn_name = format!("test {}", t.name);
             self.hoisted.clear();
             self.tile_strides.clear();
             self.nums.clear();
@@ -1495,7 +1526,17 @@ impl RustGen {
                     .as_ref()
                     .map(|t| format!(": {}", rust_type(t, ParamMode::Move)))
                     .unwrap_or_default();
-                let val_str = self.expr_str(value);
+                let from = if let ExprKind::Ident(n) = &value.kind { n.as_str() } else { "" };
+                // `let mut a = xs;` of a `mut` slice takes it over; any other name for it only reads.
+                let takes_over = *is_mut && ty.is_none() && self.names.mut_params.contains(from) && self.names.slice_params.contains(from);
+                let same_ref = ty.is_none() && self.names.refs.contains(from);
+                let is_slice = match ty {
+                    Some(t) => matches!(t, TypeExpr::Slice(_)),
+                    None => matches!(self.ty(value), Ty::Slice(_)),
+                };
+                let val_str = if takes_over { from.to_string() } else { self.expr_str(value) };
+                // Calling a closure that changes something needs a `mut` name.
+                let mut_kw = if matches!(value.kind, ExprKind::Closure { .. }) { "mut " } else { mut_kw };
                 self.line(&format!("let {}{}{} = {};", mut_kw, name, ty_str, val_str));
                 self.nums.bind_let(name, *is_mut, ty.as_ref(), value);
                 let is_part = match &value.kind {
@@ -1505,6 +1546,15 @@ impl RustGen {
                     _ => false,
                 };
                 self.names.hide(name);
+                if same_ref {
+                    self.names.refs.insert(name.clone());
+                }
+                if takes_over {
+                    self.names.mut_params.insert(name.clone());
+                }
+                if is_slice {
+                    self.names.slice_params.insert(name.clone());
+                }
                 if is_part || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
                     self.names.arrays.insert(name.clone());
                 }
@@ -1518,6 +1568,14 @@ impl RustGen {
             Stmt::Assign {
                 target, op, value, span,
             } => {
+                if *op == AssignOp::Add && *self.ty(target) == Ty::Str {
+                    let (t, v) = (self.target_str(target), self.text(value));
+                    self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
+                        true => format!("{} = __smp_join({}, {});", t, self.text(target), v),
+                        false => format!("{}.push_str({});", t, v),
+                    });
+                    return;
+                }
                 let v = self.expr_str(value);
                 let checked = op.bin().and_then(|b| self.check_of(b, target, value, *span));
                 // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
@@ -2078,7 +2136,94 @@ impl RustGen {
         }
     }
 
+    fn ty(&self, e: &Expr) -> &Ty {
+        self.facts.type_of(&self.current_fn_name, e.span)
+    }
+
+    /// Whether the type copies by itself in Rust.
+    fn copies_in_rust(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Array(t, _) | TypeExpr::Option(t) => self.copies_in_rust(t),
+            TypeExpr::Result(t, e) => self.copies_in_rust(t) && self.copies_in_rust(e),
+            TypeExpr::Named(n, args) if self.copy_types.contains(n) => args.iter().all(|t| self.copies_in_rust(t)),
+            _ => is_copy_value_type(ty),
+        }
+    }
+
+    /// Text as a `&str`: `"x"`, or a borrow of a `str` value.
+    fn text(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Str(s) => format!("{:?}", s),
+            ExprKind::Ident(n) if self.str_consts.contains(n) => n.clone(),
+            ExprKind::Ident(n) => format!("&{}[..]", n),
+            _ => format!("&({})[..]", self.expr_str(e)),
+        }
+    }
+
+    /// `&x`, or `x` where that is a reference already.
+    fn borrowed(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Ident(n) if self.names.refs.contains(n) => n.clone(),
+            _ => format!("&{}", self.expr_str(e)),
+        }
+    }
+
+    /// `Vec::<u32>` where Rust needs to be told, and `Vec` elsewhere.
+    fn vec_path(&self, e: &Expr) -> String {
+        let of = match self.ty(e) {
+            Ty::Vec(t) if self.full_types.get() => t.written(self.facts.is_complete(&self.current_fn_name)),
+            _ => None,
+        };
+        of.map_or("Vec".to_string(), |t| format!("Vec::<{}>", rust_type_in_scope(&t, ParamMode::Move, &self.current_type_params)))
+    }
+
+    /// One side of a comparison, as a value of its own type.
+    fn compared(&self, e: &Expr, equal: bool) -> String {
+        // Rust compares lists of different types, so the other side does not tell the type of `vec_new()`.
+        let before = self.full_types.replace(true);
+        let s = self.compared_str(e, equal);
+        self.full_types.set(before);
+        s
+    }
+
+    fn compared_str(&self, e: &Expr, equal: bool) -> String {
+        match &e.kind {
+            ExprKind::Str(s) if equal => format!("{:?}", s),
+            ExprKind::Ident(n) if self.names.refs.contains(n) => format!("(*{})", n),
+            ExprKind::Ident(n) if equal && self.str_consts.contains(n) => n.clone(),
+            _ => self.expr_str(e),
+        }
+    }
+
     fn expr_str(&self, expr: &Expr) -> String {
+        if !self.facts.is_lent_vec(&self.current_fn_name, expr.span) {
+            return self.plain_str(expr);
+        }
+        match &expr.kind {
+            // An array may be a reference already, and Rust does not make a slice of `&&[T; N]`.
+            ExprKind::Ident(n) if matches!(self.ty(expr), Ty::Array(..)) => format!("&{}[..]", n),
+            ExprKind::Ident(n) => format!("&{}", n),
+            _ => format!("&{}", self.plain_str(expr)),
+        }
+    }
+
+    /// A part of a list or struct. What `comptime` left behind has one span for the whole and for every part.
+    fn part_str(&self, part: &Expr, whole: &Expr) -> String {
+        let lent = match (&part.kind, self.ty(whole)) {
+            (ExprKind::ArrayLit(_), Ty::Vec(t) | Ty::Array(t, _)) if part.span == whole.span => matches!(**t, Ty::Slice(_)),
+            _ => part.span != whole.span && self.facts.is_lent_vec(&self.current_fn_name, part.span),
+        };
+        match (&whole.kind, &part.kind) {
+            // The first element of a list gives it its type, and that is a slice.
+            (ExprKind::ArrayLit(_), ExprKind::Ident(n)) if lent => format!("&{}[..]", n),
+            (ExprKind::ArrayLit(_), _) if lent => format!("&{}[..]", self.plain_str(part)),
+            _ if lent => self.expr_str(part),
+            _ => self.plain_str(part),
+        }
+    }
+
+    /// The value itself, also where a `Vec` is used as a slice.
+    fn plain_str(&self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Int(v) => v.to_string(),
             ExprKind::Float(v) => {
@@ -2095,6 +2240,9 @@ impl RustGen {
                 // Auto-dereference scalar `&mut T` params on expression read/write
                 if self.names.copy_params.contains(s) || self.names.mut_params.contains(s) && !self.names.slice_params.contains(s) {
                     format!("(*{})", s)
+                } else if self.names.mut_params.contains(s) {
+                    // A `mut` slice as a value: it stays usable afterwards.
+                    format!("(&*{})", s)
                 } else if self.str_consts.contains(s) {
                     format!("{}.to_string()", s)
                 } else {
@@ -2117,6 +2265,11 @@ impl RustGen {
                 },
                 self.expr_str(inner)
             ),
+            ExprKind::Binary(BinOp::Add, l, r) if *self.ty(l) == Ty::Str => format!("__smp_join({}, {})", self.text(l), self.text(r)),
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), l, r) => {
+                let equal = matches!(op, BinOp::Eq | BinOp::Ne);
+                format!("({} {} {})", self.compared(l, equal), op.as_str(), self.compared(r, equal))
+            }
             ExprKind::Binary(op, l, r) => {
                 let (a, b) = (self.expr_str(l), self.expr_str(r));
                 match self.check_of(*op, l, r, expr.span) {
@@ -2129,14 +2282,10 @@ impl RustGen {
             }
             // Written by `typed.rs`.
             ExprKind::Cast(inner, TypeExpr::Array(t, n)) => match &inner.kind {
-                ExprKind::ArrayLit(xs) => self.list(xs),
-                ExprKind::Repeat(x, _) if self.copies(t) => format!("[{}; {}]", self.expr_str(x), n.format()),
-                ExprKind::Repeat(x, _) => {
-                    format!("{{ let __x = {}; std::array::from_fn::<_, {}, _>(|_| __x.clone()) }}", self.expr_str(x), n.format())
-                }
-                _ => self.expr_str(inner),
+                ExprKind::ArrayLit(xs) => self.list(xs, inner),
+                ExprKind::Repeat(x, _) if self.copies_in_rust(t) => format!("[{}; {}]", self.part_str(x, inner), n.format()),
+                _ => self.plain_str(inner),
             },
-            ExprKind::Cast(inner, _) if matches!(inner.kind, ExprKind::ArrayLit(_)) => self.expr_str(inner),
             ExprKind::Cast(inner, ty) => {
                 format!("(({}) as {})", self.expr_str(inner), rust_type(ty, ParamMode::Move))
             }
@@ -2196,7 +2345,7 @@ impl RustGen {
                         let c0 = self.expr_str(&args[0].expr);
                         let buf = self.expr_str_raw_ident(&args[1].expr);
                         let target = if self.names.mut_params.contains(&buf) { buf } else { format!("&mut {}", buf) };
-                        let cl = self.expr_str(&args[2].expr);
+                        let cl = self.chunk_closure(&args[2].expr);
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
                     if name == "view_mut" && args.len() == 1 {
@@ -2245,11 +2394,11 @@ impl RustGen {
                         return format!("({}).to_owned()", self.expr_str_raw_ident(&args[0].expr));
                     }
                     if name == "vec_new" {
-                        return "Vec::new()".to_string();
+                        return format!("{}::new()", self.vec_path(expr));
                     }
                     if name == "vec_with_cap" {
                         let cap = args.first().map(|a| self.usize_str(&a.expr)).unwrap_or_else(|| "0".to_string());
-                        return format!("Vec::with_capacity({})", cap);
+                        return format!("{}::with_capacity({})", self.vec_path(expr), cap);
                     }
                     if name == "vec_filled" {
                         let val = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "0".to_string());
@@ -2284,9 +2433,16 @@ impl RustGen {
                     let mut rendered_args = Vec::new();
                     for (idx, arg) in args.iter().enumerate() {
                         let expected_param = sig_params.and_then(|ps| ps.get(idx));
+                        if name == "tile_mma" && idx == 2 && sig_params.is_none() {
+                            // The runtime writes the product there.
+                            let out = CallArg { mode: ParamMode::Mut, ..arg.clone() };
+                            rendered_args.push(self.emit_call_arg(&out, None, None));
+                            continue;
+                        }
                         rendered_args.push(self.emit_call_arg(arg, expected_param, callee_tps));
                     }
-                    let first = self.values_before_borrows(args, sig_params, &mut rendered_args);
+                    let closure = matches!(self.ty(callee), Ty::Fn(..)).then_some(name.as_str());
+                    let first = self.values_before_borrows(closure, args, sig_params, &mut rendered_args);
                     let call = match fast_witness {
                         Some((cn, vc_sha)) => {
                             let w = SiteWitness::mint_fast_call(self.current_fn_name.clone(), cn, call_span, vc_sha);
@@ -2306,7 +2462,12 @@ impl RustGen {
                         None => format!("{}(&{}[..], {})", c, xs, at),
                     };
                 }
-                let a: Vec<String> = args.iter().map(|arg| self.emit_call_arg(arg, None, None)).collect();
+                // `i64::from_str_radix("7f", 16)`
+                let of_number = matches!(&callee.kind, ExprKind::Path(p) if p.len() == 2 && builtins::is_number_type(&p[0]));
+                let a: Vec<String> = args
+                    .iter()
+                    .map(|arg| if of_number && *self.ty(&arg.expr) == Ty::Str { self.text(&arg.expr) } else { self.emit_call_arg(arg, None, None) })
+                    .collect();
                 format!("{}({})", c, a.join(", "))
             }
             ExprKind::MethodCall {
@@ -2314,17 +2475,34 @@ impl RustGen {
                 method,
                 args,
             } => {
-                let r = if changes_receiver(method) { self.place_str(receiver) } else { self.expr_str_raw_ident(receiver) };
-                let a: Vec<String> = args
-                    .iter()
-                    .map(|arg| if arg.mode == ParamMode::Mut { self.emit_call_arg(arg, None, None) } else { self.expr_str(&arg.expr) })
-                    .collect();
-                // `xs.swap(0, xs.len - 1)`: the arguments are read before the method borrows the list to write.
-                let reads_itself = |root: &str| args.iter().any(|a| mentions(&a.expr, root));
-                if changes_receiver(method) && place_root(receiver).is_some_and(reads_itself) {
-                    let first: String = a.iter().enumerate().map(|(i, x)| format!("let __arg{i} = {x}; ")).collect();
-                    let names: Vec<String> = (0..a.len()).map(|i| format!("__arg{i}")).collect();
-                    return format!("{{ {}{}.{}({}) }}", first, r, method, names.join(", "));
+                // `v.get(i)` borrows in Rust, and gives a value here.
+                let gives_value = |on: &Expr, m: &str| matches!(self.ty(on), Ty::Vec(_) | Ty::Slice(_) | Ty::Array(..)) && matches!(m, "get" | "first" | "last");
+                let class = self.ty(receiver).class();
+                let mut r = self.receiver_str(receiver, builtins::self_use(class, method) == SelfUse::Change);
+                if let ExprKind::MethodCall { receiver: on, method: m, .. } = &receiver.kind {
+                    if matches!(method.as_str(), "copied" | "cloned") && gives_value(on, m) {
+                        r = r.strip_suffix(".cloned()").map(str::to_string).unwrap_or(r);
+                    }
+                }
+                let mut a: Vec<String> = args.iter().enumerate().map(|(i, arg)| self.method_arg(class, method, i, arg)).collect();
+                let special = simd_lanes(method, args).is_some() || vector_store(method, args).is_some();
+                let lent_key = matches!(class, "DetMap" | "FastDetMap")
+                    && builtins::borrows_arg(class, method, 0)
+                    && a.first().is_some_and(|k| self.is_borrowed_key(&args[0], k));
+                let prefix = if lent_key { "__smp_" } else { "" };
+                if !special && self.args_before_receiver(receiver, class, method, args) {
+                    let mut first = String::new();
+                    for (i, x) in a.iter_mut().enumerate() {
+                        first.push_str(&format!("let __a{} = {}; ", i, x));
+                        *x = format!("__a{}", i);
+                    }
+                    return format!("{{ {}{}.{}{}({}) }}", first, r, prefix, method, a.join(", "));
+                }
+                if gives_value(receiver, method) {
+                    return format!("{}.{}({}).cloned()", r, method, a.join(", "));
+                }
+                if lent_key {
+                    return format!("{}.__smp_{}({})", r, method, a.join(", "));
                 }
                 if method == "len" && a.is_empty() {
                     format!("{}.len()", r)
@@ -2371,7 +2549,10 @@ impl RustGen {
             }
             ExprKind::Field(base, f) => {
                 let b = self.expr_str_raw_ident(base);
-                if f == "len" && !self.is_struct_with_len_field(base) {
+                let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf");
+                if f == "len" && matches!(self.ty(base), Ty::Named(n, _) if has_field(n)) {
+                    format!("{}.len", b)
+                } else if f == "len" && !self.is_struct_with_len_field(base) {
                     format!("{}.len()", b)
                 } else if self.infer_vec_rank(base).is_some() {
                     if let Some(lanes) = parse_swizzle_lanes(f) {
@@ -2466,7 +2647,7 @@ impl RustGen {
             ExprKind::StructLit { name, fields, rest } => {
                 let mut fs: Vec<String> = fields
                     .iter()
-                    .map(|(k, v)| format!("{}: {}", k, self.expr_str(v)))
+                    .map(|(k, v)| format!("{}: {}", k, self.part_str(v, expr)))
                     .collect();
                 if let Some((rfield, _)) = self.open_rest_fields.get(name) {
                     if let Some(re) = rest {
@@ -2477,9 +2658,12 @@ impl RustGen {
                 }
                 format!("{} {{ {} }}", name, fs.join(", "))
             }
-            ExprKind::ArrayLit(elems) => format!("vec!{}", self.list(elems)),
+            ExprKind::ArrayLit(elems) if elems.is_empty() && self.full_types.get() => format!("{}::new()", self.vec_path(expr)),
+            ExprKind::ArrayLit(elems) => {
+                format!("vec!{}", self.list(elems, expr))
+            }
             ExprKind::Repeat(x, n) => {
-                format!("{{ let __x = {}; std::array::from_fn::<_, {}, _>(|_| __x.clone()) }}", self.expr_str(x), n.format())
+                format!("{{ let __x = {}; std::array::from_fn::<_, {}, _>(|_| __x.clone()) }}", self.part_str(x, expr), n.format())
             }
             ExprKind::IfExpr {
                 cond,
@@ -2494,44 +2678,7 @@ impl RustGen {
                 g2.emit_block_body(else_blk);
                 format!("(if {} {{ {} }} else {{ {} }})", self.expr_str(cond), g1.out.trim(), g2.out.trim())
             }
-            ExprKind::Match { scrutinee, arms } => {
-                let mut s = format!("match {} {{ ", self.expr_str(scrutinee));
-                for a in arms {
-                    let pat = match &a.pattern {
-                        Pattern::Wildcard => "_".to_string(),
-                        Pattern::Int(n) => n.to_string(),
-                        Pattern::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-                        Pattern::Str(st) => format!("{:?}", st),
-                        Pattern::Ident(id) => id.clone(),
-                        Pattern::EnumVariant {
-                            enum_name,
-                            variant,
-                            bind,
-                        } => {
-                            let base = match enum_name {
-                                Some(en) => format!("{}::{}", en, variant),
-                                None => variant.clone(),
-                            };
-                            match bind {
-                                Some(b) => format!("{}({})", base, b),
-                                None => base,
-                            }
-                        }
-                    };
-                    let body = match &a.pattern {
-                        Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => {
-                            let mut g = self.sub_gen();
-                            g.nums.bind_unknown(n);
-                            g.names.hide(n);
-                            g.expr_str(&a.body)
-                        }
-                        _ => self.expr_str(&a.body),
-                    };
-                    s.push_str(&format!("{} => {}, ", pat, body));
-                }
-                s.push('}');
-                s
-            }
+            ExprKind::Match { scrutinee, arms } => self.match_str(scrutinee, arms),
             ExprKind::Supervise { body, on_err } => {
                 let mut g_body = self.sub_gen();
                 g_body.emit_block_body(body);
@@ -2555,33 +2702,194 @@ impl RustGen {
                 g1.emit_block_body(blk);
                 format!("{{ {} }}", g1.out.trim())
             }
-            ExprKind::Closure { params, body } => {
-                let mv = if params.is_empty() { "move " } else { "" };
-                let mut inner = self.sub_gen();
-                for p in params {
-                    inner.nums.bind_unknown(p);
-                    inner.names.hide(p);
-                }
-                if let ExprKind::IfExpr { cond, then_blk, else_blk } = &body.kind {
-                    if matches!(cond.kind, ExprKind::Bool(true)) && else_blk.stmts.is_empty() && else_blk.tail.is_none() {
-                        inner.emit_block_body(then_blk);
-                        return format!("{}|{}| {{ {} }}", mv, params.join(", "), inner.out.trim());
-                    }
-                }
-                format!("{}|{}| ({})", mv, params.join(", "), inner.expr_str(body))
-            }
+            ExprKind::Closure { params, body } => self.closure_str(expr, params, body, None),
             ExprKind::Try(inner) => format!("({})?", self.expr_str(inner)),
         }
     }
 
+    /// A place that is changed. An element is not read with `get_unchecked` there, which gives a `&`.
+    fn place_str(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Ident(_) => self.expr_str_raw_ident(e),
+            ExprKind::Field(b, f) => format!("{}.{}", self.place_str(b), f),
+            ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
+            _ => self.plain_str(e),
+        }
+    }
+
+    /// The left side of an assignment.
+    fn target_str(&self, e: &Expr) -> String {
+        if let ExprKind::Ident(_) = e.kind { self.expr_str(e) } else { self.place_str(e) }
+    }
+
+    /// `x` in `x.f()`. A `&mut u64` has a `min` of its own, so the value itself is named where Rust has a
+    /// method for both.
+    fn receiver_str(&self, e: &Expr, changes: bool) -> String {
+        match &e.kind {
+            ExprKind::Ident(n) if !matches!(self.ty(e), Ty::Vec(_) | Ty::Slice(_)) => {
+                let is_ref = self.names.refs.contains(n) || self.names.copy_params.contains(n) || self.names.mut_params.contains(n);
+                if is_ref && !self.names.slice_params.contains(n) { format!("(*{})", n) } else { n.clone() }
+            }
+            ExprKind::Field(..) | ExprKind::Index(..) if changes => self.place_str(e),
+            _ => self.expr_str_raw_ident(e),
+        }
+    }
+
+    fn method_arg(&self, class: &str, method: &str, i: usize, arg: &CallArg) -> String {
+        let ty = self.ty(&arg.expr);
+        if method == "dispatch_1d" && i == 3 {
+            self.chunk_closure(&arg.expr)
+        } else if arg.mode == ParamMode::Mut {
+            self.emit_call_arg(arg, None, None)
+        } else if !builtins::borrows_arg(class, method, i) {
+            self.expr_str(&arg.expr)
+        } else if *ty == Ty::Str && matches!(class, "str" | "Option" | "Result") {
+            self.text(&arg.expr)
+        } else if matches!(class, "Vec" | "[]") || !self.facts.copies(ty) {
+            self.borrowed(&arg.expr)
+        } else {
+            self.expr_str(&arg.expr)
+        }
+    }
+
+    /// The key of a map lookup went in as `&k`.
+    fn is_borrowed_key(&self, key: &CallArg, rendered: &str) -> bool {
+        !self.facts.copies(self.ty(&key.expr)) && (rendered.starts_with('&') || matches!(&key.expr.kind, ExprKind::Ident(_)))
+    }
+
+    /// `v.push(v.pop().unwrap())` and `v.swap(0, v.len - 1)`: Rust may borrow `v` for the outer call before
+    /// it looks at the arguments.
+    fn args_before_receiver(&self, receiver: &Expr, class: &str, method: &str, args: &[CallArg]) -> bool {
+        let Some(root) = place_root(receiver) else { return false };
+        let changes = builtins::self_use(class, method) == SelfUse::Change;
+        args.iter().any(|x| (changes || may_have_effects(&x.expr)) && mentions(&x.expr, root))
+    }
+
+    fn match_str(&self, scrutinee: &Expr, arms: &[MatchArm]) -> String {
+        let is_text = *self.ty(scrutinee) == Ty::Str;
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        // A borrowed value is matched itself, so that a number in it is a number and not a `&`.
+        let value = self.compared(scrutinee, false);
+        let (before, on) = if is_text && !is_place { (format!("let __on = {}; ", value), "__on".to_string()) } else { (String::new(), value) };
+        let mut s = if is_text { format!("{}match &{}[..] {{ ", before, on) } else { format!("match {} {{ ", on) };
+        for a in arms {
+            let borrows = self.facts.is_ref_arm(&self.current_fn_name, a.span);
+            let as_ref = if borrows { "ref " } else { "" };
+            let named = match &a.pattern {
+                Pattern::Ident(n) if n != "None" && !self.facts.is_const(n) => Some(n),
+                Pattern::EnumVariant { bind: Some(n), .. } => Some(n),
+                _ => None,
+            };
+            let mut body = match named {
+                Some(n) => {
+                    let mut g = self.sub_gen();
+                    g.nums.bind_unknown(n);
+                    g.names.hide(n);
+                    if borrows {
+                        g.names.refs.insert(n.clone());
+                    }
+                    if matches!(self.facts.binding(&self.current_fn_name, a.span), Ty::Slice(_)) {
+                        g.names.slice_params.insert(n.clone());
+                    }
+                    g.expr_str(&a.body)
+                }
+                None => self.expr_str(&a.body),
+            };
+            let pat = match &a.pattern {
+                Pattern::Wildcard => "_".to_string(),
+                Pattern::Int(n) => n.to_string(),
+                Pattern::Bool(b) => b.to_string(),
+                Pattern::Str(st) => format!("{:?}", st),
+                Pattern::Ident(n) if is_text && named.is_some() => {
+                    body = format!("{{ let {} = {}{}; {} }}", n, if borrows { "&" } else { "" }, on, body);
+                    "_".to_string()
+                }
+                Pattern::Ident(n) if named.is_some() => format!("{}{}", as_ref, n),
+                Pattern::Ident(n) => n.clone(),
+                Pattern::EnumVariant { enum_name, variant, bind } => {
+                    let base = match enum_name {
+                        Some(en) => format!("{}::{}", en, variant),
+                        None => variant.clone(),
+                    };
+                    match bind {
+                        Some(b) => format!("{}({}{})", base, as_ref, b),
+                        None => base,
+                    }
+                }
+            };
+            s.push_str(&format!("{} => {}, ", pat, body));
+        }
+        s.push('}');
+        if before.is_empty() { s } else { format!("{{ {} }}", s) }
+    }
+
+    /// The types of a closure's parameters, where they are known.
+    fn closure_types(&self, closure: &Expr, count: usize) -> Vec<Option<TypeExpr>> {
+        let complete = self.facts.is_complete(&self.current_fn_name);
+        match self.ty(closure) {
+            // Rust cannot tell which argument a returned slice comes from.
+            Ty::Fn(params, ret) if params.len() == count && !matches!(**ret, Ty::Slice(_)) => params.iter().map(|t| t.written(complete)).collect(),
+            _ => vec![None; count],
+        }
+    }
+
+    /// `writes`: the parameter that the runtime lends to the closure as a `mut` slice.
+    fn closure_str(&self, closure: &Expr, params: &[String], body: &Expr, writes: Option<usize>) -> String {
+        let mv = if self.facts.closure_takes(&self.current_fn_name, closure.span) { "move " } else { "" };
+        let mut inner = self.sub_gen();
+        let types = self.closure_types(closure, params.len());
+        let params: Vec<String> = params
+            .iter()
+            .zip(types)
+            .enumerate()
+            .map(|(i, (p, ty))| {
+                inner.names.hide(p);
+                if writes == Some(i) {
+                    inner.nums.bind_unknown(p);
+                    inner.names.mut_params.insert(p.clone());
+                    inner.names.slice_params.insert(p.clone());
+                    return p.clone();
+                }
+                let Some(ty) = ty else {
+                    inner.nums.bind_unknown(p);
+                    return p.clone();
+                };
+                inner.nums.bind_param(&Param { name: p.clone(), mode: ParamMode::Move, ty: ty.clone(), span: closure.span }, &[]);
+                if is_array_type(&ty) {
+                    inner.names.arrays.insert(p.clone());
+                }
+                if matches!(ty, TypeExpr::Slice(_)) {
+                    inner.names.slice_params.insert(p.clone());
+                }
+                format!("{}: {}", p, rust_type_in_scope(&ty, ParamMode::Move, &self.current_type_params))
+            })
+            .collect();
+        match closure_block(body) {
+            Some(b) => {
+                inner.emit_block_body(b);
+                format!("{}|{}| {{ {} }}", mv, params.join(", "), inner.out.trim())
+            }
+            None => format!("{}|{}| ({})", mv, params.join(", "), inner.expr_str(body)),
+        }
+    }
+
+    /// A closure that gets a `mut` slice from the runtime as its second argument.
+    fn chunk_closure(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Closure { params, body } => self.closure_str(e, params, body, Some(1)),
+            _ => self.expr_str(e),
+        }
+    }
+
     /// `f(mut x, x + 1)` reads `x` before `f` may write it. Rust rejects that read once `&mut x` is
-    /// taken, so the plain values are put in names first. Returns the `let`s.
-    fn values_before_borrows(&self, args: &[CallArg], params: Option<&Vec<Param>>, rendered: &mut [String]) -> String {
+    /// taken, so the plain values are put in names first. The same goes for a closure in its own call:
+    /// `f(f(1))`. Returns the `let`s.
+    fn values_before_borrows(&self, closure: Option<&str>, args: &[CallArg], params: Option<&Vec<Param>>, rendered: &mut [String]) -> String {
         let mode = |i: usize| params.and_then(|ps| ps.get(i)).map_or(args[i].mode, |p| p.mode);
         let is_mut = |i: usize| matches!(mode(i), ParamMode::Mut | ParamMode::Out);
         let borrowed: Vec<&str> = (0..args.len()).filter(|&i| is_mut(i)).filter_map(|i| place_root(&args[i].expr)).collect();
         let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&');
-        let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().any(|b| mentions(&args[i].expr, b)));
+        let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().copied().chain(closure).any(|b| mentions(&args[i].expr, b)));
         if !clash {
             return String::new();
         }
@@ -2666,6 +2974,8 @@ impl RustGen {
             slice_consts: self.slice_consts.clone(),
             array_consts: self.array_consts.clone(),
             struct_fields: self.struct_fields.clone(),
+            facts: Rc::clone(&self.facts),
+            full_types: self.full_types.clone(),
         }
     }
 
@@ -2734,23 +3044,9 @@ impl RustGen {
         }
     }
 
-    /// A place that is changed. An element is not read with `get_unchecked` there, which gives a `&`.
-    fn place_str(&self, e: &Expr) -> String {
-        match &e.kind {
-            ExprKind::Ident(_) => self.expr_str_raw_ident(e),
-            ExprKind::Field(b, f) => format!("{}.{}", self.place_str(b), f),
-            ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
-            _ => self.expr_str(e),
-        }
-    }
-
-    /// The left side of an assignment.
-    fn target_str(&self, e: &Expr) -> String {
-        if let ExprKind::Ident(_) = e.kind { self.expr_str(e) } else { self.place_str(e) }
-    }
-
-    fn list(&self, xs: &[Expr]) -> String {
-        let xs: Vec<String> = xs.iter().map(|x| self.expr_str(x)).collect();
+    /// The elements of the list `whole`.
+    fn list(&self, xs: &[Expr], whole: &Expr) -> String {
+        let xs: Vec<String> = xs.iter().map(|x| self.part_str(x, whole)).collect();
         format!("[{}]", xs.join(", "))
     }
 
@@ -2761,9 +3057,14 @@ impl RustGen {
             matches!(&p.ty, TypeExpr::Named(n, a) if a.is_empty() && callee_tps.is_some_and(|s| s.contains(n)))
         });
         let expect_non_scalar_ref = expected.is_some_and(|p| !is_copy_value_type(&p.ty) && !expect_generic_param);
-        let raw = self.expr_str_raw_ident(&arg.expr);
+        // The `&` or `&mut` of a lent `Vec` is written here.
+        let raw = match &arg.expr.kind {
+            ExprKind::Ident(_) => self.expr_str_raw_ident(&arg.expr),
+            _ if matches!(mode, ParamMode::Mut | ParamMode::Out) => self.place_str(&arg.expr),
+            _ => self.plain_str(&arg.expr),
+        };
         let is_already_mut_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.mut_params.contains(n));
-        let is_already_slice_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.slice_params.contains(n));
+        let is_already_slice_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.slice_params.contains(n) || self.names.refs.contains(n));
 
         match mode {
             ParamMode::Mut | ParamMode::Out => {
@@ -2786,7 +3087,7 @@ impl RustGen {
                         format!("&{}", raw)
                     }
                 } else if expect_non_scalar_ref {
-                    format!("&{}", raw)
+                    self.borrowed(&arg.expr)
                 } else {
                     self.expr_str(&arg.expr)
                 }
@@ -2813,8 +3114,10 @@ fn format_rust_type_params(tps: &[TypeParam]) -> String {
                         "Ord" => "PartialOrd".to_string(),
                         "Eq" => "PartialEq".to_string(),
                         "Num" => format!(
-                            "Copy + PartialOrd + SmpNum + std::ops::Add<Output = {0}> + std::ops::Sub<Output = {0}> + std::ops::Mul<Output = {0}>",
-                            tp.name
+                            "Copy + PartialOrd + std::fmt::Debug + SmpNum + {}",
+                            ["Add", "Sub", "Mul", "Div", "Rem"]
+                                .map(|op| format!("std::ops::{0}<Output = {1}> + std::ops::{0}Assign", op, tp.name))
+                                .join(" + ")
                         ),
                         "Debug" => "std::fmt::Debug".to_string(),
                         other => other.to_string(),
@@ -2850,12 +3153,19 @@ fn rust_type_in_scope(ty: &TypeExpr, mode: ParamMode, type_params: &HashSet<Stri
                 _ => array,
             }
         }
-        TypeExpr::Option(inner) => format!("Option<{}>", rust_type_in_scope(inner, ParamMode::Move, type_params)),
-        TypeExpr::Result(ok, err) => format!(
-            "Result<{}, {}>",
-            rust_type_in_scope(ok, ParamMode::Move, type_params),
-            rust_type_in_scope(err, ParamMode::Move, type_params)
-        ),
+        TypeExpr::Option(_) | TypeExpr::Result(..) => {
+            let of = |t: &TypeExpr| rust_type_in_scope(t, ParamMode::Move, type_params);
+            let whole = match ty {
+                TypeExpr::Result(ok, err) => format!("Result<{}, {}>", of(ok), of(err)),
+                TypeExpr::Option(t) => format!("Option<{}>", of(t)),
+                _ => unreachable!("the arm has only these"),
+            };
+            match mode {
+                ParamMode::Mut | ParamMode::Out => format!("&mut {}", whole),
+                ParamMode::Read if !is_copy_value_type(ty) => format!("&{}", whole),
+                _ => whole,
+            }
+        }
         TypeExpr::Named(name, args) => {
             let is_tp = args.is_empty() && type_params.contains(name);
             let mapped = match name.as_str() {

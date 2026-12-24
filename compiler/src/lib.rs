@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+mod abilities;
 mod array_lens;
 mod ast;
 mod ast_walk;
@@ -14,6 +15,7 @@ mod codegen_wheel;
 mod codegen_wit;
 mod comptime_eval;
 mod db;
+mod declarations;
 mod fmt;
 mod grammar;
 mod harmless;
@@ -26,6 +28,7 @@ mod manifest;
 mod mid_ir;
 mod mid_tv;
 mod num_ranges;
+mod ownership;
 mod parser;
 mod prelude_parts;
 mod proof_witness;

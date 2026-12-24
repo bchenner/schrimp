@@ -1,0 +1,13 @@
+//! reject OWN009 x5
+mod slices_outlive;
+
+fn rest(xs: []u32) []u32 { ret xs[1..]; }
+fn make() Vec[u32] { ret [1, 2, 3]; }
+
+pub fn of_a_local(xs: []u32) []u32 { let v = copy(xs); ret v[1..]; }
+pub fn through_a_call(xs: []u32) []u32 { let v = copy(xs); ret rest(v); }
+pub fn through_a_name(xs: []u32) []u32 { let v = copy(xs); let part = v[1..]; ret part; }
+pub fn of_an_inner_block(xs: []u32) u32 { let mut part = xs; { let v: Vec[u32] = [1, 2]; part = v[0..]; } ret part[0]; }
+pub fn of_a_value_without_a_name() u32 { let part = rest(make()); ret part[0]; }
+
+pub fn fine(xs: []u32) []u32 { let v = make(); let n = rest(v)[0] as usize; let part: []u32 = make(); ret xs[n - part.len + 1..]; }

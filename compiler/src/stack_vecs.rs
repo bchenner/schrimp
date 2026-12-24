@@ -132,17 +132,14 @@ impl Small<'_> {
     /// Element type, length and size of a `Vec` that is small enough.
     fn candidate(&self, st: &Stmt) -> Option<(TypeExpr, usize, usize)> {
         let Stmt::Let { is_ghost: false, ty, value, .. } = st else { return None };
-        let (written, n) = match &value.kind {
+        let n = match &value.kind {
             ExprKind::Call { callee, args } if callee_name(callee) == "vec_filled" && !self.fns.contains_key("vec_filled") => {
-                (None, length(&args.get(1)?.expr, self.consts)?)
+                length(&args.get(1)?.expr, self.consts)?
             }
-            ExprKind::Cast(x, ty) => match &x.kind {
-                ExprKind::ArrayLit(xs) => (Some(ty), xs.len()),
-                _ => return None,
-            },
+            ExprKind::ArrayLit(xs) => xs.len(),
             _ => return None,
         };
-        let of = match ty.as_ref().or(written)? {
+        let of = match ty.as_ref()? {
             TypeExpr::Named(v, args) if v == "Vec" => args.first()?.clone(),
             _ => return None,
         };
@@ -160,7 +157,7 @@ fn to_array(st: &mut Stmt, of: TypeExpr, n: usize) {
             let x = args.into_iter().next().expect("vec_filled has a value").expr;
             Expr { kind: ExprKind::Repeat(Box::new(x), ArrayLen::Is(n)), span: value.span }
         }
-        ExprKind::Cast(x, _) => *x,
+        ExprKind::ArrayLit(xs) => Expr { kind: ExprKind::ArrayLit(xs), span: value.span },
         _ => unreachable!("see `candidate`"),
     };
     value.kind = ExprKind::Cast(Box::new(inner), array.clone());

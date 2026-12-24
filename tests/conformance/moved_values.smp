@@ -1,0 +1,45 @@
+//! reject OWN002 x16
+mod moved_values;
+
+struct S { n: u32, v: Vec[u32] }
+struct Pair { a: Vec[u32], b: Vec[u32] }
+
+fn takes(move v: Vec[u32]) usize { ret v.len; }
+fn same[T](x: T) T { ret x; }
+
+pub fn into_a_struct() usize { let v: Vec[u32] = [1, 2]; let s = S { n: 0, v: v }; ret v.len + s.v.len; }
+pub fn into_a_name() usize { let v: Vec[u32] = [1, 2]; let w = v; ret v.len + w.len; }
+pub fn into_a_call() usize { let v: Vec[u32] = [1, 2]; ret takes(move v) + v.len; }
+pub fn into_a_list() usize { let v: Vec[u32] = [1, 2]; let mut all: Vec[Vec[u32]] = vec_new(); all.push(v); ret v.len; }
+pub fn into_an_option() bool { let s = "a"; let o = some(s); ret o == some("b") && s == "a"; }
+pub fn into_a_generic() usize { let s = "abc"; let t = same(s); ret s.len + t.len; }
+pub fn into_a_closure(cap io: Io) i64 { let v: Vec[i64] = [1, 2]; let t = io.spawn(|| v[0]); ret io.join(move t) + v[1]; }
+pub fn in_a_loop() usize { let v: Vec[u32] = [1, 2]; let mut n: usize = 0; for i in 0..3 { n += takes(move v); } ret n; }
+pub fn in_one_branch(c: bool) usize { let v: Vec[u32] = [1, 2]; let mut n: usize = 0; if c { n = takes(move v); } ret n + v.len; }
+pub fn one_of_two(c: bool) usize { let v: Vec[u32] = [1]; let w: Vec[u32] = [2]; let x = if c { v } else { w }; ret x.len + v.len; }
+pub fn a_part() usize { let p = Pair { a: [1], b: [2] }; let a = p.a; let q = p; ret a.len + q.b.len; }
+pub fn by_a_match() usize { let o = some("a"); let t = match o { Some(s) => s, None => "" }; ret t.len + o.unwrap().len; }
+pub fn by_a_method() usize { let o = some("a"); let s = o.unwrap(); ret s.len + o.unwrap().len; }
+pub fn closure_twice() usize { let v: Vec[u32] = [1, 2]; let f = |n| { let w = v; w.len + n }; ret f(1) + f(2); }
+pub fn after_an_arm(k: u32) usize { let v: Vec[u32] = [1]; let n = match k { 0 => takes(move v), _ => 0 }; ret n + v.len; }
+pub fn in_an_arm(k: u32) usize { let v: Vec[u32] = [1]; let w = v; ret match k { 0 => v.len, _ => w.len }; }
+
+// A value may move where nothing uses it afterwards, or gets a new one first.
+pub fn fine(c: bool) usize {
+    let mut v: Vec[u32] = [1, 2];
+    let w = v;
+    v = [3];
+    if c { ret takes(move v); }
+    v = same(v);
+    for i in 0..2 { v = same(move v); }
+    for word in 0..2 {
+        // The text of the `match` is there for all of its arms.
+        let n = match same("a") { "a" => word, x => x.len };
+        if n > 5 { ret n; }
+    }
+    let p = Pair { a: v, b: w };
+    let a = p.a;
+    ret a.len + p.b.len;
+}
+// Only one arm of a `match` runs.
+pub fn one_arm(k: u32, move v: Vec[u32]) usize { ret match k { 0 => takes(move v), 1 => takes(move v) + 1, _ => v.len }; }

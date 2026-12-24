@@ -1,4 +1,4 @@
-//! reject TYP003 x6
+//! reject TYP003 x10
 mod argument_count;
 
 enum Shape { Dot, Circle(f32) }
@@ -10,5 +10,10 @@ pub fn builtin(x: f32) f32 { ret clamp_f32(x, 0.0); }
 pub fn method(x: u32) u32 { ret x.pow(); }
 pub fn variant() Shape { ret Shape::Circle(1.0, 2.0); }
 pub fn pattern(s: Shape) i32 { ret match s { Shape::Circle => 1, Shape::Dot => 0 }; }
+struct Pair[A, B] { a: A, b: B }
+pub fn no_type(p: Pair) i32 { ret 1; }
+pub fn one_type(p: Pair[u32]) i32 { ret 1; }
+pub fn type_of_a_plain_enum(s: Shape[u32]) i32 { ret 1; }
+pub fn type_of_a_number(s: u32[u32]) i32 { ret 1; }
 
 pub fn fine(x: u32) i32 { assert(x > 0); assert(x > 0, "with a message"); ret two(1, 2); }

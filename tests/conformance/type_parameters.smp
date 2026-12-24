@@ -1,0 +1,22 @@
+//! reject TYP002 x15
+mod type_parameters;
+
+fn compared[T](a: T, b: T) bool { ret a == b; }
+fn ordered[T: Eq](a: T, b: T) bool { ret a < b; }
+fn added[T: Ord + Copy](a: T, b: T) T { ret a + b; }
+fn negated[T: Num](a: T) T { ret -a; }
+fn shifted[T: Num](a: T) T { ret a << 1; }
+fn plus_a_literal[T: Num](a: T) T { ret a + 1; }
+fn against_a_literal[T: Num](a: T) bool { ret a == 1; }
+fn cast[T: Num](a: T) f64 { ret a as f64; }
+fn cast_to[T: Num](a: f64, b: T) T { ret a as T; }
+fn an_index[T: Num](xs: []u32, i: T) u32 { ret xs[i]; }
+fn indexed[T](x: T) u32 { ret x[0]; }
+fn a_range[T: Num](n: T) u32 { let mut k: u32 = 0; for i in n..n { k += 1; } ret k; }
+struct Pair[T] { a: T, b: T }
+fn in_a_struct[T](p: Pair[T], q: Pair[T]) bool { ret p == q; }
+fn in_a_list[T: Eq](p: []T, q: []T) bool { ret p < q; }
+pub fn a_number(x: u32) u32 { ret x(1); }
+
+fn fine[T: Num](a: T, b: T) bool { let c = a * b - a / b; ret c > a && c != b && [a] < [b]; }
+pub fn use_it() bool { ret fine(1, 2) || fine(1.5, 2.0); }
