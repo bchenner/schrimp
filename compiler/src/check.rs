@@ -672,7 +672,7 @@ pub fn check_program_with_options(
     diags.extend(fresh);
     if !diags.iter().any(|d| d.severity == Severity::Error) {
         for f in kernels.fns.iter().filter(|f| f.is_kernel && is_wgsl_name(&f.name) && name_is_in_the_way(prog, &f.name)) {
-            let msg = format!("the kernel `{0}` hides the `{0}` of WGSL, which the shader calls", f.name);
+            let msg = format!("the kernel `{0}` hides the `{0}` of WGSL, which the shader needs", f.name);
             let at = prog.items.iter().find_map(|i| if let Item::Fn(d) = i { (d.sig.name == f.name).then_some(d.sig.span) } else { None });
             diags.push(Diagnostic::error(NOT_FOR_GPU, msg, at.unwrap_or_default(), format!("call it `{}_kernel`", f.name)));
         }
@@ -812,8 +812,16 @@ fn check_fn(
             _ => continue,
         };
         let sizes = attr.args.get(sizes_from..).unwrap_or(&[]);
-        let wrong = sizes.iter().find(|a| !a.value.parse::<u32>().is_ok_and(|n| n > 0));
+        // Every GPU has 256 invocations in a workgroup, some have more, and 16384 on a side is the end of WGSL tools.
+        let most = if attr.name == "workgroup" { 16384 } else { u32::MAX };
+        let wrong = sizes.iter().find(|a| !a.value.parse::<u32>().is_ok_and(|n| n > 0 && n <= most));
         let what = match wrong {
+            Some(a) if a.value.parse::<u64>().is_ok_and(|n| n > 0) => {
+                let msg = format!("the size `{}` in `@{}` of `{}` is too large", a.value, attr.name, f.sig.name);
+                let hint = if attr.name == "workgroup" { "a workgroup of 256 runs on every GPU: write `@workgroup(256)` or less" } else { "a GPU has 16 KB of shared memory" };
+                diags.push(Diagnostic::error("GPU010", msg, attr.span, hint));
+                continue;
+            }
             Some(a) => format!("the size `{}`", a.value),
             None if attr.args.len() < needed => "a missing size".to_string(),
             None => continue,

@@ -1,5 +1,5 @@
 // A size in a GPU attribute that is not a number used to become 64, 256 or 16.
-//! reject GPU010 x4
+//! reject GPU010 x5
 mod gpu_sizes;
 
 const N: u32 = 32;
@@ -8,6 +8,8 @@ const N: u32 = 32;
 pub gpu fn named(mut out: []f32) { out[tid] = 1.0; }
 @workgroup(0)
 pub gpu fn zero(mut out: []f32) { out[tid] = 1.0; }
+@workgroup(20000)
+pub gpu fn huge(mut out: []f32) { out[tid] = 1.0; }
 @workgroup(8, 8)
 @shared_tile(t, f32, 8, eight)
 pub gpu fn tile(mut out: []f32) { out[tid] = 1.0; }
