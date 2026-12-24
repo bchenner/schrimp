@@ -2,6 +2,7 @@
 //
 //   1. the interpreter in lib/smp-random.mjs    2. a debug wasm build
 //   3. a --release wasm build                   4. a --target=rust-module in another crate
+//   5. on x86-64, that module as native code, next to one of the same text without its `@target(avx2)`
 //
 // Some calls are made by the compiler itself, in `comptime`. The ones that trap must be errors there.
 //
@@ -12,16 +13,17 @@
 // proves something false: see lib/smp-verify-fuzz.mjs. --modes=none leaves out the --release build there.
 //
 // usage: node scripts/fuzz-release-diff.mjs [--verify] [--seed=1] [--programs=10] [--fns=12] [--seconds=N]
-//                                           [--modes=check,debug,release,module] [--keep=<dir>] [--no-shrink]
+//                                           [--modes=check,debug,release,module,native] [--keep=<dir>] [--no-shrink]
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Invalid, genArgs, genProgram, interpreter, printInTwoFiles, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
+import { AVX2, Invalid, genArgs, genProgram, interpreter, printInTwoFiles, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
+import { runNativeCalls } from './lib/smp-native.mjs';
 import { fuzzVerified } from './lib/smp-verify-fuzz.mjs';
 import { WasmModule, buildWasm, buildWasmModuleHost, parseExports, runSmp, sameOutcome, show, showOutcome } from './lib/smp-wasm.mjs';
 
-const opt = { seed: 1, programs: 10, fns: 12, seconds: Infinity, modes: 'check,debug,release,module', keep: null, 'no-shrink': false, verify: false };
+const opt = { seed: 1, programs: 10, fns: 12, seconds: Infinity, modes: 'check,debug,release,module,native', keep: null, 'no-shrink': false, verify: false };
 for (const a of process.argv.slice(2)) {
   const m = /^--([\w-]+)(?:=(.*))?$/.exec(a);
   if (!m || !(m[1] in opt)) throw new Error(`unknown option ${a}`);
@@ -68,6 +70,17 @@ function check(prog, calls, modes, stats) {
         continue;
       }
       const out = path.join(dir, mode);
+      if (mode === 'native') {
+        if (process.arch !== 'x64' || !texts(prog).some((t) => t.includes(AVX2))) continue;
+        // `usize` has 64 bits here, so the interpreter only says which calls come to an end.
+        const mine = calls.filter((_, i) => want[i]).map(([name, args]) => [prog.fns.find((f) => f.name === name), args]);
+        const r = runNativeCalls(out, mine, [texts(prog), texts(prog).map((t) => t.replaceAll(AVX2, ''))]);
+        if (r.log) return { kind: 'does not build', mode, log: r.log };
+        if (stats) { avx2.calls += r.calls; avx2.given_up += r.givenUp ? 1 : 0; avx2.on_this_cpu = r.avx2; }
+        if (r.differs === null) continue;
+        const [f, args] = mine[r.differs];
+        return { kind: 'another outcome with @target(avx2) than without', mode, name: f.name, args, log: `error: ${f.name}(${args.map(show).join(', ')})\n  --> with    ${r.outcomes[0]}\n  --> without ${r.outcomes[1]}` };
+      }
       const b = mode === 'module' ? buildWasmModuleHost(file, out) : buildWasm(file, out, mode === 'release');
       if (b.ok && mode === 'module' && stats) {
         const text = fs.readFileSync(path.join(out, 'fuzz.rs'), 'utf8').split('mod smp_user')[1];
@@ -131,6 +144,8 @@ const calls = { returned: 0, trapped: 0, skipped: 0 };
 // How many loops of the modules have indexes tested before them, have their numbers measured, and are measured in blocks,
 // and how many accesses to lists in structs have no test of their own.
 const loops = { hoisted: 0, measured: 0, blocks: 0, fields: 0 };
+// Calls made in a native build with `@target(avx2)` and in one without, and programs that took too long or too much memory there.
+const avx2 = { calls: 0, given_up: 0 };
 let programs = 0;
 let failed = 0;
 for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
@@ -154,5 +169,5 @@ for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
   else console.log(`${fail.name}(${fail.args.map(show).join(', ')})\n  expected ${showOutcome(fail.want)}\n  got      ${showOutcome(fail.got)}`);
 }
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-console.log(JSON.stringify({ ok: failed === 0, programs, failed, calls, loops, seeds: [SEED, SEED + programs - 1], modes: MODES }));
+console.log(JSON.stringify({ ok: failed === 0, programs, failed, calls, loops, avx2, seeds: [SEED, SEED + programs - 1], modes: MODES }));
 process.exit(failed ? 1 : 0);

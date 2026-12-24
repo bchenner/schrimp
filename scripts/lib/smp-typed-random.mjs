@@ -58,17 +58,17 @@ export function genProgram(R, name, { fns = 8, reckless = 0.02, wrong = false } 
 }
 
 const GENERIC = [
-  { name: 'same', text: 'fn same[T](move v: T) T { ret v; }' },
+  { name: 'same', text: '@target(avx2) fn same[T](move v: T) T { ret v; }' },
   { name: 'choose', text: 'fn choose[T: Copy](c: bool, a: T, b: T) T { if c { ret a; } ret b; }' },
-  { name: 'larger', text: 'fn larger[T: Ord + Copy](a: T, b: T) T { ret if a > b { a } else { b }; }' },
+  { name: 'larger', text: '@target(avx2) fn larger[T: Ord + Copy](a: T, b: T) T { ret if a > b { a } else { b }; }' },
   { name: 'total', text: 'fn total[T: Num](xs: []T) T { let mut s = xs[0]; for i in 1..xs.len { s = s + xs[i]; } ret s; }' },
   { name: 'count', text: 'fn count[T](xs: []T) usize { ret xs.len; }' },
   { name: 'found', text: 'fn found[T: Eq](xs: []T, x: T) bool { ret xs.contains(x) && xs[0] == x; }' },
   { name: 'middle', text: 'fn middle[T: Num](a: T, b: T, two: T) T { let mut s = a * two; s -= a; s += b; s /= two; ret s % b; }' },
-  { name: 'or_empty', text: 'fn or_empty[T: Default + Clone](x: T?) T { ret copy(x).unwrap_or_default(); }' },
+  { name: 'or_empty', text: '@target(avx2) fn or_empty[T: Default + Clone](x: T?) T { ret copy(x).unwrap_or_default(); }' },
   { name: 'front', text: 'fn front[T: Copy](xs: []T) T? { if xs.len == 0 { ret None; } ret some(xs[0]); }' },
-  { name: 'rest_of', text: 'fn rest_of[T](xs: []T) []T { ret xs[1..]; }' },
-  { name: 'both', text: 'fn both[T: Copy](mut xs: []T, mut ys: []T) { xs[0] = ys[0]; }' },
+  { name: 'rest_of', text: '@target(avx2) fn rest_of[T](xs: []T) []T { ret xs[1..]; }' },
+  { name: 'both', text: '@target(avx2) fn both[T: Copy](mut xs: []T, mut ys: []T) { xs[0] = ys[0]; }' },
   { name: 'Duo', text: 'struct Duo[A, B] { left: A, right: B }' },
 ];
 
@@ -897,7 +897,9 @@ class Fn {
     }
     if (ret !== VOID) body.push(line(R.chance(0.15) ? last.slice(4, -1) : last));
     const list = params.map((x) => `${x.mode === 'read' ? '' : `${x.mode} `}${x.name}: ${x.t.s}`).join(', ');
-    return { name: this.name, head: `pub fn ${this.name}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, body, calls: this.calls, careful: this.reckless === 0 };
+    // On a line of its own: those who read the text look for `pub fn` at the start of a line.
+    const target = /[147]$/.test(this.name) ? '@target(avx2)\n' : '';
+    return { name: this.name, head: `${target}pub fn ${this.name}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, body, calls: this.calls, careful: this.reckless === 0 };
   }
 
   /// One statement that breaks one rule, whatever the rest of the function does.

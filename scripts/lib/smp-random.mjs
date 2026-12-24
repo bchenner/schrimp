@@ -60,6 +60,9 @@ export function genProgram(R, nFns) {
   for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false, structs));
   const prog = { cfg, structs, helpers, fns, traps: [] };
   if (cfg.comptime) for (const h of helpers) if (runsInCompiler(h)) addCompileTimeCalls(R, prog, h);
+  // Changes what runs on a CPU with AVX2, and never what comes out.
+  const some = R.pick([0, 0.3, 1]);
+  for (const f of [...helpers, ...fns]) f.target = R.chance(some);
   return prog;
 }
 
@@ -497,6 +500,9 @@ export function genArgs(R, f, cfg) {
 
 const PREC = { '||': 1, '&&': 3, '|': 5, '^': 7, '&': 9, '==': 11, '!=': 11, '<': 13, '<=': 13, '>': 13, '>=': 13, '<<': 15, '>>': 15, '+': 17, '-': 17, '*': 19, '/': 19, '%': 19 };
 
+/// In front of some functions. The same text without it must do the same.
+export const AVX2 = '@target(avx2) ';
+
 /// The calls that trap as constants, each of which must be the error `CMP005`.
 export function printTraps(prog) {
   return printProgram({ ...prog, fns: [], traps: prog.traps.map((e, i) => [`TRAP${i}`, e]) });
@@ -587,7 +593,7 @@ export function printProgram(prog) {
   }
   const fn = (f) => {
     const ps = f.params.map((q) => `${q.mut ? 'mut ' : ''}${q.name}: ${q.slice ? '[]' : ''}${q.ty}`).join(', ');
-    return `${f.pub ? 'pub ' : ''}${f.comptime ? 'comptime ' : ''}fn ${f.name}(${ps}) ${f.ret} {\n${f.body.map((s) => st(s, 1)).join('')}}\n`;
+    return `${f.target ? AVX2 : ''}${f.pub ? 'pub ' : ''}${f.comptime ? 'comptime ' : ''}fn ${f.name}(${ps}) ${f.ret} {\n${f.body.map((s) => st(s, 1)).join('')}}\n`;
   };
   const consts = prog.traps.filter(Array.isArray).map(([name, e]) => `const ${name}: ${e.ty} = ${ex(e)};\n`);
   const structs = Object.entries(prog.structs ?? {}).map(([name, ms]) => {
@@ -828,6 +834,7 @@ export function interpreter(prog) {
 
 /// Edits that make a function smaller. Each one applies itself when called and returns its undo.
 export function* smallerFn(f) {
+  if (f.target) yield () => { f.target = false; return () => { f.target = true; }; };
   const lists = [];
   const collect = (b) => { lists.push(b); for (const s of b) for (const c of [s.t, s.e, s.body]) if (Array.isArray(c)) collect(c); };
   collect(f.body);

@@ -198,7 +198,7 @@ function shrink(bad) {
     if (!best) break;
     ({ keep, f } = best);
   }
-  return printProgram(prog, keep).split('\n').filter((l) => !/^(mod|fn|const)\b/.test(l) || uses(/^\w+ (\w+)/.exec(l)[1], f.body)).join('\n');
+  return printProgram(prog, keep).split('\n').filter((l) => !/^(@target\(avx2\) )?(mod|fn|const)\b/.test(l) || uses(/^(?:@\S+ )?\w+ (\w+)/.exec(l)[1], f.body)).join('\n');
 }
 
 /// Everything that was found, short, for the file of --log.
