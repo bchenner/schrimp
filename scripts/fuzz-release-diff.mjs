@@ -93,6 +93,7 @@ function check(prog, calls, modes, stats) {
         loops.fields += count(/\w\.\w+\.__smp_get_unchecked/g);
         loops.near += count(/__smp_must_near\(/g);
         loops.limits += count(/__smp_steps_end\(/g);
+        loops.lanes += count(/__smp_rounds\(/g);
         loops.tables += count(/if .*\d+u64 < \w[\w.]*\.len\(\) as u64/g);
         loops.counts += count(/__smp_counts_fit\(/g);
         loops.narrow += count(/let mut __smp_s\d+: /g);
@@ -152,8 +153,8 @@ const calls = { returned: 0, trapped: 0, skipped: 0 };
 // have their numbers measured, and are measured in blocks, how many accesses to lists in structs have no test of their own,
 // how many tests stand for several neighbours, how many loops test a list for
 // indexes that come from the data, how many test the counts in one, how many totals are kept in a narrow
-// number, and how many keep the largest and smallest floats in lanes.
-const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, tables: 0, counts: 0, narrow: 0, limits: 0 };
+// number, how many keep the largest and smallest floats in lanes, and how many add up the parts of `@lanes` in vectors.
+const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, tables: 0, counts: 0, narrow: 0, limits: 0, lanes: 0 };
 // A narrow total is good for thousands of rounds, more than these lists have elements. In the modules it starts over after 5.
 const shortBlocks = (rust) => rust.replace(/(__smp_block_of\(__smp_from, __smp_end, )\d+/g, (_, call) => `${call}5`);
 // Calls made in a native build with `@target(avx2)` and in one without, and programs that took too long or too much memory there.
