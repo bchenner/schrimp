@@ -163,6 +163,13 @@ jobs:
           mkdir -p out/ci
           node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240 --log=out/ci/fuzz-log.txt | tee out/ci/fuzz-check-rustc.txt
 
+      - name: Every method of the table builds with right arguments, and is an error with a wrong one
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p out/ci
+          node scripts/fuzz-check-rustc.mjs --methods --seed=${{ strategy.job-index }}1 | tee out/ci/fuzz-methods.txt
+
       - name: Programs with one mistake made on purpose must be rejected by smp check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
