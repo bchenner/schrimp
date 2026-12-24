@@ -430,7 +430,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const elems = R.chance(0.6) ? [at(a)] : [at(a), at(b)];
     const names = R.chance(0.8) ? [R.pick(sums)] : [R.pick(sums), R.pick(sums)];
     // Now and then something else in the loop reads a total, which asks for exact ones.
-    const seen = [...sc.filter((y) => isScalar(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
+    const seen = [...vars(sc, (y) => isScalar(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
     const amount = (ty) => {
       if (R.chance(0.3)) return expr(seen, ty, 2);
       const t = R.pick(elems);
