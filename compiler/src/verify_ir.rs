@@ -417,7 +417,7 @@ impl Calls {
 
 /// Functions without `@total` that may run forever or stop the program.
 fn diverging(fns: &HashMap<String, &FnDecl>, calls: &BTreeMap<String, Calls>, recursive: impl Fn(&str) -> bool) -> HashSet<String> {
-    let stops = |c: &Calls| ["panic", "abort", "unreachable", "todo"].iter().any(|n| c.names.contains(*n) && !fns.contains_key(*n));
+    let stops = |c: &Calls| ["assert", "panic", "abort", "unreachable", "todo"].iter().any(|n| c.names.contains(*n) && !fns.contains_key(*n));
     let total = |n: &str| fns.get(n).is_some_and(|f| fn_wants_total(f));
     let mut out: HashSet<String> =
         calls.iter().filter(|(n, c)| !total(n) && (c.has_while || stops(c) || recursive(n))).map(|(n, _)| n.clone()).collect();
