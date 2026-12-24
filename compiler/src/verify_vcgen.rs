@@ -184,12 +184,12 @@ pub(crate) struct Outcome {
     pub vacuous_req: bool,
 }
 
-pub(crate) fn run_fn(f: &FnDecl, idx: &ProgramIndex<'_>, src: &str, backend: SolverBackend) -> Outcome {
+pub(crate) fn run_fn(f: &FnDecl, idx: &ProgramIndex<'_>, backend: SolverBackend) -> Outcome {
     // The first run proves nothing. It finds the types that rustc infers from later uses.
-    let mut dry = VcGen::new(f, idx, src, backend, HashMap::new(), true);
+    let mut dry = VcGen::new(f, idx, backend, HashMap::new(), true);
     dry.function();
     let learned = dry.learned_types();
-    let mut gen_ = VcGen::new(f, idx, src, backend, learned, false);
+    let mut gen_ = VcGen::new(f, idx, backend, learned, false);
     let (has_req, vacuous_req) = gen_.function();
     gen_.check_untyped();
     Outcome {
@@ -276,7 +276,6 @@ const SHIFTED: usize = 4;
 struct VcGen<'a> {
     f: &'a FnDecl,
     idx: &'a ProgramIndex<'a>,
-    src: &'a str,
     backend: SolverBackend,
     wants_bounds: bool,
     wants_arith: bool,
@@ -616,7 +615,6 @@ impl<'a> VcGen<'a> {
     fn new(
         f: &'a FnDecl,
         idx: &'a ProgramIndex<'a>,
-        src: &'a str,
         backend: SolverBackend,
         learned: HashMap<HoleKey, TypeExpr>,
         dry: bool,
@@ -624,7 +622,6 @@ impl<'a> VcGen<'a> {
         VcGen {
             f,
             idx,
-            src,
             backend,
             wants_bounds: fn_wants_bounds(f),
             wants_arith: fn_wants_arith(f),
@@ -1145,15 +1142,17 @@ impl<'a> VcGen<'a> {
     // Obligations
     // ------------------------------------------------------------------------
 
-    fn line_col(&self, byte_pos: usize) -> (usize, usize) {
-        let before = &self.src.as_bytes()[..byte_pos.min(self.src.len())];
+    fn line_col(&self, sp: Span) -> (usize, usize) {
+        let (file, sp) = self.idx.files.local(sp);
+        let before = &file.text.as_bytes()[..sp.start.min(file.text.len())];
         let line = 1 + before.iter().filter(|b| **b == b'\n').count();
         let col = 1 + before.iter().rev().take_while(|b| **b != b'\n').count();
         (line, col)
     }
 
     fn text(&self, sp: Span) -> String {
-        if sp.start < sp.end { self.src.get(sp.start..sp.end).unwrap_or("").trim().to_string() } else { String::new() }
+        let (file, sp) = self.idx.files.local(sp);
+        if sp.start < sp.end { file.text.get(sp.start..sp.end).unwrap_or("").trim().to_string() } else { String::new() }
     }
 
     /// The facts to prove `goal` with. Most goals follow from the types, or from what is said about their own
@@ -1266,7 +1265,7 @@ impl<'a> VcGen<'a> {
         let id = format!("{}#ob{}", self.f.sig.name, self.next_ob);
         self.next_ob += 1;
         let code = kind.diag_code().to_string();
-        let (line, col) = self.line_col(span.start);
+        let (line, col) = self.line_col(span);
         let cert = CertObligation {
             id: id.clone(),
             code: code.clone(),

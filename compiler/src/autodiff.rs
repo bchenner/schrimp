@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::codegen_rust::with_debug;
+use crate::sources::Sources;
 use crate::span::{Diagnostic, Span};
 
 /// Emits WGSL Dual structs and forward (`d_<fn>`) + reverse (`grad_<fn>`) differentiated functions
@@ -46,7 +48,7 @@ pub fn emit_wgsl_autodiff(prog: &Program) -> String {
     for f in diff_fns {
         emit_wgsl_forward_fn(&mut out, f);
         if is_f32_type(&f.sig.ret) {
-            emit_wgsl_reverse_fn(&mut out, f);
+            emit_wgsl_reverse_fn(&mut out, &prog.files, f);
         }
     }
     out
@@ -87,7 +89,7 @@ pub fn emit_rust_autodiff(prog: &Program) -> String {
     for f in diff_fns {
         emit_rust_forward_fn(&mut out, f);
         if is_f32_type(&f.sig.ret) {
-            emit_rust_reverse_fn(&mut out, f);
+            emit_rust_reverse_fn(&mut out, &prog.files, f);
         }
     }
     out
@@ -576,7 +578,7 @@ impl AnfBuilder {
     }
 }
 
-fn emit_wgsl_reverse_fn(out: &mut String, f: &FnDecl) {
+fn emit_wgsl_reverse_fn(out: &mut String, files: &Sources, f: &FnDecl) {
     let mut anf = AnfBuilder::new(&f.sig.params);
     anf.lower_block(&f.body);
     let diff_params: Vec<&Param> = f.sig.params.iter().filter(|p| is_f32_type(&p.ty)).collect();
@@ -585,7 +587,7 @@ fn emit_wgsl_reverse_fn(out: &mut String, f: &FnDecl) {
     out.push_str(&format!("struct {} {{\n", struct_name));
     out.push_str("  primal: f32,\n");
     for p in &diff_params {
-        out.push_str(&format!("  d_{}: f32,\n", p.name));
+        out.push_str(&format!("  d_{}: f32,\n", files.plain(&p.name)));
     }
     out.push_str("};\n");
 
@@ -631,17 +633,20 @@ fn emit_wgsl_reverse_fn(out: &mut String, f: &FnDecl) {
     out.push_str(&format!("  return {}({});\n}}\n\n", struct_name, ret_fields.join(", ")));
 }
 
-fn emit_rust_reverse_fn(out: &mut String, f: &FnDecl) {
+fn emit_rust_reverse_fn(out: &mut String, files: &Sources, f: &FnDecl) {
     let mut anf = AnfBuilder::new(&f.sig.params);
     anf.lower_block(&f.body);
     let diff_params: Vec<&Param> = f.sig.params.iter().filter(|p| is_f32_type(&p.ty)).collect();
     let struct_name = format!("Grad_{}", f.sig.name);
     let vis = if f.sig.is_pub { "pub " } else { "" };
 
-    out.push_str("#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)]\n");
+    let fields: Vec<String> = std::iter::once("primal".to_string()).chain(diff_params.iter().map(|p| format!("d_{}", files.plain(&p.name)))).collect();
+    let fields: Vec<&str> = fields.iter().map(|f| f.as_str()).collect();
+    out.push_str(&with_debug(files, "#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)]", &struct_name, &[], &fields));
+    out.push('\n');
     out.push_str(&format!("{}struct {} {{ pub primal: f32, ", vis, struct_name));
     for p in &diff_params {
-        out.push_str(&format!("pub d_{}: f32, ", p.name));
+        out.push_str(&format!("pub d_{}: f32, ", files.plain(&p.name)));
     }
     out.push_str("}\n");
 
@@ -680,7 +685,7 @@ fn emit_rust_reverse_fn(out: &mut String, f: &FnDecl) {
 
     out.push_str(&format!("    {} {{ primal: {}, ", struct_name, ret_v));
     for p in &diff_params {
-        out.push_str(&format!("d_{}: adj_{}, ", p.name, p.name));
+        out.push_str(&format!("d_{}: adj_{}, ", files.plain(&p.name), p.name));
     }
     out.push_str("}\n}\n\n");
 }

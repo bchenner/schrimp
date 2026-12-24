@@ -11,6 +11,7 @@ use crate::db::compute_sig_sha256;
 use crate::lexer::lex;
 use crate::manifest::SchrimpManifest;
 use crate::parser::Parser;
+use crate::resolver::locate_module_file;
 use crate::sha256::sha256_hex;
 use crate::span::{Diagnostic, Span, json_str};
 
@@ -68,12 +69,7 @@ pub fn collect_module_entries(entry_file: &str) -> Result<Vec<LockModuleEntry>, 
 
         if let Some(parent) = path.parent() {
             for u in &prog.uses {
-                if let Some(m) = u.path.first() {
-                    let cand = parent.join(format!("{}.smp", m));
-                    if cand.is_file() {
-                        queue.push(cand);
-                    }
-                }
+                queue.extend(locate_module_file(parent, &u.path).map(|file| parent.join(file)));
             }
         }
 

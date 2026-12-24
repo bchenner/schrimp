@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::sources::Sources;
 use crate::span::Span;
 
 #[derive(Debug, Clone)]
@@ -5,8 +8,9 @@ pub struct Program {
     pub mod_name: Option<String>,
     pub uses: Vec<UseDecl>,
     pub items: Vec<Item>,
-    /// The first `imported` items come from other files: their spans are offsets in those files.
+    /// The first `imported` items come from other files.
     pub imported: usize,
+    pub files: Arc<Sources>,
 }
 
 #[derive(Debug, Clone)]

@@ -4,12 +4,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::ast::*;
-use crate::lexer::lex;
-use crate::parser::Parser;
+use crate::resolver::load_program;
+use crate::sources::{SourceFile, Sources};
 use crate::span::json_str;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -838,14 +839,15 @@ fn vm_cannot_run(module: &MidModule) -> Option<String> {
 /// Runs `schrimp dev --hot <file.smp> [--ticks=N] [--interval-ms=M]`.
 /// Preserves live `@state` fields across on-disk edits with `<10 ms` Mid-IR VM hot-reloads!
 pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
-    let compile_file = |path: &str| -> Result<(MidModule, u128), String> {
+    // The files that were read, to see when one of them changes.
+    let mut files = Arc::default();
+    let compile_file = |path: &str, files: &mut Arc<Sources>| -> Result<(MidModule, u128), String> {
         let t0 = Instant::now();
         let src = fs::read_to_string(path).map_err(|e| format!("read error: {}", e))?;
-        let (tokens, lex_diags) = lex(&src);
-        let mut parser = Parser::new(tokens);
-        let prog = parser.parse_program();
-        if !lex_diags.is_empty() || !parser.diags.is_empty() {
-            return Err(format!("syntax errors ({})", lex_diags.len() + parser.diags.len()));
+        let (prog, diags) = load_program(path, &src);
+        *files = prog.files.clone();
+        if !diags.is_empty() {
+            return Err(format!("syntax errors ({})", diags.len()));
         }
         let module = lower_program_to_midir(&prog);
         match vm_cannot_run(&module) {
@@ -854,16 +856,15 @@ pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
         }
     };
 
-    let (init_mod, init_us) = match compile_file(file) {
+    let (init_mod, init_us) = match compile_file(file, &mut files) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("schrimp dev --hot initial compile failed: {}", e);
             std::process::exit(1);
         }
     };
-    let mut last_src = fs::read_to_string(file).unwrap_or_default();
     let mut vm = MidVm::new(init_mod);
-    let _ = vm.call("init", &[]);
+    let _ = vm.call(files.entry_name("init"), &[]);
     println!(
         "{{\"event\":\"hot_boot\",\"file\":{},\"compile_us\":{},\"funcs\":{},\"state_fields\":{}}}",
         json_str(file),
@@ -874,27 +875,25 @@ pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
 
     let limit = max_ticks.unwrap_or(usize::MAX);
     for tick in 0..limit {
-        if let Ok(cur_src) = fs::read_to_string(file) {
-            if cur_src != last_src {
-                last_src = cur_src;
-                match compile_file(file) {
-                    Ok((new_mod, comp_us)) => {
-                        let swap_us = vm.hot_reload(new_mod);
-                        println!(
-                            "{{\"event\":\"hot_reload\",\"reload\":{},\"compile_us\":{},\"swap_us\":{},\"total_ms\":{:.3},\"state_preserved\":true}}",
-                            vm.reload_count,
-                            comp_us,
-                            swap_us,
-                            ((comp_us + swap_us) as f64) / 1000.0
-                        );
-                    }
-                    Err(e) => {
-                        println!("{{\"event\":\"hot_error\",\"error\":{},\"kept_previous\":true}}", json_str(&e));
-                    }
+        let changed = |f: &SourceFile| fs::read_to_string(&f.path).is_ok_and(|text| text != f.text);
+        if files.files.iter().any(changed) {
+            match compile_file(file, &mut files) {
+                Ok((new_mod, comp_us)) => {
+                    let swap_us = vm.hot_reload(new_mod);
+                    println!(
+                        "{{\"event\":\"hot_reload\",\"reload\":{},\"compile_us\":{},\"swap_us\":{},\"total_ms\":{:.3},\"state_preserved\":true}}",
+                        vm.reload_count,
+                        comp_us,
+                        swap_us,
+                        ((comp_us + swap_us) as f64) / 1000.0
+                    );
+                }
+                Err(e) => {
+                    println!("{{\"event\":\"hot_error\",\"error\":{},\"kept_previous\":true}}", json_str(&e));
                 }
             }
         }
-        let res = vm.call("tick", &[VmVal::Int(tick as i64)]);
+        let res = vm.call(files.entry_name("tick"), &[VmVal::Int(tick as i64)]);
         let state_summary: Vec<String> = vm
             .state_fields
             .iter()

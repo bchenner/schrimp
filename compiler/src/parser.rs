@@ -190,6 +190,7 @@ impl Parser {
             uses,
             items,
             imported: 0,
+            files: Default::default(),
         }
     }
 
