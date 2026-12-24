@@ -12,9 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{place_root, plain_range, vector_load, vector_store};
+use crate::ast_walk::{comptime_fns_called, place_root, plain_range, vector_load, vector_store};
 use crate::builtins::{self, SelfUse};
-use crate::codegen_rust::is_copy_value_type;
+use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
 use crate::span::{Applicability, Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, closure_block};
 
@@ -58,10 +58,13 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
             _ => {}
         }
     }
+    let called = comptime_fns_called(prog);
+    // Compile-time code is gone before Rust sees the program, and so are the functions only it calls.
+    let not_written = |f: &FnDecl| f.sig.is_comptime && !called.contains(&f.sig.name) && !(f.sig.is_pub && returned_slice_has_owner(&f.sig));
     let mut out = Ownership::default();
     for (i, item) in prog.items.iter().enumerate() {
         let (name, body, sig) = match item {
-            Item::Fn(f) if !f.sig.is_gpu && !has(&f.sig.attrs, "lemma") => (f.sig.name.clone(), &f.body, Some(&f.sig)),
+            Item::Fn(f) if !f.sig.is_gpu && !has(&f.sig.attrs, "lemma") && !not_written(f) => (f.sig.name.clone(), &f.body, Some(&f.sig)),
             Item::Test(t) => (format!("test {}", t.name), &t.body, None),
             _ => continue,
         };
@@ -114,8 +117,10 @@ enum Origin {
     Let,
     /// A value without a name.
     Temp,
-    /// The name of a pattern, a loop or a closure parameter.
+    /// The name of a pattern or a closure parameter.
     Pattern,
+    /// The variable of a `for` loop.
+    Loop,
 }
 
 #[derive(Clone)]
@@ -228,6 +233,8 @@ struct Body<'a> {
     taken: HashSet<LocalId>,
     /// Bindings that may become values if the arm takes them.
     may_take: HashSet<LocalId>,
+    /// Closures whose second parameter is a `mut` slice from the runtime.
+    gets_chunks: HashSet<ArmSpan>,
     reported: HashSet<(String, usize)>,
 }
 
@@ -338,6 +345,7 @@ impl<'a> Body<'a> {
             value_arms: HashSet::new(),
             taken: HashSet::new(),
             may_take: HashSet::new(),
+            gets_chunks: HashSet::new(),
             reported: HashSet::new(),
         }
     }
@@ -504,7 +512,8 @@ impl<'a> Body<'a> {
                 self.bind(&p.name, id);
             }
         }
-        self.gives_slice = sig.is_some_and(|s| s.ret.format().contains("[]"));
+        // check.rs reports a returned slice that no parameter can own.
+        self.gives_slice = sig.is_some_and(|s| s.ret.format().contains("[]") && returned_slice_has_owner(s));
         self.scopes.push(Vec::new());
         self.whole_body(body);
         self.end_scope();
@@ -630,7 +639,7 @@ impl<'a> Body<'a> {
                 let from = self.at;
                 let head = self.after(from);
                 self.scopes.push(Vec::new());
-                let v = self.local(var, Holder::Own, Origin::Pattern, false, start.span);
+                let v = self.local(var, Holder::Own, Origin::Loop, false, start.span);
                 self.bind(var, v);
                 self.loop_body(head, head, body);
                 self.scopes.pop();
@@ -691,13 +700,21 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        // `let v: []u32 = f();` keeps the value of `f()` to the end of the block.
+        // `let v: []u32 = f();` keeps the value of `f()` to the end of the block, but not what `f` was given.
         let keeps = self.is_lent_vec(value);
         let srcs = match srcs {
             Some(s) => s,
             None => self.value(value, "the variable takes it"),
         };
-        let kept: Vec<LocalId> = if keeps { std::mem::take(&mut self.temps) } else { Vec::new() };
+        let kept: Vec<LocalId> = srcs
+            .iter()
+            .filter_map(|s| match s {
+                Src::Loan(l) if keeps => Some(self.loans[*l].place.local),
+                _ => None,
+            })
+            .filter(|l| self.locals[*l].origin == Origin::Temp)
+            .collect();
+        self.temps.retain(|t| !kept.contains(t));
         let closure = match &value.kind {
             ExprKind::Closure { .. } => self.locals.last().and_then(|l| l.closure),
             _ => None,
@@ -724,8 +741,8 @@ impl<'a> Body<'a> {
             self.act(Act::Hold { local: place.local, srcs: held.map(Src::Of).into_iter().collect(), add: false });
             return;
         }
-        // check.rs reports the names that are not `mut`.
-        if l.is_mut && !self.can_change(&place) {
+        // check.rs reports the other names that are not `mut`.
+        if (l.is_mut || l.origin == Origin::Pattern) && !self.can_change(&place) {
             self.not_mut(&place, target.span);
         }
         if op != AssignOp::Set {
@@ -766,10 +783,14 @@ impl<'a> Body<'a> {
         self.facts.as_slices.contains(&(e.span.start, e.span.end))
     }
 
+    /// The type only points to its elements, and copies.
+    fn is_view(t: &Ty) -> bool {
+        matches!(t, Ty::Slice(_)) || matches!(t, Ty::Named(n, _) if n.starts_with("StridedView"))
+    }
+
     /// The elements of a slice that is stored somewhere are not a part of that place.
     fn through_slice(&mut self, p: Place, e: &Expr) -> Place {
-        let holds_slice = matches!(self.ty(e), Ty::Slice(_)) || matches!(self.ty(e), Ty::Named(n, _) if n.starts_with("StridedView"));
-        if !holds_slice || (p.path.is_empty() && matches!(self.locals[p.local].holder, Holder::Ref | Holder::MutRef)) {
+        if !Self::is_view(&self.ty(e)) || (p.path.is_empty() && matches!(self.locals[p.local].holder, Holder::Ref | Holder::MutRef)) {
             return p;
         }
         self.act(Act::Read(p.clone(), e.span));
@@ -799,7 +820,7 @@ impl<'a> Body<'a> {
             (Holder::Ref, _) => format!("`{}` only reads: change the value it was made from, as in `f(mut xs[a..b])`", l.name),
             (_, Origin::Param) => format!("declare the parameter `mut {}`, or `move {}` to change your own", l.name, l.name),
             (_, Origin::Temp) => "the value has no name".to_string(),
-            (_, Origin::Pattern) => format!("the name only reads: write `let mut x = {};` first", l.name),
+            (_, Origin::Pattern | Origin::Loop) => format!("the name only reads: write `let mut x = {};` first", l.name),
             (_, Origin::Let) => "declare it with `let mut`".to_string(),
         };
         if !self.reported.insert((NOT_MUT.to_string(), span.start)) {
@@ -865,7 +886,7 @@ impl<'a> Body<'a> {
     /// `&e`
     fn borrow(&mut self, e: &Expr) -> Vec<Src> {
         let Some(p) = self.place(e) else { return Vec::new() };
-        let p = if matches!(self.ty(e), Ty::Slice(_)) { self.through_slice(p, e) } else { p };
+        let p = self.through_slice(p, e);
         self.borrow_place(p, e.span)
     }
 
@@ -975,9 +996,15 @@ impl<'a> Body<'a> {
                 srcs
             }
             ExprKind::ArrayLit(xs) => {
+                let of_slices = matches!(self.ty(e), Ty::Vec(t) if matches!(*t, Ty::Slice(_)));
                 let mut srcs = Vec::new();
                 for x in xs {
-                    srcs.extend(self.value(x, "the list takes it"));
+                    // What `comptime` left behind has one span for the whole and for every part.
+                    srcs.extend(if x.span != e.span || (of_slices && matches!(x.kind, ExprKind::ArrayLit(_))) {
+                        self.value(x, "the list takes it")
+                    } else {
+                        self.plain_value(x, "the list takes it")
+                    });
                 }
                 srcs
             }
@@ -1168,6 +1195,8 @@ impl<'a> Body<'a> {
         for i in order {
             let a = &args[i].expr;
             let srcs = match uses[i] {
+                // Codegen writes `&5`, but nothing that is returned can come from a number.
+                ArgUse::Read if matches!(self.ty(a), Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat) => self.value(a, ""),
                 ArgUse::Read => self.borrow(a),
                 ArgUse::Change => self.borrow_mut(a).0,
                 ArgUse::Take => self.value(a, how),
@@ -1242,12 +1271,16 @@ impl<'a> Body<'a> {
             let held = self.args(args, &uses, "the call takes it");
             return gives(&held);
         }
+        if let ("cpu_parallel_chunks_mut", Some(f)) = (name, args.get(2)) {
+            self.gets_chunks.insert((f.expr.span.start, f.expr.span.end));
+        }
         let uses: Vec<ArgUse> = args
             .iter()
             .enumerate()
             .map(|(i, a)| match name {
                 "view_mut" | "tex_store_2d" if i == 0 => ArgUse::Change,
                 "cpu_parallel_chunks_mut" if i == 1 => ArgUse::Change,
+                "tile_mma" if i == 2 => ArgUse::Change,
                 _ if builtins::reads_args(name) || (name == "assert" && i == 1) || (i == 0 && builtins::reads_first(name)) => ArgUse::Read,
                 _ => self.plain_use(a),
             })
@@ -1275,6 +1308,9 @@ impl<'a> Body<'a> {
             let t = self.temp(srcs, xs.span);
             self.act(Act::Use(t));
             return Vec::new();
+        }
+        if let ("dispatch_1d", Some(f)) = (method, args.get(3)) {
+            self.gets_chunks.insert((f.expr.span.start, f.expr.span.end));
         }
         let class = on.class();
         let use_of_self = builtins::self_use(class, method);
@@ -1314,7 +1350,7 @@ impl<'a> Body<'a> {
                 self.act(Act::Use(*h));
             }
         }
-        if let (Some(p), false) = (place, held.is_empty()) {
+        if let Some(p) = place.filter(|_| !held.is_empty() && (Self::may_borrow(&on) || on == Ty::Unknown)) {
             // `parts.push(xs[..2])`
             self.act(Act::Hold { local: p.local, srcs: held.clone(), add: true });
         }
@@ -1341,12 +1377,15 @@ impl<'a> Body<'a> {
             _ => Vec::new(),
         };
         for (i, p) in params.iter().enumerate() {
+            let chunk = i == 1 && self.gets_chunks.contains(&(e.span.start, e.span.end));
             let holder = match types.get(i) {
+                _ if chunk => Holder::MutRef,
                 Some(Ty::Slice(_)) => Holder::Ref,
-                Some(t) if self.copies(t) == Some(true) => Holder::Own,
+                Some(t) if self.copies(t).is_some() => Holder::Own,
                 _ => Holder::Open,
             };
-            let id = inner.local(p, holder, Origin::Pattern, false, e.span);
+            let id = inner.local(p, holder, Origin::Pattern, chunk, e.span);
+            inner.locals[id].is_slice = chunk || holder == Holder::Ref;
             inner.bind(p, id);
         }
         inner.scopes.push(Vec::new());

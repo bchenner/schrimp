@@ -34,6 +34,7 @@ pub const MISSING_RETURN: &str = "TYP005";
 pub const LITERAL_RANGE: &str = "TYP006";
 pub const MISSING_FIELD: &str = "TYP007";
 pub const MISSING_ARM: &str = "TYP008";
+pub const NO_TYPE: &str = "TYP009";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -81,16 +82,12 @@ impl Ty {
         }
     }
 
-    /// The type as it is written in a program. `complete`: every type in the function is known, so a number
-    /// that nothing gives a type is an `i32` or `f64`.
-    pub fn written(&self, complete: bool) -> Option<TypeExpr> {
-        let go = |t: &Ty| t.written(complete);
+    /// The type as it is written in a program. `None` if a part of it is not known.
+    pub fn written(&self) -> Option<TypeExpr> {
+        let go = |t: &Ty| t.written();
         let named = |n: &str, args: Vec<TypeExpr>| TypeExpr::Named(n.to_string(), args);
         Some(match self {
-            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Fn(..) => return None,
-            Ty::AnyInt if complete => named("i32", vec![]),
-            Ty::AnyFloat if complete => named("f64", vec![]),
-            Ty::AnyInt | Ty::AnyFloat => return None,
+            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Fn(..) | Ty::AnyInt | Ty::AnyFloat => return None,
             Ty::Unit => TypeExpr::Void,
             Ty::Bool => named("bool", vec![]),
             Ty::Str => named("str", vec![]),
@@ -590,6 +587,8 @@ enum Kind {
 struct Slot {
     kind: Kind,
     to: Option<Ty>,
+    /// It met a type that is not known here, so rustc may know more about it.
+    loose: bool,
 }
 
 /// What a value is used for. Only for the text of a report, and its code.
@@ -620,7 +619,7 @@ impl Site<'_> {
             Site::Unused => "the block must not have a value: end the last expression with `;`".to_string(),
             Site::Cond => "a condition must be a `bool`".to_string(),
             Site::Branch => "all branches must have the type of the first one".to_string(),
-            Site::Elem => "all elements must have the type of the first one".to_string(),
+            Site::Elem => "all elements of a list have one type".to_string(),
             Site::Arg(f, i, p) => format!("argument {} (`{}`) of `{}`", i + 1, p, f),
             Site::Closure(f, i) => format!("argument {} of the closure `{}`: another call or its body fixes this type", i + 1, f),
             Site::Field(n) => format!("field `{}` has this type", n),
@@ -660,6 +659,8 @@ struct Checker<'w> {
     negated: Vec<(Span, Ty)>,
     as_slices: HashSet<(usize, usize)>,
     bindings: Vec<(Span, Ty)>,
+    /// Variables without a declared type, and closures: what they are, and the type found.
+    untyped: Vec<(Span, String, Ty)>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
@@ -698,6 +699,7 @@ impl<'w> Checker<'w> {
             negated: Vec::new(),
             as_slices: HashSet::new(),
             bindings: Vec::new(),
+            untyped: Vec::new(),
             shifts: Vec::new(),
             tps: Vec::new(),
             ret: None,
@@ -777,6 +779,9 @@ impl<'w> Checker<'w> {
         self.ret = Some(ret.clone());
         let site = if ret == Ty::Unit { Site::Unused } else { Site::Ret };
         self.block(&f.body, Some((&ret, site)));
+        if f.sig.is_comptime {
+            self.untyped.clear();
+        }
     }
 
     /// Reports what is only known at the end, and returns the type of every expression.
@@ -801,8 +806,55 @@ impl<'w> Checker<'w> {
                 }
             }
         }
+        self.types_that_nothing_tells();
         let spans = std::mem::take(&mut self.spans);
         spans.into_iter().map(|(s, t)| ((s.start, s.end), self.deep(&t))).collect()
+    }
+
+    /// `let v = vec_new();` where nothing goes into `v`: Rust cannot tell its type either.
+    fn types_that_nothing_tells(&mut self) {
+        if self.gpu || !self.diags.is_empty() {
+            return;
+        }
+        let mut told = HashSet::new();
+        for (span, what, ty) in std::mem::take(&mut self.untyped) {
+            let mut open = Vec::new();
+            self.open_vars(&ty, &mut open);
+            if open.iter().any(|v| self.vars[*v].loose) || !open.iter().fold(false, |new, v| told.insert(*v) || new) {
+                continue;
+            }
+            let msg = format!("nothing in the function tells the type of {}", what);
+            let label = match ty {
+                Ty::Fn(..) => "call it, or take the parameter out".to_string(),
+                _ => format!("found `{}`: write the type after the name, as in `let x: Vec[u32] = ..`", self.deep(&ty)),
+            };
+            self.report(NO_TYPE, msg, span, label);
+        }
+    }
+
+    /// The variables in `t` that stand for a type nobody named.
+    fn open_vars(&self, t: &Ty, out: &mut Vec<usize>) {
+        match self.shallow(t) {
+            Ty::Var(i) if self.vars[i].kind == Kind::Any => out.push(i),
+            Ty::Slice(t) | Ty::Vec(t) | Ty::Option(t) => self.open_vars(&t, out),
+            Ty::Result(t, e) => {
+                self.open_vars(&t, out);
+                self.open_vars(&e, out);
+            }
+            Ty::Named(_, a) => a.iter().for_each(|t| self.open_vars(t, out)),
+            Ty::Fn(a, r) => {
+                a.iter().for_each(|t| self.open_vars(t, out));
+                self.open_vars(&r, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The type is used in a way that is not known here.
+    fn loose(&mut self, t: &Ty) {
+        let mut open = Vec::new();
+        self.open_vars(t, &mut open);
+        open.into_iter().for_each(|v| self.vars[v].loose = true);
     }
 
     /// `complete`: the type of every expression is known, so rustc cannot know more about this number.
@@ -884,7 +936,7 @@ impl<'w> Checker<'w> {
     // --- types ---
 
     fn fresh(&mut self, kind: Kind) -> Ty {
-        self.vars.push(Slot { kind, to: None });
+        self.vars.push(Slot { kind, to: None, loose: false });
         Ty::Var(self.vars.len() - 1)
     }
 
@@ -947,7 +999,11 @@ impl<'w> Checker<'w> {
     fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
         match (&a, &b) {
-            (Ty::Unknown | Ty::Never, _) | (_, Ty::Unknown | Ty::Never) => true,
+            (Ty::Unknown, t) | (t, Ty::Unknown) => {
+                self.loose(t);
+                true
+            }
+            (Ty::Never, _) | (_, Ty::Never) => true,
             _ if self.gpu && is_number(&self.seen(&a)) && is_number(&self.seen(&b)) => true,
             (Ty::Var(i), Ty::Var(j)) if i == j => true,
             (Ty::Var(i), other) | (other, Ty::Var(i)) => {
@@ -957,6 +1013,7 @@ impl<'w> Checker<'w> {
                     (k, Ty::Var(j)) if self.vars[*j].kind == Kind::Any => {
                         let _ = k;
                         self.vars[*j].to = Some(Ty::Var(*i));
+                        self.vars[*i].loose |= self.vars[*j].loose;
                         return true;
                     }
                     (k, Ty::Var(j)) => self.vars[*j].kind == k,
@@ -964,6 +1021,9 @@ impl<'w> Checker<'w> {
                     (Kind::Float, t) => matches!(t, Ty::Float(_)),
                 };
                 if ok && !self.contains_var(other, *i) {
+                    if self.vars[*i].loose {
+                        self.loose(other);
+                    }
                     self.vars[*i].to = Some(other.clone());
                 }
                 ok
@@ -1308,6 +1368,9 @@ impl<'w> Checker<'w> {
                     None => self.infer(value),
                 };
                 let t = if t == Ty::Never { Ty::Unknown } else { t };
+                if ty.is_none() {
+                    self.untyped.push((*name_span, format!("`{}`", name), t.clone()));
+                }
                 self.spans.push((*name_span, t.clone()));
                 self.bind(name, t);
             }
@@ -1403,6 +1466,18 @@ impl<'w> Checker<'w> {
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, Some((want, site))),
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, Some((want, site))),
             ExprKind::Comptime(b) => self.comptime(b, want, site),
+            ExprKind::ArrayLit(es) if matches!(self.shallow(want), Ty::Slice(_) | Ty::Vec(_)) => {
+                let (Ty::Slice(elem) | Ty::Vec(elem)) = self.shallow(want) else { unreachable!("the guard") };
+                self.elements(es, &elem);
+                if let Ty::Slice(_) = self.shallow(want) {
+                    self.as_slices.insert((e.span.start, e.span.end));
+                }
+                Ty::Vec(elem)
+            }
+            ExprKind::Closure { params, body } if matches!(want, Ty::Fn(..)) => {
+                let Ty::Fn(wanted, _) = want else { unreachable!("the guard") };
+                self.closure(params, body, e.span, wanted)
+            }
             _ => {
                 let t = self.infer(e);
                 if !self.fits(want, &t) {
@@ -1423,10 +1498,51 @@ impl<'w> Checker<'w> {
         t
     }
 
+    /// Arguments of something whose signature is not known.
     fn infer_args(&mut self, args: &[CallArg]) {
         for a in args {
-            self.infer(&a.expr);
+            let t = self.infer(&a.expr);
+            self.loose(&t);
         }
+    }
+
+    /// The elements of a list. One report is enough for a list of the wrong type.
+    fn elements(&mut self, es: &[Expr], elem: &Ty) {
+        let reports = self.diags.len();
+        for x in es {
+            if self.diags.len() == reports {
+                self.check(x, elem, Site::Elem);
+            } else {
+                self.infer(x);
+            }
+        }
+    }
+
+    /// `wanted`: the types of the parameters as far as they are known.
+    fn closure(&mut self, params: &[String], body: &Expr, span: Span, wanted: &[Ty]) -> Ty {
+        let types: Vec<Ty> = params.iter().map(|_| self.fresh(Kind::Any)).collect();
+        for (t, w) in types.iter().zip(wanted) {
+            self.unify(t, w);
+        }
+        self.scopes.push(params.iter().cloned().zip(types.iter().cloned()).collect());
+        let ret = self.fresh(Kind::Any);
+        self.in_closure(|c| {
+            c.ret = Some(ret.clone());
+            let t = match closure_block(body) {
+                Some(b) => c.block(b, None),
+                None => c.infer(body),
+            };
+            if t != Ty::Never {
+                c.unify(&ret, &t);
+            } else {
+                c.loose(&ret);
+            }
+        });
+        self.scopes.pop();
+        for (p, t) in params.iter().zip(&types) {
+            self.untyped.push((span, format!("the closure's `{}`", p), Ty::Fn(vec![t.clone()], Box::new(Ty::Unit))));
+        }
+        Ty::Fn(types, Box::new(ret))
     }
 
     fn infer_kind(&mut self, e: &Expr) -> Ty {
@@ -1456,9 +1572,7 @@ impl<'w> Checker<'w> {
             ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e.span),
             ExprKind::ArrayLit(es) => {
                 let elem = self.fresh(Kind::Any);
-                for x in es {
-                    self.check(x, &elem, Site::Elem);
-                }
+                self.elements(es, &elem);
                 Ty::Vec(Box::new(elem))
             }
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, None),
@@ -1469,23 +1583,7 @@ impl<'w> Checker<'w> {
                 let t = self.fresh(Kind::Any);
                 self.comptime(b, &t, Site::Branch)
             }
-            ExprKind::Closure { params, body } => {
-                let types: Vec<Ty> = params.iter().map(|_| self.fresh(Kind::Any)).collect();
-                self.scopes.push(params.iter().cloned().zip(types.iter().cloned()).collect());
-                let ret = self.fresh(Kind::Any);
-                self.in_closure(|c| {
-                    c.ret = Some(ret.clone());
-                    let t = match closure_block(body) {
-                        Some(b) => c.block(b, None),
-                        None => c.infer(body),
-                    };
-                    if t != Ty::Never {
-                        c.unify(&ret, &t);
-                    }
-                });
-                self.scopes.pop();
-                Ty::Fn(types, Box::new(ret))
-            }
+            ExprKind::Closure { params, body } => self.closure(params, body, e.span, &[]),
             ExprKind::Try(x) => {
                 let t = self.infer(x);
                 match self.seen(&t) {
@@ -1513,10 +1611,13 @@ impl<'w> Checker<'w> {
 
     /// Not evaluated yet. `ret` gives the value of the block.
     fn comptime(&mut self, b: &Block, want: &Ty, site: Site) -> Ty {
+        let untyped = self.untyped.len();
         self.in_closure(|c| {
             c.ret = Some(want.clone());
             c.block(b, Some((want, site)));
         });
+        // Only the result reaches Rust.
+        self.untyped.truncate(untyped);
         want.clone()
     }
 
@@ -1773,6 +1874,10 @@ impl<'w> Checker<'w> {
             return Ty::Bool;
         }
         let (a, b) = (self.infer(l), self.infer(r));
+        if self.seen(&a) == Ty::Unknown || self.seen(&b) == Ty::Unknown {
+            self.loose(&a);
+            self.loose(&b);
+        }
         match op {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 self.compare(op, (l, &a), (r, &b), span);
@@ -2029,10 +2134,34 @@ impl<'w> Checker<'w> {
             return subst(&sig.ret, &map);
         }
         for (i, (a, (pname, pty))) in args.iter().zip(&sig.params).enumerate() {
-            let want = subst(pty, &map);
+            let want = self.runtime_closure(name, args, i).unwrap_or_else(|| subst(pty, &map));
             self.check(&a.expr, &want, Site::Arg(name, i, pname));
         }
         subst(&sig.ret, &map)
+    }
+
+    /// What the runtime gives to argument `i`, if that is a closure.
+    fn runtime_closure(&mut self, name: &str, args: &[CallArg], i: usize) -> Option<Ty> {
+        let ExprKind::Closure { params, .. } = &args[i].expr.kind else { return None };
+        if self.w.fns.contains_key(name) {
+            return None;
+        }
+        let floats = || Ty::Slice(Box::new(Ty::Float("f32")));
+        let types = match (name, i) {
+            ("cpu_parallel_for", 2) => vec![Ty::Int("usize")],
+            ("cpu_parallel_chunks_mut", 2) => {
+                let data = args[1].expr.span;
+                let t = self.spans.iter().rev().find(|(s, _)| *s == data).map(|(_, t)| self.seen(t));
+                let elem = match t {
+                    Some(Ty::Vec(t) | Ty::Slice(t)) => t,
+                    _ => Box::new(Ty::Unknown),
+                };
+                vec![Ty::Int("usize"), Ty::Slice(elem)]
+            }
+            ("dispatch_1d", 3) => vec![floats(), floats()],
+            _ => return None,
+        };
+        (types.len() == params.len()).then(|| Ty::Fn(types, Box::new(Ty::Unknown)))
     }
 
     /// `apply` with the row that has the right number of parameters.
@@ -2250,10 +2379,12 @@ impl<'w> Checker<'w> {
             }
             Lookup::NameOnly => {
                 self.infer_args(args);
+                self.loose(&t);
                 if name == "clone" { t } else { Ty::Unknown }
             }
             Lookup::NoIdea => {
                 self.infer_args(args);
+                self.loose(&t);
                 Ty::Unknown
             }
             Lookup::Missing(others) => {

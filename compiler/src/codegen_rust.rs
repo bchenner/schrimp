@@ -13,7 +13,7 @@ use crate::prelude_parts::{idents, prelude_for};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::span::Span;
-use crate::typeck::{Ty, is_known};
+use crate::typeck::{Ty, closure_block};
 use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
@@ -1817,9 +1817,19 @@ impl RustGen {
         }
     }
 
-    /// A part of a list. What `comptime` left behind has one span for the whole and for every part.
+    /// A part of a list or struct. What `comptime` left behind has one span for the whole and for every part.
     fn part_str(&self, part: &Expr, whole: &Expr) -> String {
-        if part.span == whole.span { self.plain_str(part) } else { self.expr_str(part) }
+        let lent = match (&part.kind, self.ty(whole)) {
+            (ExprKind::ArrayLit(_), Ty::Vec(t)) if part.span == whole.span => matches!(**t, Ty::Slice(_)),
+            _ => part.span != whole.span && self.facts.is_lent_vec(&self.current_fn_name, part.span),
+        };
+        match (&whole.kind, &part.kind) {
+            // The first element of a list gives it its type, and that is a slice.
+            (ExprKind::ArrayLit(_), ExprKind::Ident(n)) if lent => format!("&{}[..]", n),
+            (ExprKind::ArrayLit(_), _) if lent => format!("&{}[..]", self.plain_str(part)),
+            _ if lent => self.expr_str(part),
+            _ => self.plain_str(part),
+        }
     }
 
     /// The value itself, also where a `Vec` is used as a slice.
@@ -1939,7 +1949,7 @@ impl RustGen {
                         let c0 = self.expr_str(&args[0].expr);
                         let buf = self.expr_str_raw_ident(&args[1].expr);
                         let target = if self.names.mut_params.contains(&buf) { buf } else { format!("&mut {}", buf) };
-                        let cl = self.expr_str(&args[2].expr);
+                        let cl = self.chunk_closure(&args[2].expr);
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
                     if name == "view_mut" && args.len() == 1 {
@@ -2027,6 +2037,12 @@ impl RustGen {
                     let mut rendered_args = Vec::new();
                     for (idx, arg) in args.iter().enumerate() {
                         let expected_param = sig_params.and_then(|ps| ps.get(idx));
+                        if name == "tile_mma" && idx == 2 && sig_params.is_none() {
+                            // The runtime writes the product there.
+                            let out = CallArg { mode: ParamMode::Mut, ..arg.clone() };
+                            rendered_args.push(self.emit_call_arg(&out, None, None));
+                            continue;
+                        }
                         rendered_args.push(self.emit_call_arg(arg, expected_param, callee_tps));
                     }
                     let first = self.values_before_borrows(args, sig_params, &mut rendered_args);
@@ -2268,44 +2284,16 @@ impl RustGen {
                 g1.emit_block_body(blk);
                 format!("{{ {} }}", g1.out.trim())
             }
-            ExprKind::Closure { params, body } => {
-                let mv = if params.is_empty() { "move " } else { "" };
-                let mut inner = self.sub_gen();
-                let types = self.closure_types(expr, params.len());
-                let params: Vec<String> = params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        inner.names.hide(p);
-                        let Some(ty) = types.get(i) else {
-                            inner.nums.bind_unknown(p);
-                            return p.clone();
-                        };
-                        inner.nums.bind_param(&Param { name: p.clone(), mode: ParamMode::Move, ty: ty.clone(), span: expr.span }, &[]);
-                        if is_array_type(ty) {
-                            inner.names.arrays.insert(p.clone());
-                        }
-                        if matches!(ty, TypeExpr::Slice(_)) {
-                            inner.names.slice_params.insert(p.clone());
-                        }
-                        format!("{}: {}", p, rust_type_in_scope(ty, ParamMode::Move, &self.current_type_params))
-                    })
-                    .collect();
-                if let ExprKind::IfExpr { cond, then_blk, else_blk } = &body.kind {
-                    if matches!(cond.kind, ExprKind::Bool(true)) && else_blk.stmts.is_empty() && else_blk.tail.is_none() {
-                        inner.emit_block_body(then_blk);
-                        return format!("{}|{}| {{ {} }}", mv, params.join(", "), inner.out.trim());
-                    }
-                }
-                format!("{}|{}| ({})", mv, params.join(", "), inner.expr_str(body))
-            }
+            ExprKind::Closure { params, body } => self.closure_str(expr, params, body, None),
             ExprKind::Try(inner) => format!("({})?", self.expr_str(inner)),
         }
     }
 
     fn method_arg(&self, class: &str, method: &str, i: usize, arg: &CallArg) -> String {
         let ty = self.ty(&arg.expr);
-        if arg.mode == ParamMode::Mut {
+        if method == "dispatch_1d" && i == 3 {
+            self.chunk_closure(&arg.expr)
+        } else if arg.mode == ParamMode::Mut {
             self.emit_call_arg(arg, None, None)
         } else if !builtins::borrows_arg(class, method, i) {
             self.expr_str(&arg.expr)
@@ -2389,15 +2377,61 @@ impl RustGen {
         if before.is_empty() { s } else { format!("{{ {} }}", s) }
     }
 
-    /// The types of a closure's parameters, if all of them are known.
-    fn closure_types(&self, closure: &Expr, count: usize) -> Vec<TypeExpr> {
-        let Ty::Fn(params, ret) = self.ty(closure) else { return Vec::new() };
-        // Rust cannot tell which argument a returned slice comes from.
-        if params.len() != count || !params.iter().all(is_known) || matches!(**ret, Ty::Slice(_)) {
-            return Vec::new();
+    /// The types of a closure's parameters, where they are known.
+    fn closure_types(&self, closure: &Expr, count: usize) -> Vec<Option<TypeExpr>> {
+        match self.ty(closure) {
+            // Rust cannot tell which argument a returned slice comes from.
+            Ty::Fn(params, ret) if params.len() == count && !matches!(**ret, Ty::Slice(_)) => params.iter().map(|t| t.written()).collect(),
+            _ => vec![None; count],
         }
-        let complete = self.facts.is_complete(&self.current_fn_name);
-        params.iter().map(|t| t.written(complete)).collect::<Option<Vec<_>>>().unwrap_or_default()
+    }
+
+    /// `writes`: the parameter that the runtime lends to the closure as a `mut` slice.
+    fn closure_str(&self, closure: &Expr, params: &[String], body: &Expr, writes: Option<usize>) -> String {
+        let mv = if params.is_empty() { "move " } else { "" };
+        let mut inner = self.sub_gen();
+        let types = self.closure_types(closure, params.len());
+        let params: Vec<String> = params
+            .iter()
+            .zip(types)
+            .enumerate()
+            .map(|(i, (p, ty))| {
+                inner.names.hide(p);
+                if writes == Some(i) {
+                    inner.nums.bind_unknown(p);
+                    inner.names.mut_params.insert(p.clone());
+                    inner.names.slice_params.insert(p.clone());
+                    return p.clone();
+                }
+                let Some(ty) = ty else {
+                    inner.nums.bind_unknown(p);
+                    return p.clone();
+                };
+                inner.nums.bind_param(&Param { name: p.clone(), mode: ParamMode::Move, ty: ty.clone(), span: closure.span }, &[]);
+                if is_array_type(&ty) {
+                    inner.names.arrays.insert(p.clone());
+                }
+                if matches!(ty, TypeExpr::Slice(_)) {
+                    inner.names.slice_params.insert(p.clone());
+                }
+                format!("{}: {}", p, rust_type_in_scope(&ty, ParamMode::Move, &self.current_type_params))
+            })
+            .collect();
+        match closure_block(body) {
+            Some(b) => {
+                inner.emit_block_body(b);
+                format!("{}|{}| {{ {} }}", mv, params.join(", "), inner.out.trim())
+            }
+            None => format!("{}|{}| ({})", mv, params.join(", "), inner.expr_str(body)),
+        }
+    }
+
+    /// A closure that gets a `mut` slice from the runtime as its second argument.
+    fn chunk_closure(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Closure { params, body } => self.closure_str(e, params, body, Some(1)),
+            _ => self.expr_str(e),
+        }
     }
 
     /// `f(mut x, x + 1)` reads `x` before `f` may write it. Rust rejects that read once `&mut x` is
@@ -2563,7 +2597,11 @@ impl RustGen {
             matches!(&p.ty, TypeExpr::Named(n, a) if a.is_empty() && callee_tps.is_some_and(|s| s.contains(n)))
         });
         let expect_non_scalar_ref = expected.is_some_and(|p| !is_copy_value_type(&p.ty) && !expect_generic_param);
-        let raw = self.expr_str_raw_ident(&arg.expr);
+        // The `&` or `&mut` of a lent `Vec` is written here.
+        let raw = match &arg.expr.kind {
+            ExprKind::Ident(_) => self.expr_str_raw_ident(&arg.expr),
+            _ => self.plain_str(&arg.expr),
+        };
         let is_already_mut_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.mut_params.contains(n));
         let is_already_slice_param = matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.slice_params.contains(n) || self.names.refs.contains(n));
 

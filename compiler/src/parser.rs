@@ -812,7 +812,15 @@ impl Parser {
                     }
                     self.expect(&TokenKind::RBracket, "`]`");
                 }
-                TypeExpr::Named(name, args)
+                match (name.as_str(), args.len()) {
+                    // `Option[[]T]`: in `[]T?` the elements are options.
+                    ("Option", 1) => TypeExpr::Option(Box::new(args.remove(0))),
+                    ("Result", 2) => {
+                        let ok = Box::new(args.remove(0));
+                        TypeExpr::Result(ok, Box::new(args.remove(0)))
+                    }
+                    _ => TypeExpr::Named(name, args),
+                }
             }
         };
 

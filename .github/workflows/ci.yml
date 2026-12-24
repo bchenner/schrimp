@@ -122,6 +122,14 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/fuzz-release-diff.mjs --seed=1 --programs=40 --seconds=240
 
+      - name: What smp check accepts, rustc must accept (random typed programs)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240
+
+      - name: Programs with one mistake made on purpose must be rejected by smp check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/fuzz-check-rustc.mjs --wrong --seed=1 --programs=400 --seconds=60
+
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash

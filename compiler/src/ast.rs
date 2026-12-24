@@ -276,10 +276,18 @@ pub enum TypeExpr {
 }
 
 impl TypeExpr {
+    /// Whether `?` or `!` after the type belongs to all of it.
+    fn takes_a_sign(&self) -> bool {
+        matches!(self, TypeExpr::Named(..) | TypeExpr::Void)
+    }
+
     pub fn format(&self) -> String {
         match self {
             TypeExpr::Void => "void".to_string(),
             TypeExpr::Slice(inner) => format!("[]{}", inner.format()),
+            // `[]T?` is a slice of options, and `T??` cannot be read back.
+            TypeExpr::Option(inner) if !inner.takes_a_sign() => format!("Option[{}]", inner.format()),
+            TypeExpr::Result(ok, err) if !ok.takes_a_sign() => format!("Result[{},{}]", ok.format(), err.format()),
             TypeExpr::Option(inner) => format!("{}?", inner.format()),
             TypeExpr::Result(ok, err) => format!("{}!{}", ok.format(), err.format()),
             TypeExpr::Named(name, args) => {

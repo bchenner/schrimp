@@ -19,7 +19,6 @@ pub struct Facts {
     ownership: Ownership,
     consts: HashSet<String>,
     copy_types: HashSet<String>,
-    complete: HashSet<String>,
 }
 
 impl Facts {
@@ -46,11 +45,6 @@ impl Facts {
         self.consts.contains(name)
     }
 
-    /// The type of every expression in the function is known.
-    pub fn is_complete(&self, function: &str) -> bool {
-        self.complete.contains(function)
-    }
-
     /// Whether the type copies by itself, or is not known.
     pub fn copies(&self, t: &Ty) -> bool {
         match t {
@@ -75,7 +69,7 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
     let info = check_types(prog);
     let ownership = check_ownership(prog, &info);
     let mut prog = prog.clone();
-    let (mut consts, mut copy_types, mut all_known) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut consts, mut copy_types) = (HashSet::new(), HashSet::new());
     for item in &prog.items {
         let is_copy = |attrs: &[Attr]| attrs.iter().any(|a| a.name == "copy");
         match item {
@@ -94,13 +88,10 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
         if let Some(of) = info.types.get(&name) {
             let inside = |s: &(usize, usize)| body.span.start <= s.0 && s.1 <= body.span.end;
             let complete = of.iter().filter(|(s, _)| inside(s)).all(|(_, t)| is_known(t));
-            if complete {
-                all_known.insert(name.clone());
-            }
             Types { of, complete }.block(body);
         }
     }
-    (prog, Facts { types: info, ownership, consts, copy_types, complete: all_known })
+    (prog, Facts { types: info, ownership, consts, copy_types })
 }
 
 /// The value may be a variable itself. In Rust that may be a reference to a `Vec`.

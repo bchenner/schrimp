@@ -764,7 +764,8 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
         "Option" | "Result" => method == "expect" || method == "expect_err",
         "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
         "Vec" | "[]" => i == 0 && method == "contains",
-        _ => false,
+        "Io" => method == "send" || (method == "recv" && i == 0),
+        _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
     }
 }
 
