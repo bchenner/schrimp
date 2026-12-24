@@ -22,6 +22,11 @@ pub fn emit_wgsl(prog: &Program) -> String {
     module(prog, &k, &kernels, title)
 }
 
+/// A kernel may be called `mix`. That hides the `mix` of WGSL, which then must have no use in the shader.
+pub fn name_is_in_the_way(prog: &Program, kernel: &str) -> bool {
+    emit_wgsl(prog).split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| *w == kernel).count() > 1
+}
+
 /// Emits standalone `@group(0)` WGSL shader strings keyed by kernel name (for direct wgpu dispatch).
 pub fn emit_wgsl_per_kernel(prog: &Program) -> Vec<(String, String)> {
     let k = lower_kernels(prog, &check_types(prog));

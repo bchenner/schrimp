@@ -796,7 +796,8 @@ impl<'a> Lower<'a> {
         if sig.ret != TypeExpr::Void {
             let _ = self.no::<()>(sig.span, "a return value of a kernel", "write the result into a `mut` slice");
         }
-        if is_wgsl_name(&sig.name) {
+        // A kernel keeps its name, by which the host finds it. `name_is_in_the_way` looks at the other names of WGSL.
+        if has_word(WGSL_WORDS, &sig.name) || is_ours(&sig.name) {
             let msg = format!("the name of the kernel `{}` is taken in WGSL", sig.name);
             let _ = self.report::<()>(NOT_FOR_GPU, msg, sig.span, format!("call it `{}_kernel`", sig.name.trim_start_matches('_')));
         }

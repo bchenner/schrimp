@@ -4,8 +4,8 @@ use crate::ast::*;
 use crate::autodiff::check_autodiff;
 use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
 use crate::ast_walk::{Visit, comptime_fns_called, overlap, place_name, place_root, walk_block};
-use crate::codegen_wgsl::{constants_in, wgsl_const};
-use crate::kernel_ir::lower_kernels;
+use crate::codegen_wgsl::{constants_in, name_is_in_the_way, wgsl_const};
+use crate::kernel_ir::{NOT_FOR_GPU, is_wgsl_name, lower_kernels};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Severity, Span, json_str};
 use crate::declarations::check_declarations;
@@ -670,6 +670,13 @@ pub fn check_program_with_options(
         }
     }
     diags.extend(fresh);
+    if !diags.iter().any(|d| d.severity == Severity::Error) {
+        for f in kernels.fns.iter().filter(|f| f.is_kernel && is_wgsl_name(&f.name) && name_is_in_the_way(prog, &f.name)) {
+            let msg = format!("the kernel `{0}` hides the `{0}` of WGSL, which the shader calls", f.name);
+            let at = prog.items.iter().find_map(|i| if let Item::Fn(d) = i { (d.sig.name == f.name).then_some(d.sig.span) } else { None });
+            diags.push(Diagnostic::error(NOT_FOR_GPU, msg, at.unwrap_or_default(), format!("call it `{}_kernel`", f.name)));
+        }
+    }
 
     diags
 }
