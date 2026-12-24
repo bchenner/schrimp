@@ -18,7 +18,8 @@
   - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `decreases` `ghost` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
 - **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `schrimp fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
-- **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`.
+- **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
+- **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
 
 ### Minimal EBNF Core
 
@@ -64,16 +65,26 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+
+### Constants, Tables and `comptime`
+
+- `const N: usize = 16;`, `const NAME: str = "x";`, and tables as slices: `const PRIMES: []u32 = [2, 3, 5];`, also of slices and of structs. A table is part of the program: using it costs no allocation. Constants may use each other in any order. They own no memory (`CMP006`: no `Vec`, and `str` only as the whole constant), and nothing changes them (`OWN003`).
+- `comptime { ... }` and `const` values run in the compiler, and can call `comptime fn`s: `const CRC: []u32 = crc_table();`. They use numbers, bools, strings, structs, arrays and `Vec`s (`vec_new`, `vec_filled`, `push`, `len`, `swap`, `clear`), `if`, `match`, loops, shifts, `wrapping_add/sub/mul`, and `min max clamp abs sqrt floor ceil round trunc fract`. Without I/O, and without functions whose result differs between platforms, such as `sin`, `pow` and `exp` (`CMP001`).
+- The value is the one the same code gives at run time: integers overflow at the end of their type (`CMP005`, where run time would trap), `f32` rounds like `f32`. `usize` counts as 64 bits.
+- A run may take 100,000 steps (`CMP002`). `@comptime_fuel(N)` on the function around it, or on a `comptime fn` it calls, allows more, up to 10,000,000.
+- A `comptime fn` can be called at run time as well, unless it returns a slice of its own (`OWN006`).
 
 ### Bit Operations (CPU)
 
-The grammar has no `<<` and `>>`. The binary operators `&`, `|` and `^` work on every integer type.
+`&`, `|`, `^`, `<<` and `>>` work on every integer type, `&`, `|` and `^` also on `bool`. All of them, and `%`, have a compound assignment: `h ^= h << 13;`.
 
-- **Shifts:** `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64`; `k` is a `u32`. `shr_i32` and `shr_i64` copy the sign bit. A `k` that is not below the width traps in a debug and in a `--release` build, and is `CMP005` in `comptime`. A constant `k` leaves no test behind. GPU kernels have the 32-bit ones only, and `k` is not checked there.
+- **Shifts:** `x << k` and `x >> k` have the type of `x`; `k` may have any other integer type. Bits that do not fit are dropped, and `>>` of a signed number copies the sign. A `k` that is negative or not below the width of `x` traps in a debug and in a `--release` build. A literal one is `TYP006`, in `comptime` it is `CMP005`. A literal `k` leaves no test behind. GPU kernels do not check `k`. `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64` do the same with a `k` of type `u32`.
+- **Order, from loose to tight:** `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in C, `a & 1 == 0` means `a & (1 == 0)`, which is a type error: write `(a & 1) == 0`.
 - **Methods of every integer type:** `rotate_left(k)`, `rotate_right(k)` (modulo the width, never trap), `leading_zeros()`, `trailing_zeros()`, `count_ones()` (result `u32`; both zero counts of `0` are the width), `swap_bytes()`, `wrapping_add(y)`, `wrapping_sub(y)`, `wrapping_mul(y)`, `wrapping_neg()`, `saturating_add(y)`, `saturating_sub(y)`.
 - **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
-- A method needs a receiver of a known type: write `let h: u32 = 5;`, not `let h = 5;`, before `h.wrapping_mul(3)`.
-- `@verify` knows the result of a shift by a constant amount and the range of the other results. A shift amount that may reach the width is `OVF001` under `@verify(arith)`.
+- `let h = 5;` and `for i in 0..5` have the type their use gives them anywhere in the function, also after `h.wrapping_mul(3)`. A number that nothing fixes is an `i32` or an `f64`.
+- `@verify` knows the result of `>>` by a constant amount and the range of the other results. A shift amount that may reach the width is `OVF001` under `@verify(arith)`.
 
 ### SIMD Vectors (CPU)
 
@@ -105,7 +116,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 **Three hard rules (why there are zero `'a` lifetimes and zero `Pin`):**
 1. **Second-class borrows:** Borrowed views (`[]T`, `View[...]`, read/`mut` params) **cannot** be stored inside heap structs or returned past their lexical scope. Subscript projections (`a[i]`) mutably borrow in place.
-2. **Explicit deep copy:** Plain scalars/small PODs (`@copy`) copy implicitly; heap buffers (`Vec`, `Buf`, `Arena`) require explicit `copy(x)` so agents never hide accidental O(N) clones.
+2. **Explicit deep copy:** Numbers, `Vec2..4` and SIMD vectors copy when used. A struct or enum does so if it is marked `@copy`, which needs every field to be such a value (`OWN005`). Everything else needs `copy(x)`, so agents never hide accidental O(N) clones; `copy` of a slice or of `xs[a..b]` gives a `Vec`.
 3. **Opt-in `@linear` resources:** Standard values drop deterministically at scope end (RAII). Types marked `@linear` (e.g., `Fence`, `GpuGraph`, `Scope`, `Cap`) **must** be explicitly consumed—forbidding silent leaks and unlocking sound non-`'static` stack-borrowing concurrency.
 
 ---
@@ -142,14 +153,14 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 ## 6. Contracts, Formal Verification Engine, Proof-Carrying Bundles & Oracles
 
 - **Pure Contracts, Loop/Struct Invariants, `decreases` & Ghost Specs (v0.7):**
-  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions).
+  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions). Every build tests `req` at the entry of a function, and a call from a verified function that proved it goes past the test. `ens` is tested in debug builds only.
   - Zero-cost proof layer: `ghost let x = ...;`, `ghost { ... }` (`GHO001` strictly prevents ghost-to-runtime dataflow), `proof_assert(cond)` (`PAS001`), and pure `@total` `@lemma` functions (`LEM001`), all completely erased from runtime codegen.
 - **What a proof covers.** A function with `@verify` is accepted only when all of this is proved. `--release` then drops the checks that the proof makes needless.
   - `@verify(bounds)`: every index into a slice or `Vec`, SIMD loads and stores, every integer `/` and `%` (divisor not zero), the `req` of every call, `inv`, `decreases`, `ens` and `proof_assert`.
   - `@verify(bounds, arith)`: also every integer `+ - *` and unary `-`, the compound forms on every target (`x += 1`, `hist[i] += 1`, `p.count -= 1`), `/` of the lowest value by -1, `as` between integers (the value must fit), and shift amounts.
   - The verifier reads code as it runs: `as` to a type that may not hold the value gives an unknown value of that type, an inner `let` is a new variable, and `usize` may have 32 bits (wasm32) or 64.
   - What it has no model for (a closure, the result of a call without `ens`, the elements of a slice after a call got it as `mut`) counts as an unknown value of its type. It may refuse a function that is right; write a guard, a `req` or an `inv` then.
-  - A part of a slice (`xs[a..b]`), `Arena`, textures and library calls keep their own run-time checks.
+  - A part of a slice (`xs[a..b]`) is a slice whose length is known when its ends are. Steps, more than one dimension, `Arena`, textures and library calls keep their own run-time checks.
 - **Embedded Zero-Dep `QF_UFLIA` + Interval + McCormick SMT Engine & `--solver=builtin|z3|both`:**
   - Pure-Rust Dutertre–de Moura sparse Simplex (`ExactInt` `i128` + `BigInt` overflow promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + MVS Passive SSA VCGen (`BND001`, `OVF001`, `DIV001`, `REQ001`, `ENS001`, `INV001–002`, `DEC001–002`, `PAS001`, `VAC001`, `TOT001`).
   - Parallel declaration verification (`std::thread::scope`) + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`, tracking transitive callee signatures, `struct inv`, `const`, and solver fingerprint). Only `smp verify` reads the cache; `smp check` and `smp build` prove anew. The key leaves out positions, so after an edit of layout or comments a cached report may name old lines.
@@ -174,8 +185,8 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 - **Working v0.7 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary, embedded `QF_UFLIA` SMT solver, Salsa incremental DB + Typed Mid-IR + Register VM):**
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
-  - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (`comptime fn` / `comptime { ... }`, `sizeof`/`alignof`, zero I/O, `CMP001–005`).
-  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`).
+  - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (see *Constants, Tables and `comptime`*; `sizeof`/`alignof`, zero I/O, `CMP001–006`).
+  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`). An end past the slice is cut off and a negative end counts from the back. Without a step, `xs[a..b]` is a slice itself: pass it as `[]T`, also as `f(mut xs[a..b])`. Two parts of one slice in one call are `OWN001` if one is `mut`.
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
   - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).
   - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), 128-bit SIMD vectors (see *SIMD Vectors*), and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
@@ -204,7 +215,7 @@ mod video;use std::gpu{Buf,Dev,Gpu,View};
 sealed spec BlendSpec{gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0 @ref(blend_cpu)@prec(ulp<=1)}
 fn blend_cpu[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32){for i:Index[N] in 0..N{let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
 gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0{for i:Index[N] in tile::range(N){let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
-pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut do=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut do.view(),t);g.down(move do)}).join()}
+pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut dst=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut dst.view(),t);g.down(move dst)}).join()}
 ```
 
 ### Same Code After `Schrimp fmt --human` (Zero Semantic Diff)
@@ -254,9 +265,9 @@ pub fn render_frame[const N: usize](
   gpu.graph(|g| {
     let da = g.up(move a);
     let db = g.up(move b);
-    let mut do = g.alloc[u8, [N]]();
-    g.launch(blend, da.view(), db.view(), mut do.view(), t);
-    g.down(move do)
+    let mut dst = g.alloc[u8, [N]]();
+    g.launch(blend, da.view(), db.view(), mut dst.view(), t);
+    g.down(move dst)
   }).join()
 }
 ```

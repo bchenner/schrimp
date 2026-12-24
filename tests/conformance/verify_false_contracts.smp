@@ -1,3 +1,7 @@
+//! reject BND001 x4
+//! reject ENS001 x6
+//! reject INV001 x2
+//! reject REQ001 x3
 mod verify_false_contracts;
 // A contract is a promise: it is checked where it is given and only then used.
 

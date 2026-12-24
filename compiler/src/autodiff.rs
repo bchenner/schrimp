@@ -150,7 +150,10 @@ fn check_diff_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
             }
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Ret { value: None, .. } => {}
             Stmt::Let { value, .. } => check_diff_expr(value, fn_name, diags),
-            Stmt::Assign { target, value, .. } => {
+            Stmt::Assign { target, op, value, span } => {
+                if !matches!(op.bin(), None | Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)) {
+                    not_differentiable(*span, &format!("`{}`", op.as_str()), fn_name, diags);
+                }
                 if !matches!(target.kind, ExprKind::Ident(_)) {
                     not_differentiable(target.span, "an assignment to a field or an element", fn_name, diags);
                 }
@@ -313,6 +316,7 @@ fn emit_fwd_block(out: &mut String, blk: &Block, indent: usize, diff_vars: &mut 
                         AssignOp::Sub => format!("dual_sub({}, {})", lhs, rhs),
                         AssignOp::Mul => format!("dual_mul({}, {})", lhs, rhs),
                         AssignOp::Div => format!("dual_div({}, {})", lhs, rhs),
+                        _ => unreachable!("AD005 stops a build with `{}` in a `@diff` function", op.as_str()),
                     };
                     out.push_str(&format!("{}{} = {};\n", pad, lhs, expr));
                 }
@@ -486,6 +490,7 @@ impl AnfBuilder {
                             AssignOp::Sub => self.push_op(AnfOp::Sub(prev, rhs)),
                             AssignOp::Mul => self.push_op(AnfOp::Mul(prev, rhs)),
                             AssignOp::Div => self.push_op(AnfOp::Div(prev, rhs)),
+                            _ => unreachable!("AD005 stops a build with `{}` in a `@diff` function", op.as_str()),
                         };
                         self.var_map.insert(lhs.clone(), next);
                     }

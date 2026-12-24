@@ -91,8 +91,9 @@ impl SiteWitness {
             .map(|v| format!("(declare-const {v} Int)(assert (>= {v} 0))"))
             .collect();
         let vc_text = format!(
-            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_i) (<= smp_i smp_last)))(assert (< {last} smp_len))(assert (not (and (<= 0 {at}) (< {at} smp_len))))(check-sat)",
+            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_i) (<= smp_i smp_last)))(assert (< {last} smp_len))(assert (not (and (<= 0 {first}) (< {at} smp_len))))(check-sat)",
             last = check.index.smt(loop_var, "smp_last"),
+            first = check.index.minus(check.lanes - 1).smt(loop_var, "smp_i"),
             at = check.index.smt(loop_var, "smp_i"),
         );
         Self {

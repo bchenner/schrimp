@@ -371,6 +371,17 @@ fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
 // a release build. A constant amount leaves no test behind. `shr_i32` and `shr_i64` copy the sign bit.
 #[cold] #[inline(never)] const fn __smp_bad_shift() -> ! { panic!("shift amount is not below the width of the value") }
 #[inline(always)] const fn __smp_shift_by(s: u32, bits: u32) -> u32 { if s >= bits { __smp_bad_shift() } s }
+// `x << k` and `x >> k` for an amount that may be too large. The amount can have another type than `x`.
+trait SmpShift { const WIDTH: u32; fn amount(&self) -> u32; }
+impl<T: SmpShift> SmpShift for &T { const WIDTH: u32 = T::WIDTH; #[inline(always)] fn amount(&self) -> u32 { (**self).amount() } }
+macro_rules! __smp_shift_int { ($($t:ty)*) => { $(impl SmpShift for $t {
+    const WIDTH: u32 = <$t>::BITS;
+    #[inline(always)] fn amount(&self) -> u32 { u32::try_from(*self).unwrap_or(u32::MAX) }
+})* } }
+__smp_shift_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+#[inline(always)] fn __smp_shift_ok<T: SmpShift, K: SmpShift>(_: &T, k: &K) { if k.amount() >= T::WIDTH { __smp_bad_shift() } }
+#[inline(always)] fn __smp_shl<T: SmpShift + std::ops::Shl<u32, Output = T>, K: SmpShift>(x: T, k: K) -> T { __smp_shift_ok(&x, &k); x << k.amount() }
+#[inline(always)] fn __smp_shr<T: SmpShift + std::ops::Shr<u32, Output = T>, K: SmpShift>(x: T, k: K) -> T { __smp_shift_ok(&x, &k); x >> k.amount() }
 #[inline(always)] const fn shl_u32(x: u32, s: u32) -> u32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
 #[inline(always)] const fn shr_u32(x: u32, s: u32) -> u32 { x.wrapping_shr(__smp_shift_by(s, 32)) }
 #[inline(always)] const fn shl_i32(x: i32, s: u32) -> i32 { x.wrapping_shl(__smp_shift_by(s, 32)) }
@@ -430,7 +441,6 @@ fn norm3(v: Vec3) -> Vec3 { let l = len3(v); if l > 0.0 { scale_v3(v, 1.0 / l) }
 fn cross3(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
 fn mix_v3(a: Vec3, b: Vec3, t: f32) -> Vec3 { Vec3 { x: mix_f32(a.x, b.x, t), y: mix_f32(a.y, b.y, t), z: mix_f32(a.z, b.z, t) } }
 fn clamp_v3(v: Vec3, lo: f32, hi: f32) -> Vec3 { Vec3 { x: clamp_f32(v.x, lo, hi), y: clamp_f32(v.y, lo, hi), z: clamp_f32(v.z, lo, hi) } }
-fn copy<T: Clone>(x: &T) -> T { x.clone() }
 
 #[derive(Clone, Debug, PartialEq)] pub struct Signal<T> { val: T, ver: u64 }
 impl<T: PartialEq + Clone> Signal<T> {
@@ -659,6 +669,10 @@ fn dense_arena_new<T: Clone>() -> DenseArena<T> { DenseArena::new() }
 
 // Zero-copy multidimensional StridedView + Broadcasting
 fn __smp_norm_idx(x: isize, len: isize) -> isize { if x < 0 { len + x } else { x } }
+#[inline(always)]
+fn __smp_slice_end<T: Copy + Default + PartialOrd + TryInto<isize>>(x: T) -> isize {
+    x.try_into().unwrap_or(if x < T::default() { isize::MIN } else { isize::MAX }).clamp(isize::MIN / 2, isize::MAX / 2)
+}
 fn __smp_slice_axis(
     offset: usize, len: usize, p_stride: isize,
     start_opt: Option<isize>, end_opt: Option<isize>, step: isize, inclusive: bool,
@@ -688,14 +702,32 @@ fn __smp_slice_axis(
     }
 }
 
+/// `xs[a..b]` without a step: the elements are next to each other, so it is a slice itself.
+pub trait SmpPart {
+    type Item;
+    fn __smp_part(&self, s: Option<isize>, e: Option<isize>, inc: bool) -> &[Self::Item];
+    fn __smp_part_mut(&mut self, s: Option<isize>, e: Option<isize>, inc: bool) -> &mut [Self::Item];
+}
+impl<T> SmpPart for [T] {
+    type Item = T;
+    fn __smp_part(&self, s: Option<isize>, e: Option<isize>, inc: bool) -> &[T] {
+        let (at, n, _) = __smp_slice_axis(0, self.len(), 1, s, e, 1, inc);
+        &self[at..at + n]
+    }
+    fn __smp_part_mut(&mut self, s: Option<isize>, e: Option<isize>, inc: bool) -> &mut [T] {
+        let (at, n, _) = __smp_slice_axis(0, self.len(), 1, s, e, 1, inc);
+        &mut self[at..at + n]
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StridedView1<'a, T> { pub data: &'a [T], pub offset: usize, pub len: usize, pub stride: isize }
 impl<'a, T: Copy> StridedView1<'a, T> {
-    pub fn at(&self, i: usize) -> T {
-        assert!(i < self.len, "StridedView1 index out of bounds");
-        let phys = (self.offset as isize) + (i as isize) * self.stride;
-        self.data[phys as usize]
-    }
+    fn __smp_part(&self, s: Option<isize>, e: Option<isize>, inc: bool) -> Self { self.slice(s, e, 1, inc) }
+    fn __smp_as_v1(&self) -> Self { *self }
+    /// `copy(xs[a..b:2])`: an owned `Vec`, not a second view.
+    pub fn to_owned(&self) -> Vec<T> { self.to_vec() }
+    pub fn at(&self, i: usize) -> T { self[i] }
     pub fn slice(&self, s: Option<isize>, e: Option<isize>, st: isize, inc: bool) -> Self {
         let (offset, len, stride) = __smp_slice_axis(self.offset, self.len, self.stride, s, e, st, inc);
         Self { data: self.data, offset, len, stride }
@@ -704,9 +736,18 @@ impl<'a, T: Copy> StridedView1<'a, T> {
     pub fn to_vec(&self) -> Vec<T> { (0..self.len).map(|i| self.at(i)).collect() }
 }
 
+impl<T> std::ops::Index<usize> for StridedView1<'_, T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        assert!(i < self.len, "StridedView1 index out of bounds");
+        &self.data[((self.offset as isize) + (i as isize) * self.stride) as usize]
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StridedView2<'a, T> { pub data: &'a [T], pub offset: usize, pub rows: usize, pub cols: usize, pub row_stride: isize, pub col_stride: isize }
 impl<'a, T: Copy> StridedView2<'a, T> {
+    pub fn to_owned(&self) -> Vec<T> { self.to_vec() }
     pub fn at(&self, r: usize, c: usize) -> T {
         assert!(r < self.rows && c < self.cols, "StridedView2 index out of bounds");
         let phys = (self.offset as isize) + (r as isize) * self.row_stride + (c as isize) * self.col_stride;
@@ -737,7 +778,6 @@ impl<T: Copy> SmpAsView1<T> for Vec<T> { fn __smp_as_v1(&self) -> StridedView1<'
 impl<T: Copy> SmpAsView1<T> for [T] { fn __smp_as_v1(&self) -> StridedView1<'_, T> { view_1d(self) } }
 impl<T: Copy> SmpAsView1<T> for &[T] { fn __smp_as_v1(&self) -> StridedView1<'_, T> { view_1d(self) } }
 impl<T: Copy> SmpAsView1<T> for &mut [T] { fn __smp_as_v1(&self) -> StridedView1<'_, T> { view_1d(self) } }
-impl<'a, T: Copy> SmpAsView1<T> for StridedView1<'a, T> { fn __smp_as_v1(&self) -> StridedView1<'_, T> { *self } }
 fn view_2d<T: Copy>(data: &[T], rows: usize, cols: usize) -> StridedView2<'_, T> {
     assert!(rows * cols <= data.len(), "view_2d shape exceeds buffer");
     StridedView2 { data, offset: 0, rows, cols, row_stride: cols as isize, col_stride: 1 }
@@ -1389,6 +1429,10 @@ mod __smp_simd {
                 #[inline(always)] pub fn new($($p: $t),+) -> Self { Self::of([$($p),+]) }
                 #[inline(always)] pub fn load(xs: &[$t], at: usize) -> Self { Self::of(*window(xs, at)) }
                 #[inline(always)] pub fn store(self, xs: &mut [$t], at: usize) { *window_mut(xs, at) = self.out().arr(); }
+                /// # Safety: all lanes must be inside `xs`.
+                #[inline(always)] pub unsafe fn load_unchecked(xs: &[$t], at: usize) -> Self { Self::of(unsafe { *xs.as_ptr().add(at).cast() }) }
+                /// # Safety: all lanes must be inside `xs`.
+                #[inline(always)] pub unsafe fn store_unchecked(self, xs: &mut [$t], at: usize) { unsafe { *xs.as_mut_ptr().add(at).cast() = self.out().arr() } }
                 #[inline(always)] pub fn lane(self, i: usize) -> $t { Self::one_nan(self.arr()[i]) }
                 #[inline(always)] pub fn with_lane(self, i: usize, x: $t) -> Self { let mut a = self.arr(); a[i] = x; Self::of(a) }
             }

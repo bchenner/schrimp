@@ -1,3 +1,8 @@
+//! reject BND001 x10
+//! reject DEC002 x2
+//! reject INV002 x2
+//! reject OVF001 x2
+//! reject PAS001 x2
 mod verify_false_loops;
 // What is true after a loop, and at the start of each round.
 

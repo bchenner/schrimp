@@ -7,7 +7,7 @@ Universal operating manual for AI coding agents (Claude, Codex, Gemini, OpenCode
 - **Zero lifetimes, zero GC, zero ambient authority:**
   - Ownership is **Mutable Value Semantics (MVS)**: read borrow (default), `mut x` (`noalias`), `move x`, `out x`. Never write `'a` lifetimes or `Pin`.
   - No global `fs`/`net`/`env`/`clock`/`rand`/`gpu`. Privileged or nondeterministic ops require explicit `cap` parameters allowed by `Schrimp.toml`.
-  - Use `shl_T(x, k)` / `shr_T(x, k)` with `T` = `u32 i32 u64 i64` for bit shifts (LL(1) grammar reserves `<<`/`>>`). A `k` not below the width traps.
+  - `x << k` and `x >> k` have the type of `x`; a `k` not below the width traps. `<<` binds looser than `+` and tighter than `<`; `&` binds looser than `==`, so write `(a & 1) == 0`.
   - Use `assert(cond, "msg")` in `test` blocks; use `proof_assert(cond)` for zero-cost static proof hints.
 
 ## Mandatory Inner Loop (Every Edit)

@@ -84,3 +84,19 @@ pub fn quotient(xs: []usize, m: u32) usize req (m as usize) < xs.len {
 //= typed_later(true) -> -5
 //= typed_later(false) -> 200
 pub fn typed_later(c: bool) i32 { let x: i32 = if c { 0 - 5 } else { 100 + 100 }; ret x; }
+@verify(bounds, arith)
+//= flag() -> 1048576
+pub fn flag() u32 { let x: u32 = 1 << 20; ret x; }
+@verify(bounds, arith)
+//= scaled([1, 2, 3, 4, 5], 1) -> 5
+pub fn scaled(xs: []u32, i: u32) u32 req i < 2 && xs.len > 4 { ret xs[(i << 2) as usize]; }
+// A part of a slice is a slice, and a copy has the length of the original.
+@verify(bounds)
+//= middle([1, 2, 3, 4, 5]) -> 6
+pub fn middle(xs: []u32) u32 req xs.len >= 4 { let p = xs[1..4]; ret p[0] + p[2]; }
+@verify(bounds)
+//= put_in_part([1, 2, 3]) -> 3; xs=[1, 9, 3]
+pub fn put_in_part(mut xs: []u32) u32 req xs.len > 2 { put(mut xs[0..2], 1, 9); ret xs[2]; }
+@verify(bounds)
+//= copied([4, 5, 6], 2) -> 6
+pub fn copied(xs: []u32, i: usize) u32 req i < xs.len { let v: Vec[u32] = copy(xs); ret v[i]; }

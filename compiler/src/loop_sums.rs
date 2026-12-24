@@ -153,7 +153,7 @@ impl Walk {
     fn step(&self, name: &str, op: AssignOp, value: &Expr, span: Span) -> Option<Step> {
         let is_total = |e: &Expr| matches!(&e.kind, ExprKind::Ident(n) if n == name);
         let (op, amount, span) = match (op, &value.kind) {
-            (AssignOp::Add | AssignOp::Sub, _) => (ArithOp::of_assign(op)?, value, span),
+            (AssignOp::Add | AssignOp::Sub, _) => (ArithOp::of_bin(op.bin()?)?, value, span),
             (AssignOp::Set, ExprKind::Binary(b @ (BinOp::Add | BinOp::Sub), l, r)) => {
                 let amount = if is_total(l) {
                     r

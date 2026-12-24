@@ -159,9 +159,13 @@ impl Parser {
         }
 
         while !self.at(&TokenKind::Eof) {
+            let before = self.pos;
             match self.parse_item() {
                 Some(it) => items.push(it),
                 None => self.sync_item(),
+            }
+            if self.pos == before {
+                self.advance();
             }
         }
 
@@ -169,6 +173,7 @@ impl Parser {
             mod_name,
             uses,
             items,
+            imported: 0,
         }
     }
 
@@ -555,19 +560,30 @@ impl Parser {
         }
     }
 
+    /// The signatures between the braces of `spec` and `plugin interface`.
+    fn parse_sigs(&mut self) -> Vec<FnSig> {
+        let mut sigs = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let before = self.pos;
+            let attrs = self.parse_attrs();
+            let is_pub = self.eat(&TokenKind::Pub);
+            sigs.push(self.parse_fn_sig(attrs, is_pub));
+            self.eat(&TokenKind::Semi);
+            // No signature can start here: without this the loop would report the same token forever.
+            if self.pos == before {
+                break;
+            }
+        }
+        sigs
+    }
+
     fn parse_spec(&mut self) -> SpecDecl {
         let start = self.peek().span;
         let is_sealed = self.eat(&TokenKind::Sealed);
         self.expect(&TokenKind::Spec, "`spec`");
         let (name, _) = self.expect_ident();
         self.expect(&TokenKind::LBrace, "`{`");
-        let mut sigs = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            let attrs = self.parse_attrs();
-            let is_pub = self.eat(&TokenKind::Pub);
-            sigs.push(self.parse_fn_sig(attrs, is_pub));
-            self.eat(&TokenKind::Semi);
-        }
+        let sigs = self.parse_sigs();
         let end = self.expect(&TokenKind::RBrace, "`}`");
         SpecDecl {
             is_sealed,
@@ -582,13 +598,7 @@ impl Parser {
         self.expect(&TokenKind::Interface, "`interface`");
         let (name, _) = self.expect_ident();
         self.expect(&TokenKind::LBrace, "`{`");
-        let mut sigs = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            let attrs = self.parse_attrs();
-            let is_pub = self.eat(&TokenKind::Pub);
-            sigs.push(self.parse_fn_sig(attrs, is_pub));
-            self.eat(&TokenKind::Semi);
-        }
+        let sigs = self.parse_sigs();
         let end = self.expect(&TokenKind::RBrace, "`}`");
         PluginInterfaceDecl {
             name,
@@ -861,6 +871,12 @@ impl Parser {
                         TokenKind::MinusEq => Some(AssignOp::Sub),
                         TokenKind::StarEq => Some(AssignOp::Mul),
                         TokenKind::SlashEq => Some(AssignOp::Div),
+                        TokenKind::PercentEq => Some(AssignOp::Mod),
+                        TokenKind::AmpEq => Some(AssignOp::BitAnd),
+                        TokenKind::PipeEq => Some(AssignOp::BitOr),
+                        TokenKind::CaretEq => Some(AssignOp::BitXor),
+                        TokenKind::ShlEq => Some(AssignOp::Shl),
+                        TokenKind::ShrEq => Some(AssignOp::Shr),
                         _ => None,
                     };
                     if let Some(op) = assign_op {
@@ -949,6 +965,23 @@ impl Parser {
             else_blk,
             span: start.merge(end),
         }
+    }
+
+    /// `if a { x } else if b { y } else { z }` as a value: every branch gives one, so `else` is required.
+    fn parse_if_expr(&mut self) -> Expr {
+        let start = self.expect(&TokenKind::If, "`if`");
+        let cond = self.parse_expr(false);
+        let then_blk = self.parse_block();
+        self.expect(&TokenKind::Else, "`else` in if-expression");
+        let else_blk = if self.at(&TokenKind::If) {
+            let nested = self.parse_if_expr();
+            let span = nested.span;
+            Block { stmts: Vec::new(), tail: Some(Box::new(nested)), span }
+        } else {
+            self.parse_block()
+        };
+        let span = start.merge(else_blk.span);
+        Expr { kind: ExprKind::IfExpr { cond: Box::new(cond), then_blk, else_blk }, span }
     }
 
     fn parse_while(&mut self) -> Stmt {
@@ -1050,11 +1083,13 @@ impl Parser {
             TokenKind::LtEq => Some((13, 14, BinOp::Le)),
             TokenKind::Gt => Some((13, 14, BinOp::Gt)),
             TokenKind::GtEq => Some((13, 14, BinOp::Ge)),
-            TokenKind::Plus => Some((15, 16, BinOp::Add)),
-            TokenKind::Minus => Some((15, 16, BinOp::Sub)),
-            TokenKind::Star => Some((17, 18, BinOp::Mul)),
-            TokenKind::Slash => Some((17, 18, BinOp::Div)),
-            TokenKind::Percent => Some((17, 18, BinOp::Mod)),
+            TokenKind::Shl => Some((15, 16, BinOp::Shl)),
+            TokenKind::Shr => Some((15, 16, BinOp::Shr)),
+            TokenKind::Plus => Some((17, 18, BinOp::Add)),
+            TokenKind::Minus => Some((17, 18, BinOp::Sub)),
+            TokenKind::Star => Some((19, 20, BinOp::Mul)),
+            TokenKind::Slash => Some((19, 20, BinOp::Div)),
+            TokenKind::Percent => Some((19, 20, BinOp::Mod)),
             _ => None,
         }
     }
@@ -1135,7 +1170,7 @@ impl Parser {
                 };
                 continue;
             }
-            if self.at(&TokenKind::As) && 19 >= min_bp {
+            if self.at(&TokenKind::As) && 21 >= min_bp {
                 self.advance();
                 let ty = self.parse_type();
                 let end = self.tokens[self.pos.saturating_sub(1)].span;
@@ -1241,7 +1276,7 @@ impl Parser {
             }
             TokenKind::Minus => {
                 self.advance();
-                let rhs = self.parse_bp(20, allow_struct);
+                let rhs = self.parse_bp(22, allow_struct);
                 let span = tok.span.merge(rhs.span);
                 Expr {
                     kind: ExprKind::Unary(UnOp::Neg, Box::new(rhs)),
@@ -1250,7 +1285,7 @@ impl Parser {
             }
             TokenKind::Bang => {
                 self.advance();
-                let rhs = self.parse_bp(20, allow_struct);
+                let rhs = self.parse_bp(22, allow_struct);
                 let span = tok.span.merge(rhs.span);
                 Expr {
                     kind: ExprKind::Unary(UnOp::Not, Box::new(rhs)),
@@ -1281,22 +1316,7 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
-            TokenKind::If => {
-                self.advance();
-                let cond = self.parse_expr(false);
-                let then_blk = self.parse_block();
-                self.expect(&TokenKind::Else, "`else` in if-expression");
-                let else_blk = self.parse_block();
-                let span = tok.span.merge(else_blk.span);
-                Expr {
-                    kind: ExprKind::IfExpr {
-                        cond: Box::new(cond),
-                        then_blk,
-                        else_blk,
-                    },
-                    span,
-                }
-            }
+            TokenKind::If => self.parse_if_expr(),
             TokenKind::Match => self.parse_match(),
             TokenKind::Comptime if matches!(self.peek_at(1).kind, TokenKind::LBrace) => {
                 self.advance();

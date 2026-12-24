@@ -1,3 +1,6 @@
+//! reject BND001 x2
+//! reject DIV001 x2
+//! reject OVF001 x11
 mod verify_false_assign;
 // `x += y` overflows like `x + y`, whatever `x` is.
 struct Count { n: u32, small: u8 }

@@ -1,3 +1,6 @@
+//! reject BND001 x15
+//! reject ENS001 x2
+//! reject INV002 x1
 mod verify_false_names;
 // A `let` in an inner block is a variable of its own, inside the block and after it.
 

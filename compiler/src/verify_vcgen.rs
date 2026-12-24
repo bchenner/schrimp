@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, place_root, walk_block, walk_expr};
+use crate::ast_walk::{Visit, place_root, plain_range, walk_block, walk_expr};
 use crate::num_ranges::builtin_rets;
 use crate::sha256::sha256_hex;
 use crate::span::Span;
@@ -113,6 +113,8 @@ enum Mode {
 enum Step {
     Field(String),
     Index(Term),
+    /// `xs[a..b]`, with the value that it has.
+    Part(V),
 }
 
 /// A variable and the way to a part of it.
@@ -252,6 +254,7 @@ const LET: usize = 0;
 const FOR: usize = 1;
 const RESULT: usize = 2;
 const PARAMS: usize = 3;
+const SHIFTED: usize = 4;
 
 struct VcGen<'a> {
     f: &'a FnDecl,
@@ -1494,6 +1497,56 @@ impl<'a> VcGen<'a> {
         }
     }
 
+    /// `xs[a..b]` is a slice. Its ends are cut off at those of `xs`, and a negative one counts from the back.
+    /// Steps and more than one dimension give a view, which has no model.
+    fn part(&mut self, b: &V, base: &Expr, args: &[SliceArg], e: &Expr, env: &mut Env, m: Mode) -> V {
+        let mut index = false;
+        let mut ends = Vec::new();
+        for a in args {
+            let parts: Vec<&Expr> = match a {
+                SliceArg::Index(x) => {
+                    index = true;
+                    vec![x]
+                }
+                SliceArg::Range { start, end, step, .. } => [start, end, step].into_iter().flatten().map(|x| &**x).collect(),
+            };
+            for x in parts {
+                let v = self.eval(x, env, m);
+                self.taint(&v.ty);
+                ends.push(v);
+            }
+        }
+        if index {
+            // The shape of a view has no model, so nothing shows that the index is inside it.
+            let view = V { ty: b.ty.clone(), val: Val::Other };
+            self.check_index(&view, &Term::int(0), e, base, env, m, false);
+        }
+        let elem = elem_type(&self.norm(&b.ty)).cloned();
+        let (Some(elem), Val::Seq(_, len), Some((start, end, inclusive))) = (elem, &b.val, plain_range(args)) else {
+            return V { ty: self.opaque_type(), val: Val::Other };
+        };
+        let v = self.unknown("part", &TypeExpr::Slice(Box::new(elem)), false);
+        if let Val::Seq(_, n) = &v.val {
+            env.assume("part_len", Formula::Le(n.clone(), len.clone()));
+            let ends: Vec<Term> = ends.iter().map(|v| self.as_int(v)).collect();
+            let from = if start.is_some() { ends[0].clone() } else { Term::int(0) };
+            let to = match (end, ends.last()) {
+                (Some(_), Some(x)) if inclusive => fold(Term::add(x.clone(), Term::int(1))),
+                (Some(_), Some(x)) => x.clone(),
+                _ => len.clone(),
+            };
+            // The runtime cuts an end off at half the largest `isize` first, to have room for its sums.
+            let plain = ends.iter().flat_map(|x| {
+                let room = Term::add(Term::mul(Term::int(4), x.clone()), Term::int(3));
+                [Formula::Ge(x.clone(), Term::int(0)), Formula::Le(room, Term::var(WORD_MAX))]
+            });
+            let inside = [Formula::Le(from.clone(), to.clone()), Formula::Le(to.clone(), len.clone())];
+            let cut = Formula::not(Formula::and_all(plain.chain(inside).collect()));
+            env.assume("part_ends", Formula::or_all(vec![cut, Formula::Eq(n.clone(), Term::sub(to, from))]));
+        }
+        v
+    }
+
     /// Runs the index expressions of a place, and checks them. `None` if it is not part of a variable.
     fn place(&mut self, e: &Expr, env: &mut Env, m: Mode, witness: bool) -> Option<Place> {
         match &e.kind {
@@ -1516,6 +1569,17 @@ impl<'a> VcGen<'a> {
                 p.steps.push(Step::Index(i));
                 Some(p)
             }
+            ExprKind::SliceIndex { base, args } => {
+                let p = self.place(base, env, m, false);
+                let b = match &p {
+                    Some(p) => self.read(p, env),
+                    None => V { ty: self.opaque_type(), val: Val::Other },
+                };
+                let v = self.part(&b, base, args, e, env, m);
+                let mut p = p?;
+                p.steps.push(Step::Part(v));
+                Some(p)
+            }
             _ => {
                 let _ = self.eval(e, env, m);
                 None
@@ -1529,6 +1593,7 @@ impl<'a> VcGen<'a> {
             v = match s {
                 Step::Field(f) => self.field(&v, f, env),
                 Step::Index(i) => self.element(&v, i, env),
+                Step::Part(part) => part.clone(),
             };
         }
         v
@@ -1567,6 +1632,7 @@ impl<'a> VcGen<'a> {
                 }
                 Val::Seq(new, len)
             }
+            (Step::Part(_), Val::Seq(_, len)) => Val::Seq(Term::var(self.fresh(base, None)), len),
             (_, val) => val,
         };
         V { ty, val }
@@ -1754,26 +1820,7 @@ impl<'a> VcGen<'a> {
             }
             ExprKind::SliceIndex { base, args } => {
                 let b = self.eval(base, env, m);
-                let mut index = false;
-                for a in args {
-                    let parts: Vec<&Expr> = match a {
-                        SliceArg::Index(x) => {
-                            index = true;
-                            vec![x]
-                        }
-                        SliceArg::Range { start, end, step, .. } => [start, end, step].into_iter().flatten().map(|x| &**x).collect(),
-                    };
-                    for x in parts {
-                        let v = self.eval(x, env, m);
-                        self.taint(&v.ty);
-                    }
-                }
-                if index {
-                    // The shape of a view has no model, so nothing shows that the index is inside it.
-                    let view = V { ty: b.ty.clone(), val: Val::Other };
-                    self.check_index(&view, &Term::int(0), e, base, env, m, false);
-                }
-                V { ty: self.opaque_type(), val: Val::Other }
+                self.part(&b, base, args, e, env, m)
             }
             ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e, env, m),
             ExprKind::ArrayLit(xs) => {
@@ -1943,6 +1990,9 @@ impl<'a> VcGen<'a> {
 
     /// `l op r` on numbers. `label` names the obligation on the result, `span` is where codegen looks it up.
     fn binary(&mut self, op: BinOp, a: V, b: V, span: Span, label: &str, env: &mut Env, m: Mode) -> V {
+        if op.is_shift() {
+            return self.shift(op == BinOp::Shr, &a, &b, span, env, m);
+        }
         self.unify(&a.ty, &b.ty);
         let (ta, tb) = (self.norm(&a.ty), self.norm(&b.ty));
         // One integer operand makes the other one an integer too, even if nothing is known about it.
@@ -2384,6 +2434,11 @@ impl<'a> VcGen<'a> {
         for i in order {
             out[i] = if written(i) {
                 let p = self.place(&args[i].expr, env, m, false);
+                if p.is_none() {
+                    // Not a place, but perhaps a way to one.
+                    let ws = self.writes(|w| w.add(&args[i].expr, Reach::Through, true));
+                    self.havoc(&ws, env);
+                }
                 (V { ty: self.opaque_type(), val: Val::Other }, p)
             } else {
                 (self.eval(&args[i].expr, env, m), None)
@@ -2572,6 +2627,7 @@ impl<'a> VcGen<'a> {
 
     /// `0 <= i && i + n <= xs.len`, for a load or store of `n` lanes.
     fn check_lanes(&mut self, xs: &V, i: &V, simd: &str, e: &Expr, env: &mut Env, m: Mode) {
+        self.unify(&i.ty, &named("usize"));
         if m != Mode::Run || !self.wants_bounds {
             return;
         }
@@ -2601,6 +2657,7 @@ impl<'a> VcGen<'a> {
             if let ExprKind::Closure { params, body } = &body.expr.kind {
                 let _ = self.eval(&cpu.expr, env, m);
                 let n = self.eval(&n.expr, env, m);
+                self.unify(&n.ty, &named("usize"));
                 let n = self.as_int(&n);
                 let base = params.first().map_or("i", String::as_str);
                 let i = self.unknown(base, &named("usize"), false);
@@ -2619,7 +2676,6 @@ impl<'a> VcGen<'a> {
             self.havoc(&w.out, env);
         }
         let v = |i: usize| vals[i].0.clone();
-        let usize_ty = named("usize");
         match (name, vals.len()) {
             ("panic" | "abort" | "unreachable" | "todo", _) => {
                 if self.wants_total && self.erased == 0 {
@@ -2647,20 +2703,20 @@ impl<'a> VcGen<'a> {
             }
             ("vec_new", 0) | ("vec_with_cap", 1) => {
                 let ty = TypeExpr::Named("Vec".to_string(), vec![self.tvar(false)]);
-                if let Some((n, _)) = vals.first() {
-                    self.unify(&n.ty, &usize_ty);
-                }
                 let data = Term::var(self.fresh("vec", None));
                 return V { ty, val: Val::Seq(data, Term::int(0)) };
             }
+            // The size may have any integer type: the generated code casts it.
             ("vec_filled", 2) => {
-                self.unify(&vals[1].0.ty, &usize_ty);
-                let ty = TypeExpr::Named("Vec".to_string(), vec![vals[0].0.ty.clone()]);
+                let elem = vals[0].0.ty.clone();
+                let ty = TypeExpr::Named("Vec".to_string(), vec![elem.clone()]);
                 let n = self.as_int(&v(1));
                 let n = match n {
+                    // One that is no `usize` stops the program, unless the elements take up no memory.
+                    n if !self.sized(&elem, 0) && !self.always_fits(&n, None, IntWidth::Usize, Mode::Spec) => self.fresh_len("filled", &elem),
                     // The allocation succeeded, so the length is one that a `Vec` can have.
                     n if m == Mode::Run && !matches!(n, Term::Const(_)) => {
-                        let len = self.fresh_len("filled", &vals[0].0.ty.clone());
+                        let len = self.fresh_len("filled", &elem);
                         env.assume("filled_len", Formula::Eq(len.clone(), n));
                         len
                     }
@@ -2685,10 +2741,25 @@ impl<'a> VcGen<'a> {
                 let inner = ite(Formula::Gt(x.clone(), hi.clone()), hi, x.clone());
                 return V { ty, val: Val::Int(ite(Formula::Lt(x, lo.clone()), lo, inner)) };
             }
+            // Of a slice: a `Vec` with the same elements. Everything else gives its own type.
+            ("copy", 1) => {
+                let x = v(0);
+                return match (elem_type(&self.norm(&x.ty)).cloned(), x.val) {
+                    (Some(t), val @ Val::Seq(..)) => V { ty: TypeExpr::Named("Vec".to_string(), vec![t]), val },
+                    (_, Val::Other) => {
+                        let ty = self.opaque_type();
+                        self.learn_result(e, &ty, m);
+                        self.unknown("copy", &ty, false)
+                    }
+                    (_, val) => V { ty: x.ty, val },
+                };
+            }
             _ => {}
         }
-        if let (Some((bits, right)), 2) = (shift_builtin(name), vals.len()) {
-            return self.shift(name, bits, right, &v(0), &v(1), e, env, m);
+        if let (Some((_, right)), 2) = (shift_builtin(name), vals.len()) {
+            let x = self.typed(v(0), &named(&name[4..]), "x", m == Mode::Ghost);
+            let k = self.typed(v(1), &named("u32"), "k", m == Mode::Ghost);
+            return self.shift(right, &x, &k, e.span, env, m);
         }
 
         self.forget_written(&vals, env);
@@ -2725,27 +2796,52 @@ impl<'a> VcGen<'a> {
         V { ty, val }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shift(&mut self, name: &str, bits: u32, right: bool, x: &V, k: &V, e: &Expr, env: &mut Env, m: Mode) -> V {
-        let ty = named(&name[4..]);
-        let x = self.typed(x.clone(), &ty, "x", m == Mode::Ghost);
-        let k = self.typed(k.clone(), &named("u32"), "k", m == Mode::Ghost);
-        let (x, k) = (self.as_int(&x), self.as_int(&k));
-        let in_width = Formula::and_all(vec![Formula::Ge(k.clone(), Term::int(0)), Formula::Lt(k.clone(), Term::int(i64::from(bits)))]);
-        if m == Mode::Run && self.wants_arith {
-            let hint = format!("shift amount must satisfy `0 <= k < {bits}`");
-            self.oblige(env, ObligationKind::Overflow, format!("{name}_shift_width"), e.span, self.text(e.span), in_width, &hint, None);
+    /// `x << k`, `x >> k`, `shl_T(x, k)` and `shr_T(x, k)`. An amount that is not below the width stops the
+    /// program; bits that are shifted out do not.
+    fn shift(&mut self, right: bool, x: &V, k: &V, span: Span, env: &mut Env, m: Mode) -> V {
+        let mut ty = self.norm(&x.ty);
+        if width(&ty).is_none() && m == Mode::Run {
+            self.learn(span, SHIFTED, &ty);
+            ty = self.norm(&ty);
         }
         let w = width(&ty);
-        if let (Term::Const(c), true) = (&k, right) {
-            if let Some(c) = c.to_i128().filter(|c| (0..i128::from(bits)).contains(c)) {
-                return V { ty, val: Val::Int(Term::ShrConst(Box::new(x), c as u32)) };
+        let k = self.as_int(k);
+        if m == Mode::Run && self.wants_arith {
+            // Any integer type has 8 bits.
+            let limit = w.map_or(8, IntWidth::shift_limit);
+            let goal = Formula::and_all(vec![Formula::Ge(k.clone(), Term::int(0)), Formula::Lt(k.clone(), Term::int(i64::from(limit)))]);
+            let mut hint = format!("shift amount must satisfy `0 <= k < {limit}`");
+            if w.is_none() {
+                hint += ": give the shifted value a type, as in `(1 as u32) << k`";
             }
+            let label = format!("{}_shift_width", if right { "shr" } else { "shl" });
+            self.oblige(env, ObligationKind::Overflow, label, span, self.text(span), goal, &hint, None);
         }
-        let (r, new) = self.known(format!("{name} {x:?} {k:?}"), name, w);
-        let natural = self.range(&x).lo.is_some_and(|l| !l.is_neg());
-        if let (Term::Var(v), true, true, true) = (&r, new, right, natural) {
-            self.define(v, "shift", Formula::Le(r.clone(), x));
+        let Val::Int(x) = &x.val else { return self.unknown("shifted", &ty, m == Mode::Ghost) };
+        let amount = match &k {
+            Term::Const(c) => c.to_i128().filter(|c| (0..64).contains(c)),
+            _ => None,
+        };
+        if let (Some(c), true) = (amount, right) {
+            return V { ty, val: Val::Int(fold(Term::ShrConst(Box::new(x.clone()), c as u32))) };
+        }
+        let full = amount.map(|c| fold(Term::mul(x.clone(), Term::Const(ExactInt::from_i128(1 << c)))));
+        if let Some(t) = full.clone().filter(|t| w.is_some_and(|w| self.always_fits(t, None, w, Mode::Spec))) {
+            return V { ty, val: Val::Int(t) };
+        }
+        // The same amount drops other bits in another type.
+        let (r, new) = match w {
+            Some(w) => self.known(format!("{} {w:?} {x:?} {k:?}", if right { ">>" } else { "<<" }), "shifted", Some(w)),
+            None => (Term::var(self.fresh("shifted", None)), true),
+        };
+        let natural = self.range(x).lo.is_some_and(|l| !l.is_neg());
+        if let (Term::Var(v), true) = (&r, new) {
+            if let Some(t) = full {
+                let kept = self.fits(&t, w, true, true);
+                self.define(v, "shift", Formula::or_all(vec![Formula::not(kept), Formula::Eq(r.clone(), t)]));
+            } else if right && natural {
+                self.define(v, "shift", Formula::and_all(vec![Formula::Ge(r.clone(), Term::int(0)), Formula::Le(r.clone(), x.clone())]));
+            }
         }
         V { ty, val: Val::Int(r) }
     }
@@ -3077,16 +3173,12 @@ impl<'a> VcGen<'a> {
             Some(p) => self.read(p, env),
             None => V { ty: self.opaque_type(), val: Val::Other },
         };
-        self.unify(&old.ty, &v.ty);
+        // The amount of a shift has a type of its own.
+        if !op.bin().is_some_and(BinOp::is_shift) {
+            self.unify(&old.ty, &v.ty);
+        }
         let ty = self.norm(&old.ty);
-        let bin = match op {
-            AssignOp::Set => None,
-            AssignOp::Add => Some(BinOp::Add),
-            AssignOp::Sub => Some(BinOp::Sub),
-            AssignOp::Mul => Some(BinOp::Mul),
-            AssignOp::Div => Some(BinOp::Div),
-        };
-        let v = match bin {
+        let v = match op.bin() {
             None => v,
             Some(bin) => self.binary(bin, old, v, span, &format!("assign_{}", op.as_str()), env, m),
         };

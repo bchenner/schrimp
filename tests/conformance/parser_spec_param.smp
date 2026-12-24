@@ -1,0 +1,4 @@
+//! reject SYN002
+mod parser_spec_param;
+sealed spec Sandbox { pub fn solve(cap -1: Io, x: i64) i64 req x >= 0; }
+pub fn solve(cap io: Io, x: i64) i64 req x >= 0 { ret x; }

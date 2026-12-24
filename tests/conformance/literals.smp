@@ -34,7 +34,7 @@ pub fn at_comptime() u64 { ret comptime { mix(18446744073709551615) }; }
 //= at_comptime() -> 6148914691236517206n
 
 // `as` means the same at compile time and at run time
-pub fn cast_comptime() u32 { let x: u8 = comptime { 300 as u8 }; ret x as u32; }
+pub fn cast_comptime() u32 { let x: u8 = comptime { let n: i64 = 300; n as u8 }; ret x as u32; }
 //= cast_comptime() -> 44
 pub fn cast_runtime(v: i64) u32 { ret (v as u8) as u32; }
 //= cast_runtime(300n) -> 44
