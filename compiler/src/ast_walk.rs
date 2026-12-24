@@ -260,7 +260,7 @@ pub struct NameEffects {
 
 /// Methods of a number that change it.
 pub fn changes_number(method: &str) -> bool {
-    matches!(method, "clone_from" | "borrow_mut" | "make_ascii_lowercase" | "make_ascii_uppercase")
+    matches!(method, "clone_from" | "borrow_mut" | "make_ascii_lowercase" | "make_ascii_uppercase" | "toggle")
 }
 
 /// Methods that leave the length of a `Vec` alone.

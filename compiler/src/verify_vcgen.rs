@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::ast_walk::{Visit, changes_number, place_root, plain_range, walk_block, walk_expr};
+use crate::builtins::on_a_number;
 use crate::num_ranges::builtin_rets;
 use crate::sha256::sha256_hex;
 use crate::span::Span;
@@ -2883,7 +2884,9 @@ impl<'a> VcGen<'a> {
 
     fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg], e: &Expr, env: &mut Env, m: Mode) -> V {
         let p = match &receiver.kind {
-            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => self.place(receiver, env, m, false),
+            // A method that writes to the element needs the checked form.
+            ExprKind::Index(..) => self.place(receiver, env, m, m == Mode::Run && on_a_number(method) && !changes_number(method)),
+            ExprKind::Ident(_) | ExprKind::Field(..) => self.place(receiver, env, m, false),
             _ => None,
         };
         let recv = match &p {

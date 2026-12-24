@@ -259,6 +259,16 @@ const fn on(on: &'static str, rows: &'static [&'static str]) -> Methods {
     Methods { on, rows, statics: &[], also: "" }
 }
 
+/// Whether numbers or vectors have this method. Except for `changes_number` they all only read the value.
+pub fn on_a_number(method: &str) -> bool {
+    let number = |on: &str| {
+        let plain = ["int", "signed", "unsigned", "u8", "float", "f32", "f64", "bool", "bits", "mask"];
+        plain.contains(&on) || on.ends_with("[T, M]") || VECTORS.iter().any(|v| v.name == on)
+    };
+    let name = |row: &str| row[3..].split(['(', '[']).next() == Some(method);
+    METHODS.iter().filter(|m| number(m.on)).any(|m| m.rows.iter().any(|r| name(r)) || m.also.split_whitespace().any(|a| a == method))
+}
+
 /// Methods every value has through derived traits and the Rust prelude.
 pub const ON_EVERY_TYPE: &str = "clone clone_from clone_into eq ne into try_into to_owned borrow borrow_mut type_id fmt smp_inspect";
 
