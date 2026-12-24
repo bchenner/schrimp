@@ -299,6 +299,28 @@ pub fn down(src: []f32, w: u32, h: u32, mut out: []f32) {
     }
   },
 
+  'loops that only compute test for overflow when they are done'() {
+    const src = path.join(tmp, 'late.smp');
+    fs.writeFileSync(src, `mod late;
+pub fn total(xs: []i64) i64 { let mut s: i64 = 0; for i in 0..xs.len { s += xs[i]; } ret s; }
+pub fn dot(a: []i32, b: []i32) i32 { let mut s: i32 = 0; for i in 0..a.len { s += a[i] * b[i]; } ret s; }
+pub fn scale(xs: []u32, k: u32, mut out: []u32) { for i in 0..xs.len { out[i] = xs[i] * 3 + k; } }
+pub fn hist(xs: []u8, mut h: []u32) { for i in 0..xs.len { h[xs[i] as usize] += 1; } }
+pub fn halve(xs: []f32, mut out: []f32) { for i in 0..xs.len { out[i] = xs[i] * 0.5; } }
+pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.len { s += xs[i]; out[i] = s; } }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'late')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'late/late.rs'), 'utf8').split('mod smp_user')[1];
+    const first = (name) => text.split(`fn ${name}(`)[1].split('for i in ')[1].split('\n}')[0].split(/\n *}/)[0];
+    for (const [name, marks] of [['total', 0], ['dot', 1], ['scale', 2]]) {
+      assert.equal((first(name).match(/&mut __smp_over\)/g) ?? []).length, marks, first(name));
+      assert.doesNotMatch(first(name), /__smp_(add|sub|mul)\(/);
+    }
+    // An index from the data leaves the loop anyway, floats have nothing to test, and `prefix` cannot become vectors.
+    for (const name of ['hist', 'halve', 'prefix']) assert.doesNotMatch(text.split(`fn ${name}(`)[1].split('pub fn')[0], /__smp_over/);
+  },
+
   'comptime: what only the compiler calls is not in the output'() {
     const src = path.join(tmp, 'tables.smp');
     fs.writeFileSync(src, `mod tables;

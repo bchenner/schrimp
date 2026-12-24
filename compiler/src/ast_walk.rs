@@ -250,6 +250,19 @@ pub fn vector_store<'a>(method: &str, args: &'a [CallArg]) -> Option<(&'a Expr, 
     }
 }
 
+pub fn mentions(e: &Expr, name: &str) -> bool {
+    struct V<'a>(&'a str, bool);
+    impl Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.1 |= matches!(&e.kind, ExprKind::Ident(n) if n == self.0);
+            !self.1
+        }
+    }
+    let mut v = V(name, false);
+    walk_expr(&mut v, e);
+    v.1
+}
+
 /// The name of a called function, or `""` for anything else.
 pub fn callee_name(callee: &Expr) -> &str {
     match &callee.kind {

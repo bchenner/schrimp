@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use crate::ast::*;
-use crate::ast_walk::{ParamUses, Visit, name_effects, vector_load, vector_store, walk_block, walk_expr};
+use crate::ast_walk::{ParamUses, Visit, callee_name, mentions, name_effects, vector_load, vector_store, walk_block, walk_expr};
 use crate::num_ranges::NumEnv;
 
 pub struct LateInput<'a> {
@@ -22,6 +22,8 @@ pub struct LateInput<'a> {
     pub env: &'a NumEnv,
     pub param_uses: ParamUses<'a>,
     pub fns: &'a QuietFns,
+    /// Is this a total whose additions `loop_sums` deals with?
+    pub is_total: &'a dyn Fn(&str) -> bool,
     /// Proof hints, of which nothing is left when the program runs.
     pub erased: &'a dyn Fn(&Expr) -> bool,
     /// Is this access in bounds for a reason that holds whatever the loop computes?
@@ -30,6 +32,8 @@ pub struct LateInput<'a> {
 
 #[derive(Debug)]
 pub struct LateLoop {
+    /// The names that may differ from one iteration to the next.
+    pub varying: HashSet<String>,
     /// The numbers from outside that the loop changes, when it changes nothing else: running it again
     /// from their old values gives the same result.
     pub repeat: Option<Vec<String>>,
@@ -45,12 +49,72 @@ pub fn late_loop(inp: &LateInput) -> Option<LateLoop> {
         return None;
     }
     let (stores, size) = (v.stores, v.size);
+    let mut c = Carried { inp, found: false };
+    walk_block(&mut c, inp.body);
+    if c.found {
+        return None;
+    }
     let fx = name_effects(inp.body, inp.param_uses);
     let mut names: Vec<String> = fx.written.iter().filter(|n| inp.env.knows(n) || !fx.bound.contains(*n)).cloned().collect();
     names.sort();
     // A name that the body also binds may be either one of the two.
     let plain = names.iter().all(|n| inp.env.is_plain_number(n) && !fx.bound.contains(n));
-    Some(LateLoop { repeat: (!stores && plain && size <= MAX_REPEATED).then_some(names) })
+    let varying = fx.bound.union(&fx.written).cloned().collect();
+    Some(LateLoop { varying, repeat: (!stores && plain && size <= MAX_REPEATED).then_some(names) })
+}
+
+/// Does an iteration need a number that the one before it computed, as `h = h * 31 + x` does? No vectors
+/// come out of a loop like that, and in it a check at once is cheaper than a late one.
+struct Carried<'a> {
+    inp: &'a LateInput<'a>,
+    found: bool,
+}
+
+impl Visit for Carried<'_> {
+    fn stmt(&mut self, st: &Stmt) -> bool {
+        if let Stmt::Assign { target, op, value, .. } = st {
+            if let ExprKind::Ident(n) = &target.kind {
+                let is_limit = |e: &Expr| {
+                    let args = match &e.kind {
+                        ExprKind::Call { callee, args } if callee_name(callee).starts_with("min_") || callee_name(callee).starts_with("max_") => args,
+                        ExprKind::MethodCall { method, args, .. } if matches!(method.as_str(), "min" | "max") => args,
+                        _ => return false,
+                    };
+                    args.len() <= 2
+                };
+                let again = match op {
+                    AssignOp::Set => mentions(value, n) && !is_limit(value),
+                    AssignOp::BitAnd | AssignOp::BitOr | AssignOp::BitXor => false,
+                    _ => true,
+                };
+                self.found |= again && self.inp.env.knows(n) && !(self.inp.is_total)(n);
+            }
+        }
+        !self.found
+    }
+
+    fn expr(&mut self, _: &Expr) -> bool {
+        !self.found
+    }
+}
+
+/// The same value in every iteration of a loop: no name in it is `varying`, and it reads no memory.
+pub fn is_fixed(e: &Expr, varying: &HashSet<String>) -> bool {
+    struct V<'a>(&'a HashSet<String>, bool);
+    impl Visit for V<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            self.1 &= match &e.kind {
+                ExprKind::Int(_) | ExprKind::Path(_) | ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Cast(..) => true,
+                ExprKind::Ident(n) => !self.0.contains(n),
+                ExprKind::Field(x, f) => f == "len" && matches!(x.kind, ExprKind::Ident(_)),
+                _ => false,
+            };
+            self.1
+        }
+    }
+    let mut v = V(varying, true);
+    walk_expr(&mut v, e);
+    v.1
 }
 
 /// What a loop with late checks may call.

@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -274,6 +274,35 @@ function genFn(R, cfg, name, helpers, isHelper) {
     return [{ k: 'set', name: x.name, op: '=', e: expr(sc, x.ty, 2) }];
   }
 
+  // A loop that adds up numbers it computes from the elements at one place, or stores them there.
+  function total(sc) {
+    const arrs = vars(sc, isArray);
+    const sums = vars(sc, (x) => x.kind === 'mut');
+    if (!arrs.length || !sums.length) return loop(sc, 1, 0);
+    const [a, b, x] = [R.pick(arrs), R.pick(arrs), { name: fresh('i'), ty: 'usize', kind: 'loop' }];
+    const at = (from) => ({ name: fresh('t'), ty: from.ty, kind: 'val', from });
+    const elems = R.chance(0.6) ? [at(a)] : [at(a), at(b)];
+    const names = R.chance(0.8) ? [R.pick(sums)] : [R.pick(sums), R.pick(sums)];
+    // Now and then something else in the loop reads a total, which asks for exact ones.
+    const seen = [...sc.filter((y) => !isArray(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
+    const amount = (ty) => {
+      if (R.chance(0.3)) return expr(seen, ty, 2);
+      const t = R.pick(elems);
+      const e = t.ty === ty ? v(t) : { k: 'cast', x: v(t), ty };
+      return R.chance(0.6) ? e : bin(R.pick(cfg.minus ? ['*', '+', '-'] : ['*', '+']), e, expr(seen, ty, 1));
+    };
+    const steps = names.map((s) => {
+      const e = amount(s.ty);
+      const op = cfg.minus && R.chance(0.2) ? '-' : '+';
+      const step = R.chance(0.6) ? { k: 'set', name: s.name, op: `${op}=`, e } : { k: 'set', name: s.name, op: '=', e: bin(op, v(s), e) };
+      return R.chance(0.3) ? { k: 'if', c: cond(seen, 1), t: [step], e: null } : step;
+    });
+    const stores = vars(sc, (y) => y.kind === 'mutslice');
+    if (stores.length && R.chance(0.3)) { const o = R.pick(stores); steps.push({ k: 'put', arr: o.name, i: v(x), op: accOp(o.ty), e: amount(o.ty) }); }
+    const lets = elems.map((e) => ({ k: 'let', name: e.name, mut: false, ty: e.ty, bare: false, e: { k: 'idx', arr: e.from.name, i: v(x), ty: e.ty } }));
+    return { k: 'for', v: x.name, ty: 'usize', lo: num('usize', R.chance(0.8) ? 0 : 1), hi: len(a), incl: false, body: [...lets, ...steps] };
+  }
+
   const bound = (sc) => {
     const as = vars(sc, isArray);
     const us = scalars(sc, 'usize');
@@ -297,14 +326,15 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const body = [{ k: 'let', name: acc.name, mut: true, ty: ret, e: R.chance(0.7) ? literal(ret, 0) : expr(top, ret, 0) }];
   sc.push(acc);
   if (R.chance(0.5)) body.push(...stmt(sc, 0, 0));
-  for (let i = R.range(1, 2); i > 0; i--) body.push(loop(sc, 2, 0));
+  for (let i = R.range(1, 2); i > 0; i--) body.push(cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0));
   body.push({ k: 'ret', e: scalars(sc, ret).some((x) => x.name === acc.name) && R.chance(0.7) ? v(acc) : expr(sc, ret, 1) });
   return { name, params, ret, body, pub: true };
 }
 
 /// Arguments for one call: slices of related lengths, and numbers near them.
 export function genArgs(R, f, cfg) {
-  const len = R.pick([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 33, 64, 65]);
+  // Loops with totals run in blocks of 512.
+  const len = cfg.totals && R.chance(0.15) ? R.pick([511, 512, 513, 1100]) : R.pick([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 33, 64, 65]);
   const calm = R.chance(0.6);
   const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : floatValue(R, ty));
   return f.params.map((p) => {

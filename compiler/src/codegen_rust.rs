@@ -3,10 +3,10 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, is_len_of, plan_loop};
-use crate::late_checks::{LateInput, LateLoop, QuietFns, late_loop, quiet_fns};
+use crate::late_checks::{LateInput, LateLoop, QuietFns, is_fixed, late_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
@@ -379,6 +379,14 @@ enum Checked {
     Any(&'static str),
 }
 
+#[derive(Clone)]
+struct LateNames {
+    /// The additions to totals that a test after each block covers, with the name that collects their size.
+    totals: HashMap<(usize, usize), String>,
+    /// The names that may differ from one iteration to the next.
+    varying: Rc<HashSet<String>>,
+}
+
 /// What a late check adds to its arguments.
 const LATE_MARK: &str = ", &mut __smp_over";
 
@@ -400,19 +408,6 @@ fn is_array_type(t: &TypeExpr) -> bool {
 
 fn makes_vec(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if matches!(n.as_str(), "vec_new" | "vec_filled" | "vec_with_cap")))
-}
-
-fn mentions(e: &Expr, name: &str) -> bool {
-    struct V<'a>(&'a str, bool);
-    impl Visit for V<'_> {
-        fn expr(&mut self, e: &Expr) -> bool {
-            self.1 |= matches!(&e.kind, ExprKind::Ident(n) if n == self.0);
-            !self.1
-        }
-    }
-    let mut v = V(name, false);
-    walk_expr(&mut v, e);
-    v.1
 }
 
 fn may_have_effects(e: &Expr) -> bool {
@@ -502,9 +497,8 @@ struct RustGen {
     hoisted: HashMap<(usize, usize), HoistCheck>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
-    /// Set in a loop whose overflow checks wait until it is done (`late_checks`). Holds the additions to
-    /// totals that a test after each block covers, with the name that collects their size.
-    late: Option<HashMap<(usize, usize), String>>,
+    /// Set in a loop whose overflow checks wait until it is done (`late_checks`).
+    late: Option<LateNames>,
     quiet_fns: Rc<QuietFns>,
     /// Integer types and value bounds of the names in scope.
     nums: NumEnv,
@@ -1579,19 +1573,14 @@ impl RustGen {
     fn emit_for(&mut self, head: &ForHead, body: &Block) {
         let plan = self.plan_hoist(head, body, false).unwrap_or_default();
         let sums = self.plan_loop_sums(body);
-        let late = self.plan_late(head, body, &plan);
-        let is_late = late.is_some();
-        let blocks = match late {
-            Some(LateLoop { repeat: Some(names) }) if !sums.open.is_empty() && !head.inclusive => Some(names),
-            _ => None,
-        };
-        if let Some(names) = blocks {
+        let late = self.plan_late(head, body, &plan, &sums);
+        if let Some(LateLoop { repeat: Some(names), varying }) = late.as_ref().filter(|_| !sums.open.is_empty() && !head.inclusive) {
             let plan = self.plan_hoist(head, body, true).unwrap_or_default();
-            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_blocks(head, from, body, &sums, &names));
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_blocks(head, from, body, &sums, names, varying));
         }
-        let once = |g: &mut Self, from: &str, to: &str| match is_late {
-            true => g.emit_late_loop(head, from, to, body),
-            false => g.emit_loop(head, from, to, body),
+        let once = |g: &mut Self, from: &str, to: &str| match &late {
+            Some(late) => g.emit_late_loop(head, from, to, body, &late.varying),
+            None => g.emit_loop(head, from, to, body),
         };
         if plan.tests.is_empty() && sums.sums.is_empty() {
             once(self, &head.from, &head.to);
@@ -1660,13 +1649,13 @@ impl RustGen {
     }
 
     /// A loop that lets its numbers wrap and stops the program afterwards if one did.
-    fn emit_late_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+    fn emit_late_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block, varying: &HashSet<String>) {
         let at = self.out.len();
         self.line("{");
         self.indent += 1;
         self.line("let mut __smp_over = SmpLate::default();");
         let loop_at = self.out.len();
-        self.late = Some(HashMap::new());
+        self.late = Some(LateNames { totals: HashMap::new(), varying: Rc::new(varying.clone()) });
         self.emit_loop(head, from, to, body);
         self.late = None;
         let marks = self.out[loop_at..].contains(LATE_MARK);
@@ -1681,7 +1670,7 @@ impl RustGen {
 
     /// The same for a loop with totals of unknown size: in blocks, each of which runs again with exact
     /// checks from the old values of `names` when something in it did overflow or a total may have.
-    fn emit_blocks(&mut self, head: &ForHead, from: &str, body: &Block, sums: &SumPlan, names: &[String]) {
+    fn emit_blocks(&mut self, head: &ForHead, from: &str, body: &Block, sums: &SumPlan, names: &[String], varying: &HashSet<String>) {
         self.line(&format!("let mut __smp_from = {};", from));
         self.line("while __smp_from < __smp_end {");
         self.indent += 1;
@@ -1690,15 +1679,15 @@ impl RustGen {
         self.line(&format!("let __smp_old = ({});", old.join(" ")));
         self.line("let mut __smp_over = SmpLate::default();");
         let mut again = vec!["__smp_over.any()".to_string()];
-        let mut late = HashMap::new();
+        let mut totals = HashMap::new();
         for (i, s) in sums.open.iter().enumerate() {
             let bits = format!("__smp_bits{}", i);
             self.line(&format!("let mut {} = 0;", bits));
             let k = names.iter().position(|n| *n == s.name).expect("a total is written in the loop");
             again.push(format!("!__smp_total_ok(__smp_old.{}, {}, {})", k, bits, s.steps.len()));
-            late.extend(s.steps.iter().map(|sp| (*sp, bits.clone())));
+            totals.extend(s.steps.iter().map(|sp| (*sp, bits.clone())));
         }
-        self.late = Some(late);
+        self.late = Some(LateNames { totals, varying: Rc::new(varying.clone()) });
         self.emit_loop(head, "__smp_from", "__smp_to", body);
         self.late = None;
         self.line(&format!("if {} {{", again.join(" || ")));
@@ -1714,7 +1703,7 @@ impl RustGen {
         self.line("}");
     }
 
-    fn plan_late(&self, head: &ForHead, body: &Block, plan: &HoistPlan) -> Option<LateLoop> {
+    fn plan_late(&self, head: &ForHead, body: &Block, plan: &HoistPlan, sums: &SumPlan) -> Option<LateLoop> {
         if !self.release || self.no_hoist || self.plain_arith {
             return None;
         }
@@ -1725,18 +1714,21 @@ impl RustGen {
             }
             _ => false,
         };
-        late_loop(&LateInput {
+        let mut late = late_loop(&LateInput {
             body,
             env: &self.nums,
             param_uses: &|callee, i| self.param_use(callee, i),
             fns: &self.quiet_fns,
+            is_total: &|n| sums.sums.iter().any(|s| s.name == n) || sums.open.iter().any(|s| s.name == n),
             erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
             covered: &|e| {
                 let key = (e.span.start, e.span.end);
                 // A checked index is in order as well, but it leaves the loop.
                 plan.spans.contains_key(&key) || self.hoisted.contains_key(&key) || whole_slice(e)
             },
-        })
+        })?;
+        late.varying.insert(head.var.to_string());
+        Some(late)
     }
 
     fn plan_hoist(&self, head: &ForHead, body: &Block, in_blocks: bool) -> Option<HoistPlan> {
@@ -1785,15 +1777,19 @@ impl RustGen {
         match (self.nums.num(l), self.nums.num(r)) {
             (Num::NotInt, _) | (_, Num::NotInt) => None,
             (Num::Int { .. }, Num::Int { .. }) if self.nums.always_fits(op, l, r) => None,
-            (Num::Int { .. }, Num::Int { .. }) => Some(match self.late.as_ref().map(|sums| sums.get(&(span.start, span.end))) {
+            (Num::Int { .. }, Num::Int { .. }) => Some(match self.late.as_ref().map(|l| l.totals.get(&(span.start, span.end))) {
                 Some(Some(bits)) => {
                     let f = if op == ArithOp::Sub { "__smp_total_sub" } else { "__smp_total_add" };
                     Checked::Same(f, format!(", &mut {}", bits))
                 }
                 Some(None) => {
+                    let fixed = |e| self.late.as_ref().is_some_and(|l| is_fixed(e, &l.varying));
                     let f = match op {
                         ArithOp::Add => "__smp_late_add",
                         ArithOp::Sub => "__smp_late_sub",
+                        // One division before the loop makes the test cheaper than the high half of a product.
+                        ArithOp::Mul if fixed(r) => "__smp_late_mul_by",
+                        ArithOp::Mul if fixed(l) => "__smp_late_mul_of",
                         ArithOp::Mul => "__smp_late_mul",
                     };
                     Checked::Same(f, LATE_MARK.to_string())

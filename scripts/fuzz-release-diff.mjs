@@ -58,6 +58,14 @@ function check(prog, calls, modes, stats) {
       }
       const out = path.join(dir, mode);
       const b = mode === 'module' ? buildWasmModuleHost(file, out) : buildWasm(file, out, mode === 'release');
+      if (b.ok && mode === 'module' && stats) {
+        const text = fs.readFileSync(path.join(out, 'fuzz.rs'), 'utf8').split('mod smp_user')[1];
+        const count = (re) => (text.match(re) ?? []).length;
+        const blocks = count(/while __smp_from </g);
+        loops.blocks += blocks;
+        loops.late += count(/SmpLate::default\(\)/g) - blocks;
+        loops.hoisted += count(/let __smp_last = /g);
+      }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };
       const mod = new WasmModule(b.wasm, sigs);
       for (const [i, [name, args]] of calls.entries()) {
@@ -109,6 +117,8 @@ function shrink(prog, fail, inputs) {
 }
 
 const calls = { returned: 0, trapped: 0, skipped: 0 };
+// How many loops of the modules have indexes tested before them, overflow checks after them, or run in blocks.
+const loops = { hoisted: 0, late: 0, blocks: 0 };
 let programs = 0;
 let failed = 0;
 for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
@@ -130,5 +140,5 @@ for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
   else console.log(`${fail.name}(${fail.args.map(show).join(', ')})\n  expected ${showOutcome(fail.want)}\n  got      ${showOutcome(fail.got)}`);
 }
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-console.log(JSON.stringify({ ok: failed === 0, programs, failed, calls, seeds: [SEED, SEED + programs - 1], modes: MODES }));
+console.log(JSON.stringify({ ok: failed === 0, programs, failed, calls, loops, seeds: [SEED, SEED + programs - 1], modes: MODES }));
 process.exit(failed ? 1 : 0);
