@@ -22,7 +22,7 @@ const vec = (of) => type(`Vec[${of.s}]`, 'vec', { of });
 const slice = (of) => type(`[]${of.s}`, 'slice', { of });
 const opt = (of) => type(of.k === 'slice' ? `Option[${of.s}]` : `${of.s}?`, 'opt', { of });
 const res = (of, err) => type(`${of.s}!${err.s}`, 'res', { of, err });
-const map = (key, val) => type(`DetMap[${key.s}, ${val.s}]`, 'map', { key, val });
+const map = (key, val, fast = false) => type(`${fast ? 'Fast' : ''}DetMap[${key.s}, ${val.s}]`, 'map', { key, val, fast });
 
 const INTS = ['i32', 'i64', 'u8', 'u32', 'u64', 'usize', 'i16', 'u16', 'i8'].map(num);
 const FLOATS = ['f32', 'f64'].map(num);
@@ -63,6 +63,9 @@ const GENERIC = [
   { name: 'larger', text: 'fn larger[T: Ord + Copy](a: T, b: T) T { ret if a > b { a } else { b }; }' },
   { name: 'total', text: 'fn total[T: Num](xs: []T) T { let mut s = xs[0]; for i in 1..xs.len { s = s + xs[i]; } ret s; }' },
   { name: 'count', text: 'fn count[T](xs: []T) usize { ret xs.len; }' },
+  { name: 'found', text: 'fn found[T: Eq](xs: []T, x: T) bool { ret xs.contains(x) && xs[0] == x; }' },
+  { name: 'middle', text: 'fn middle[T: Num](a: T, b: T, two: T) T { let mut s = a * two; s -= a; s += b; s /= two; ret s % b; }' },
+  { name: 'or_empty', text: 'fn or_empty[T: Default + Clone](x: T?) T { ret copy(x).unwrap_or_default(); }' },
   { name: 'front', text: 'fn front[T: Copy](xs: []T) T? { if xs.len == 0 { ret None; } ret some(xs[0]); }' },
   { name: 'rest_of', text: 'fn rest_of[T](xs: []T) []T { ret xs[1..]; }' },
   { name: 'both', text: 'fn both[T: Copy](mut xs: []T, mut ys: []T) { xs[0] = ys[0]; }' },
@@ -162,9 +165,20 @@ class Program {
       const of = this.type(d - 1, false);
       return of.k === 'opt' || of.k === 'res' ? of : opt(of);
     }
-    if (pick < 90) return map(R.pick([STR, I64, U32]), this.type(0));
+    if (pick < 90) return map(R.pick([STR, STR, I64, U32, BOOL, vec(U32), opt(I64), vec(STR)]), this.type(0), R.chance(0.3));
     if (pick < 92) return LANES;
     return slices ? slice(this.type(d - 1, false)) : I32;
+  }
+
+  /// Whether `<` works on it. `total`: and gives every two values an order, which `sort()` needs.
+  ordered(t, total = false) {
+    switch (t.k) {
+      case 'int': case 'bool': case 'str': return true;
+      case 'float': return !total;
+      case 'vec': case 'slice': case 'opt': return this.ordered(t.of, total);
+      case 'res': return this.ordered(t.of, total) && this.ordered(t.err, total);
+      default: return false;
+    }
   }
 
   hasFloat(t, seen = new Set()) {
@@ -349,7 +363,7 @@ class Fn {
       case 'slice': return this.borrowed(t);
       case 'opt': return R.chance(0.3) ? 'None' : `some(${this.leaf(t.of)})`;
       case 'res': return R.chance(0.3) ? `err(${this.leaf(t.err)})` : `ok(${this.leaf(t.of)})`;
-      case 'map': return `DetMap::new()`;
+      case 'map': return `${base(t)}::new()`;
       case 'struct': return `${base(t)} { ${this.p.structs.get(t.s).map((f) => `${f.name}: ${this.leaf(f.t)}`).join(', ')} }`;
       case 'enum': {
         const v = R.pick(this.p.enums.get(t.s));
@@ -396,11 +410,16 @@ class Fn {
       case 'int': {
         const ways = [
           () => `(${e(t)} ${R.pick(['+', '-', '*', '/', '%', '&', '|', '^'])} ${e(t)})`,
-          () => `(${e(R.pick([...INTS, ...FLOATS]))} as ${t.s})`,
+          () => {
+            const x = e(R.pick([...INTS, ...FLOATS]));
+            return `(${t.s[0] !== 'i' && /^-\d+$/.test(x) ? x.slice(1) : x} as ${t.s})`;
+          },
           () => `(${this.value(t)}).${R.pick(['wrapping_add', 'wrapping_mul', 'saturating_sub', 'min', 'max'])}(${e(t)})`,
           () => `(${e(t)} << ${R.int(8)})`,
           () => `larger(${e(t)}, ${e(t)})`,
           () => `total(${this.borrowed(slice(t))})`,
+          () => `middle(${e(t)}, ${e(t)}, ${e(t)})`,
+          () => `or_empty(${this.use(this.placeToRead((x) => x === opt(t)), 'read')})`,
           () => this.mapRead(t, e),
         ];
         const c = this.p.consts.find((x) => x.t === t);
@@ -501,8 +520,12 @@ class Fn {
   /// Comparing only reads, so both sides can be borrowed.
   compare(d) {
     const { R } = this;
-    const t = this.oneOf([() => this.placeToRead((x) => !['slice', 'map', 'vec3', 'lanes', 'res', 'opt'].includes(x.k)).t], () => R.pick(INTS));
-    const ordered = t.k === 'int' || t.k === 'float' || t === STR;
+    const t = this.oneOf([() => this.placeToRead(() => true).t], () => R.pick(INTS));
+    const ordered = this.may(this.p.ordered(t));
+    if (['slice', 'map', 'res', 'opt', 'vec'].includes(t.k)) {
+      const two = [1, 2].map(() => this.use(this.placeToRead((x) => x === t), 'read'));
+      return two.join(` ${R.pick(ordered ? ['==', '<', '>='] : ['==', '!='])} `);
+    }
     const side = () => this.oneOf([
       () => this.use(this.placeToRead((x) => x === t), 'read'),
       ...(t.k === 'struct' || d <= 0 ? [] : [() => this.expr(t, d - 1)]),
@@ -620,7 +643,12 @@ class Fn {
       f.params.forEach((p, i) => {
         if (p.mode === 'mut' || p.mode === 'out') return;
         if (p.mode === 'move') {
-          args[i] = this.R.chance(0.4) ? `move ${this.expr(p.t, d - 1)}` : this.expr(p.t, d - 1);
+          const text = this.expr(p.t, d - 1);
+          // `move n` of a number makes `n` unusable as well.
+          const v = this.visible().find((x) => x.name === text);
+          const word = this.R.chance(0.4) && (!v || v.moved || this.may(this.takeable(v)));
+          if (word && v) v.moved = true;
+          args[i] = word ? `move ${text}` : text;
         } else if (p.t.k === 'slice') {
           args[i] = this.borrowed(p.t);
         } else {
@@ -738,9 +766,11 @@ class Fn {
         () => `push(${e(p.t.of)})`, () => `push(${e(p.t.of)})`, () => `insert(${n()}, ${e(p.t.of)})`, () => `remove(${n()})`, () => 'pop()',
         () => `truncate(${n()})`, () => 'clear()', () => `swap(${n()}, ${n()})`, () => 'reverse()', () => `resize(${n()}, ${e(p.t.of)})`,
         () => `extend_from_slice(${beside(() => this.borrowed(slice(p.t.of)))})`,
+        () => 'dedup()',
+        () => { if (!this.may(this.p.ordered(p.t.of, true))) throw new Stuck(); return 'sort()'; },
       ])(),
       slice: () => R.pick([() => `swap(${n()}, ${n()})`, () => 'reverse()', () => `fill(${e(p.t.of)})`, () => `swap(0, ${p.text.includes('[]') ? 1 : `${p.text}.len - 1`})`])(),
-      map: () => R.pick([() => `insert(${e(p.t.key)}, ${e(p.t.val)})`, () => `remove(${this.keyFor(p.t.key)})`])(),
+      map: () => R.pick([() => `insert(${e(p.t.key)}, ${e(p.t.val)})`, () => (p.t.fast ? 'len()' : `remove(${this.keyFor(p.t.key)})`)])(),
       str: () => R.pick([() => `push_str(${beside(() => this.text())})`, () => 'clear()', () => `truncate(${n()})`])(),
       opt: () => R.pick([() => 'take()', () => `replace(${e(p.t.of)})`])(),
     };
@@ -887,6 +917,14 @@ class Fn {
       ['NAM004', () => `let zz1 = ${whole((v) => v.t.k === 'struct').name}.zz_none;`],
       ['NAM005', () => 'let zz1: ZzNone = 1;'],
       ['NAM006', () => `let zz1 = ${enumOf().t.s}::ZzNone;`],
+      ['NAM009', () => 'let zz1 = Duo { left: 1, left: 2, right: 3 };'],
+      ['TYP002', () => { const v = whole((x) => x.t.k === 'struct').name; return `let zz1 = ${v} < ${v};`; }],
+      ['TYP002', () => `let zz1 = ${ints()}(1);`],
+      ['TYP003', () => 'let zz1: Duo[u32] = Duo { left: 1, right: 2 };'],
+      ['TYP010', () => { const v = whole((x) => !this.p.ordered(x.t) && this.copies(x.t)).name; return `let zz1 = larger(${v}, ${v});`; }],
+      ['TYP010', () => { const v = whole((x) => x.mut && x.t.k === 'vec' && !this.p.ordered(x.t, true)).name; return `${v}.sort();`; }],
+      ['TYP010', () => 'let mut zz1 = DetMap::new(); zz1.insert(1.5, 2);'],
+      ['TYP010', () => `let zz1 = total([${whole((x) => x.t === BOOL).name}]);`],
       ['TYP001', () => `let zz1: bool = ${whole((v) => v.t !== BOOL && this.copies(v.t)).name};`],
       ['TYP001', () => `let zz1: str = ${ints()};`],
       ['TYP001', () => `let zz1 = count(${ints()});`],

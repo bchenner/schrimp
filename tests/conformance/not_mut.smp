@@ -1,4 +1,4 @@
-//! reject OWN003 x9
+//! reject OWN003 x10
 mod not_mut;
 
 struct S { n: u32, v: Vec[u32] }
@@ -14,5 +14,7 @@ pub fn closure_parameter() u32 { let f = |x| { x += 1; x }; ret f(2); }
 pub fn matched_name(o: u32) u32 { ret match o { 0 => 1, n => { n += 1; n } }; }
 pub fn matched_value(o: u32?) u32 { ret match o { Some(n) => { n = 3; n }, None => 0 }; }
 pub fn matched_list(o: Vec[u32]?) usize { ret match o { Some(v) => { v.push(1); v.len }, None => 0 }; }
+fn same[T](x: T) T { ret x; }
+pub fn let_from_itself() u32 { let e: u32 = 1; e = same(e); ret e; }
 
 pub fn fine(mut xs: []u32) { set(mut xs[1..]); let mut own = copy(xs); own.push(2); set(mut own); }

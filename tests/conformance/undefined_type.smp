@@ -1,4 +1,4 @@
-//! reject NAM005 x6
+//! reject NAM005 x8
 mod undefined_type;
 
 struct Point { x: flaot }
@@ -8,6 +8,8 @@ pub fn parameter(x: int) i32 { ret 0; }
 pub fn local() i32 { let v: Vec[strng] = vec_new(); ret 0; }
 pub fn literal() i32 { let p = Poimt { x: 1.0 }; ret 0; }
 pub fn path() i32 { let p = Colour::Red; ret 0; }
+fn bound[T: Comparable](x: T) i32 { ret 0; }
+struct Bin[T: Hash] { x: T }
 
 struct Pair[A, B] { a: A, b: B }
 pub fn generic[T: Copy](x: T, n: usize) Vec[T] { let v: Vec[T] = vec_filled(x, n); ret v; }

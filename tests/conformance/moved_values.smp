@@ -28,6 +28,13 @@ pub fn fine(c: bool) usize {
     let w = v;
     v = [3];
     if c { ret takes(move v); }
+    v = same(v);
+    for i in 0..2 { v = same(move v); }
+    for word in 0..2 {
+        // The text of the `match` is there for all of its arms.
+        let n = match same("a") { "a" => word, x => x.len };
+        if n > 5 { ret n; }
+    }
     let p = Pair { a: v, b: w };
     let a = p.a;
     ret a.len + p.b.len;

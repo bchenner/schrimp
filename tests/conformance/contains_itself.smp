@@ -1,0 +1,16 @@
+//! reject TYP011 x7
+mod contains_itself;
+
+struct Direct { x: u32, d: Direct }
+struct Maybe { d: Maybe? }
+enum List { End, More(List) }
+struct There { b: Back }
+struct Back { t: There!str }
+struct Pair[T] { a: T }
+struct Through { p: Pair[Through] }
+struct Watched { s: Signal[Watched] }
+
+struct Tree { children: Vec[Tree], by_name: DetMap[str, Tree], parent: Id[Tree] }
+struct Many[T] { items: Vec[T] }
+struct Node { next: Many[Node] }
+pub fn count(t: Tree, n: Node) usize { ret t.children.len + n.next.items.len; }

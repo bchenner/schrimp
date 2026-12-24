@@ -13,9 +13,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use crate::abilities::{Can, Runtime, of_runtime_type};
 use crate::ast::*;
 use crate::builtins::{self, Place};
 use crate::comptime_eval::int_type_range;
+use crate::declarations::DEFINED_TWICE;
 use crate::lexer::lex;
 use crate::parser::Parser;
 use crate::span::{Applicability, Diagnostic, Span};
@@ -35,6 +37,7 @@ pub const LITERAL_RANGE: &str = "TYP006";
 pub const MISSING_FIELD: &str = "TYP007";
 pub const MISSING_ARM: &str = "TYP008";
 pub const NO_TYPE: &str = "TYP009";
+pub const NO_ABILITY: &str = "TYP010";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -188,6 +191,8 @@ impl TypeInfo {
 #[derive(Debug, Clone)]
 struct Sig {
     tps: Vec<String>,
+    /// What the type parameters must be able to do. In the table also those of the receiver.
+    bounds: Vec<(String, Can)>,
     params: Vec<(String, Ty)>,
     ret: Ty,
 }
@@ -227,6 +232,8 @@ impl Row {
 struct MethodGroup {
     /// `T`, `K`, `V`, `E`, `M` in the order of the receiver's type arguments.
     params: Vec<&'static str>,
+    /// What they must be able to do for any of the methods.
+    bounds: Vec<(String, Can)>,
     rows: Vec<Row>,
     statics: Vec<Row>,
     also: HashSet<&'static str>,
@@ -254,8 +261,14 @@ fn method_group(m: &builtins::Methods) -> (&'static str, MethodGroup) {
         Some((n, rest)) => (n, rest.trim_end_matches(']').split(',').map(|s| s.trim()).collect()),
         None => (m.on, vec![]),
     };
+    let mut bounds = Vec::new();
+    for (p, list) in params.iter().filter_map(|p| p.split_once(": ")) {
+        let cans = list.split(" + ").flat_map(|b| Can::of_row_bound(b).expect("a bound in builtins.rs"));
+        bounds.extend(cans.map(|c| (p.to_string(), *c)));
+    }
+    let params = params.into_iter().map(|p| p.split(':').next().unwrap_or(p)).collect();
     let rows = |r: &[&'static str]| r.iter().map(|t| Row::new(t)).collect();
-    (name, MethodGroup { params, rows: rows(m.rows), statics: rows(m.statics), also: m.also.split_whitespace().collect() })
+    (name, MethodGroup { params, bounds, rows: rows(m.rows), statics: rows(m.statics), also: m.also.split_whitespace().collect() })
 }
 
 fn index() -> &'static Index {
@@ -329,6 +342,11 @@ fn tp_names(tps: &[TypeParam]) -> Vec<String> {
     tps.iter().map(|t| t.name.clone()).collect()
 }
 
+fn bounds(tps: &[TypeParam], of: fn(&str) -> Option<&'static [Can]>) -> Vec<(String, Can)> {
+    let all = tps.iter().flat_map(|t| t.bounds.iter().filter_map(move |b| Some((t, of(b)?))));
+    all.flat_map(|(t, cans)| cans.iter().map(|c| (t.name.clone(), *c))).collect()
+}
+
 fn lower_sig(sig: &FnSig, names: &Names) -> Sig {
     let mut tps = tp_names(&sig.type_params);
     let n = tps.len();
@@ -338,7 +356,8 @@ fn lower_sig(sig: &FnSig, names: &Names) -> Sig {
     let params = sig.params.iter().map(|p| (p.name.clone(), lower(&p.ty, &tps, names))).collect();
     let ret = lower(&sig.ret, &tps, names);
     tps.truncate(n);
-    Sig { tps, params, ret }
+    let bounds = bounds(&sig.type_params, if names.table { Can::of_row_bound } else { Can::of_bound });
+    Sig { tps, bounds, params, ret }
 }
 
 fn lower(te: &TypeExpr, tps: &[String], names: &Names) -> Ty {
@@ -422,6 +441,8 @@ fn subst(t: &Ty, map: &[(&str, Ty)]) -> Ty {
 
 struct StructInfo {
     tps: Vec<String>,
+    bounds: Vec<(String, Can)>,
+    copy: bool,
     fields: Vec<(String, Ty)>,
     rest: Option<(String, Ty)>,
     soa: bool,
@@ -429,6 +450,8 @@ struct StructInfo {
 
 struct EnumInfo {
     tps: Vec<String>,
+    bounds: Vec<(String, Can)>,
+    copy: bool,
     variants: Vec<(String, Option<Ty>)>,
 }
 
@@ -512,13 +535,15 @@ impl World {
                         (r.name.clone(), Ty::Named("DetMap".to_string(), vec![Ty::Str, v]))
                     });
                     let soa = has_attr(&s.attrs, "soa") && tps.is_empty() && rest.is_none();
-                    w.structs.insert(s.name.clone(), StructInfo { tps, fields, rest, soa });
+                    let (bounds, copy) = (bounds(&s.type_params, Can::of_bound), has_attr(&s.attrs, "copy"));
+                    w.structs.insert(s.name.clone(), StructInfo { tps, bounds, copy, fields, rest, soa });
                 }
                 Item::Enum(e) => {
                     let tps = tp_names(&e.type_params);
                     let vs = e.variants.iter().map(|v| (v.name.clone(), v.payload.as_ref().map(|p| lower(p, &tps, &w.names))));
                     let variants = vs.collect();
-                    w.enums.insert(e.name.clone(), EnumInfo { tps, variants });
+                    let (bounds, copy) = (bounds(&e.type_params, Can::of_bound), has_attr(&e.attrs, "copy"));
+                    w.enums.insert(e.name.clone(), EnumInfo { tps, bounds, copy, variants });
                 }
                 Item::Const(c) => drop(w.consts.insert(c.name.clone(), lower(&c.ty, &[], &w.names))),
                 Item::PluginInterface(p) => w.loose_fns.extend(p.sigs.iter().map(|s| s.name.clone())),
@@ -636,6 +661,16 @@ struct Lit {
     value: LitValue,
 }
 
+/// A use of a value that not every type has.
+struct Need {
+    span: Span,
+    ty: Ty,
+    can: Can,
+    /// "with `sort`", "as a key of a `DetMap`", or the operator between two such values.
+    what: String,
+    operator: bool,
+}
+
 enum LitValue {
     Int(i128),
     Float(f64),
@@ -677,10 +712,15 @@ struct Checker<'w> {
     untyped: Vec<(Span, String, Ty)>,
     /// Values whose type parameters come from their use: `vec_new()`, `None`, a call of a generic function.
     made: Vec<(Span, String, Ty)>,
+    needs: Vec<Need>,
     waiting: Vec<Waiting>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
     tps: Vec<String>,
+    /// What the bounds in `tps` give.
+    bounds: Vec<(String, Can)>,
+    /// `T` is not only what its bounds say: kernels and `comptime fn`s, which rustc may not see.
+    loose_params: bool,
     /// `None` where `ret` leaves a closure.
     ret: Option<Ty>,
     /// Kernels can be built for WGSL only, where numbers have other types: do not compare them.
@@ -718,9 +758,12 @@ impl<'w> Checker<'w> {
             bindings: Vec::new(),
             untyped: Vec::new(),
             made: Vec::new(),
+            needs: Vec::new(),
             waiting: Vec::new(),
             shifts: Vec::new(),
             tps: Vec::new(),
+            bounds: Vec::new(),
+            loose_params: false,
             ret: None,
             gpu: false,
             diverged: false,
@@ -744,34 +787,45 @@ impl<'w> Checker<'w> {
                 Some(format!("test {}", t.name))
             }
             Item::Struct(s) => {
-                self.tps = tp_names(&s.type_params);
+                self.type_params(&s.type_params);
                 for f in &s.fields {
                     self.type_names(&f.ty, f.span);
                 }
+                self.missing_abilities();
                 None
             }
             Item::Enum(e) => {
-                self.tps = tp_names(&e.type_params);
+                self.type_params(&e.type_params);
                 for v in &e.variants {
                     if let Some(p) = &v.payload {
                         self.type_names(p, v.span);
                     }
                 }
+                self.missing_abilities();
                 None
             }
             Item::Const(c) => {
                 self.type_names(&c.ty, c.span);
                 let ty = self.lower(&c.ty);
+                self.missing_abilities();
                 self.check(&c.value, &ty, Site::Const(&c.name));
+                // Only the result reaches Rust.
+                self.needs.clear();
                 Some(c.name.clone())
             }
             Item::Declare(_) | Item::Spec(_) | Item::PluginInterface(_) | Item::ExternC { .. } => None,
         }
     }
 
+    fn type_params(&mut self, tps: &[TypeParam]) {
+        self.tps = tp_names(tps);
+        self.bounds = bounds(tps, Can::of_bound);
+    }
+
     fn function(&mut self, f: &FnDecl) {
-        self.tps = tp_names(&f.sig.type_params);
+        self.type_params(&f.sig.type_params);
         self.gpu = f.sig.is_gpu;
+        self.loose_params = f.sig.is_gpu || f.sig.is_comptime;
         for p in &f.sig.params {
             self.type_names(&p.ty, p.span);
             let ty = self.lower(&p.ty);
@@ -801,6 +855,7 @@ impl<'w> Checker<'w> {
         if f.sig.is_comptime {
             self.untyped.clear();
             self.made.clear();
+            self.needs.clear();
         }
     }
 
@@ -830,6 +885,7 @@ impl<'w> Checker<'w> {
             }
         }
         self.types_that_nothing_tells();
+        self.missing_abilities();
         let spans = std::mem::take(&mut self.spans);
         spans.into_iter().map(|(s, t)| ((s.start, s.end), self.deep(&t))).collect()
     }
@@ -856,6 +912,104 @@ impl<'w> Checker<'w> {
             };
             self.report(NO_TYPE, msg, span, label);
         }
+    }
+
+    /// Remembers that a type must be able to do something, until every type is known.
+    fn need(&mut self, span: Span, ty: &Ty, can: Can, what: impl Into<String>) {
+        if !self.gpu {
+            self.needs.push(Need { span, ty: ty.clone(), can, what: what.into(), operator: false });
+        }
+    }
+
+    fn need_operator(&mut self, span: Span, ty: &Ty, can: Can, sign: &str) {
+        if !self.gpu {
+            self.needs.push(Need { span, ty: ty.clone(), can, what: sign.to_string(), operator: true });
+        }
+    }
+
+    /// The bounds of the type parameters `map` gives a type to.
+    fn need_bounds(&mut self, span: Span, bounds: &[(String, Can)], map: &[(&str, Ty)], what: &str) {
+        for (tp, can) in bounds {
+            if let Some((_, t)) = map.iter().find(|(n, _)| n == tp) {
+                self.need(span, t, *can, what);
+            }
+        }
+    }
+
+    /// What every method of a runtime type asks of the type arguments.
+    fn need_of_groups(&mut self, span: Span, on: &Ty, groups: &[(&'static MethodGroup, Vec<Ty>)]) {
+        for (g, args) in groups {
+            for (tp, can) in &g.bounds {
+                let Some(t) = g.params.iter().position(|p| p == tp).and_then(|i| args.get(i)) else { continue };
+                let what = if matches!(can, Can::Sort | Can::Hash) { "as a key of a" } else { "in" };
+                self.need(span, t, *can, format!("{} `{}`", what, on.class()));
+            }
+        }
+    }
+
+    fn missing_abilities(&mut self) {
+        for n in std::mem::take(&mut self.needs) {
+            let ty = self.deep(&n.ty);
+            let Some(lacking) = self.lacks(&ty, n.can) else { continue };
+            let msg = match n.operator {
+                true => format!("cannot use `{}` on `{}` and `{}`", n.what, ty, ty),
+                false => format!("`{}` {}: it does not work {}", ty, n.can.lack(), n.what),
+            };
+            let code = if n.operator { BAD_OPERAND } else { NO_ABILITY };
+            if !self.reported.insert((code.to_string(), msg.clone())) {
+                continue;
+            }
+            let label = match (&lacking, n.can.bound()) {
+                (Ty::Param(t), Some(b)) => format!("give the type parameter a bound: `[{}: {}]`", t, b),
+                (Ty::Param(t), None) => format!("no bound gives that to `{}`: use a type instead", t),
+                _ if n.operator => format!("`{}` {}: {}", lacking, n.can.lack(), n.can.hint()),
+                _ => n.can.hint().to_string(),
+            };
+            self.report(code, msg, n.span, label);
+        }
+    }
+
+    /// The part of the type that keeps it from doing something. `None`: it can, or that is not known.
+    fn lacks(&self, t: &Ty, can: Can) -> Option<Ty> {
+        let first = |ts: &[&Ty]| ts.iter().find_map(|t| self.lacks(t, can));
+        let ok = match t {
+            Ty::Unknown | Ty::Var(_) | Ty::Never | Ty::Int(_) | Ty::AnyInt => true,
+            Ty::Fn(..) => matches!(can, Can::Copy | Can::Clone),
+            Ty::Param(n) => self.loose_params || !self.tps.contains(n) || self.bounds.iter().any(|(t, b)| t == n && b.gives(can)),
+            Ty::Unit | Ty::Bool => can != Can::Num,
+            Ty::Float(_) | Ty::AnyFloat => !matches!(can, Can::Sort | Can::Hash),
+            Ty::Str => !matches!(can, Can::Num | Can::Copy),
+            Ty::Slice(_) if matches!(can, Can::Copy | Can::Clone | Can::Default) => true,
+            Ty::Vec(_) if can == Can::Copy => false,
+            Ty::Vec(_) | Ty::Option(_) if can == Can::Default => true,
+            Ty::Result(..) if can == Can::Default => false,
+            Ty::Slice(x) | Ty::Vec(x) | Ty::Option(x) if can != Can::Num => return first(&[&**x]),
+            Ty::Result(x, e) if can != Can::Num => return first(&[&**x, &**e]),
+            Ty::Slice(_) | Ty::Vec(_) | Ty::Option(_) | Ty::Result(..) => false,
+            Ty::Named(n, args) => {
+                let own = self.w.structs.get(n).map(|s| s.copy).or(self.w.enums.get(n).map(|e| e.copy));
+                let by_args = match own {
+                    Some(copy) => match can {
+                        Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Default => Runtime::No,
+                        Can::Copy if !copy => Runtime::No,
+                        _ => Runtime::Args,
+                    },
+                    None if runtime_type_args(n).is_some() || n == "SoaVec" => of_runtime_type(n, can),
+                    None => Runtime::Yes,
+                };
+                match by_args {
+                    Runtime::Yes => true,
+                    Runtime::No => false,
+                    Runtime::Args => return first(&args.iter().collect::<Vec<_>>()),
+                }
+            }
+        };
+        (!ok).then(|| t.clone())
+    }
+
+    /// A type parameter that is only known by its bounds.
+    fn is_param(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Param(_)) && !self.loose_params
     }
 
     /// The variables in `t` that stand for a type nobody named.
@@ -1096,6 +1250,22 @@ impl<'w> Checker<'w> {
                     for a in args {
                         self.type_names(a, span);
                     }
+                }
+                let w = self.w;
+                let own = w.structs.get(n).map(|s| (&s.tps, &s.bounds)).or(w.enums.get(n).map(|e| (&e.tps, &e.bounds)));
+                let plain = self.tps.contains(n) || INTS.contains(&n.as_str()) || matches!(n.as_str(), "f32" | "f64" | "bool" | "str");
+                let takes = if plain { Some(0) } else { own.map(|(tps, _)| tps.len()) };
+                if let Some(takes) = takes.filter(|t| *t != args.len()) {
+                    let plural = if takes == 1 { "" } else { "s" };
+                    let msg = format!("type `{}` takes {} type argument{}, {} given", n, takes, plural, args.len());
+                    self.report(ARGUMENT_COUNT, msg, span, format!("write `{}`", if takes == 0 { n.clone() } else { format!("{}[..]", n) }));
+                } else if let (Some((tps, bounds)), Ty::Named(_, args)) = (own, self.lower(te)) {
+                    let map: Vec<(&str, Ty)> = tps.iter().map(|s| s.as_str()).zip(args).collect();
+                    self.need_bounds(span, bounds, &map, &format!("in `{}`", n));
+                }
+                if let ("DetMap" | "FastDetMap", Some(key), None) = (n.as_str(), args.first(), own) {
+                    let key = self.lower(key);
+                    self.need(span, &key, if n == "DetMap" { Can::Sort } else { Can::Hash }, format!("as a key of a `{}`", n));
                 }
             }
         }
@@ -1477,7 +1647,7 @@ impl<'w> Checker<'w> {
         let (a, b) = (self.infer(start), self.infer(end));
         for (e, t) in [(start, &a), (end, &b)] {
             let t = self.seen(t);
-            if matches!(t, Ty::Float(_) | Ty::AnyFloat) || is_plain(&t) {
+            if matches!(t, Ty::Float(_) | Ty::AnyFloat) || is_plain(&t) || self.is_param(&t) {
                 self.report(BAD_OPERAND, format!("a range needs integers, found `{}`", self.deep(&t)), e.span, "convert it with `as`");
                 return Ty::Unknown;
             }
@@ -1564,6 +1734,9 @@ impl<'w> Checker<'w> {
     }
 
     fn closure_body(&mut self, params: &[String], types: &[Ty], ret: &Ty, body: &Expr, span: Span) {
+        if let Some((_, p)) = params.iter().enumerate().find(|(i, p)| *p != "_" && params[..*i].contains(p)) {
+            self.report(DEFINED_TWICE, format!("parameter `{}` is defined twice", p), span, "rename one of them");
+        }
         self.scopes.push(params.iter().cloned().zip(types.iter().cloned()).collect());
         self.in_closure(|c| {
             c.ret = Some(ret.clone());
@@ -1693,7 +1866,7 @@ impl<'w> Checker<'w> {
 
     /// Not evaluated yet. `ret` gives the value of the block.
     fn comptime(&mut self, b: &Block, want: &Ty, site: Site) -> Ty {
-        let (untyped, made) = (self.untyped.len(), self.made.len());
+        let (untyped, made, needs) = (self.untyped.len(), self.made.len(), self.needs.len());
         self.in_closure(|c| {
             c.ret = Some(want.clone());
             let waiting = c.waiting.len();
@@ -1706,6 +1879,7 @@ impl<'w> Checker<'w> {
         // Only the result reaches Rust.
         self.untyped.truncate(untyped);
         self.made.truncate(made);
+        self.needs.truncate(needs);
         want.clone()
     }
 
@@ -1908,6 +2082,10 @@ impl<'w> Checker<'w> {
         let args: Vec<Ty> = tps.iter().map(|_| self.fresh(Kind::Any)).collect();
         let map: Vec<(&str, Ty)> = tps.iter().map(|s| s.as_str()).zip(args.iter().cloned()).collect();
         let payload = payload.as_ref().map(|p| subst(p, &map));
+        let w = self.w;
+        if let Some(e) = w.enums.get(name) {
+            self.need_bounds(span, &e.bounds, &map, &format!("in `{}`", name));
+        }
         Some((Ty::Named(name.to_string(), args), payload))
     }
 
@@ -1923,7 +2101,8 @@ impl<'w> Checker<'w> {
         }
         let t = self.infer(x);
         let seen = self.seen(&t);
-        let bad = match op {
+        let bad = self.is_param(&seen)
+            || match op {
             UnOp::Neg => {
                 if matches!(seen, Ty::Int(_) | Ty::AnyInt) {
                     self.negated.push((span, t.clone()));
@@ -1989,6 +2168,11 @@ impl<'w> Checker<'w> {
                 "a shift works on an integer, by an integer; the bits of a float are `x.to_bits()`".to_string()
             }
             (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b)) => "write the number with a decimal point: `2.0`".to_string(),
+            _ if self.is_param(&a) || self.is_param(&b) => {
+                let t = if self.is_param(&a) { &a } else { &b };
+                let has = "only what its bounds give: `+ - * / %` between two of them with `Num`, `<` with `Ord`, `==` with `Eq`";
+                format!("a `{}` has {}", t, has)
+            }
             _ if is_number(&a) && is_number(&b) => "convert one side with `as`: numbers are never converted silently".to_string(),
             _ if [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
                 "a SIMD vector has methods instead of operators: `a.add(b)`, `a.lt(b)`".to_string()
@@ -2016,6 +2200,12 @@ impl<'w> Checker<'w> {
                 }
                 ok
             }
+            _ if self.is_param(&a) || self.is_param(&b) => {
+                if a == b && self.lacks(&a, Can::Num).is_none() {
+                    return Some(l.1.clone());
+                }
+                matches!(a, Ty::Unknown | Ty::Never) || matches!(b, Ty::Unknown | Ty::Never)
+            }
             // The right side can be a borrowed `str`, which `+` takes.
             (Ty::Str, Ty::Str | Ty::Unknown) if op == BinOp::Add => return Some(Ty::Str),
             _ if is_plain(&a) || self.is_user_type(&a) => false,
@@ -2039,7 +2229,7 @@ impl<'w> Checker<'w> {
         let (a, b) = (self.seen(x.1), self.seen(k.1));
         let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::AnyInt);
         let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_)) || (self.gpu && !is_plain(t));
-        if !(int(&a) || open(&a)) || !(int(&b) || open(&b)) {
+        if !(int(&a) || open(&a)) || !(int(&b) || open(&b)) || self.is_param(&a) || self.is_param(&b) {
             self.bad_operands(sign, x, k, span);
             return None;
         }
@@ -2064,6 +2254,7 @@ impl<'w> Checker<'w> {
             matches!(t, Ty::Float(_) | Ty::AnyFloat)
                 || (is_plain(t) && *t != Ty::Bool)
                 || c.is_user_type(t)
+                || c.is_param(t)
                 || (!c.gpu && matches!(t, Ty::Named(n, _) if builtins::OPERATORS.iter().any(|(o, _)| o == n)))
         };
         let known = |t: &Ty| *t == Ty::Bool || is_number(t);
@@ -2077,18 +2268,24 @@ impl<'w> Checker<'w> {
 
     fn compare(&mut self, op: BinOp, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) {
         let (a, b) = (self.seen(l.1), self.seen(r.1));
-        let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_));
+        let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never) || matches!(t, Ty::Param(_)) && self.loose_params;
         if open(&a) || open(&b) {
             return;
         }
-        let ordered = matches!(op, BinOp::Eq | BinOp::Ne) || !(self.is_user_type(&a) || self.is_user_type(&b));
         let same = match (&a, &b) {
             (Ty::Vec(x), Ty::Slice(y)) | (Ty::Slice(x), Ty::Vec(y)) => self.unify(x, y),
             _ => self.unify(l.1, r.1),
         };
-        if !ordered || !same {
+        if !same {
             self.bad_operands(op.as_str(), l, r, span);
+            return;
         }
+        let can = if matches!(op, BinOp::Eq | BinOp::Ne) { Can::Eq } else { Can::Order };
+        if can == Can::Order && matches!(&a, Ty::Named(n, _) if simd_type(n).is_some()) {
+            self.bad_operands(op.as_str(), l, r, span);
+            return;
+        }
+        self.need_operator(span, l.1, can, op.as_str());
     }
 
     fn cast(&mut self, x: &Expr, te: &TypeExpr, span: Span) -> Ty {
@@ -2112,6 +2309,7 @@ impl<'w> Checker<'w> {
         let from = self.infer(x);
         let seen = self.seen(&from);
         let ok = match (&seen, &to) {
+            _ if self.is_param(&seen) || self.is_param(&to) => seen == to || matches!(seen, Ty::Unknown | Ty::Never) || to == Ty::Unknown,
             (Ty::Unknown | Ty::Never | Ty::Param(_), _) | (_, Ty::Unknown | Ty::Param(_)) => true,
             (Ty::Int(_) | Ty::AnyInt | Ty::Float(_) | Ty::AnyFloat, Ty::Int(_) | Ty::Float(_)) => true,
             (Ty::Bool, Ty::Int(_)) => true,
@@ -2151,8 +2349,14 @@ impl<'w> Checker<'w> {
             }
         };
         if let Some(t) = self.local(name).cloned() {
-            let Ty::Fn(params, ret) = self.shallow(&t) else {
+            self.spans.push((callee.span, t.clone()));
+            let seen = self.seen(&t);
+            let Ty::Fn(params, ret) = seen else {
                 self.infer_args(args);
+                if !matches!(seen, Ty::Unknown | Ty::Never) {
+                    let msg = format!("cannot call `{}`, which is a `{}`", name, self.deep(&seen));
+                    self.report(BAD_OPERAND, msg, callee.span, "only a function or a closure can be called");
+                }
                 return Ty::Unknown;
             };
             if params.len() != args.len() {
@@ -2176,8 +2380,12 @@ impl<'w> Checker<'w> {
         }
         if let ("copy", [a]) = (name, args) {
             let t = self.infer(&a.expr);
+            self.need(span, &t, Can::Clone, "with `copy`");
             return match self.seen(&t) {
-                Ty::Slice(x) => Ty::Vec(x),
+                Ty::Slice(x) => {
+                    self.need(span, &x, Can::Clone, "with `copy`");
+                    Ty::Vec(x)
+                }
                 Ty::Named(n, a) if n.starts_with("StridedView") => Ty::Vec(Box::new(a[0].clone())),
                 _ => t,
             };
@@ -2216,8 +2424,11 @@ impl<'w> Checker<'w> {
 
     /// Checks the arguments against a signature. `known` are the type arguments of the receiver.
     fn apply(&mut self, name: &str, sig: &Sig, known: &[(&str, Ty)], args: &[CallArg], span: Span) -> Ty {
-        let mut map: Vec<(&str, Ty)> = sig.tps.iter().map(|t| (t.as_str(), self.fresh(Kind::Any))).collect();
+        // In the table, `fn sort[T: Sort]()` of `[]T` is about the elements.
+        let new = sig.tps.iter().filter(|t| !known.iter().any(|(k, _)| k == t));
+        let mut map: Vec<(&str, Ty)> = new.map(|t| (t.as_str(), self.fresh(Kind::Any))).collect();
         map.extend(known.iter().cloned());
+        self.need_bounds(span, &sig.bounds, &map, &format!("with `{}`", name));
         if args.len() != sig.params.len() {
             self.infer_args(args);
             self.argument_count(name, &[sig.params.len()], args.len(), span);
@@ -2332,7 +2543,7 @@ impl<'w> Checker<'w> {
                         return Ty::Unknown;
                     };
                     let params = payload.into_iter().map(|p| ("value".to_string(), p)).collect();
-                    let sig = Sig { tps: vec![], params, ret: ty };
+                    let sig = Sig { tps: vec![], bounds: vec![], params, ret: ty };
                     return self.apply(&segs.join("::"), &sig, &[], args, span);
                 }
             }
@@ -2370,6 +2581,7 @@ impl<'w> Checker<'w> {
                     rows.extend(g.statics.iter().filter(|r| r.name() == last));
                 }
                 if !rows.is_empty() {
+                    self.need_of_groups(span, &me, &groups);
                     return self.apply_rows(&segs.join("::"), &rows, &map, args, span);
                 }
                 // All functions of a runtime type are in the table, and `F16::to_f32(x)` calls a method.
@@ -2456,7 +2668,7 @@ impl<'w> Checker<'w> {
         let own_type = self.is_user_type(t);
         // `Vec3` and the like have fields and operators, and no methods.
         let bare = !self.gpu && matches!(t, Ty::Named(n, _) if matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Vec2u" | "Vec3u"));
-        if groups.is_empty() && !own_type && !bare {
+        if groups.is_empty() && !own_type && !bare && !self.is_param(t) {
             return Lookup::NoIdea;
         }
         Lookup::Missing(groups.iter().flat_map(|(g, _)| g.rows.iter().map(|r| r.name()).chain(g.also.iter().copied())).collect())
@@ -2465,11 +2677,12 @@ impl<'w> Checker<'w> {
     fn method(&mut self, receiver: &Expr, name: &str, args: &[CallArg], span: Span) -> Ty {
         let t = self.infer(receiver);
         let seen = self.seen(&t);
-        if matches!(seen, Ty::Unknown | Ty::Never | Ty::Param(_) | Ty::Unit) {
+        if matches!(seen, Ty::Unknown | Ty::Never | Ty::Unit) || matches!(seen, Ty::Param(_)) && self.loose_params {
             self.infer_args(args);
             return Ty::Unknown;
         }
         let groups = self.groups(&seen);
+        self.need_of_groups(span, &seen, &groups);
         match self.find_method(&seen, &groups, name) {
             Lookup::Rows(rows) => {
                 let mut map = vec![("Self", t.clone())];
@@ -2481,6 +2694,9 @@ impl<'w> Checker<'w> {
             Lookup::NameOnly => {
                 self.infer_args(args);
                 self.loose(&t);
+                if matches!(name, "clone" | "to_owned") {
+                    self.need(span, &t, Can::Clone, format!("with `{}`", name));
+                }
                 if name == "clone" { t } else { Ty::Unknown }
             }
             Lookup::NoIdea => {
@@ -2496,6 +2712,8 @@ impl<'w> Checker<'w> {
                     format!("`{}` is a field: write `.{}` without `()`", name, name)
                 } else if self.w.fns.contains_key(name) {
                     format!("`{}` is a function: write `{}(x)`", name, name)
+                } else if self.is_param(&seen) {
+                    "a type parameter has no methods besides `clone()`: its bounds give operators".to_string()
                 } else {
                     "the type has no such method".to_string()
                 };
@@ -2513,7 +2731,8 @@ impl<'w> Checker<'w> {
         let w = self.w;
         let mut fields: Vec<(&str, Ty)> = Vec::new();
         match &seen {
-            Ty::Unknown | Ty::Never | Ty::Param(_) => return Ty::Unknown,
+            Ty::Unknown | Ty::Never => return Ty::Unknown,
+            Ty::Param(_) if self.loose_params => return Ty::Unknown,
             Ty::Named(n, args) if n == "SoaVec" => {
                 let Some(s) = args.first().and_then(|a| match self.seen(a) {
                     Ty::Named(n, _) => w.structs.get(&n),
@@ -2572,7 +2791,7 @@ impl<'w> Checker<'w> {
         match self.seen(&t) {
             Ty::Vec(t) | Ty::Slice(t) => *t,
             Ty::Named(n, mut args) if n == "StridedView1" && args.len() == 1 => args.remove(0),
-            t if is_number(&t) || is_plain(&t) || self.is_user_type(&t) => {
+            t if is_number(&t) || is_plain(&t) || self.is_user_type(&t) || self.is_param(&t) => {
                 let msg = format!("cannot index into `{}`", self.deep(&t));
                 self.report(BAD_OPERAND, msg, span, "only a slice or a `Vec` has elements");
                 Ty::Unknown
@@ -2598,7 +2817,7 @@ impl<'w> Checker<'w> {
         }
         let t = self.infer(idx);
         let seen = self.seen(&t);
-        if (is_plain(&seen) && seen != Ty::Bool) || matches!(&seen, Ty::Named(n, _) if self.w.structs.contains_key(n)) {
+        if (is_plain(&seen) && seen != Ty::Bool) || self.is_param(&seen) || matches!(&seen, Ty::Named(n, _) if self.w.structs.contains_key(n)) {
             let msg = format!("an index must be an integer, found `{}`", self.deep(&seen));
             self.report(BAD_OPERAND, msg, idx.span, "the index counts elements from 0");
         }
@@ -2614,7 +2833,10 @@ impl<'w> Checker<'w> {
         match (&seen, args) {
             // Without a step it is a slice itself: codegen writes `__smp_part`.
             (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { step: None, .. }]) => Ty::Slice(t.clone()),
-            (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { .. }]) => view("StridedView1", t),
+            (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { .. }]) => {
+                self.need(span, t, Can::Copy, "in a slice with a step");
+                view("StridedView1", t)
+            }
             (Ty::Named(n, _), [SliceArg::Range { .. }]) if n == "StridedView1" => seen,
             (Ty::Named(n, a), [r, c]) if n == "StridedView2" => match (r, c) {
                 (SliceArg::Index(_), SliceArg::Index(_)) => a[0].clone(),
@@ -2622,7 +2844,7 @@ impl<'w> Checker<'w> {
                 (_, SliceArg::Range { .. }) => seen,
                 _ => Ty::Unknown,
             },
-            (t, _) if is_number(t) || self.is_user_type(t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Option(_) | Ty::Result(..)) => {
+            (t, _) if is_number(t) || self.is_user_type(t) || self.is_param(t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Option(_) | Ty::Result(..)) => {
                 self.report(BAD_OPERAND, format!("cannot slice `{}`", self.deep(t)), span, "only a slice or a `Vec` has elements");
                 Ty::Unknown
             }
@@ -2632,6 +2854,14 @@ impl<'w> Checker<'w> {
 
     fn struct_lit(&mut self, name: &str, fields: &[(String, Expr)], rest: Option<&Expr>, span: Span) -> Ty {
         let w = self.w;
+        if let Some(own) = w.structs.get(name) {
+            let mut seen = HashSet::new();
+            for (f, v) in fields.iter().filter(|(f, _)| !seen.insert(f.as_str())) {
+                if own.fields.iter().any(|(n, _)| n == f) {
+                    self.report(DEFINED_TWICE, format!("field `{}` is given twice", f), v.span, "remove one of them");
+                }
+            }
+        }
         let runtime = index().types.get(name);
         let (tps, known, open) = match (w.structs.get(name), runtime) {
             (Some(s), _) => (&s.tps, &s.fields, s.rest.as_ref()),
@@ -2652,6 +2882,9 @@ impl<'w> Checker<'w> {
         };
         let args: Vec<Ty> = tps.iter().map(|_| self.fresh(Kind::Any)).collect();
         let map: Vec<(&str, Ty)> = tps.iter().map(|s| s.as_str()).zip(args.iter().cloned()).collect();
+        if let Some(s) = w.structs.get(name) {
+            self.need_bounds(span, &s.bounds, &map, &format!("in `{}`", name));
+        }
         let mut typo = false;
         for (f, v) in fields {
             match known.iter().find(|(n, _)| n == f) {
@@ -3099,11 +3332,12 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
                 });
             }
         }
-        let mut seen = 0;
-        let mut wrong = Vec::new();
+        let (mut wrong, mut skipped) = (Vec::new(), Vec::new());
         for ((label, codes), want) in codes_of(&calls).into_iter().zip(wanted) {
-            let Some(codes) = codes else { continue };
-            seen += 1;
+            let Some(codes) = codes else {
+                skipped.push(label);
+                continue;
+            };
             let is = match codes.first().map(|c| c.as_str()) {
                 None => SelfUse::Read,
                 Some("E0596") => SelfUse::Change,
@@ -3114,22 +3348,68 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
             }
         }
         assert!(wrong.is_empty(), "{:#?}", wrong);
-        assert!(seen > 150, "only {} of {} calls", seen, calls.len());
+        assert!(skipped.len() < 20, "{} of {} calls have another error: {:?}", skipped.len(), calls.len(), skipped);
+    }
+
+    /// Every runtime type, with `i64` for its type arguments.
+    fn runtime_types() -> Vec<(&'static str, Ty)> {
+        let ix = index();
+        let mut names: Vec<&str> = ix.types.keys().map(|n| n.as_str()).chain(ix.methods.keys().copied()).collect();
+        names.extend(builtins::VECTORS.iter().map(|v| v.name));
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().filter_map(|n| Some((n, Ty::Named(n.to_string(), vec![Ty::Int("i64"); runtime_type_args(n)?])))).collect()
+    }
+
+    #[test]
+    fn runtime_types_can_do_what_the_table_says() {
+        let traits = [
+            (Can::Eq, "PartialEq"),
+            (Can::Order, "PartialOrd"),
+            (Can::Sort, "Ord"),
+            (Can::Hash, "Eq + std::hash::Hash"),
+            (Can::Num, "SmpNum + PartialOrd"),
+            (Can::Copy, "Copy"),
+            (Can::Clone, "Clone"),
+            (Can::Show, "std::fmt::Debug"),
+            (Can::Default, "Default"),
+            (Can::Inspect, "SmpInspect"),
+        ];
+        let mut code = CORE_RUNTIME_PRELUDE.to_string();
+        for (i, (_, bound)) in traits.iter().enumerate() {
+            code.push_str(&format!("\nfn __can{}<T: {}>() {{}}", i, bound));
+        }
+        let start = code.lines().count();
+        let world = World::new(&Parser::new(lex("").0).parse_program());
+        let checker = Checker::new(&world);
+        let mut table = Vec::new();
+        for (name, ty) in runtime_types() {
+            for (i, (can, _)) in traits.iter().enumerate() {
+                let rust = ty.to_string().replace('[', "<").replace(']', ">");
+                code.push_str(&format!("\nfn __t{}() {{ __can{}::<{}>() }}", table.len(), i, rust));
+                table.push((name, *can, checker.lacks(&ty, *can).is_none()));
+            }
+        }
+        let errors = rustc_errors(&code, "short");
+        let line = |l: &str| l.split("rows.rs:").nth(1)?.split(':').next()?.parse::<usize>().ok();
+        let bad: HashSet<usize> = errors.lines().filter(|l| l.contains(": error[E")).filter_map(line).collect();
+        assert!(bad.iter().all(|l| *l > start), "{}", errors);
+        let wrong: Vec<String> = table
+            .iter()
+            .enumerate()
+            .filter(|(i, (name, can, ok))| *ok == bad.contains(&(start + i + 1)) && (*can != Can::Copy || builtins::copies(name).is_some()))
+            .map(|(_, (name, can, ok))| format!("{} {:?}: {} in abilities.rs, not for rustc", name, can, ok))
+            .collect();
+        assert!(wrong.is_empty(), "{:#?}", wrong);
+        assert!(table.len() > 300 && bad.len() > 100, "{} questions, {} times no", table.len(), bad.len());
     }
 
     /// `let a = x; let b = x;` is an error in Rust unless `x` copies by itself.
     #[test]
     fn runtime_types_copy_as_the_table_says() {
-        let ix = index();
-        let args = [Ty::Int("i64"), Ty::Int("i64")];
-        let mut names: Vec<&str> = ix.types.keys().map(|n| n.as_str()).chain(ix.methods.keys().copied()).collect();
-        names.extend(builtins::VECTORS.iter().map(|v| v.name));
-        names.sort_unstable();
-        names.dedup();
-        let functions: Vec<(String, String)> = names
+        let functions: Vec<(String, String)> = runtime_types()
             .into_iter()
-            .filter_map(|n| Some((n, runtime_type_args(n)?)))
-            .map(|(n, count)| (n.to_string(), format!("(move x: {}) {{ let a = x; let b = x; }}", Ty::Named(n.to_string(), args[..count].to_vec()))))
+            .map(|(n, ty)| (n.to_string(), format!("(move x: {}) {{ let a = x; let b = x; }}", ty)))
             .collect();
         let mut wrong = Vec::new();
         for (name, codes) in codes_of(&functions) {

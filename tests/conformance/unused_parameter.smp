@@ -1,0 +1,11 @@
+//! reject TYP012 x4
+mod unused_parameter;
+
+struct Nothing[T] { x: u32 }
+struct Second[A, B] { x: A }
+enum Case[T] { A, B(u32) }
+struct Itself[T] { next: Vec[Itself[T]] }
+
+struct Handle[T] { id: Id[T] }
+enum Choice[A, B] { Left(A), Right(Vec[B]) }
+pub fn id_of(h: Handle[u32]) u32 { ret h.id.idx; }

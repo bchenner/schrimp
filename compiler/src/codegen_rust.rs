@@ -277,6 +277,17 @@ fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
 }
 
+/// The start of `impl SmpInspect for` a struct or enum of the program.
+fn inspect_impl(name: &str, tps: &[TypeParam]) -> String {
+    if tps.is_empty() {
+        return format!("impl SmpInspect for {}", name);
+    }
+    let with_inspect = |t: &TypeParam| TypeParam { bounds: t.bounds.iter().cloned().chain(["SmpInspect".to_string()]).collect(), ..t.clone() };
+    let bounds = format_rust_type_params(&tps.iter().map(with_inspect).collect::<Vec<_>>());
+    let names: Vec<&str> = tps.iter().map(|t| t.name.as_str()).collect();
+    format!("impl{} SmpInspect for {}<{}>", bounds, name, names.join(", "))
+}
+
 fn value_derives(attrs: &[Attr]) -> &'static str {
     if is_copy_decl(attrs) { "#[derive(Clone, Copy, Debug, PartialEq)]" } else { "#[derive(Clone, Debug, PartialEq)]" }
 }
@@ -787,7 +798,7 @@ impl RustGen {
         self.line("}");
 
         // Auto SmpInspect impl for deterministic `inspect(val, "...")`
-        if s.type_params.is_empty() {
+        {
             let mut fmt_parts = Vec::new();
             for f in &s.fields {
                 fmt_parts.push(format!("format!(\"{}: {{}}\", self.{}.smp_inspect())", f.name, f.name));
@@ -796,8 +807,8 @@ impl RustGen {
                 fmt_parts.push(format!("format!(\"..{}: {{}}\", self.{}.smp_inspect())", rest.name, rest.name));
             }
             self.inspect_impls.push_str(&format!(
-                "impl SmpInspect for {} {{ fn smp_inspect(&self) -> String {{ let parts = vec![{}]; format!(\"{}{{{{{}}}}}\", parts.join(\", \")) }} }}\n",
-                s.name,
+                "{} {{ fn smp_inspect(&self) -> String {{ let parts: Vec<String> = vec![{}]; format!(\"{}{{{{{}}}}}\", parts.join(\", \")) }} }}\n",
+                inspect_impl(&s.name, &s.type_params),
                 fmt_parts.join(", "),
                 s.name,
                 "{}"
@@ -927,6 +938,7 @@ impl RustGen {
             }
             self.indent -= 1;
             self.line("}");
+            self.inspect_impls.push_str(&format!("impl SmpInspect for {} {{ fn smp_inspect(&self) -> String {{ format!(\"{{:?}}\", self) }} }}\n", soa_name));
             self.line(&format!("impl {} {{", soa_name));
             self.indent += 1;
             let init_empty: Vec<String> = if s.fields.is_empty() {
@@ -979,6 +991,12 @@ impl RustGen {
         }
         self.indent -= 1;
         self.line("}");
+        let arms = e.variants.iter().map(|v| match &v.payload {
+            Some(_) => format!("Self::{0}(x) => format!(\"{0}({{}})\", x.smp_inspect())", v.name),
+            None => format!("Self::{0} => \"{0}\".to_string()", v.name),
+        });
+        let body = if e.variants.is_empty() { "String::new()".to_string() } else { format!("match self {{ {} }}", arms.collect::<Vec<_>>().join(", ")) };
+        self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", inspect_impl(&e.name, &e.type_params), body));
         self.line("");
     }
 
@@ -2066,7 +2084,8 @@ impl RustGen {
                         }
                         rendered_args.push(self.emit_call_arg(arg, expected_param, callee_tps));
                     }
-                    let first = self.values_before_borrows(args, sig_params, &mut rendered_args);
+                    let closure = matches!(self.ty(callee), Ty::Fn(..)).then_some(name.as_str());
+                    let first = self.values_before_borrows(closure, args, sig_params, &mut rendered_args);
                     let call = match fast_witness {
                         Some((cn, vc_sha)) => {
                             let w = SiteWitness::mint_fast_call(self.current_fn_name.clone(), cn, call_span, vc_sha);
@@ -2490,13 +2509,14 @@ impl RustGen {
     }
 
     /// `f(mut x, x + 1)` reads `x` before `f` may write it. Rust rejects that read once `&mut x` is
-    /// taken, so the plain values are put in names first. Returns the `let`s.
-    fn values_before_borrows(&self, args: &[CallArg], params: Option<&Vec<Param>>, rendered: &mut [String]) -> String {
+    /// taken, so the plain values are put in names first. The same goes for a closure in its own call:
+    /// `f(f(1))`. Returns the `let`s.
+    fn values_before_borrows(&self, closure: Option<&str>, args: &[CallArg], params: Option<&Vec<Param>>, rendered: &mut [String]) -> String {
         let mode = |i: usize| params.and_then(|ps| ps.get(i)).map_or(args[i].mode, |p| p.mode);
         let is_mut = |i: usize| matches!(mode(i), ParamMode::Mut | ParamMode::Out);
         let borrowed: Vec<&str> = (0..args.len()).filter(|&i| is_mut(i)).filter_map(|i| place_root(&args[i].expr)).collect();
         let is_value = |i: usize| !is_mut(i) && !rendered[i].starts_with('&');
-        let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().any(|b| mentions(&args[i].expr, b)));
+        let clash = (0..args.len()).any(|i| is_value(i) && borrowed.iter().copied().chain(closure).any(|b| mentions(&args[i].expr, b)));
         if !clash {
             return String::new();
         }
@@ -2716,8 +2736,10 @@ fn format_rust_type_params(tps: &[TypeParam]) -> String {
                         "Ord" => "PartialOrd".to_string(),
                         "Eq" => "PartialEq".to_string(),
                         "Num" => format!(
-                            "Copy + PartialOrd + SmpNum + std::ops::Add<Output = {0}> + std::ops::Sub<Output = {0}> + std::ops::Mul<Output = {0}>",
-                            tp.name
+                            "Copy + PartialOrd + std::fmt::Debug + SmpNum + {}",
+                            ["Add", "Sub", "Mul", "Div", "Rem"]
+                                .map(|op| format!("std::ops::{0}<Output = {1}> + std::ops::{0}Assign", op, tp.name))
+                                .join(" + ")
                         ),
                         "Debug" => "std::fmt::Debug".to_string(),
                         other => other.to_string(),

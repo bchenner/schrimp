@@ -1,0 +1,141 @@
+//! What a value of a type can do besides being passed around: be compared, ordered, copied, printed, be a key.
+//!
+//! In Rust these are traits, and a missing one is an error in generated code. Here each is a [`Can`]: the bounds
+//! of a type parameter give some (`[T: Ord]`), and the rows in `builtins.rs` ask for some (`fn sort[T: Sort]()`).
+
+use crate::builtins;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Can {
+    /// `==`
+    Eq,
+    /// `<`
+    Order,
+    /// Every two values have an order. A float has none next to `NaN`.
+    Sort,
+    Hash,
+    /// `+ - * / %` and `<`
+    Num,
+    /// Copies by itself when it is used.
+    Copy,
+    /// `copy(x)`
+    Clone,
+    /// `println(x)`
+    Show,
+    Default,
+    /// `inspect(x)`
+    Inspect,
+}
+
+pub const BOUNDS: &str = "Ord, Eq, Num, Copy, Clone, Debug, Default";
+
+impl Can {
+    /// What a bound of a type parameter in a program asks for. `None`: there is no such bound.
+    pub fn of_bound(bound: &str) -> Option<&'static [Can]> {
+        Some(match bound {
+            "Eq" | "PartialEq" => &[Can::Eq],
+            "Ord" | "PartialOrd" => &[Can::Order],
+            "Num" => &[Can::Num],
+            "Copy" => &[Can::Copy],
+            "Clone" => &[Can::Clone],
+            "Debug" => &[Can::Show],
+            "Default" => &[Can::Default],
+            "Send" | "Sync" | "Sized" => &[],
+            _ => return None,
+        })
+    }
+
+    /// The same for a row in `builtins.rs`, which can ask for more.
+    pub fn of_row_bound(bound: &str) -> Option<&'static [Can]> {
+        match bound {
+            "Sort" => Some(&[Can::Sort]),
+            "Hash" => Some(&[Can::Hash]),
+            "Inspect" => Some(&[Can::Inspect]),
+            _ => Can::of_bound(bound),
+        }
+    }
+
+    /// The bound that gives this to a type parameter.
+    pub fn bound(self) -> Option<&'static str> {
+        Some(match self {
+            Can::Eq => "Eq",
+            Can::Order => "Ord",
+            Can::Num => "Num",
+            Can::Copy => "Copy",
+            Can::Clone => "Clone",
+            Can::Show => "Debug",
+            Can::Default => "Default",
+            Can::Sort | Can::Hash | Can::Inspect => return None,
+        })
+    }
+
+    /// Whether a type parameter that can do this can do `other` as well.
+    pub fn gives(self, other: Can) -> bool {
+        self == other
+            || match self {
+                Can::Num => matches!(other, Can::Copy | Can::Clone | Can::Order | Can::Eq | Can::Show),
+                Can::Order => other == Can::Eq,
+                Can::Copy => other == Can::Clone,
+                _ => false,
+            }
+    }
+
+    /// "`T` .."
+    pub fn lack(self) -> &'static str {
+        match self {
+            Can::Eq => "cannot be compared with `==`",
+            Can::Order => "has no order",
+            Can::Sort => "has no total order",
+            Can::Hash => "has no hash",
+            Can::Num => "is not a number",
+            Can::Copy => "does not copy by itself",
+            Can::Clone => "cannot be copied",
+            Can::Show => "cannot be printed",
+            Can::Default => "has no default value",
+            Can::Inspect => "cannot be inspected",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Can::Eq => "compare the parts that matter",
+            Can::Order => "numbers, `bool`, `str` and lists of them have one: compare a field",
+            Can::Sort => "integers, `bool`, `str` and lists of them have one; a list of `f64` has `sort_f64()`",
+            Can::Hash => "integers, `bool`, `str` and lists of them have one",
+            Can::Num => "only the integer and float types are",
+            Can::Copy => "numbers, `bool` and types marked `@copy` do",
+            Can::Clone => "move it, or keep it in one place",
+            Can::Show => "print its parts",
+            Can::Default => "numbers, `bool`, `str`, lists and options have one: use `unwrap_or(x)`",
+            Can::Inspect => "inspect its parts",
+        }
+    }
+}
+
+/// What is known about a runtime type.
+pub enum Runtime {
+    Yes,
+    No,
+    /// If its type arguments can.
+    Args,
+}
+
+/// Whether a runtime type can do something. The test `runtime_types_can_do_what_the_table_says` asks rustc.
+pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
+    const CAPABILITIES: &[&str] = &["Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
+    const JOBS: &[&str] = &["Task", "SmpScopeHandle", "SmpCpuScope", "ViewMut", "ViewPair", "GpuGraph", "GpuGraphBuilder"];
+    const WITH_DEFAULT: &[&str] = &["DetMap", "Sampler", "F16", "Bf16", "F8E4", "F8E5", "SoaVec"];
+    let capability = CAPABILITIES.contains(&name);
+    if JOBS.contains(&name) {
+        return Runtime::No;
+    }
+    match can {
+        Can::Order | Can::Sort | Can::Hash | Can::Num => Runtime::No,
+        Can::Default if !capability && !WITH_DEFAULT.contains(&name) => Runtime::No,
+        Can::Copy if builtins::copies(name) == Some(false) => Runtime::No,
+        Can::Eq | Can::Inspect if capability => Runtime::No,
+        Can::Eq if name.starts_with("StridedView") => Runtime::No,
+        _ if name == "Id" => Runtime::Yes,
+        Can::Default | Can::Copy | Can::Eq | Can::Clone | Can::Show | Can::Inspect => Runtime::Args,
+    }
+}

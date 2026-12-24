@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+mod abilities;
 mod ast;
 mod ast_walk;
 mod autodiff;
@@ -13,6 +14,7 @@ mod codegen_wheel;
 mod codegen_wit;
 mod comptime_eval;
 mod db;
+mod declarations;
 mod fmt;
 mod grammar;
 mod hoist;

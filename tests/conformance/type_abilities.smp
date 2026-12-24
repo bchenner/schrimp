@@ -1,0 +1,80 @@
+mod type_abilities;
+
+// What a type can do: be compared, ordered, be a key, meet a bound, be inspected.
+
+struct P { x: i32, y: f32 }
+@copy struct Q { n: u32 }
+struct Pair[T] { a: T, b: T }
+enum Shape { Dot, Circle(f32), Named(str) }
+struct Bin[T: Ord] { low: T, high: T }
+struct Tree { name: str, children: Vec[Tree], by_name: DetMap[str, Tree], pool: Arena[Tree] }
+struct List[T] { items: Vec[T] }
+struct Node { next: List[Node] }
+
+fn sum_of[T: Num](xs: []T, zero: T) T { let mut s = zero; for i in 0..xs.len { s += xs[i]; } ret s; }
+fn average[T: Num](a: T, b: T, two: T) T { let mut s = a + b; s /= two; ret s - s % two + two * a - two * a; }
+fn larger[T: Ord + Copy](a: T, b: T) T { if a > b { ret a; } ret b; }
+fn same[T: Eq](a: T, b: T) bool { ret a == b; }
+fn has[T: Eq](xs: Vec[T], x: T) bool { ret xs.contains(x); }
+fn twice[T: Clone](x: T) T { let a = copy(x); ret a.clone(); }
+fn filled[T: Clone](move x: T, n: usize) Vec[T] { ret vec_filled(x, n); }
+fn or_default[T: Default](move x: T?) T { ret x.unwrap_or_default(); }
+fn same_pair[T: Eq](p: Pair[T], q: Pair[T]) bool { ret p == q; }
+fn width[T: Num](b: Bin[T]) T { ret b.high - b.low; }
+
+//= sums(3) -> 13
+pub fn sums(k: u32) u32 { let f: []f32 = [1.5, 2.5]; ret sum_of([k, 2, 4], 0) + sum_of(f, 0.0) as u32; }
+//= averages(6) -> 6
+pub fn averages(k: i64) i64 { ret average(k, k + 1, 2) + average(1.0, 3.0, 2.0) as i64 - 2; }
+//= bounds(4) -> 7
+pub fn bounds(k: i32) i32 {
+    let mut n = larger(k, 2);
+    if same("a", "a") && !same([1], [2]) && has([1, k], k) { n += 1; }
+    if same_pair(Pair { a: "x", b: "y" }, Pair { a: "x", b: "y" }) { n += 1; }
+    n += twice([1, 2]).len as i32 - filled(P { x: k, y: 1.0 }, 1)[0].x + or_default(some(k)) - 1;
+    ret n + or_default(None) as i32 + width(Bin { low: 1, high: 1 });
+}
+//= keys(5) -> 11
+pub fn keys(k: u32) u32 {
+    let mut lists: DetMap[Vec[u8], u32] = DetMap::new();
+    lists.insert([1, 2], k);
+    let mut fast: FastDetMap[str, u32] = FastDetMap::new();
+    fast.insert("a", 1);
+    let mut options: DetMap[i64?, u32] = DetMap::new();
+    options.insert(None, 2);
+    options.insert(some(3), 3);
+    ret lists.get_or([1, 2], 0) + fast.get_or("a", 0) + options.get_or(some(3), 0) + options.len as u32;
+}
+//= compared() -> 7
+pub fn compared() u32 {
+    let mut n: u32 = 0;
+    if P { x: 1, y: 2.0 } == P { x: 1, y: 2.0 } { n += 1; }
+    if Shape::Circle(1.0) != Shape::Dot && Shape::Named("a") == Shape::Named("a") { n += 1; }
+    if [1, 2] < [1, 3] && some(1) < some(2) && "a" < "b" && false < true { n += 1; }
+    let mut a: Arena[u32] = Arena::new();
+    let b: Arena[u32] = copy(a);
+    a.insert(4);
+    if a != b && copy(a) == a { n += 1; }
+    let mut f: FastDetMap[u32, u32] = FastDetMap::new();
+    f.insert(1, 2);
+    if f == copy(f) { n += 1; }
+    let t = Tree { name: "a", children: [], by_name: DetMap::new(), pool: Arena::new() };
+    if copy(t) == t { n += 1; }
+    let l = Node { next: List { items: [] } };
+    if l.next.items.len == 0 { n += 1; }
+    ret n;
+}
+//= inspected() -> 1
+pub fn inspected() u32 {
+    let q = Q { n: 3 };
+    inspect(Shape::Dot, "Dot");
+    inspect(Pair { a: Shape::Circle(1.5), b: Shape::Named("x") }, "Pair{a: Circle(1.5), b: Named(x)}");
+    inspect([q, q], "[Q{n: 3}, Q{n: 3}]");
+    ret shown(P { x: 1, y: 0.5 }, "ab", [some(1), None]);
+}
+fn shown(p: P, s: str, xs: []i64?) u32 {
+    inspect(p, "P{x: 1, y: 0.5}");
+    inspect(s, "ab");
+    inspect(xs, "[Some(1), None]");
+    ret 1;
+}

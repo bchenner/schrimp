@@ -1,0 +1,44 @@
+//! reject TYP010 x24
+mod cannot_do;
+
+struct K { a: u32, b: str }
+enum E { A, B(u32) }
+struct Bin[T: Ord] { m: T }
+
+fn larger[T: Ord](a: T, b: T) bool { ret a > b; }
+fn total[T: Num](a: T, b: T) T { ret a + b; }
+fn both[T: Copy](a: T) bool { ret true; }
+fn starts[T: Default](a: T) bool { ret true; }
+
+pub fn sorts_floats(mut xs: Vec[f32]) { xs.sort(); }
+pub fn sorts_structs(mut xs: Vec[K]) { xs.sort(); }
+pub fn sorted_enums(xs: []E) bool { ret xs.is_sorted(); }
+pub fn repeats(xs: Vec[str]) Vec[str] { ret xs.repeat(2); }
+pub fn a_default(move x: K?) K { ret x.unwrap_or_default(); }
+pub fn float_key() usize { let m: DetMap[f64, u32] = DetMap::new(); ret m.len(); }
+pub fn struct_key(k: K) usize { let mut m = DetMap::new(); m.insert(copy(k), 1); ret m.len(); }
+pub fn float_in_a_key(m: DetMap[Vec[f32], u32]) usize { ret m.len(); }
+pub fn fast_key(m: FastDetMap[E, u32]) usize { ret m.len(); }
+pub fn step_over_text(xs: Vec[str]) usize { let v = xs[::2]; ret v.len; }
+pub fn order_of_structs(k: K) bool { ret larger(k, k); }
+pub fn sum_of_bools() bool { ret total(true, false); }
+pub fn sum_of_vectors(v: Vec3) Vec3 { ret total(v, v); }
+pub fn text_by_itself(s: str) bool { ret both(s); }
+pub fn no_default(e: E) bool { ret starts(e); }
+pub fn bound_of_a_struct(k: K) u32 { let b = Bin { m: copy(k) }; ret 1; }
+pub fn bound_in_a_type(b: Bin[E]) u32 { ret 1; }
+fn shows[T](x: T) { println(x); }
+fn copies[T](x: Vec[T]) Vec[T] { ret copy(x); }
+fn finds[T](xs: Vec[T], x: T) bool { ret xs.contains(x); }
+fn passes_on[T](a: T, b: T) bool { ret larger(a, b); }
+fn as_a_key[T: Ord + Clone](x: T) usize { let m: DetMap[T, u32] = DetMap::new(); ret m.len(); }
+fn inside_a_struct[T](b: Bin[T]) u32 { ret 1; }
+fn inspects[T: Num](x: T) { inspect(x); }
+
+pub fn fine(mut xs: Vec[str], mut ys: Vec[f64]) bool {
+    xs.sort();
+    ys.sort_f64();
+    let mut m: DetMap[i64?, f64] = DetMap::new();
+    m.insert(None, 1.5);
+    ret larger(ys[0], 1.0) && both(1.5) && starts("a") && xs.contains("a") && total(1.5, 2.0) > 3.0;
+}

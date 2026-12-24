@@ -1132,6 +1132,7 @@ impl<'a> Body<'a> {
 
     /// Returns what the arm's value borrows, and the name that could still become a value.
     fn arm(&mut self, a: &MatchArm, on: &Place, may_borrow: bool) -> (Vec<Src>, Option<LocalId>) {
+        let outer = std::mem::take(&mut self.temps);
         self.scopes.push(Vec::new());
         let (name, place) = match &a.pattern {
             Pattern::Ident(n) => (Some(n), on.clone()),
@@ -1177,7 +1178,9 @@ impl<'a> Body<'a> {
             self.bind(name, id);
         }
         let srcs = self.value(&a.body, "it is the value of the `match`");
-        (self.leave_block(srcs, a.body.span), bound)
+        let srcs = self.leave_block(srcs, a.body.span);
+        self.temps.extend(outer);
+        (srcs, bound)
     }
 
     fn snapshot(&self) -> Snapshot {

@@ -8,6 +8,22 @@ pub struct Parser {
     pub diags: Vec<Diagnostic>,
 }
 
+/// A block, or a `match` with only blocks, that does not end in a value.
+fn has_no_value(e: &Expr) -> bool {
+    fn block(b: &Block) -> bool {
+        b.tail.is_none()
+            && match b.stmts.last() {
+                Some(Stmt::If { then_blk, else_blk: Some(e), .. }) => block(then_blk) && block(e),
+                _ => true,
+            }
+    }
+    match &e.kind {
+        ExprKind::Block(b) => block(b),
+        ExprKind::Match { arms, .. } => arms.iter().all(|a| has_no_value(&a.body)),
+        _ => false,
+    }
+}
+
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
         Self {
@@ -872,7 +888,7 @@ impl Parser {
                     stmts.push(stmt);
                 }
                 _ => {
-                    let expr = self.parse_expr(true);
+                    let expr = self.parse_statement_expr();
                     let assign_op = match self.peek().kind {
                         TokenKind::Eq => Some(AssignOp::Set),
                         TokenKind::PlusEq => Some(AssignOp::Add),
@@ -1102,9 +1118,29 @@ impl Parser {
         }
     }
 
-    fn parse_bp(&mut self, min_bp: u8, allow_struct: bool) -> Expr {
-        let mut lhs = self.parse_prefix(allow_struct);
+    /// Starts a statement or the body of a `match` arm. `match k { .. { a(); } }` and `{ a(); }` without a value
+    /// end there: `[1, 2]`, `-x`, `(x)` or `|x| x` after them is something new.
+    fn parse_statement_expr(&mut self) -> Expr {
+        if !matches!(self.peek().kind, TokenKind::Match | TokenKind::LBrace) {
+            return self.parse_expr(true);
+        }
+        let first = self.parse_prefix(true);
+        let next = &self.peek().kind;
+        let new_statement = matches!(next, TokenKind::LBracket | TokenKind::LParen | TokenKind::Minus | TokenKind::Pipe | TokenKind::OrOr);
+        let new_arm = *next == TokenKind::Minus && matches!((&self.peek_at(1).kind, &self.peek_at(2).kind), (TokenKind::Int(_), TokenKind::FatArrow));
+        if new_arm || (new_statement && has_no_value(&first)) {
+            return first;
+        }
+        self.parse_rest(first, 0, true)
+    }
 
+    fn parse_bp(&mut self, min_bp: u8, allow_struct: bool) -> Expr {
+        let lhs = self.parse_prefix(allow_struct);
+        self.parse_rest(lhs, min_bp, allow_struct)
+    }
+
+    /// What follows the first part of an expression.
+    fn parse_rest(&mut self, mut lhs: Expr, min_bp: u8, allow_struct: bool) -> Expr {
         loop {
             // Postfix operators: call, field/method, index, cast `as`, try `?`
             if self.at(&TokenKind::LParen) {
@@ -1628,7 +1664,7 @@ impl Parser {
             let astart = self.peek().span;
             let pattern = self.parse_pattern();
             self.expect(&TokenKind::FatArrow, "`=>`");
-            let body = self.parse_expr(true);
+            let body = self.parse_statement_expr();
             let aend = body.span;
             self.eat(&TokenKind::Comma);
             arms.push(MatchArm {
