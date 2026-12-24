@@ -306,87 +306,74 @@ __smp_neg_float!(f32 f64);
 #[inline(always)] fn __smp_mul<T: SmpNum + std::ops::Mul<Output = T>>(a: T, b: T) -> T { __smp_mul_ok(&a, &b); a * b }
 #[inline(always)] fn __smp_neg<T: SmpNeg + std::ops::Neg<Output = T>>(a: T) -> T { __smp_neg_ok(&a); -a }
 
-// The same tests for a loop that is not left in the middle (`late_checks.rs`): the numbers wrap, an
-// overflow leaves a mark, and the marks are read after the loop. An overflow leaves the sign bit in
-// `s*` or any bit in `b*`. A mark is as wide as the numbers it is about, and a high half of a product is
-// not compared with zero: both keep LLVM from making vectors.
-#[derive(Default)] struct SmpLate { b8: u8, b16: u16, b32: u32, b64: u64, s8: i8, s16: i16, s32: i32, s64: i64 }
-impl SmpLate {
-    #[inline(always)] fn any(&self) -> bool { self.b8 != 0 || self.b16 != 0 || self.b32 != 0 || self.b64 != 0 || self.s8 < 0 || self.s16 < 0 || self.s32 < 0 || self.s64 < 0 }
-    #[inline(always)] fn check(&self) { if self.any() { __smp_overflow("compute") } }
-}
-trait SmpLateInt: Copy {
-    fn late_add(self, o: Self, m: &mut SmpLate) -> Self; fn late_sub(self, o: Self, m: &mut SmpLate) -> Self; fn late_mul(self, o: Self, m: &mut SmpLate) -> Self; fn late_mul_by(self, k: Self, m: &mut SmpLate) -> Self;
-    fn total_add(self, o: Self, bits: &mut Self) -> Self; fn total_sub(self, o: Self, bits: &mut Self) -> Self; fn total_ok(self, bits: Self, steps: u32) -> bool; fn block_end(self, end: Self) -> Self;
-}
-trait SmpLateNeg: Copy { fn late_neg(self, m: &mut SmpLate) -> Self; fn late_abs(self, m: &mut SmpLate) -> Self; }
-// A loop with totals of unknown size runs in blocks of this many iterations.
-const SMP_BLOCK: u32 = 512;
-macro_rules! __smp_late_unsigned { ($($t:ident $b:ident: $bt:ident, ($x:ident $y:ident) $mul:expr;)*) => { $(impl SmpLateInt for $t {
-    #[inline(always)] fn late_add(self, o: Self, m: &mut SmpLate) -> Self { let r = self.wrapping_add(o); m.$b |= (r < self) as $bt; r }
-    #[inline(always)] fn late_sub(self, o: Self, m: &mut SmpLate) -> Self { m.$b |= (self < o) as $bt; self.wrapping_sub(o) }
-    #[inline(always)] fn late_mul(self, o: Self, m: &mut SmpLate) -> Self { let ($x, $y) = (self, o); let (r, high): ($t, $t) = $mul; m.$b |= high as $bt; r }
-    #[inline(always)] fn late_mul_by(self, k: Self, m: &mut SmpLate) -> Self { m.$b |= (self > $t::MAX / k.max(1)) as $bt; self.wrapping_mul(k) }
-    #[inline(always)] fn total_add(self, o: Self, bits: &mut Self) -> Self { *bits |= o; self.wrapping_add(o) }
-    #[inline(always)] fn total_sub(self, o: Self, bits: &mut Self) -> Self { *bits |= $t::MAX; self.wrapping_sub(o) }
-    #[inline(always)] fn total_ok(self, bits: Self, steps: u32) -> bool { __smp_block_bits(bits.leading_zeros(), $t::BITS, steps).is_some_and(|k| self <= $t::MAX - (1 << k)) }
-    #[inline(always)] fn block_end(self, end: Self) -> Self { if (end - self) as u128 > SMP_BLOCK as u128 { self + SMP_BLOCK as $t } else { end } }
-})* } }
-macro_rules! __smp_late_signed { ($($t:ident $u:ident $b:ident: $bt:ident, $s:ident: $st:ident, ($x:ident $y:ident) $mul:expr;)*) => { $(impl SmpLateInt for $t {
-    #[inline(always)] fn late_add(self, o: Self, m: &mut SmpLate) -> Self { let r = self.wrapping_add(o); m.$s |= ((self ^ r) & (o ^ r)) as $st; r }
-    #[inline(always)] fn late_sub(self, o: Self, m: &mut SmpLate) -> Self { let r = self.wrapping_sub(o); m.$s |= ((self ^ o) & (self ^ r)) as $st; r }
-    #[inline(always)] fn late_mul(self, o: Self, m: &mut SmpLate) -> Self { let ($x, $y) = (self, o); let (r, high): ($t, $t) = $mul; m.$b |= (high ^ (r >> ($t::BITS - 1))) as $u as $bt; r }
-    // `x * k` fits when `-down <= x <= up`: with `x + down` as an unsigned number, that is one comparison.
-    #[inline(always)] fn late_mul_by(self, k: Self, m: &mut SmpLate) -> Self {
-        let (size, minus) = (k.unsigned_abs().max(1), (k < 0) as $u);
-        let (up, down) = (($t::MAX as $u + minus) / size, ($t::MAX as $u + 1 - minus) / size);
-        m.$b |= ((self as $u).wrapping_add(down) > up + down) as $bt; self.wrapping_mul(k)
+// A look at the numbers of a loop before it runs (`measured_loops.rs`): between which bounds they stay, as
+// `f64`. Whole numbers below 2^53 are exact there and larger ones are rounded outwards, so a span may be
+// too wide but never too narrow. No number of a program is near 1e150, and without anything beyond it no
+// result is infinite or NaN.
+#[derive(Clone, Copy)] struct SmpSpan { lo: f64, hi: f64 }
+impl SmpSpan {
+    #[inline(always)] fn new(lo: f64, hi: f64) -> SmpSpan {
+        let slack = |x: f64| if x.abs() < 9007199254740992.0 { 0.0 } else { x.abs() * f64::EPSILON };
+        SmpSpan { lo: (lo - slack(lo)).max(-1e150), hi: (hi + slack(hi)).min(1e150) }
     }
-    // The highest bit of `x ^ 2x` is where the bits of `x` stop being copies of its sign: `-2^k <= x < 2^k`.
-    #[inline(always)] fn total_add(self, o: Self, bits: &mut Self) -> Self { *bits |= o ^ (o << 1); self.wrapping_add(o) }
-    #[inline(always)] fn total_sub(self, o: Self, bits: &mut Self) -> Self { *bits |= o ^ (o << 1); self.wrapping_sub(o) }
-    #[inline(always)] fn total_ok(self, bits: Self, steps: u32) -> bool { __smp_block_bits(bits.leading_zeros() + 1, $t::BITS, steps).is_some_and(|k| self <= $t::MAX - (1 << k) && self >= $t::MIN + (1 << k)) }
-    #[inline(always)] fn block_end(self, end: Self) -> Self { if end.wrapping_sub(self) as $u as u128 > SMP_BLOCK as u128 { self + SMP_BLOCK as $t } else { end } }
+    #[inline(always)] fn add(self, o: SmpSpan) -> SmpSpan { SmpSpan::new(self.lo + o.lo, self.hi + o.hi) }
+    #[inline(always)] fn sub(self, o: SmpSpan) -> SmpSpan { SmpSpan::new(self.lo - o.hi, self.hi - o.lo) }
+    #[inline(always)] fn mul(self, o: SmpSpan) -> SmpSpan {
+        let (a, b, c, d) = (self.lo * o.lo, self.lo * o.hi, self.hi * o.lo, self.hi * o.hi);
+        SmpSpan::new(a.min(b).min(c.min(d)), a.max(b).max(c.max(d)))
+    }
+    #[inline(always)] fn neg(self) -> SmpSpan { SmpSpan { lo: -self.hi, hi: -self.lo } }
+    #[inline(always)] fn abs(self) -> SmpSpan { SmpSpan { lo: self.lo.max(-self.hi).max(0.0), hi: self.hi.max(-self.lo) } }
+    #[inline(always)] fn join(self, o: SmpSpan) -> SmpSpan { SmpSpan { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) } }
+    #[inline(always)] fn clip(self, o: SmpSpan) -> SmpSpan { SmpSpan { lo: self.lo.max(o.lo), hi: self.hi.min(o.hi) } }
+    #[inline(always)] fn cast<T: SmpWhole>(self) -> SmpSpan { if self.fits::<T>() { self } else { SmpSpan::new(T::LEAST, T::MOST) } }
+    // This total after any of the iterations in a block, each of which adds something between zero and `change`.
+    #[inline(always)] fn total(self, change: SmpSpan) -> SmpSpan { self.add(change.mul(SmpSpan::new(0.0, SMP_BLOCK as f64))) }
+    #[inline(always)] fn fits<T: SmpWhole>(self) -> bool { self.lo >= T::LEAST && self.hi <= T::MOST }
+    #[inline(always)] fn above_min<T: SmpWhole>(self) -> bool { self.lo >= T::LEAST }
+    #[inline(always)] fn below_max<T: SmpWhole>(self) -> bool { self.hi <= T::MOST }
+}
+// A loop that looks at its elements runs in blocks of this many iterations. A shorter one is not worth a look.
+const SMP_BLOCK: u32 = 512;
+const SMP_WORTH: u32 = 32;
+trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self) -> Self; }
+// `MOST` is the largest `f64` that is not above the largest number of the type.
+macro_rules! __smp_whole { ($($t:ident $u:ident)*) => { $(impl SmpWhole for $t {
+    const LEAST: f64 = $t::MIN as f64; const MOST: f64 = ($t::MAX - (($t::MAX as u128) >> 53) as $t) as f64;
+    #[inline(always)] fn whole(self) -> f64 { self as f64 }
+    #[inline(always)] fn long_enough(self, end: Self) -> bool { self < end && end.wrapping_sub(self) as $u as u64 >= SMP_WORTH as u64 }
+    #[inline(always)] fn block_end(self, end: Self) -> Self { if end.wrapping_sub(self) as $u as u64 > SMP_BLOCK as u64 { self + SMP_BLOCK as $t } else { end } }
 })* } }
-macro_rules! __smp_late_negate { ($($t:ident $s:ident: $st:ident;)*) => { $(impl SmpLateNeg for $t {
-    #[inline(always)] fn late_neg(self, m: &mut SmpLate) -> Self { let r = self.wrapping_neg(); m.$s |= (self & r) as $st; r }
-    #[inline(always)] fn late_abs(self, m: &mut SmpLate) -> Self { let r = self.wrapping_abs(); m.$s |= r as $st; r }
+__smp_whole! { i8 u8 i16 u16 i32 u32 i64 u64 isize usize u8 u8 u16 u16 u32 u32 u64 u64 usize usize }
+#[inline(always)] fn __smp_long_enough<T: SmpWhole>(from: T, end: T) -> bool { from.long_enough(end) }
+#[inline(always)] fn __smp_block_end<T: SmpWhole>(from: T, end: T) -> T { from.block_end(end) }
+#[inline(always)] fn __smp_fixed<T: SmpWhole>(x: T) -> SmpSpan { SmpSpan::new(x.whole(), x.whole()) }
+#[inline(always)] fn __smp_loop_span<T: SmpWhole>(from: T, end: T) -> SmpSpan { SmpSpan::new(from.whole(), end.whole() - 1.0) }
+// The elements a block reads. Vectors of 64-bit numbers have no minimum on most targets, so there `most`
+// collects the bits in use: of the number itself, or of where a signed one changes from sign to value.
+struct SmpSeen<T> { least: T, most: T }
+trait SmpMeasure: Copy { fn unseen() -> SmpSeen<Self>; fn see(self, s: &mut SmpSeen<Self>); fn span(s: &SmpSeen<Self>) -> SmpSpan; }
+macro_rules! __smp_measure { ($($t:ident)*) => { $(impl SmpMeasure for $t {
+    #[inline(always)] fn unseen() -> SmpSeen<Self> { SmpSeen { least: $t::MAX, most: $t::MIN } }
+    #[inline(always)] fn see(self, s: &mut SmpSeen<Self>) { s.least = s.least.min(self); s.most = s.most.max(self); }
+    #[inline(always)] fn span(s: &SmpSeen<Self>) -> SmpSpan { SmpSpan::new(s.least as f64, s.most as f64) }
 })* } }
-// `2^k` is more than all that a block adds to a total, when the largest addition has `zeros` bits to spare.
-#[inline(always)] fn __smp_block_bits(zeros: u32, bits: u32, steps: u32) -> Option<u32> {
-    let k = bits + (SMP_BLOCK * steps).next_power_of_two().trailing_zeros() - zeros;
-    (k + 1 < bits).then_some(k)
-}
-// Products come in two halves. 64 bits by 64 bits have no wider type that a vector can hold.
-__smp_late_unsigned! {
-    u8 b8: u8, (x y) { let p = x as u16 * y as u16; (p as u8, (p >> 8) as u8) };
-    u16 b16: u16, (x y) { let p = x as u32 * y as u32; (p as u16, (p >> 16) as u16) };
-    u32 b32: u32, (x y) { let p = x as u64 * y as u64; (p as u32, (p >> 32) as u32) };
-    u64 b64: u64, (x y) { let (r, over) = x.overflowing_mul(y); (r, over as u64) };
-}
-#[cfg(target_pointer_width = "32")] __smp_late_unsigned! { usize b32: u32, (x y) { let p = x as u64 * y as u64; (p as usize, (p >> 32) as usize) }; }
-#[cfg(not(target_pointer_width = "32"))] __smp_late_unsigned! { usize b64: u64, (x y) { let (r, over) = x.overflowing_mul(y); (r, over as usize) }; }
-__smp_late_signed! {
-    i8 u8 b8: u8, s8: i8, (x y) { let p = x as i16 * y as i16; (p as i8, (p >> 8) as i8) };
-    i16 u16 b16: u16, s16: i16, (x y) { let p = x as i32 * y as i32; (p as i16, (p >> 16) as i16) };
-    i32 u32 b32: u32, s32: i32, (x y) { let p = x as i64 * y as i64; (p as i32, (p >> 32) as i32) };
-    i64 u64 b64: u64, s64: i64, (x y) { let (r, over) = x.overflowing_mul(y); (r, (r >> 63) ^ over as i64) };
-}
-#[cfg(target_pointer_width = "32")] __smp_late_signed! { isize usize b32: u32, s32: i32, (x y) { let p = x as i64 * y as i64; (p as isize, (p >> 32) as isize) }; }
-#[cfg(not(target_pointer_width = "32"))] __smp_late_signed! { isize usize b64: u64, s64: i64, (x y) { let (r, over) = x.overflowing_mul(y); (r, (r >> 63) ^ over as isize) }; }
-__smp_late_negate! { i8 s8: i8; i16 s16: i16; i32 s32: i32; i64 s64: i64; isize s64: i64; }
-#[inline(always)] fn __smp_late_add<T: SmpLateInt>(a: T, b: T, m: &mut SmpLate) -> T { a.late_add(b, m) }
-#[inline(always)] fn __smp_late_sub<T: SmpLateInt>(a: T, b: T, m: &mut SmpLate) -> T { a.late_sub(b, m) }
-#[inline(always)] fn __smp_late_mul<T: SmpLateInt>(a: T, b: T, m: &mut SmpLate) -> T { a.late_mul(b, m) }
-// `k` is the same number in the whole loop, so LLVM moves the divisions out of it.
-#[inline(always)] fn __smp_late_mul_by<T: SmpLateInt>(a: T, k: T, m: &mut SmpLate) -> T { a.late_mul_by(k, m) }
-#[inline(always)] fn __smp_late_mul_of<T: SmpLateInt>(k: T, a: T, m: &mut SmpLate) -> T { a.late_mul_by(k, m) }
-#[inline(always)] fn __smp_late_neg<T: SmpLateNeg>(a: T, m: &mut SmpLate) -> T { a.late_neg(m) }
-#[inline(always)] fn __smp_late_abs<T: SmpLateNeg>(a: T, m: &mut SmpLate) -> T { a.late_abs(m) }
-#[inline(always)] fn __smp_total_add<T: SmpLateInt>(total: T, x: T, bits: &mut T) -> T { total.total_add(x, bits) }
-#[inline(always)] fn __smp_total_sub<T: SmpLateInt>(total: T, x: T, bits: &mut T) -> T { total.total_sub(x, bits) }
-#[inline(always)] fn __smp_total_ok<T: SmpLateInt>(before: T, bits: T, steps: u32) -> bool { before.total_ok(bits, steps) }
-#[inline(always)] fn __smp_block_end<T: SmpLateInt>(from: T, end: T) -> T { from.block_end(end) }
+macro_rules! __smp_measure_bits { ($($t:ident, $x:ident: $bits:expr, $hi:ident: $lo:expr;)*) => { $(impl SmpMeasure for $t {
+    #[inline(always)] fn unseen() -> SmpSeen<Self> { SmpSeen { least: 0, most: 0 } }
+    #[inline(always)] fn see(self, s: &mut SmpSeen<Self>) { let $x = self; s.most |= $bits; }
+    #[inline(always)] fn span(s: &SmpSeen<Self>) -> SmpSpan {
+        if s.most == 0 { return SmpSpan::new(0.0, 0.0); }
+        let $hi = $t::MAX >> s.most.leading_zeros();
+        SmpSpan::new($lo as f64, $hi as f64)
+    }
+})* } }
+__smp_measure! { i8 i16 i32 u8 u16 u32 }
+__smp_measure_bits! { u64, x: x, hi: 0; i64, x: x ^ (x << 1), hi: !hi; }
+#[cfg(target_pointer_width = "32")] __smp_measure! { isize usize }
+#[cfg(not(target_pointer_width = "32"))] __smp_measure_bits! { usize, x: x, hi: 0; isize, x: x ^ (x << 1), hi: !hi; }
+#[inline(always)] fn __smp_unseen<T: SmpMeasure>() -> SmpSeen<T> { T::unseen() }
+#[inline(always)] fn __smp_see<T: SmpMeasure>(s: &mut SmpSeen<T>, x: T) { x.see(s) }
+impl<T: SmpMeasure> SmpSeen<T> { #[inline(always)] fn span(&self) -> SmpSpan { T::span(self) } }
 
 // What an extern "C" export checks before it builds a slice from a pointer and a length.
 fn __smp_ffi_slice_ok<T>(ptr: usize, len: usize) -> bool {

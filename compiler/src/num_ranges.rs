@@ -30,11 +30,11 @@ impl Range {
         Range { lo: a.min(b), hi: a.max(b) }
     }
 
-    fn within(self, o: Range) -> bool {
+    pub fn within(self, o: Range) -> bool {
         o.lo <= self.lo && self.hi <= o.hi
     }
 
-    fn join(self, o: Range) -> Range {
+    pub fn join(self, o: Range) -> Range {
         Range { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) }
     }
 
@@ -91,6 +91,12 @@ impl IntTy {
             _ => return None,
         };
         Some(IntTy { signed, bits, ptr })
+    }
+
+    /// Its name in Rust.
+    pub fn name(self) -> String {
+        let sign = if self.signed { 'i' } else { 'u' };
+        if self.ptr { format!("{}size", sign) } else { format!("{}{}", sign, self.bits) }
     }
 
     fn range_of(signed: bool, bits: u32) -> Range {
@@ -153,7 +159,7 @@ impl ArithOp {
         }
     }
 
-    fn on(self, a: Range, b: Range) -> Range {
+    pub fn on(self, a: Range, b: Range) -> Range {
         match self {
             ArithOp::Add => Range { lo: a.lo.saturating_add(b.lo), hi: a.hi.saturating_add(b.hi) },
             ArithOp::Sub => Range { lo: a.lo.saturating_sub(b.hi), hi: a.hi.saturating_sub(b.lo) },

@@ -61,9 +61,8 @@ function check(prog, calls, modes, stats) {
       if (b.ok && mode === 'module' && stats) {
         const text = fs.readFileSync(path.join(out, 'fuzz.rs'), 'utf8').split('mod smp_user')[1];
         const count = (re) => (text.match(re) ?? []).length;
-        const blocks = count(/while __smp_from </g);
-        loops.blocks += blocks;
-        loops.late += count(/SmpLate::default\(\)/g) - blocks;
+        loops.measured += count(/let __smp_look = /g);
+        loops.blocks += count(/while __smp_from </g);
         loops.hoisted += count(/let __smp_last = /g);
       }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };
@@ -117,8 +116,8 @@ function shrink(prog, fail, inputs) {
 }
 
 const calls = { returned: 0, trapped: 0, skipped: 0 };
-// How many loops of the modules have indexes tested before them, overflow checks after them, or run in blocks.
-const loops = { hoisted: 0, late: 0, blocks: 0 };
+// How many loops of the modules have indexes tested before them, have their numbers measured, and are measured in blocks.
+const loops = { hoisted: 0, measured: 0, blocks: 0 };
 let programs = 0;
 let failed = 0;
 for (; programs < PROGRAMS && Date.now() < deadline; programs++) {

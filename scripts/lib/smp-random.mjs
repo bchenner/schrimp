@@ -333,8 +333,8 @@ function genFn(R, cfg, name, helpers, isHelper) {
 
 /// Arguments for one call: slices of related lengths, and numbers near them.
 export function genArgs(R, f, cfg) {
-  // Loops with totals run in blocks of 512.
-  const len = cfg.totals && R.chance(0.15) ? R.pick([511, 512, 513, 1100]) : R.pick([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 33, 64, 65]);
+  // Loops of 32 iterations and more are measured, in blocks of 512.
+  const len = cfg.totals && R.chance(0.15) ? R.pick([511, 512, 513, 1100]) : R.pick([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 33, 40, 64, 65, 100]);
   const calm = R.chance(0.6);
   const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : floatValue(R, ty));
   return f.params.map((p) => {

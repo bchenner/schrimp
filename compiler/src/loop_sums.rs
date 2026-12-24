@@ -7,8 +7,8 @@
 //! `hoist` makes and keeps the checks in the second copy of the loop.
 //!
 //! The amounts of `s += xs[i]` are only known when the loop runs. If nothing else in the loop reads `s`,
-//! the total is `OpenSum`: codegen runs the loop in blocks, collects how large the amounts of a block
-//! were, and runs a block again with every check when that leaves room for an overflow.
+//! the total is `OpenSum`: codegen runs the loop in blocks and measures the amounts of a block first
+//! (`measured_loops`).
 
 use std::collections::{HashMap, HashSet};
 
