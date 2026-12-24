@@ -466,7 +466,7 @@ impl FnLower<'_> {
             ExprKind::Path(_) => self.missing("a path"),
             ExprKind::SliceIndex { .. } => self.missing("a part of a slice"),
             ExprKind::StructLit { .. } => self.missing("a struct value"),
-            ExprKind::ArrayLit(_) => self.missing("an array value"),
+            ExprKind::ArrayLit(_) | ExprKind::Repeat(..) => self.missing("an array value"),
             ExprKind::IfExpr { .. } => self.missing("`if` as a value"),
             ExprKind::Match { .. } => self.missing("`match`"),
             ExprKind::Supervise { .. } => self.missing("`supervise`"),

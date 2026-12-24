@@ -474,7 +474,7 @@ impl NumEnv {
     pub fn lanes_of(&self, name: &str) -> Option<i64> {
         let Ty::Known(ty) = &self.var(name)?.ty else { return None };
         let of = match ty {
-            TypeExpr::Slice(t) => t.as_ref(),
+            TypeExpr::Slice(t) | TypeExpr::Array(t, _) => t.as_ref(),
             TypeExpr::Named(n, args) if n == "Vec" => args.first()?,
             _ => return None,
         };
@@ -554,12 +554,12 @@ impl NumEnv {
                     .find(|(n, _)| n == f)
                     .map_or(Ty::Unknown, |(_, t)| Ty::Known(t.clone())),
                 Ty::Known(TypeExpr::Named(s, _)) if matches!(s.as_str(), "Vec2" | "Vec3" | "Vec4") => Ty::NotInt,
-                Ty::Known(TypeExpr::Slice(_)) | Ty::VecOf(_) if f == "len" => named("usize"),
+                Ty::Known(TypeExpr::Slice(_) | TypeExpr::Array(..)) | Ty::VecOf(_) if f == "len" => named("usize"),
                 Ty::Known(TypeExpr::Named(s, _)) if f == "len" && matches!(s.as_str(), "Vec" | "str") => named("usize"),
                 _ => Ty::Unknown,
             },
             ExprKind::Index(base, _) => match self.ty(base) {
-                Ty::Known(TypeExpr::Slice(t)) => Ty::Known(*t),
+                Ty::Known(TypeExpr::Slice(t) | TypeExpr::Array(t, _)) => Ty::Known(*t),
                 Ty::Known(TypeExpr::Named(n, a)) if n == "Vec" && a.len() == 1 => Ty::Known(a[0].clone()),
                 Ty::VecOf(t) => *t,
                 _ => Ty::Unknown,
@@ -576,6 +576,7 @@ impl NumEnv {
             ExprKind::Path(_)
             | ExprKind::SliceIndex { .. }
             | ExprKind::ArrayLit(_)
+            | ExprKind::Repeat(..)
             | ExprKind::Match { .. }
             | ExprKind::Supervise { .. }
             | ExprKind::Comptime(_)
@@ -650,8 +651,9 @@ impl NumEnv {
                 }
             }
             // No slice is longer than `isize::MAX` bytes.
-            ExprKind::Field(_, f) if f == "len" => match self.ty(e) {
-                Ty::Known(TypeExpr::Named(n, _)) if n == "usize" => Some(Range { lo: 0, hi: i64::MAX as i128 }),
+            ExprKind::Field(base, f) if f == "len" => match (self.ty(base), self.ty(e)) {
+                (Ty::Known(TypeExpr::Array(_, ArrayLen::Is(n))), _) => Some(Range { lo: n as i128, hi: n as i128 }),
+                (_, Ty::Known(TypeExpr::Named(n, _))) if n == "usize" => Some(Range { lo: 0, hi: i64::MAX as i128 }),
                 _ => None,
             },
             ExprKind::MethodCall { receiver, method, args } => match (method.as_str(), &args[..]) {

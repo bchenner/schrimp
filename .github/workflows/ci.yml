@@ -310,6 +310,8 @@ jobs:
           base=$(basename "$GITHUB_BASE_REF")
           if [ "$base" = main ]; then base=; else base=$(smp "$base"); fi
           node scripts/bench-loops.mjs --runs=60 "$(smp main)" $base "$(smp new)" | tee speed.txt
+          printf '\nWhat the tests cost: the output of `new`, then without its overflow tests, then without bounds tests too\n' | tee -a speed.txt
+          node scripts/bench-loops.mjs --runs=60 "--safety=$RUNNER_TEMP/new/release/schrimp" | tee -a speed.txt
           { echo '```'; cat speed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   verify-lean4:

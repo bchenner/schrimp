@@ -28,6 +28,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
+| `TYP010` | Array length that is unknown, negative or above 256 KiB, or a literal index past the end | The length is a number or a `const` made of whole numbers; use `Vec[T]` for a length known at run time |
 | `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut` |
@@ -94,7 +95,9 @@ pub fn binary_search(xs: []i64, target: i64) i64
 - **Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`):** Tracks every transitive callee `sig_sha256`, `struct inv`, `const`, and solver fingerprint so cache hits never go stale and persist exact `SiteWitness` spans.
 - **Zero-Trust Proof-Carrying Bundles (`.smp.cert.json`):** `smp verify --tv --emit-bundle=out/cert` exports non-vacuous `.smt2`, zero-Mathlib Lean 4 (`Int` + `omega`), Mid-IR TV `.smt2`, witnessed `--release` Rust, and a SHA-256 chain verifiable by zero-Schrimp `scripts/verify-cert.py`.
 
-## 4. Bits & SIMD (full list: `SPEC.md` section 2)
+## 4. Arrays, Bits & SIMD (full list: `SPEC.md` section 2)
+- A few values of one type: `let mut m: [f32; 12] = [0.0; 12];`, `fn length(v: [f32; 3]) f32`, `struct Box { low: [f32; 3], high: [f32; 3] }`, `Vec[[u32; 3]]`. The length is a number or a constant. Arrays copy, fit every `[]T` parameter, and need no allocation.
+- `let t: Vec[u32] = vec_filled(0, 16);` with a constant length is as good inside a function, as long as nothing changes its length or takes it whole.
 - Shift with `x << k` and `x >> k` (any integer type; `>>` copies the sign of a signed `x`; `h ^= h << 13;` works too). A `k` not below the width traps in every build.
 - Methods of every integer: `rotate_left rotate_right leading_zeros trailing_zeros count_ones swap_bytes wrapping_add wrapping_sub wrapping_mul wrapping_neg saturating_add saturating_sub`. Floats: `x.to_bits()`, `f32::from_bits(u)`. Give the receiver a type: `let mut h: u32 = 5;`.
 - Vectors `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: real SIMD128/SSE2 instructions, the same bits on every target, no `unsafe`. Write the loop over whole vectors, then a scalar loop for the rest:

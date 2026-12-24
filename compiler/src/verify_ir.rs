@@ -436,6 +436,7 @@ fn collect_direct_callees_expr(e: &Expr, out: &mut BTreeSet<String>) {
             collect_direct_callees_block(then_blk, out);
             collect_direct_callees_block(else_blk, out);
         }
+        ExprKind::Repeat(x, _) => collect_direct_callees_expr(x, out),
         ExprKind::ArrayLit(es) => {
             for x in es {
                 collect_direct_callees_expr(x, out);
@@ -1778,7 +1779,7 @@ impl<'a> VcGen<'a> {
                             subst.insert(p.name.clone(), post);
                             self.bind_fields(&p.ty, &p.name, arg_ident, &mut subst, env);
                             // Free MVS slice-length framing: `mut xs: []T` cannot resize!
-                            if slice_inner_type(&p.ty).is_some() && !matches!(p.ty, TypeExpr::Slice(_)) {
+                            if slice_inner_type(&p.ty).is_some() && !matches!(p.ty, TypeExpr::Slice(_) | TypeExpr::Array(..)) {
                                 let len = match arg_ident.and_then(|n| env.slice_len_var.get(n)) {
                                     Some(lv) => Term::Var(lv.clone()),
                                     None => self.opaque(Some(IntWidth::Usize), env),
@@ -1945,6 +1946,10 @@ impl<'a> VcGen<'a> {
                 for x in es {
                     let _ = self.verify_expr(x, env, in_ghost);
                 }
+                None
+            }
+            ExprKind::Repeat(x, _) => {
+                let _ = self.verify_expr(x, env, in_ghost);
                 None
             }
             // Not modelled, but what it writes is no longer known.
@@ -2131,7 +2136,7 @@ impl<'a> VcGen<'a> {
                         if is_float_type(t) {
                             env.float_vars.insert(name.clone());
                         }
-                        if matches!(t, TypeExpr::Slice(_)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec" || n == "Arr") {
+                        if matches!(t, TypeExpr::Slice(_) | TypeExpr::Array(..)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec") {
                             let lv = self.fresh_len(name, env);
                             if let Some(inner_ty) = slice_inner_type(t) {
                                 if let Some(ew) = type_to_width(inner_ty) {
@@ -2141,17 +2146,11 @@ impl<'a> VcGen<'a> {
                                     env.float_slices.insert(name.clone());
                                 }
                             }
-                            if let TypeExpr::Named(n, args) = t {
-                                if n == "Arr" {
-                                    if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
-                                        if let Ok(k) = sz_s.parse::<i64>() {
-                                            env.assumptions.push(NamedAssumption {
-                                                label: format!("arr_len_{}", name),
-                                                formula: Formula::Eq(Term::Var(lv), Term::int(k)),
-                                            });
-                                        }
-                                    }
-                                }
+                            if let TypeExpr::Array(_, ArrayLen::Is(n)) = t {
+                                env.assumptions.push(NamedAssumption {
+                                    label: format!("arr_len_{}", name),
+                                    formula: Formula::Eq(Term::Var(lv), Term::int(*n as i64)),
+                                });
                             }
                         } else if let TypeExpr::Named(sn, _) = t {
                             if self.idx.structs.contains_key(sn) {
@@ -2159,11 +2158,16 @@ impl<'a> VcGen<'a> {
                             }
                         }
                     }
-                    if let ExprKind::ArrayLit(elems) = &value.kind {
+                    let len = match &value.kind {
+                        ExprKind::ArrayLit(elems) => Some(elems.len()),
+                        ExprKind::Repeat(_, n) => n.number(),
+                        _ => None,
+                    };
+                    if let Some(n) = len {
                         let lv = self.fresh_len(name, env);
                         env.assumptions.push(NamedAssumption {
                             label: format!("arrlit_len_{}", name),
-                            formula: Formula::Eq(Term::Var(lv), Term::int(elems.len() as i64)),
+                            formula: Formula::Eq(Term::Var(lv), Term::int(n as i64)),
                         });
                     }
                     if let ExprKind::StructLit { name: sname, fields, .. } = &value.kind {
@@ -2863,7 +2867,7 @@ pub fn verify_cpu_fn(
         used_req_for_bounds_proof: false,
     };
 
-    // 1. Register parameters, widths, slice lengths, `Index[N]`, `Arr[T, N]`, and struct `inv` assumptions!
+    // 1. Register parameters, widths, slice lengths, `Index[N]`, `[T; N]`, and struct `inv` assumptions!
     for p in &f.sig.params {
         if is_float_type(&p.ty) {
             env.float_vars.insert(p.name.clone());
@@ -2906,18 +2910,16 @@ pub fn verify_cpu_fn(
                 });
                 let _ = args;
             }
-            TypeExpr::Named(n, args) if n == "Arr" => {
+            TypeExpr::Array(_, n) => {
                 let lv = format!("{}_len", p.name);
                 env.slice_len_var.insert(p.name.clone(), lv.clone());
                 env.entry_len_var.insert(p.name.clone(), lv.clone());
                 env.var_widths.insert(lv.clone(), IntWidth::Usize);
-                if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
-                    if let Ok(k) = sz_s.parse::<i64>() {
-                        env.assumptions.push(NamedAssumption {
-                            label: format!("arr_fixed_len_{}", p.name),
-                            formula: Formula::Eq(Term::Var(lv), Term::int(k)),
-                        });
-                    }
+                if let Some(n) = n.number() {
+                    env.assumptions.push(NamedAssumption {
+                        label: format!("arr_fixed_len_{}", p.name),
+                        formula: Formula::Eq(Term::Var(lv), Term::int(n as i64)),
+                    });
                 }
             }
             TypeExpr::Named(n, args) if n == "Index" => {
@@ -3069,8 +3071,8 @@ fn simplify_bool_ite(cond: Formula, tf: Formula, ef: Formula) -> Formula {
 
 fn slice_inner_type(ty: &TypeExpr) -> Option<&TypeExpr> {
     match ty {
-        TypeExpr::Slice(inner) => Some(inner.as_ref()),
-        TypeExpr::Named(n, args) if (n == "Vec" || n == "Arr") && !args.is_empty() => Some(&args[0]),
+        TypeExpr::Slice(inner) | TypeExpr::Array(inner, _) => Some(inner.as_ref()),
+        TypeExpr::Named(n, args) if n == "Vec" && !args.is_empty() => Some(&args[0]),
         _ => None,
     }
 }
@@ -3166,7 +3168,7 @@ impl Writes<'_> {
             let param = params.get(i);
             if [Some(a.mode), param.map(|p| p.mode)].iter().any(|m| matches!(m, Some(ParamMode::Mut | ParamMode::Out))) {
                 self.root(&a.expr);
-                if !param.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_))) {
+                if !param.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_) | TypeExpr::Array(..))) {
                     self.resized.extend(place_root(&a.expr).map(str::to_string));
                 }
             }

@@ -76,7 +76,7 @@ fn emit_wit_fn(out: &mut String, sig: &FnSig) {
 fn wit_type(ty: &TypeExpr) -> String {
     match ty {
         TypeExpr::Void => "tuple<>".to_string(),
-        TypeExpr::Slice(inner) => format!("list<{}>", wit_type(inner)),
+        TypeExpr::Slice(inner) | TypeExpr::Array(inner, _) => format!("list<{}>", wit_type(inner)),
         TypeExpr::Option(inner) => format!("option<{}>", wit_type(inner)),
         TypeExpr::Result(ok, err) => format!("result<{}, {}>", wit_type(ok), wit_type(err)),
         TypeExpr::Named(name, args) => match name.as_str() {

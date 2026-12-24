@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -65,8 +65,8 @@ export function genProgram(R, nFns) {
 // The compiler gives `usize` 64 bits, because it does not know the target, and wasm gives it 32.
 function runsInCompiler(h) {
   let usize = false;
-  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || v?.k === 'part'; return typeof v === 'bigint' ? null : v; });
-  return !usize && !h.params.some((p) => p.mut);
+  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || v?.k === 'part' || (v?.k === 'method' && v.m !== 'swap'); return typeof v === 'bigint' ? null : v; });
+  return !usize && !h.params.some((p) => p.mut || p.slice);
 }
 
 // `ret comptime { h0(3, 4) };` for calls that return. The ones that trap do not compile: see `printTraps`.
@@ -90,8 +90,9 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const params = [];
   const add = (p, slice, mut, ty) => params.push({ name: fresh(p), slice, mut, ty });
   if (isHelper) {
-    add('p', false, R.chance(0.5), anyInt());
-    if (R.chance(0.5)) add('p', false, false, anyTy());
+    const slice = cfg.arrays && R.chance(0.4);
+    add('p', slice, R.chance(0.5), anyInt());
+    if (slice || R.chance(0.5)) add('p', false, false, anyTy());
   } else {
     for (let i = R.range(1, 2); i > 0; i--) add('xs', true, false, anyTy());
     if (R.chance(0.6)) add('out', true, true, anyTy());
@@ -101,11 +102,14 @@ function genFn(R, cfg, name, helpers, isHelper) {
   }
   const ret = anyTy();
 
-  // Names in scope, innermost last: kind is val, mut, loop, slice, mutslice or vec.
+  // Names in scope, innermost last: kind is val, mut, loop, slice, mutslice, vec, or rows for a list of
+  // arrays. `n` is the length of an array, `[T; n]`; a `Vec` has none, also where it never changes.
   const top = params.map((p) => ({ name: p.name, ty: p.ty, kind: p.slice ? (p.mut ? 'mutslice' : 'slice') : p.mut ? 'mut' : 'val' }));
   const isArray = (x) => ['slice', 'mutslice', 'vec'].includes(x.kind);
   const vars = (sc, f) => [...new Map(sc.map((x) => [x.name, x])).values()].filter(f);
-  const scalars = (sc, ty) => vars(sc, (x) => !isArray(x) && x.ty === ty);
+  const isScalar = (x) => !isArray(x) && x.kind !== 'rows';
+  const scalars = (sc, ty) => vars(sc, (x) => isScalar(x) && x.ty === ty);
+  const rows = (sc, ty) => vars(sc, (x) => x.kind === 'rows' && x.ty === ty);
   // `loose`: a loop variable between two literals. Only its use gives it a type.
   const v = (x) => ({ k: 'var', name: x.name, ty: x.ty, loose: x.loose });
   const lit = (ty, x) => ({ k: 'lit', ty, v: x });
@@ -116,8 +120,18 @@ function genFn(R, cfg, name, helpers, isHelper) {
   // Its type follows from its parts, without a hint from the place it stands in.
   const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), shift: () => typed(e.l), wrap: () => typed(e.l) || typed(e.r), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
 
-  // Usually in bounds: affine in the loop variables, or taken from data.
+  // A number that is no element of an array is an error of the compiler, not a trap.
   function index(sc, arr) {
+    const i = anyIndex(sc, arr);
+    if (i.k === 'lit' && arr.n) i.v %= BigInt(arr.n);
+    return i.k !== 'lit' && arr.size < 100 && R.chance(0.6) ? bin('%', i, num(i.ty, arr.size)) : i;
+  }
+  // An index as an argument, which must be a `usize`.
+  const place = (sc, arr) => { const i = index(sc, arr); return i.k === 'lit' ? num('usize', i.v) : i.ty === 'usize' ? i : cast(i, 'usize'); };
+  // A column is mostly a constant, as in the rows of a matrix.
+  const column = (sc, x) => (R.chance(0.6) ? num('usize', R.int(x.m)) : index(sc, { name: null, n: x.m, size: x.m }));
+  // Usually in bounds: affine in the loop variables, or taken from data.
+  function anyIndex(sc, arr) {
     const loops = vars(sc, (x) => x.kind === 'loop');
     const us = scalars(sc, 'usize');
     if (R.chance(0.1)) return num('usize', R.int(4));
@@ -130,8 +144,8 @@ function genFn(R, cfg, name, helpers, isHelper) {
     else if (k < 68) e = bin('+', bin('*', num(base.ty, R.range(2, 4)), base), num(base.ty, R.int(4)));
     else if (k < 78 && same.length) e = bin('+', bin('*', base, v(R.pick(same))), v(R.pick(same)));
     else if (k < 84 && same.length) e = R.chance(0.5) ? bin('+', v(R.pick(same)), base) : bin('+', base, v(R.pick(same)));
-    else if (k < 90 && base.ty === 'usize') e = bin('-', bin('-', len(arr), num('usize', 1)), base);
-    else if (k < 95 && base.ty === 'usize') e = bin('%', base, bin('+', len(arr), num('usize', 1)));
+    else if (k < 90 && base.ty === 'usize' && arr.name) e = bin('-', bin('-', len(arr), num('usize', 1)), base);
+    else if (k < 95 && base.ty === 'usize' && arr.name) e = bin('%', base, bin('+', len(arr), num('usize', 1)));
     else if (k >= 95) e = cast(anyExpr(sc, 1), R.chance(0.7) ? 'usize' : anyInt());
     if (cfg.shifts && e.k === 'var' && R.chance(0.25)) e = { k: 'shift', op: R.pick(['<<', '<<', '>>']), l: e, r: num('u32', R.range(0, 3)), ty: e.ty };
     return R.chance(cfg.offByOne) ? bin(R.pick(['+', '-']), e, num(e.ty, 1)) : e;
@@ -139,7 +153,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
   // An integer of 64 bits goes to f32 through f64: the interpreter rounds in two steps as well.
   const cast = (x, ty) => ({ k: 'cast', x: ty === 'f32' && isInt(x.ty) && INT[x.ty][1] === 64 ? { k: 'cast', x, ty: 'f64' } : x, ty });
   const anyExpr = (sc, d) => {
-    const x = R.pick(vars(sc, (y) => !isArray(y)));
+    const x = R.pick(vars(sc, isScalar));
     const e = d > 0 ? expr(sc, x.ty, d) : v(x);
     return typed(e) ? e : v(x);
   };
@@ -158,6 +172,8 @@ function genFn(R, cfg, name, helpers, isHelper) {
     const vs = scalars(sc, ty);
     const arrs = vars(sc, (x) => isArray(x) && x.ty === ty);
     const leaf = () => {
+      const rs = cfg.rows ? rows(sc, ty) : [];
+      if (rs.length && R.chance(0.4)) { const a = R.pick(rs); return { k: 'idx2', arr: a.name, i: index(sc, a), j: column(sc, a), ty }; }
       if (arrs.length && R.chance(0.4)) { const a = R.pick(arrs); return { k: 'idx', arr: a.name, i: index(sc, a), ty }; }
       return vs.length && R.chance(0.75) ? v(R.pick(vs)) : literal(ty, cfg.edge);
     };
@@ -190,10 +206,18 @@ function genFn(R, cfg, name, helpers, isHelper) {
     if (c < 92 && vs.length && (isFloat(ty) || INT[ty][0])) return { k: 'neg', x: v(R.pick(vs)), ty };
     const as = vars(sc, isArray);
     if (c < 95 && ty === 'usize' && as.length) return len(R.pick(as));
-    const hs = helpers.filter((x) => x.ret === ty && !x.params.some((p) => p.mut));
+    const hs = helpers.filter((x) => x.ret === ty && !x.params.some((p) => p.mut) && whole(sc, x));
     if (!hs.length) return leaf();
     const h = R.pick(hs);
-    return { k: 'call', fn: h.name, args: h.params.map((p) => expr(sc, p.ty, d - 1)), ty };
+    return { k: 'call', fn: h.name, args: h.params.map((p) => (p.slice ? whole(sc, h) : expr(sc, p.ty, d - 1))), ty };
+  }
+
+  // The slice a helper asks for, or true when it asks for none.
+  function whole(sc, h) {
+    const p = h.params[0];
+    if (!p.slice) return true;
+    const from = vars(sc, (x) => isArray(x) && x.ty === p.ty && (!p.mut || x.kind !== 'slice'));
+    return from.length ? { k: 'whole', arr: R.pick(from).name } : null;
   }
 
   function cond(sc, d) {
@@ -213,6 +237,10 @@ function genFn(R, cfg, name, helpers, isHelper) {
     const c = R.int(100);
     const muts = vars(sc, (x) => x.kind === 'mut');
     const stores = vars(sc, (x) => x.kind === 'mutslice' || x.kind === 'vec');
+    if ((cfg.arrays || cfg.rows || cfg.methods) && R.chance(0.2)) {
+      const s = list(sc, stores);
+      if (s) return [s];
+    }
     if (c < 16 || !muts.length) {
       const ty = anyTy();
       const e = expr(sc, ty, 2);
@@ -263,15 +291,57 @@ function genFn(R, cfg, name, helpers, isHelper) {
       sc.push(x);
       return [part];
     }
-    const hs = helpers.filter((h) => h.params[0].mut && muts.some((m) => m.ty === h.params[0].ty));
+    const hs = helpers.filter((h) => h.params[0].mut && (h.params[0].slice ? whole(sc, h) : muts.some((m) => m.ty === h.params[0].ty)));
     if (hs.length) {
       const h = R.pick(hs);
-      const x = R.pick(muts.filter((m) => m.ty === h.params[0].ty));
+      const x = h.params[0].slice ? { name: whole(sc, h).arr } : R.pick(muts.filter((m) => m.ty === h.params[0].ty));
       const args = h.params.slice(1).map((p) => expr(sc, p.ty, 1));
       return [{ k: 'callmut', fn: h.name, name: x.name, args }];
     }
     const x = R.pick(muts);
     return [{ k: 'set', name: x.name, op: '=', e: expr(sc, x.ty, 2) }];
+  }
+
+  // A list that keeps its length: an array, or a `Vec` that the compiler may turn into one. Or a use of one.
+  function list(sc, stores) {
+    const c = R.int(100);
+    const all = vars(sc, (x) => x.kind === 'rows');
+    if (cfg.rows && c < 60 && all.length) {
+      const a = R.pick(all);
+      return { k: 'put2', arr: a.name, i: index(sc, a), j: column(sc, a), op: accOp(a.ty), e: expr(sc, a.ty, 2) };
+    }
+    if (cfg.methods && c < 40 && stores.length) {
+      const a = R.pick(stores);
+      const m = R.pick(['swap', 'swap', 'fill', 'reverse', ...(isInt(a.ty) ? ['sort'] : [])]);
+      return { k: 'method', arr: a.name, m, args: m === 'swap' ? [place(sc, a), place(sc, a)] : m === 'fill' ? [expr(sc, a.ty, 1)] : [] };
+    }
+    const arrays = vars(sc, (x) => x.kind === 'vec' && x.n);
+    if (cfg.arrays && c < 65 && arrays.length) {
+      const from = R.pick(arrays);
+      const to = arrays.filter((x) => x.ty === from.ty && x.n === from.n && x !== from);
+      if (to.length && R.chance(0.5)) return { k: 'copyto', arr: R.pick(to).name, from: from.name, ty: from.ty };
+      const x = { name: fresh('copy'), ty: from.ty, kind: 'vec', n: from.n, size: from.n };
+      sc.push(x);
+      return { k: 'copied', name: x.name, ty: x.ty, n: x.n, bare: R.chance(0.5), from: from.name };
+    }
+    return newList(sc);
+  }
+  function newList(sc) {
+    const ty = R.chance(0.5) ? R.pick(vars(sc, isScalar)).ty : anyTy();
+    const fixed = R.chance(0.6);
+    if (cfg.rows && (!cfg.arrays || R.chance(0.4))) {
+      const n = R.pick([1, 2, 3, 4, 8, 40]);
+      const x = { name: fresh('rows'), ty, kind: 'rows', m: R.range(1, 4), size: n };
+      if (fixed) x.n = n;
+      sc.push(x);
+      return { k: 'rows', name: x.name, ty, m: x.m, n, fixed, e: expr(sc.slice(0, -1), ty, 1) };
+    }
+    if (!cfg.arrays) return null;
+    const from = R.chance(0.5) ? { es: Array.from({ length: R.range(1, 6) }, () => expr(sc, ty, 1)) } : { e: expr(sc, ty, 1), n: R.pick([1, 2, 3, 4, 8, 16, 33, 1030]) };
+    const x = { name: fresh('arr'), ty, kind: 'vec', size: from.n ?? from.es.length };
+    if (fixed) x.n = x.size;
+    sc.push(x);
+    return { k: 'list', name: x.name, ty, fixed, ...from };
   }
 
   // A loop that adds up numbers it computes from the elements at one place, or stores them there.
@@ -284,7 +354,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
     const elems = R.chance(0.6) ? [at(a)] : [at(a), at(b)];
     const names = R.chance(0.8) ? [R.pick(sums)] : [R.pick(sums), R.pick(sums)];
     // Now and then something else in the loop reads a total, which asks for exact ones.
-    const seen = [...sc.filter((y) => !isArray(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
+    const seen = [...sc.filter((y) => isScalar(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
     const amount = (ty) => {
       if (R.chance(0.3)) return expr(seen, ty, 2);
       const t = R.pick(elems);
@@ -310,7 +380,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
     return us.length && R.chance(0.8) ? v(R.pick(us)) : num('usize', R.range(0, 20));
   };
   function loop(sc, depth, loops) {
-    const others = vars(sc, (x) => !isArray(x) && isInt(x.ty) && x.ty !== 'usize');
+    const others = vars(sc, (x) => isScalar(x) && isInt(x.ty) && x.ty !== 'usize');
     let end = others.length && R.chance(0.2) ? v(R.pick(others)) : bound(sc);
     const start = end.ty !== 'usize' || R.chance(0.75) ? num(end.ty, R.chance(0.8) ? 0 : R.range(1, 3)) : bound(sc);
     const t = R.int(10);
@@ -326,6 +396,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const body = [{ k: 'let', name: acc.name, mut: true, ty: ret, e: R.chance(0.7) ? literal(ret, 0) : expr(top, ret, 0) }];
   sc.push(acc);
   if (R.chance(0.5)) body.push(...stmt(sc, 0, 0));
+  if (cfg.arrays || cfg.rows) for (let i = R.int(3); i > 0; i--) body.push(newList(sc));
   for (let i = R.range(1, 2); i > 0; i--) body.push(cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0));
   body.push({ k: 'ret', e: scalars(sc, ret).some((x) => x.name === acc.name) && R.chance(0.7) ? v(acc) : expr(sc, ret, 1) });
   return { name, params, ret, body, pub: true };
@@ -379,7 +450,9 @@ export function printProgram(prog) {
       case 'not': return `!(${ex(e.x)})`;
       case 'cast': return min > 21 ? `(${ex(e.x, 22)} as ${e.ty})` : `${ex(e.x, 22)} as ${e.ty}`;
       case 'idx': return `${e.arr}[${ex(e.i)}]`;
+      case 'idx2': return `${e.arr}[${ex(e.i)}][${ex(e.j)}]`;
       case 'len': return `${e.arr}.len`;
+      case 'whole': return e.arr;
       case 'ifx': return `(${choice(e)})`;
       case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
@@ -394,6 +467,20 @@ export function printProgram(prog) {
     switch (s.k) {
       case 'let': return `${p}let ${s.mut ? 'mut ' : ''}${s.name}${s.bare ? '' : `: ${s.ty}`} = ${ex(s.e)};\n`;
       case 'vec': return `${p}let mut ${s.name}: Vec[${s.ty}] = vec_filled(${ex(s.e)}, ${s.n});\n`;
+      case 'list': {
+        const n = s.es?.length ?? s.n;
+        const all = s.es ? `[${s.es.map((x) => ex(x)).join(', ')}]` : s.fixed ? `[${ex(s.e)}; ${n}]` : `vec_filled(${ex(s.e)}, ${n})`;
+        return `${p}let mut ${s.name}: ${s.fixed ? `[${s.ty}; ${n}]` : `Vec[${s.ty}]`} = ${all};\n`;
+      }
+      case 'rows': {
+        const row = `[${ex(s.e)}; ${s.m}]`;
+        const of = `[${s.ty}; ${s.m}]`;
+        return `${p}let mut ${s.name}: ${s.fixed ? `[${of}; ${s.n}] = [${row}; ${s.n}]` : `Vec[${of}] = vec_filled(${row}, ${s.n})`};\n`;
+      }
+      case 'copied': return `${p}let mut ${s.name}${s.bare ? '' : `: [${s.ty}; ${s.n}]`} = ${s.from};\n`;
+      case 'copyto': return `${p}${s.arr} = ${s.from};\n`;
+      case 'method': return `${p}${s.arr}.${s.m}(${s.args.map((a) => ex(a)).join(', ')});\n`;
+      case 'put2': return `${p}${s.arr}[${ex(s.i)}][${ex(s.j)}] ${s.op} ${ex(s.e)};\n`;
       case 'part': {
         const part = `${s.from}[${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)}]`;
         return `${p}let ${s.copy ? `mut ${s.name}: Vec[${s.ty}] = copy(${part})` : `${s.name} = ${part}`};\n`;
@@ -467,6 +554,7 @@ export function interpreter(prog) {
 
   function run(f, args) {
     const env = f.params.map((p, i) => ({ name: p.name, ty: p.ty, ...(p.slice ? { data: args[i] } : { box: args[i]?.box ?? { v: args[i] } }) }));
+    const row = (e) => { const a = find(e.arr, e.ty ?? e.e.ty, true); return { ty: a.ty, data: a.data[at(a, ev(e.i))] }; };
     const find = (n, ty, isData) => {
       const x = env.findLast((y) => y.name === n);
       if (!x || !!x.data !== isData || (ty && x.ty !== ty)) throw new Invalid(n);
@@ -487,6 +575,8 @@ export function interpreter(prog) {
         case 'cast': return cast(ev(e.x), e.x.ty, e.ty);
         case 'len': return BigInt(find(e.arr, null, true).data.length);
         case 'idx': { const a = find(e.arr, e.ty, true); return a.data[at(a, ev(e.i))]; }
+        case 'idx2': { const a = row(e); return a.data[at(a, ev(e.j))]; }
+        case 'whole': return find(e.arr, null, true).data;
         case 'ifx': return ev(e.c) ? ev(e.a) : ev(e.b);
         case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
         case 'call': step(); return run(callee(e.fn), e.args.map(ev));
@@ -508,6 +598,26 @@ export function interpreter(prog) {
       switch (s.k) {
         case 'let': { const x = ev(s.e); env.push({ name: s.name, ty: s.ty, box: { v: x } }); return undefined; }
         case 'vec': env.push({ name: s.name, ty: s.ty, data: Array(s.n).fill(s.e.v) }); return undefined;
+        case 'list': env.push({ name: s.name, ty: s.ty, data: s.es ? s.es.map(ev) : Array(s.n).fill(ev(s.e)) }); return undefined;
+        case 'rows': { const x = ev(s.e); env.push({ name: s.name, ty: s.ty, data: Array.from({ length: s.n }, () => Array(s.m).fill(x)) }); return undefined; }
+        case 'copied': env.push({ name: s.name, ty: s.ty, data: find(s.from, s.ty, true).data.slice() }); return undefined;
+        case 'copyto': { const from = find(s.from, s.ty, true).data; const to = find(s.arr, s.ty, true).data; to.splice(0, to.length, ...from); return undefined; }
+        case 'method': {
+          const a = find(s.arr, null, true);
+          const xs = s.args.map(ev);
+          if (s.m === 'swap') { const [i, j] = xs.map((x) => at(a, x)); [a.data[i], a.data[j]] = [a.data[j], a.data[i]]; }
+          if (s.m === 'fill') a.data.fill(xs[0]);
+          if (s.m === 'reverse') a.data.reverse();
+          if (s.m === 'sort') a.data.sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+          return undefined;
+        }
+        case 'put2': {
+          const b = ev(s.e);
+          const a = row(s);
+          const j = at(a, ev(s.j));
+          a.data[j] = store(s.op, a.data[j], b, a.ty);
+          return undefined;
+        }
         case 'part': {
           const { data } = find(s.from, s.ty, true);
           const n = BigInt(data.length);
@@ -547,7 +657,7 @@ export function interpreter(prog) {
         case 'brk': return BRK;
         case 'cnt': return CNT;
         case 'ret': return new Ret(ev(s.e));
-        case 'callmut': run(callee(s.fn), [find(s.name, callee(s.fn).params[0].ty, false), ...s.args.map(ev)]); return undefined;
+        case 'callmut': run(callee(s.fn), [callee(s.fn).params[0].slice ? find(s.name, callee(s.fn).params[0].ty, true).data : find(s.name, callee(s.fn).params[0].ty, false), ...s.args.map(ev)]); return undefined;
         default: throw new Error(s.k);
       }
     };
@@ -593,13 +703,13 @@ export function* smallerFn(f) {
     const e = o[key];
     if (!e?.k) return;
     slots.push([o, key]);
-    for (const n of ['l', 'r', 'x', 'c', 'a', 'b', 'i', 'd']) visit(e, n);
+    for (const n of ['l', 'r', 'x', 'c', 'a', 'b', 'i', 'j', 'd']) visit(e, n);
     e.args?.forEach((_, j) => visit(e.args, j));
     e.arms?.forEach((a) => visit(a, 1));
   };
   for (const s of lists.flat()) {
-    for (const n of ['e', 'c', 'i', 'lo', 'hi']) visit(s, n);
-    s.args?.forEach((_, j) => visit(s.args, j));
+    for (const n of ['e', 'c', 'i', 'j', 'lo', 'hi']) visit(s, n);
+    for (const xs of [s.args, s.es]) xs?.forEach((_, j) => visit(xs, j));
   }
   for (const [o, key] of slots) {
     const e = o[key];

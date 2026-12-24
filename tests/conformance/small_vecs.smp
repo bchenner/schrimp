@@ -1,0 +1,67 @@
+mod small_vecs;
+// A small `Vec` that keeps its length is an array in the generated code. Nothing else may change.
+
+const BINS: usize = 8;
+struct Box2 { v: Vec[i32] }
+
+fn total(xs: []i32) i32 { let mut s = 0; for i in 0..xs.len { s += xs[i]; } ret s; }
+fn double_all(mut xs: []i32) { for i in 0..xs.len { xs[i] *= 2; } }
+fn grow(mut v: Vec[i32]) { v.push(5); }
+fn eat(move v: Vec[i32]) usize { ret v.len; }
+fn see(v: Vec[i32]) usize { ret v.len; }
+
+//= elements(3) -> 13
+//= elements(16) -> trap
+pub fn elements(i: usize) i32 { let mut t: Vec[i32] = vec_filled(1, 16); t[i] = 10; t[0] += 1; ret t[i] + t[0] + t[15]; }
+//= with_a_constant(7) -> 5
+//= with_a_constant(8) -> trap
+pub fn with_a_constant(i: usize) i32 { let mut t: Vec[i32] = vec_filled(4, BINS); t[i] += 1; ret t[i]; }
+//= as_slices() -> 92
+pub fn as_slices() i32 { let mut t: Vec[i32] = vec_filled(3, 8); double_all(mut t); double_all(mut t[2..4]); let part = t[1..3]; ret total(t) + total(part) + total(t[..2]) + t.len as i32 + 2 - 0 - 12 + 4; }
+//= a_list(2) -> 18
+pub fn a_list(i: usize) usize { let order: Vec[usize] = [16, 17, 18, 0, 8]; ret order[i]; }
+//= a_list_without_a_type(1) -> 25
+//= a_list_without_a_type(3) -> trap
+pub fn a_list_without_a_type(i: usize) i32 { let t = [1.5, 2.5, 3.5]; ret (t[i] * 10.0) as i32; }
+//= with_methods() -> 1239
+pub fn with_methods() i32 { let mut a: Vec[i32] = [9, 3, 1, 2]; a.sort(); a.swap(0, 1); a.reverse(); a.sort(); ret a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3]; }
+//= in_every_round(4) -> 24
+pub fn in_every_round(n: usize) i32 { let mut s = 0; for k in 0..n { let mut t: Vec[i32] = vec_filled(0, 4); for i in 0..k { t[i] = 4; } s += total(t); } ret s; }
+//= filled_once() -> 32
+pub fn filled_once() i32 { let mut calls: Vec[i32] = vec_filled(0, 1); let t: Vec[i32] = vec_filled(next(mut calls), 4); ret t[0] + t[3] + calls[0] + 29; }
+fn next(mut calls: []i32) i32 { calls[0] += 1; ret calls[0]; }
+//= of_rows() -> 9
+pub fn of_rows() f32 { let mut t: Vec[[f32; 2]] = vec_filled([1.0, 2.0], 4); t[3][1] = 5.0; let row = t[3]; ret row[0] + row[1] + t[0][0] + t[1][1]; }
+//= of_flags(2) -> 1
+pub fn of_flags(i: usize) u32 { let mut dead: Vec[bool] = vec_filled(false, 4); dead[i] = true; if dead[2] && !dead[1] { ret 1; } ret 0; }
+//= as_vectors() -> 26
+pub fn as_vectors() f32 { let mut t: Vec[f32] = vec_filled(2.0, 8); let v = F32x4::load(t, 4); v.mul(v).store(mut t, 0); ret t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7] + 2.0; }
+
+// These need a `Vec`.
+//= pushed() -> 5
+pub fn pushed() usize { let mut t: Vec[i32] = vec_filled(1, 4); t.push(2); ret t.len; }
+//= given_away() -> 4
+pub fn given_away() usize { let t: Vec[i32] = vec_filled(1, 4); ret eat(t); }
+//= grown() -> 9
+pub fn grown() i32 { let mut t: Vec[i32] = vec_filled(1, 4); grow(mut t); ret total(t); }
+//= shown_as_a_vec() -> 4
+pub fn shown_as_a_vec() usize { let t: Vec[i32] = vec_filled(1, 4); ret see(t); }
+//= stored() -> 3
+pub fn stored() i32 { let t: Vec[i32] = [1, 2, 3]; let b = Box2 { v: t }; ret b.v[2]; }
+//= assigned() -> 7
+pub fn assigned() i32 { let mut t: Vec[i32] = vec_filled(1, 4); t = vec_filled(7, 2); ret t[t.len - 1]; }
+//= renamed() -> 8
+pub fn renamed() i32 { let t: Vec[i32] = [1, 2, 3]; let mut u = t; u.push(4); ret u[3] + u.len as i32; }
+//= copied() -> 13
+pub fn copied() i32 { let t: Vec[i32] = [1, 2, 3]; let mut u: Vec[i32] = copy(t); u.push(10); ret u[3] + t[2]; }
+fn made() Vec[i32] { let mut t: Vec[i32] = vec_filled(1, 3); t[1] = 5; ret t; }
+//= returned() -> 7
+pub fn returned() i32 { ret total(made()); }
+//= in_a_closure() -> 6
+pub fn in_a_closure() i32 { let t: Vec[i32] = [1, 2, 3]; let f = |i| t[i] * 2; ret f(2); }
+//= hidden() -> 12
+pub fn hidden() i32 { let t: Vec[i32] = vec_filled(4, 3); let s = total(t); { let mut t: Vec[i32] = vec_new(); t.push(1); } ret s; }
+// Each call has its own on the stack.
+fn down(n: usize) i32 { let mut t: Vec[i32] = vec_filled(1, 1000); if n == 0 { ret t[0]; } t[1] = down(n - 1); ret t[1] + t[999]; }
+//= recursive(1000) -> 1001
+pub fn recursive(n: usize) i32 { ret down(n); }

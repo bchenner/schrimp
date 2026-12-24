@@ -266,10 +266,36 @@ pub struct TestDecl {
     pub span: Span,
 }
 
+/// The number of elements in `[T; N]` and `[x; N]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArrayLen {
+    Is(usize),
+    /// A constant. `resolve_array_lens` puts its value here, so later passes only see numbers.
+    Const(String),
+}
+
+impl ArrayLen {
+    pub fn number(&self) -> Option<usize> {
+        match self {
+            ArrayLen::Is(n) => Some(*n),
+            ArrayLen::Const(_) => None,
+        }
+    }
+
+    pub fn format(&self) -> String {
+        match self {
+            ArrayLen::Is(n) => n.to_string(),
+            ArrayLen::Const(name) => name.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeExpr {
     Named(String, Vec<TypeExpr>),
     Slice(Box<TypeExpr>),
+    /// `[T; N]`: the elements themselves, on the stack or inside a struct.
+    Array(Box<TypeExpr>, ArrayLen),
     Option(Box<TypeExpr>),
     Result(Box<TypeExpr>, Box<TypeExpr>),
     Void,
@@ -280,6 +306,7 @@ impl TypeExpr {
         match self {
             TypeExpr::Void => "void".to_string(),
             TypeExpr::Slice(inner) => format!("[]{}", inner.format()),
+            TypeExpr::Array(inner, n) => format!("[{}; {}]", inner.format(), n.format()),
             TypeExpr::Option(inner) => format!("{}?", inner.format()),
             TypeExpr::Result(ok, err) => format!("{}!{}", ok.format(), err.format()),
             TypeExpr::Named(name, args) => {
@@ -517,6 +544,8 @@ pub enum ExprKind {
         rest: Option<Box<Expr>>,
     },
     ArrayLit(Vec<Expr>),
+    /// `[x; N]`
+    Repeat(Box<Expr>, ArrayLen),
     IfExpr {
         cond: Box<Expr>,
         then_blk: Block,

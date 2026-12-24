@@ -515,6 +515,7 @@ impl<'a> Scanner<'a> {
                 }
             }
             ExprKind::ArrayLit(xs) => xs.iter().for_each(|x| self.expr(x)),
+            ExprKind::Repeat(x, _) => self.expr(x),
         }
     }
 

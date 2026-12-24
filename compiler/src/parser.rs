@@ -792,11 +792,32 @@ impl Parser {
         FnDecl { sig, body, span }
     }
 
+    /// The `N]` of `[T; N]` and `[x; N]`.
+    fn parse_array_len(&mut self) -> (ArrayLen, Span) {
+        let tok = self.peek().clone();
+        let len = match &tok.kind {
+            TokenKind::Int(n) if usize::try_from(*n).is_ok() => {
+                self.advance();
+                ArrayLen::Is(*n as usize)
+            }
+            TokenKind::Ident(_) => ArrayLen::Const(self.expect_ident().0),
+            _ => {
+                self.expect_ident();
+                ArrayLen::Is(0)
+            }
+        };
+        (len, self.expect(&TokenKind::RBracket, "`]`: the length of an array is a number or a constant"))
+    }
+
     fn parse_type(&mut self) -> TypeExpr {
         let mut base = if self.eat(&TokenKind::LBracket) {
-            self.expect(&TokenKind::RBracket, "`]`");
-            let inner = self.parse_type();
-            TypeExpr::Slice(Box::new(inner))
+            if self.eat(&TokenKind::RBracket) {
+                TypeExpr::Slice(Box::new(self.parse_type()))
+            } else {
+                let of = self.parse_type();
+                self.expect(&TokenKind::Semi, "`;` and the length, as in `[f32; 3]`");
+                TypeExpr::Array(Box::new(of), self.parse_array_len().0)
+            }
         } else {
             let (name, _) = self.expect_ident();
             if name == "void" {
@@ -1306,6 +1327,13 @@ impl Parser {
                 let mut elems = Vec::new();
                 while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
                     elems.push(self.parse_expr(true));
+                    if elems.len() == 1 && self.eat(&TokenKind::Semi) {
+                        let (len, end) = self.parse_array_len();
+                        return Expr {
+                            kind: ExprKind::Repeat(Box::new(elems.remove(0)), len),
+                            span: tok.span.merge(end),
+                        };
+                    }
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }

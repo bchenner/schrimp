@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
-use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
+use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
@@ -13,6 +13,7 @@ use crate::prelude_parts::{idents, prelude_for};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::span::Span;
+use crate::stack_vecs::small_vecs_to_arrays;
 use crate::typed::with_number_types;
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
@@ -64,7 +65,9 @@ pub fn emit_rust_with_source(
             }
         }
     }
-    let prog = &with_number_types(prog);
+    let mut prog = with_number_types(prog);
+    small_vecs_to_arrays(&mut prog);
+    let prog = &prog;
     let mut g = RustGen {
         out: String::new(),
         indent: 0,
@@ -97,6 +100,8 @@ pub fn emit_rust_with_source(
         copy_types: HashSet::new(),
         str_consts: HashSet::new(),
         slice_consts: HashSet::new(),
+        array_consts: HashSet::new(),
+        struct_fields: HashMap::new(),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -390,11 +395,16 @@ impl Checked {
 }
 
 fn is_array_type(t: &TypeExpr) -> bool {
-    matches!(t, TypeExpr::Slice(_)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec")
+    matches!(t, TypeExpr::Slice(_) | TypeExpr::Array(..)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec")
 }
 
 fn makes_vec(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if matches!(n.as_str(), "vec_new" | "vec_filled" | "vec_with_cap")))
+    match &e.kind {
+        ExprKind::Call { callee, .. } => matches!(callee_name(callee), "vec_new" | "vec_filled" | "vec_with_cap"),
+        ExprKind::ArrayLit(_) | ExprKind::Repeat(..) => true,
+        ExprKind::Cast(x, _) => makes_vec(x),
+        _ => false,
+    }
 }
 
 fn may_have_effects(e: &Expr) -> bool {
@@ -418,6 +428,15 @@ fn may_have_effects(e: &Expr) -> bool {
     let mut v = V(false);
     walk_expr(&mut v, e);
     v.0
+}
+
+/// Methods that write to the `Vec`, slice or map they are called on.
+fn changes_receiver(method: &str) -> bool {
+    matches!(
+        method,
+        "push" | "pop" | "clear" | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "append" | "extend_from_slice" | "swap"
+            | "sort" | "sort_f64" | "reverse" | "fill" | "copy_from_slice" | "clone_from_slice" | "rotate_left" | "rotate_right" | "set"
+    )
 }
 
 /// Integer methods whose result may not fit the type, and what they were trying to do.
@@ -448,8 +467,11 @@ struct Names {
     /// Read parameters of a `@copy` type: `&T` in Rust, so a use of the value is written `*x` too.
     copy_params: HashSet<String>,
     slice_params: HashSet<String>,
-    /// Slices and `Vec`s: `x[i]` is an element and `x.len()` counts them.
+    /// Slices, `Vec`s and arrays: `x[i]` is an element and `x.len()` counts them.
     arrays: HashSet<String>,
+    /// Names for a `&[T; N]` or `&mut [T; N]`: parameters and constants. Rust takes them for a `&[T]` as
+    /// they are, and not a reference to them.
+    array_refs: HashSet<String>,
     vec_vars: HashMap<String, u8>,
     struct_len_vars: HashSet<String>,
 }
@@ -461,6 +483,7 @@ impl Names {
         self.copy_params.remove(name);
         self.slice_params.remove(name);
         self.arrays.remove(name);
+        self.array_refs.remove(name);
         self.vec_vars.remove(name);
         self.struct_len_vars.remove(name);
     }
@@ -506,6 +529,9 @@ struct RustGen {
     /// Constants of type `str`: `&str` in Rust, where every other `str` is a `String`.
     str_consts: HashSet<String>,
     slice_consts: HashSet<String>,
+    /// Constants of type `[T; N]`: `&[T; N]` in Rust.
+    array_consts: HashSet<String>,
+    struct_fields: HashMap<String, Vec<FieldDecl>>,
 }
 
 impl RustGen {
@@ -525,6 +551,7 @@ impl RustGen {
                     }
                 }
                 Item::Struct(s) => {
+                    self.struct_fields.insert(s.name.clone(), s.fields.clone());
                     if is_copy_decl(&s.attrs) {
                         self.copy_types.insert(s.name.clone());
                     }
@@ -546,8 +573,30 @@ impl RustGen {
                 Item::Const(c) if matches!(&c.ty, TypeExpr::Slice(_)) => {
                     self.slice_consts.insert(c.name.clone());
                 }
+                Item::Const(c) if matches!(&c.ty, TypeExpr::Array(..)) => {
+                    self.array_consts.insert(c.name.clone());
+                }
                 _ => {}
             }
+        }
+    }
+
+    /// Whether a value of this type is copied by `let b = a`.
+    fn copies(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Array(t, _) => self.copies(t),
+            TypeExpr::Named(n, a) => is_copy_value_type(ty) || a.is_empty() && self.copy_types.contains(n),
+            _ => false,
+        }
+    }
+
+    /// The constants, which are in scope everywhere.
+    fn outer_names(&self) -> Names {
+        Names {
+            arrays: self.slice_consts.union(&self.array_consts).cloned().collect(),
+            array_refs: self.array_consts.clone(),
+            copy_params: self.array_consts.clone(),
+            ..Names::default()
         }
     }
 
@@ -738,7 +787,13 @@ impl RustGen {
         let ty = rust_type(&c.ty, ParamMode::Move);
         let ty = if self.str_consts.contains(&c.name) { "&str".to_string() } else { ty };
         self.plain_arith = true;
+        self.names = self.outer_names();
         let val = self.const_value(&c.value, &c.ty);
+        // A reference: a `const` array would be copied to the stack wherever it is used.
+        let (ty, val) = match c.ty {
+            TypeExpr::Array(..) => (format!("&{}", ty), format!("&{}", val)),
+            _ => (ty, val),
+        };
         self.plain_arith = false;
         self.line(&format!("{}const {}: {} = {};", vis, c.name, ty, val));
     }
@@ -749,6 +804,23 @@ impl RustGen {
             (ExprKind::ArrayLit(xs), TypeExpr::Slice(t)) => {
                 let xs: Vec<String> = xs.iter().map(|x| self.const_value(x, t)).collect();
                 format!("&[{}]", xs.join(", "))
+            }
+            (ExprKind::ArrayLit(xs), TypeExpr::Array(t, _)) => {
+                let xs: Vec<String> = xs.iter().map(|x| self.const_value(x, t)).collect();
+                format!("[{}]", xs.join(", "))
+            }
+            (ExprKind::Repeat(x, n), TypeExpr::Array(t, _)) => format!("[{}; {}]", self.const_value(x, t), n.format()),
+            (ExprKind::Repeat(x, n), TypeExpr::Slice(t)) => format!("&[{}; {}]", self.const_value(x, t), n.format()),
+            (ExprKind::StructLit { name, fields, rest: None }, _) if self.struct_fields.contains_key(name) => {
+                let decl = self.struct_fields[name].clone();
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(f, x)| {
+                        let ty = decl.iter().find(|d| d.name == *f).map_or(&TypeExpr::Void, |d| &d.ty);
+                        format!("{}: {}", f, self.const_value(x, ty))
+                    })
+                    .collect();
+                format!("{} {{ {} }}", name, fields.join(", "))
             }
             (ExprKind::Str(s), _) => format!("{:?}", s),
             _ => self.expr_str(e),
@@ -979,7 +1051,7 @@ impl RustGen {
         if f.sig.attrs.iter().any(|a| a.name == "lemma") {
             return;
         }
-        self.names = Names { arrays: self.slice_consts.clone(), ..Names::default() };
+        self.names = self.outer_names();
         self.proved_index_spans.clear();
         self.proved_witnesses.clear();
         self.proved_fast_calls.clear();
@@ -1017,8 +1089,11 @@ impl RustGen {
             if p.mode == ParamMode::Mut || p.mode == ParamMode::Out {
                 self.names.mut_params.insert(p.name.clone());
             }
-            if p.mode == ParamMode::Read && matches!(&p.ty, TypeExpr::Named(n, a) if a.is_empty() && self.copy_types.contains(n)) {
+            if p.mode == ParamMode::Read && !is_copy_value_type(&p.ty) && self.copies(&p.ty) {
                 self.names.copy_params.insert(p.name.clone());
+            }
+            if matches!(p.mode, ParamMode::Read | ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Array(..)) {
+                self.names.array_refs.insert(p.name.clone());
             }
             if matches!(p.ty, TypeExpr::Slice(_)) {
                 self.names.slice_params.insert(p.name.clone());
@@ -1400,7 +1475,7 @@ impl RustGen {
                 if let ExprKind::Field(base, swiz) = &target.kind {
                     if self.infer_vec_rank(base).is_some() && *op == AssignOp::Set {
                         if let Some(lanes) = parse_swizzle_lanes(swiz) {
-                            let b = self.expr_str_raw_ident(base);
+                            let b = self.place_str(base);
                             if lanes.len() == 1 {
                                 self.line(&format!("{}.{} = {};", b, lanes[0], v));
                                 return;
@@ -1441,7 +1516,7 @@ impl RustGen {
                         }
                     }
                 }
-                let t = self.expr_str(target);
+                let t = self.target_str(target);
                 self.line(&match checked {
                     // Reading a name twice is free; Rust evaluates the right side of `x += f()` first.
                     Some(Checked::Same(f)) if matches!(target.kind, ExprKind::Ident(_)) && !may_have_effects(value) => {
@@ -1450,7 +1525,7 @@ impl RustGen {
                     Some(c) => match &target.kind {
                         ExprKind::Index(base, idx) => c.assign(
                             &format!("let __i = {}; ", self.usize_str(idx)),
-                            &format!("&mut {}[__i]", self.expr_str_raw_ident(base)),
+                            &format!("&mut {}[__i]", self.place_str(base)),
                             *op,
                             &v,
                         ),
@@ -1460,7 +1535,7 @@ impl RustGen {
                         // `v[v.len - 1] = x`: the index reads what the store borrows.
                         ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
                             "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
-                            v, self.usize_str(idx), self.expr_str_raw_ident(base), op.as_str()
+                            v, self.usize_str(idx), self.place_str(base), op.as_str()
                         ),
                         _ => format!("{} {} {};", t, op.as_str(), v),
                     },
@@ -1980,6 +2055,16 @@ impl RustGen {
                     None => format!("({} {} {})", a, op.as_str(), b),
                 }
             }
+            // Written by `typed.rs`.
+            ExprKind::Cast(inner, TypeExpr::Array(t, n)) => match &inner.kind {
+                ExprKind::ArrayLit(xs) => self.list(xs),
+                ExprKind::Repeat(x, _) if self.copies(t) => format!("[{}; {}]", self.expr_str(x), n.format()),
+                ExprKind::Repeat(x, _) => {
+                    format!("{{ let __x = {}; std::array::from_fn::<_, {}, _>(|_| __x.clone()) }}", self.expr_str(x), n.format())
+                }
+                _ => self.expr_str(inner),
+            },
+            ExprKind::Cast(inner, _) if matches!(inner.kind, ExprKind::ArrayLit(_)) => self.expr_str(inner),
             ExprKind::Cast(inner, ty) => {
                 format!("(({}) as {})", self.expr_str(inner), rust_type(ty, ParamMode::Move))
             }
@@ -2156,11 +2241,18 @@ impl RustGen {
                 method,
                 args,
             } => {
-                let r = self.expr_str_raw_ident(receiver);
+                let r = if changes_receiver(method) { self.place_str(receiver) } else { self.expr_str_raw_ident(receiver) };
                 let a: Vec<String> = args
                     .iter()
                     .map(|arg| if arg.mode == ParamMode::Mut { self.emit_call_arg(arg, None, None) } else { self.expr_str(&arg.expr) })
                     .collect();
+                // `xs.swap(0, xs.len - 1)`: the arguments are read before the method borrows the list to write.
+                let reads_itself = |root: &str| args.iter().any(|a| mentions(&a.expr, root));
+                if changes_receiver(method) && place_root(receiver).is_some_and(reads_itself) {
+                    let first: String = a.iter().enumerate().map(|(i, x)| format!("let __arg{i} = {x}; ")).collect();
+                    let names: Vec<String> = (0..a.len()).map(|i| format!("__arg{i}")).collect();
+                    return format!("{{ {}{}.{}({}) }}", first, r, method, names.join(", "));
+                }
                 if method == "len" && a.is_empty() {
                     format!("{}.len()", r)
                 } else if method == "push" {
@@ -2188,7 +2280,7 @@ impl RustGen {
                 } else if let Some((xs, _)) = vector_store(method, args) {
                     // `v.store(mut xs, i)` writes through a slice, so `xs` may be a `Vec` as well. The vector and
                     // the index come first: both may read `xs`, as in `xs.len - 4`.
-                    let xs = self.expr_str_raw_ident(xs);
+                    let xs = self.place_str(xs);
                     let store = match self.hoisted_tag(expr.span) {
                         Some(tag) => format!("{} unsafe {{ __v.store_unchecked(&mut {}[..], __at) }}", tag, xs),
                         None => format!("__v.store(&mut {}[..], __at)", xs),
@@ -2304,9 +2396,9 @@ impl RustGen {
                 }
                 format!("{} {{ {} }}", name, fs.join(", "))
             }
-            ExprKind::ArrayLit(elems) => {
-                let es: Vec<String> = elems.iter().map(|e| self.expr_str(e)).collect();
-                format!("vec![{}]", es.join(", "))
+            ExprKind::ArrayLit(elems) => format!("vec!{}", self.list(elems)),
+            ExprKind::Repeat(x, n) => {
+                format!("{{ let __x = {}; std::array::from_fn::<_, {}, _>(|_| __x.clone()) }}", self.expr_str(x), n.format())
             }
             ExprKind::IfExpr {
                 cond,
@@ -2489,6 +2581,8 @@ impl RustGen {
             copy_types: self.copy_types.clone(),
             str_consts: self.str_consts.clone(),
             slice_consts: self.slice_consts.clone(),
+            array_consts: self.array_consts.clone(),
+            struct_fields: self.struct_fields.clone(),
         }
     }
 
@@ -2557,6 +2651,26 @@ impl RustGen {
         }
     }
 
+    /// A place that is changed. An element is not read with `get_unchecked` there, which gives a `&`.
+    fn place_str(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Ident(_) => self.expr_str_raw_ident(e),
+            ExprKind::Field(b, f) => format!("{}.{}", self.place_str(b), f),
+            ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
+            _ => self.expr_str(e),
+        }
+    }
+
+    /// The left side of an assignment.
+    fn target_str(&self, e: &Expr) -> String {
+        if let ExprKind::Ident(_) = e.kind { self.expr_str(e) } else { self.place_str(e) }
+    }
+
+    fn list(&self, xs: &[Expr]) -> String {
+        let xs: Vec<String> = xs.iter().map(|x| self.expr_str(x)).collect();
+        format!("[{}]", xs.join(", "))
+    }
+
     fn emit_call_arg(&self, arg: &CallArg, expected: Option<&Param>, callee_tps: Option<&HashSet<String>>) -> String {
         let mode = expected.map(|p| p.mode).unwrap_or(arg.mode);
         let expect_slice = expected.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_)));
@@ -2575,21 +2689,15 @@ impl RustGen {
                         // The ends may read `xs.len`, so they come before the borrow of `xs`.
                         return format!(
                             "{{ let (__s, __e): (Option<isize>, Option<isize>) = ({}, {}); {}.__smp_part_mut(__s, __e, {}) }}",
-                            self.slice_end(start), self.slice_end(end), self.expr_str_raw_ident(base), inclusive
+                            self.slice_end(start), self.slice_end(end), self.place_str(base), inclusive
                         );
                     }
                 }
-                if is_already_mut_param {
-                    raw
-                } else if expect_slice {
-                    format!("&mut {}", raw)
-                } else {
-                    format!("&mut {}", raw)
-                }
+                if is_already_mut_param { raw } else { format!("&mut {}", self.place_str(&arg.expr)) }
             }
             ParamMode::Read => {
                 if expect_slice {
-                    if is_already_slice_param {
+                    if is_already_slice_param || matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.array_refs.contains(n)) {
                         raw
                     } else {
                         format!("&{}", raw)
@@ -2649,6 +2757,14 @@ fn rust_type_in_scope(ty: &TypeExpr, mode: ParamMode, type_params: &HashSet<Stri
             match mode {
                 ParamMode::Mut | ParamMode::Out => format!("&mut [{}]", elem),
                 _ => format!("&[{}]", elem),
+            }
+        }
+        TypeExpr::Array(inner, n) => {
+            let array = format!("[{}; {}]", rust_type_in_scope(inner, ParamMode::Move, type_params), n.format());
+            match mode {
+                ParamMode::Mut | ParamMode::Out => format!("&mut {}", array),
+                ParamMode::Read => format!("&{}", array),
+                _ => array,
             }
         }
         TypeExpr::Option(inner) => format!("Option<{}>", rust_type_in_scope(inner, ParamMode::Move, type_params)),
