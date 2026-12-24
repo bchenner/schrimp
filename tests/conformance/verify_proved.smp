@@ -128,3 +128,22 @@ pub fn own_vec(k: usize) u32 {
   v[k % v.len] <<= 1;
   ret v[0] + v[1] + v[2];
 }
+// A mask and a shift to the right never make an index larger.
+@verify(bounds, arith)
+//= masked([1, 2, 3], 2) -> 8
+pub fn masked(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i & 15] % 9 + xs[i & 6] % 9 + xs[i >> 1] % 9; }
+@verify(bounds, arith)
+//= find([1, 3, 5, 7], 5) -> 2
+//= find([1, 3, 5, 7], 8) -> 4
+pub fn find(xs: []u32, x: u32) usize ens result <= xs.len {
+  let mut lo: usize = 0;
+  let mut hi: usize = xs.len;
+  while lo < hi inv lo <= hi && hi <= xs.len decreases hi - lo {
+    let mid = lo + ((hi - lo) >> 1);
+    if xs[mid] < x { lo = mid + 1; } else { hi = mid; }
+  }
+  ret lo;
+}
+@verify(bounds, arith)
+//= signed_shift([1, 2, 3, 4, 5], -5) -> 2
+pub fn signed_shift(xs: []u32, k: i32) u32 req xs.len > 4 && k >= -8 && k < 8 { ret xs[((k >> 2) + 3) as usize]; }

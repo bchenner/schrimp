@@ -320,6 +320,29 @@ fn collect_bool_vars_term(t: &Term, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The functions that a certificate uses: truncating division, `&`, and those the solver knows nothing about.
+fn smt_helpers(feat: &SmtFeatures) -> String {
+    let mut s = String::new();
+    if feat.uses_signed_tdiv {
+        s.push_str("(define-fun smp_tdiv ((a Int) (b Int)) Int (ite (>= a 0) (ite (> b 0) (div a b) (- (div a (- b)))) (ite (> b 0) (- (div (- a) b)) (div (- a) (- b)))))\n");
+    }
+    if feat.uses_signed_tmod {
+        s.push_str("(define-fun smp_tmod ((a Int) (b Int)) Int (- a (* b (smp_tdiv a b))))\n");
+    }
+    for (uf, arity) in &feat.uf_sigs {
+        if uf == "smp_bitand" {
+            // `smp_and` is any function. What it cannot be is ruled out: `a & b` has no more bits than an
+            // operand that is not negative.
+            s.push_str("(declare-fun smp_and (Int Int) Int)\n");
+            s.push_str("(define-fun smp_bitand ((a Int) (b Int)) Int (ite (and (or (>= (smp_and a b) 0) (and (< a 0) (< b 0))) (or (< a 0) (<= (smp_and a b) a)) (or (< b 0) (<= (smp_and a b) b))) (smp_and a b) 0))\n");
+            continue;
+        }
+        let dom = vec!["Int"; *arity].join(" ");
+        s.push_str(&format!("(declare-fun {} ({}) Int)\n", uf, dom));
+    }
+    s
+}
+
 /// Emits a standalone, non-vacuous SMT-LIB2 certificate for a single verification obligation.
 /// Guaranteed LF line endings for deterministic SHA-256 across Windows/macOS/Linux.
 pub fn emit_single_obligation_smt2(fn_name: &str, ob: &CertObligation) -> String {
@@ -352,17 +375,7 @@ pub fn emit_single_obligation_smt2(fn_name: &str, ob: &CertObligation) -> String
     s.push_str(&format!("; Expression: {}\n", ob.expr_text.replace('\n', " ")));
     s.push_str(&format!("(set-logic {})\n", logic));
 
-    // Exact truncating division helpers when signed/variable division is present
-    if feat.uses_signed_tdiv {
-        s.push_str("(define-fun smp_tdiv ((a Int) (b Int)) Int (ite (>= a 0) (ite (> b 0) (div a b) (- (div a (- b)))) (ite (> b 0) (- (div (- a) b)) (div (- a) (- b)))))\n");
-    }
-    if feat.uses_signed_tmod {
-        s.push_str("(define-fun smp_tmod ((a Int) (b Int)) Int (- a (* b (smp_tdiv a b))))\n");
-    }
-    for (uf, arity) in &feat.uf_sigs {
-        let dom = vec!["Int"; *arity].join(" ");
-        s.push_str(&format!("(declare-fun {} ({}) Int)\n", uf, dom));
-    }
+    s.push_str(&smt_helpers(&feat));
     for v in &int_vars {
         s.push_str(&format!("(declare-const {} Int)\n", sanitize_smt_ident(v)));
     }
@@ -446,16 +459,7 @@ pub fn emit_fn_smt2(fn_name: &str, obligations: &[CertObligation]) -> String {
         obligations.len()
     ));
     s.push_str(&format!("(set-logic {})\n", logic));
-    if feat.uses_signed_tdiv {
-        s.push_str("(define-fun smp_tdiv ((a Int) (b Int)) Int (ite (>= a 0) (ite (> b 0) (div a b) (- (div a (- b)))) (ite (> b 0) (- (div (- a) b)) (div (- a) (- b)))))\n");
-    }
-    if feat.uses_signed_tmod {
-        s.push_str("(define-fun smp_tmod ((a Int) (b Int)) Int (- a (* b (smp_tdiv a b))))\n");
-    }
-    for (uf, arity) in &feat.uf_sigs {
-        let dom = vec!["Int"; *arity].join(" ");
-        s.push_str(&format!("(declare-fun {} ({}) Int)\n", uf, dom));
-    }
+    s.push_str(&smt_helpers(&feat));
     for v in &all_int_vars {
         s.push_str(&format!("(declare-const {} Int)\n", sanitize_smt_ident(v)));
     }

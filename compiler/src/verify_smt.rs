@@ -188,11 +188,7 @@ impl Term {
             }
             Term::ShrConst(a, k) => {
                 let av = a.eval(env)?.to_i128()?;
-                if av >= 0 && *k < 64 {
-                    Some(ExactInt::from_i128(av >> k))
-                } else {
-                    None
-                }
+                (*k < 64).then(|| ExactInt::from_i128(av >> k))
             }
             Term::Ite(c, t, e) => {
                 if c.eval(env)? { t.eval(env) } else { e.eval(env) }
@@ -1030,22 +1026,27 @@ impl TheoryCtx {
                     if let Some(hi) = iv.hi {
                         self.aux_facts.push((Formula::Le(Term::Var(key.clone()), Term::Const(hi)), reason));
                     }
+                    // `&` only takes bits away from a number that is not negative.
+                    for x in [a, b] {
+                        if self.eval_interval(x).lo.is_some_and(|l| !l.is_neg()) {
+                            self.aux_facts.push((Formula::Le(Term::Var(key.clone()), (**x).clone()), reason));
+                        }
+                    }
                 }
                 LinExpr::single(av)
             }
-            Term::ShrConst(_, _) => {
-                self.has_overapprox = true;
+            Term::ShrConst(a, k) => {
                 let key = format!("@bit:{}", t.format_human());
                 let av = self.get_arith_var(&key);
                 if self.purified_aux.insert(key.clone()) {
+                    let _ = self.purify(a, reason);
                     let iv = self.eval_interval(t);
-                    self.var_intervals.insert(key.clone(), iv.clone());
-                    if let Some(lo) = iv.lo {
-                        self.aux_facts.push((Formula::Ge(Term::Var(key.clone()), Term::Const(lo)), reason));
-                    }
-                    if let Some(hi) = iv.hi {
-                        self.aux_facts.push((Formula::Le(Term::Var(key.clone()), Term::Const(hi)), reason));
-                    }
+                    self.var_intervals.insert(key.clone(), iv);
+                    // `2^k * q <= a < 2^k * (q + 1)`, also when `a` is negative.
+                    let unit = ExactInt::from_u128(1u128 << (*k).min(63));
+                    let q = Term::mul(Term::Const(unit.clone()), Term::Var(key.clone()));
+                    self.aux_facts.push((Formula::Le(q.clone(), (**a).clone()), reason));
+                    self.aux_facts.push((Formula::Lt((**a).clone(), Term::add(q, Term::Const(unit))), reason));
                 }
                 LinExpr::single(av)
             }
