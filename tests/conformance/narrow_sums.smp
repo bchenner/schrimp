@@ -19,7 +19,7 @@ pub fn squares(xs: []u8) u64 { let mut s: u64 = 0; for i in 0..xs.len { s = s + 
 //= apart([1, 9], [4, 2]) -> 10
 //= apart(Array(300).fill(255), Array(300).fill(0)) -> 76500
 //= apart([1, 9], [4]) -> trap
-pub fn apart(xs: []u8, ys: []u8) usize { let mut s: usize = 0; for i in 0..xs.len { s += abs((xs[i] as i32) - (ys[i] as i32)) as usize; } ret s; }
+pub fn apart(xs: []u8, ys: []u8) usize { let mut s: usize = 0; for i in 0..xs.len { s += ((xs[i] as i32) - (ys[i] as i32)).abs() as usize; } ret s; }
 
 // Down and up in one loop. A block of 4,681 rounds fits in 16 bits.
 //= balance([1, 2, 3], [2, 2, 2]) -> -6n

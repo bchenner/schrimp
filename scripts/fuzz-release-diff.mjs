@@ -82,7 +82,7 @@ function check(prog, calls, modes, stats) {
         const [f, args] = mine[r.differs];
         return { kind: 'another outcome with @target(avx2) than without', mode, name: f.name, args, log: `error: ${f.name}(${args.map(show).join(', ')})\n  --> with    ${r.outcomes[0]}\n  --> without ${r.outcomes[1]}` };
       }
-      const b = mode === 'module' ? buildWasmModuleHost(file, out) : buildWasm(file, out, mode === 'release');
+      const b = mode === 'module' ? buildWasmModuleHost(file, out, shortBlocks, 'deny') : buildWasm(file, out, mode === 'release');
       if (b.ok && mode === 'module' && stats) {
         const text = fs.readFileSync(path.join(out, 'fuzz.rs'), 'utf8').split('mod smp_user')[1];
         const count = (re) => (text.match(re) ?? []).length;
@@ -93,6 +93,7 @@ function check(prog, calls, modes, stats) {
         loops.fields += count(/\w\.\w+\.__smp_get_unchecked/g);
         loops.near += count(/__smp_must_near\(/g);
         loops.limits += count(/__smp_steps_end\(/g);
+        loops.narrow += count(/let mut __smp_s\d+: /g);
       }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };
       const mod = new WasmModule(b.wasm, sigs);
@@ -147,8 +148,11 @@ function shrink(prog, fail, inputs) {
 const calls = { returned: 0, trapped: 0, skipped: 0 };
 // How many `while` loops of the modules became `for` loops, how many loops have indexes tested before them,
 // have their numbers measured, and are measured in blocks, how many accesses to lists in structs have no test of their own,
-// how many tests stand for several neighbours, and how many loops keep the largest and smallest floats in lanes.
-const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, limits: 0 };
+// how many tests stand for several neighbours, how many totals are kept in a narrow number, and how many loops keep the
+// largest and smallest floats in lanes.
+const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, narrow: 0, limits: 0 };
+// A narrow total is good for thousands of rounds, more than these lists have elements. In the modules it starts over after 5.
+const shortBlocks = (rust) => rust.replace(/(__smp_block_of\(__smp_from, __smp_end, )\d+/g, (_, call) => `${call}5`);
 // Calls made in a native build with `@target(avx2)` and in one without, and programs that took too long or too much memory there.
 const avx2 = { calls: 0, given_up: 0 };
 let programs = 0;

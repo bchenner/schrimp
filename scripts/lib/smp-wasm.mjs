@@ -272,8 +272,8 @@ const HOST_ALLOC = `
 
 // The same program as a module inside another crate: edition 2021, warnings are errors, and the
 // crate is built without overflow checks, as a host's release profile is.
-// `edit` may change the text of the module, which then may have warnings.
-export function buildWasmModuleHost(smpFile, outDir, edit) {
+// `edit` may change the text of the module, which then may have warnings if `lint` is `allow`.
+export function buildWasmModuleHost(smpFile, outDir, edit, lint = edit ? 'allow' : 'deny') {
   fs.mkdirSync(outDir, { recursive: true });
   const r = runSmp(['build', smpFile, '--target=rust-module', '--extern-c', '-o', outDir]);
   const stem = path.basename(smpFile, '.smp');
@@ -283,7 +283,7 @@ export function buildWasmModuleHost(smpFile, outDir, edit) {
     const module = path.join(outDir, `${stem}.rs`);
     fs.writeFileSync(module, edit(fs.readFileSync(module, 'utf8')));
   }
-  fs.writeFileSync(host, `#![${edit ? 'allow' : 'deny'}(warnings)]\ninclude!("${stem}.rs");\n${HOST_ALLOC}`);
+  fs.writeFileSync(host, `#![${lint}(warnings)]\ninclude!("${stem}.rs");\n${HOST_ALLOC}`);
   const wasm = path.join(outDir, `${stem}.wasm`);
   const c = runRustc(['--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-Copt-level=3', '-Ctarget-feature=+simd128', '-Coverflow-checks=off', host, '-o', wasm]);
   return { ok: c.ok, wasm, stem, log: c.log };
