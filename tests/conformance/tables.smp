@@ -53,3 +53,7 @@ fn put(px: []u8, mut s: Shelf) { for x in px { s.of[x as usize] += 1; if x == 20
 pub fn busiest(px: []u8) u32 { let mut h: [u32; 2] = [0; 2]; let mut seen: u32 = 0; for x in px { h[(x & 1) as usize] += 1; if h[0] > h[1] { seen = seen * 10 + 1; } } ret seen; }
 //= reset([1, 1, 1, 0, 1, 1]) -> 2
 pub fn reset(px: []u8) u32 { let mut h: Vec[u32] = vec_filled(0, 256); for x in px { h[x as usize] += 1; if x == 0 { h[1] = 0; } } ret h[1]; }
+//= top_bits([4294967295, 0, 268435456], [1, 20, 300, 4000, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) -> 37
+//= top_bits([4294967295, 0, 268435456], [1, 20, 300]) -> trap
+//= top_bits([268435456], [1, 20]) -> 20
+pub fn top_bits(ks: []u32, table: []u32) u32 { let mut s: u32 = 0; for k in ks { s += table[shr_u32(k, 28) as usize]; } ret s; }
