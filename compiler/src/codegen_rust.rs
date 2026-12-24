@@ -1697,23 +1697,16 @@ impl RustGen {
             && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
         // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
         if let ExprKind::Field(base, swiz) = &target.kind {
-            if self.infer_vec_rank(base).is_some() && op == AssignOp::Set {
-                if let Some(lanes) = parse_swizzle_lanes(swiz) {
-                    let b = self.place_str(base);
-                    if lanes.len() == 1 {
-                        self.line(&format!("{}.{} = {};", b, lanes[0], v));
-                        return;
-                    } else {
-                        let rhs_lanes = ['x', 'y', 'z', 'w'];
-                        let mut assign_s = format!("{{ let __sw_rhs = {}; ", v);
-                        for (i, lch) in lanes.iter().enumerate() {
-                            assign_s.push_str(&format!("{}.{} = __sw_rhs.{}; ", b, lch, rhs_lanes[i]));
-                        }
-                        assign_s.push('}');
-                        self.line(&assign_s);
-                        return;
-                    }
-                }
+            if let Some(lanes) = parse_swizzle_lanes(swiz).filter(|l| l.len() > 1 && self.infer_vec_rank(base).is_some()) {
+                let b = self.place_str(base);
+                // An index in the place may call something, so it is worked out once.
+                let (place, b) = if let ExprKind::Ident(_) = base.kind { (String::new(), b) } else { (format!("let __p = &mut {}; ", b), "__p".to_string()) };
+                let pairs = || lanes.iter().zip(['x', 'y', 'z', 'w']);
+                let old: Vec<String> = pairs().map(|(from, to)| format!("{}: {}.{}", to, b, from)).collect();
+                let new = op.bin().map(|b| format!("let __r = (Vec{} {{ {} }}) {} __r; ", lanes.len(), old.join(", "), b.as_str()));
+                let sets: String = pairs().map(|(to, from)| format!("{}.{} = __r.{}; ", b, to, from)).collect();
+                self.line(&format!("{{ let __r = {}; {}{}{}}}", v, place, new.unwrap_or_default(), sets));
+                return;
             }
         }
         if let ExprKind::Index(base, idx) = &target.kind {
@@ -2495,7 +2488,14 @@ impl RustGen {
                     };
                     return if first.is_empty() { call } else { format!("({{ {}{} }})", first, call) };
                 }
-                let c = self.expr_str(callee);
+                let c = match (&callee.kind, self.ty(expr)) {
+                    // The container of `@soa struct Rec` is a type of its own.
+                    (ExprKind::Path(p), Ty::Named(n, of)) if n == "SoaVec" && p[0] == "SoaVec" => match of.first() {
+                        Some(Ty::Named(rec, _)) => format!("Soa_{}::{}", rec, p[1..].join("::")),
+                        _ => self.expr_str(callee),
+                    },
+                    _ => self.expr_str(callee),
+                };
                 // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
                 if let Some((xs, at, _)) = vector_load(callee, args) {
                     let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs) && calls_nothing(at));
@@ -2612,9 +2612,9 @@ impl RustGen {
                     if let Some(lanes) = parse_swizzle_lanes(f) {
                         match lanes.len() {
                             1 => format!("{}.{}", b, lanes[0]),
-                            2 => format!("{{ let __sw = {}; Vec2 {{ x: __sw.{}, y: __sw.{} }} }}", b, lanes[0], lanes[1]),
-                            3 => format!("{{ let __sw = {}; Vec3 {{ x: __sw.{}, y: __sw.{}, z: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2]),
-                            4 => format!("{{ let __sw = {}; Vec4 {{ x: __sw.{}, y: __sw.{}, z: __sw.{}, w: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2], lanes[3]),
+                            2 => format!("{{ let __sw = &{}; Vec2 {{ x: __sw.{}, y: __sw.{} }} }}", b, lanes[0], lanes[1]),
+                            3 => format!("{{ let __sw = &{}; Vec3 {{ x: __sw.{}, y: __sw.{}, z: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2]),
+                            4 => format!("{{ let __sw = &{}; Vec4 {{ x: __sw.{}, y: __sw.{}, z: __sw.{}, w: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2], lanes[3]),
                             _ => format!("{}.{}", b, f),
                         }
                     } else {

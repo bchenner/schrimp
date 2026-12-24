@@ -1,0 +1,24 @@
+mod copied_into;
+
+// A slice that is copied into a list is only read: the list does not hold it, so it can change right after.
+
+struct Image { px: Vec[f32], w: usize }
+
+fn shift(mut m: Image, mut line: []f32) {
+  for y in 0..m.w {
+    let from = y * m.w;
+    for x in 0..m.w { line[x] = m.px[from + x] + 1.0; }
+    m.px[from..from + m.w].copy_from_slice(line);
+    line.fill(0.0);
+  }
+}
+
+//= rows() -> 2345
+pub fn rows() f32 {
+  let mut m = Image { px: [1.0, 2.0, 3.0, 4.0], w: 2 };
+  let mut line = [9.0, 9.0];
+  shift(mut m, mut line);
+  ret m.px[0] * 1000.0 + m.px[1] * 100.0 + m.px[2] * 10.0 + m.px[3] + line[0];
+}
+//= from_a_literal([0, 0, 5]) -> 0; xs=[1, 2, 5]
+pub fn from_a_literal(mut xs: []u32) u32 { xs[0..2].copy_from_slice([1, 2]); ret 0; }

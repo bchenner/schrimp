@@ -43,6 +43,7 @@ pub const NO_TYPE: &str = "TYP009";
 pub const NO_ABILITY: &str = "TYP013";
 pub const NO_LOOP: &str = "TYP014";
 pub const LOOSE_ITERATOR: &str = "TYP015";
+pub const NOT_A_PLACE: &str = "TYP016";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -1632,7 +1633,17 @@ impl<'w> Checker<'w> {
             _ => self.block(else_blk, want),
         };
         self.diverged = before || (after_then && self.diverged);
-        if known { a } else { b }
+        let t = if known { a } else { b };
+        self.one_closure(&t, cond.span);
+        t
+    }
+
+    /// In Rust no two closures have the same type, so a name cannot stand for one of several.
+    fn one_closure(&mut self, t: &Ty, span: Span) {
+        if matches!(self.shallow(t), Ty::Fn(..)) {
+            self.report(MISMATCH, "a closure cannot be one of several".to_string(), span, "choose inside of it: `|x| if c { .. } else { .. }`");
+            self.loose(t);
+        }
     }
 
     fn loop_body(&mut self, body: &Block) {
@@ -1675,8 +1686,17 @@ impl<'w> Checker<'w> {
             Stmt::GhostBlock { body, .. } => self.proof_stmts(body),
             Stmt::Assign { target, op, value, span } => {
                 let t = self.infer(target);
+                self.changes(target, true);
                 if *op == AssignOp::Set {
-                    self.check(value, &t, Site::Assign);
+                    let is_fn = matches!(&value.kind, ExprKind::Ident(n) if self.local(n).is_none() && self.w.fns.contains_key(n));
+                    if is_fn || matches!(self.shallow(&t), Ty::Fn(..)) {
+                        self.one_closure(&Ty::Fn(vec![], Box::new(Ty::Unit)), value.span);
+                        let v = self.infer(value);
+                        self.loose(&v);
+                        self.loose(&t);
+                    } else {
+                        self.check(value, &t, Site::Assign);
+                    }
                     return;
                 }
                 let v = self.infer(value);
@@ -2150,6 +2170,7 @@ impl<'w> Checker<'w> {
             all_diverge &= self.diverged;
         }
         self.diverged = before || all_diverge;
+        self.one_closure(&ty, scrutinee.span);
         self.every_case(&on, arms, scrutinee.span);
         ty
     }
@@ -2738,6 +2759,9 @@ impl<'w> Checker<'w> {
             }
             let want = self.runtime_closure(name, args, i).unwrap_or_else(|| self.here(subst(pty, &map)));
             self.check(&a.expr, &want, Site::Arg(name, i, pname));
+            if matches!(a.mode, ParamMode::Mut | ParamMode::Out) {
+                self.changes(&a.expr, false);
+            }
         }
         let ret = self.here(subst(&sig.ret, &map));
         let params = Ty::Named(name.to_string(), map.iter().filter(|(n, _)| *n != "Self").map(|(_, t)| t.clone()).collect());
@@ -2760,10 +2784,8 @@ impl<'w> Checker<'w> {
         let types = match (name, i) {
             ("cpu_parallel_for", 2) => vec![Ty::Int("usize")],
             ("cpu_parallel_chunks_mut", 2) => {
-                let data = args[1].expr.span;
-                let t = self.spans.iter().rev().find(|(s, _)| *s == data).map(|(_, t)| self.seen(t));
-                let elem = match t {
-                    Some(Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _)) => t,
+                let elem = match self.type_of(&args[1].expr) {
+                    Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _) => t,
                     _ => Box::new(Ty::Unknown),
                 };
                 vec![Ty::Int("usize"), Ty::Slice(elem)]
@@ -2858,7 +2880,7 @@ impl<'w> Checker<'w> {
             let me = match self.lower(&TypeExpr::Named(name.clone(), vec![])) {
                 Ty::Vec(_) => Ty::Vec(Box::new(self.fresh(Kind::Any))),
                 Ty::Option(_) => Ty::Option(Box::new(self.fresh(Kind::Any))),
-                Ty::Named(n, a) if n != "SoaVec" => Ty::Named(n.clone(), a.iter().map(|_| self.fresh(Kind::Any)).collect()),
+                Ty::Named(n, a) if a.contains(&Ty::Unknown) || n != "SoaVec" => Ty::Named(n.clone(), a.iter().map(|_| self.fresh(Kind::Any)).collect()),
                 ty => ty,
             };
             if !matches!(me, Ty::Unknown | Ty::Unit) && !self.is_outline(&me) && !(self.loose_params && matches!(me, Ty::Param(_))) {
@@ -3138,6 +3160,58 @@ impl<'w> Checker<'w> {
         let at = Span::new(span.end.saturating_sub(name.len()), span.end);
         self.undefined(UNDEFINED_FIELD, &what, name, span, Some(at), others.iter().map(|s| s.as_str()), Some(hint));
         Ty::Unknown
+    }
+
+    /// `whole = ..` or `f(mut whole)`: is there a place that keeps the change? The types are known already.
+    fn changes(&mut self, whole: &Expr, assigned: bool) {
+        let mut at = whole;
+        loop {
+            let outermost = std::ptr::eq(at, whole);
+            at = match &at.kind {
+                ExprKind::Ident(n) if !assigned || self.local(n).is_some() || !self.w.fns.contains_key(n) && self.type_of(at) == Ty::Unknown => return,
+                // check.rs says what to do with a constant.
+                ExprKind::Ident(n) if self.w.consts.contains_key(n) => return,
+                ExprKind::Field(base, f) => {
+                    let on = self.type_of(base);
+                    let own_field = |n: &String| {
+                        let own = self.w.structs.get(n).is_some_and(|s| s.fields.iter().any(|(own, _)| own == f));
+                        own || index().types.get(n).is_some_and(|t| t.fields.iter().any(|(own, _)| own == f))
+                    };
+                    let is_vector = matches!(&on, Ty::Named(n, _) if swizzle(n, f).is_some());
+                    if f == "len" && !matches!(&on, Ty::Unknown | Ty::Param(_)) && !matches!(&on, Ty::Named(n, _) if own_field(n)) {
+                        let label = "a `Vec` changes it with `push`, `truncate(n)` or `resize(n, x)`";
+                        return self.report(NOT_A_PLACE, "the length of a list cannot be set".to_string(), at.span, label);
+                    }
+                    if is_vector && f.len() > 1 {
+                        let msg = if !assigned || !outermost {
+                            (format!("`.{}` is a copy of lanes, so a change of it is lost", f), format!("change a copy and store it: `let mut part = v.{0}; ..; v.{0} = part;`", f))
+                        } else if (1..f.len()).any(|i| f[..i].contains(&f[i..i + 1])) {
+                            (format!("`.{}` sets a lane twice", f), "name each lane once".to_string())
+                        } else {
+                            return;
+                        };
+                        return self.report(NOT_A_PLACE, msg.0, at.span, msg.1);
+                    }
+                    base
+                }
+                ExprKind::SliceIndex { .. } if assigned && outermost => {
+                    return self.report(NOT_A_PLACE, "a part of a list cannot be assigned".to_string(), at.span, "write `xs[a..b].copy_from_slice(ys)` or `xs[a..b].fill(x)`");
+                }
+                ExprKind::Index(base, _) if matches!(base.kind, ExprKind::SliceIndex { .. }) => {
+                    return self.report(NOT_A_PLACE, "this changes an element of a part of a list".to_string(), at.span, "index the list itself: `xs[a + i]` for `xs[a..b][i]`");
+                }
+                ExprKind::Index(base, _) | ExprKind::SliceIndex { base, .. } => base,
+                _ if assigned => {
+                    return self.report(NOT_A_PLACE, "only a variable, or a part of one, can be assigned".to_string(), at.span, "this is a value without a name: `let mut v = ..;` gives it one");
+                }
+                _ => return,
+            };
+        }
+    }
+
+    /// The type of an expression that `infer` has seen.
+    fn type_of(&self, e: &Expr) -> Ty {
+        self.spans.iter().rev().find(|(s, _)| *s == e.span).map_or(Ty::Unknown, |(_, t)| self.seen(t))
     }
 
     fn element(&mut self, base: &Expr, idx: &Expr, span: Span) -> Ty {
