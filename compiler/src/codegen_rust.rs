@@ -2319,6 +2319,13 @@ impl RustGen {
                     .iter()
                     .map(|arg| if arg.mode == ParamMode::Mut { self.emit_call_arg(arg, None, None) } else { self.expr_str(&arg.expr) })
                     .collect();
+                // `xs.swap(0, xs.len - 1)`: the arguments are read before the method borrows the list to write.
+                let reads_itself = |root: &str| args.iter().any(|a| mentions(&a.expr, root));
+                if changes_receiver(method) && place_root(receiver).is_some_and(reads_itself) {
+                    let first: String = a.iter().enumerate().map(|(i, x)| format!("let __arg{i} = {x}; ")).collect();
+                    let names: Vec<String> = (0..a.len()).map(|i| format!("__arg{i}")).collect();
+                    return format!("{{ {}{}.{}({}) }}", first, r, method, names.join(", "));
+                }
                 if method == "len" && a.is_empty() {
                     format!("{}.len()", r)
                 } else if method == "push" {
