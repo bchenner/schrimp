@@ -264,8 +264,11 @@ export function verifier(prog, word) {
     const slices = f.params.flatMap((p, i) => (p.slice ? [{ name: p.name, mode: p.mode === 'mut' ? 'mut' : 'read', guard: true, data: live[i].data.map((x) => out(x, p.ty)) }] : []));
     return { met, trap, ret, slices };
   };
-  /// Whether `args` satisfy the `req` of `f`.
-  call.asks = (f, args) => { depth = 0; return run(f, cells(args), true); };
+  /// Whether `args` satisfy the `req` of `f`. A promise that breaks while a `req` runs shows again in the call.
+  call.asks = (f, args) => {
+    [steps, depth, met] = [0, 0, true];
+    try { return run(f, cells(args), true); } catch (e) { if (e instanceof Wrong) return true; if (e instanceof Budget) return false; throw e; }
+  };
   return call;
 }
 

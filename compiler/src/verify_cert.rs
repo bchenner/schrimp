@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::verify_arith::ExactInt;
-use crate::verify_smt::{Formula, IntWidth, NamedAssumption, Term};
+use crate::verify_smt::{Formula, IntWidth, NamedAssumption, SmtStatus, Term, check_obligation};
 
 #[derive(Debug, Clone)]
 pub struct CertObligation {
@@ -513,6 +513,11 @@ fn sanitize_lean_ident(s: &str) -> String {
     if matches!(
         out.as_str(),
         "let" | "in" | "if" | "then" | "else" | "match" | "with" | "fun" | "def" | "theorem" | "by" | "end" | "do" | "return" | "for" | "where" | "import" | "open" | "namespace"
+            | "at" | "from" | "have" | "show" | "suffices" | "calc" | "this" | "section" | "example" | "abbrev" | "instance" | "class" | "structure" | "inductive" | "mutual"
+            | "variable" | "universe" | "axiom" | "constant" | "opaque" | "attribute" | "macro" | "macro_rules" | "syntax" | "notation" | "infix" | "infixl" | "infixr" | "prefix"
+            | "postfix" | "elab" | "elab_rules" | "try" | "catch" | "finally" | "unless" | "while" | "repeat" | "until" | "break" | "continue" | "mut" | "nomatch" | "nofun" | "sorry"
+            | "forall" | "exists" | "Type" | "Prop" | "Sort" | "Int" | "Bool" | "private" | "protected" | "noncomputable" | "unsafe" | "partial" | "nonrec" | "using" | "deriving"
+            | "extends" | "hiding" | "renaming" | "export" | "include" | "omit" | "initialize" | "local" | "scoped" | "termination_by" | "decreasing_by" | "matches" | "assert"
     ) {
         out.push_str("_v");
     }
@@ -669,6 +674,13 @@ fn lean_formula(f: &Formula, widths: &BTreeMap<String, IntWidth>) -> (String, bo
     }
 }
 
+/// Whether Lean has a meaning for all of `f`: a function symbol of the solver has no definition there.
+fn lean_knows(f: &Formula, widths: &BTreeMap<String, IntWidth>) -> bool {
+    let mut feat = SmtFeatures::default();
+    scan_formula(f, widths, &mut feat);
+    !feat.uses_uf
+}
+
 /// Emits a zero-Mathlib Lean 4 proof certificate (`lean <file>.lean`) for a CPU function.
 /// Uses Lean `Int` exclusively so `omega` decides linear bounds & overflow soundly with zero `sorry`/`axiom`.
 /// For non-linear / variable-modulo obligations (`idx % buf_len < buf_len`), emits the exact
@@ -711,16 +723,29 @@ pub fn emit_fn_lean4(fn_name: &str, obligations: &[CertObligation]) -> String {
                 }
             }
         }
+        // Special-case Lean 4 core proof for variable modulo bounds `0 <= a % b && a % b < b`! It needs `b > 0`,
+        // from premises that Lean knows. `%` of Lean is never negative, that of a program has the sign of `a`.
+        let mod_bounds = extract_mod_bounds_terms(&ob.goal).filter(|(a, b)| {
+            let known: Vec<NamedAssumption> = ob.assumptions.iter().filter(|p| lean_knows(&p.formula, &ob.var_widths)).cloned().collect();
+            term_is_obviously_non_neg(a, &ob.var_widths)
+                && lean_knows(&ob.goal, &ob.var_widths)
+                && matches!(check_obligation(&known, &Formula::Gt(b.clone(), Term::int(0)), &ob.var_widths), SmtStatus::Proved { .. })
+        });
+        let mut impossible = None;
         for (ai, a) in ob.assumptions.iter().enumerate() {
             let (as_str, a_ok) = lean_formula(&a.formula, &ob.var_widths);
             all_omega &= a_ok;
-            hyps.push((format!("h_p{}_{}", ai, sanitize_lean_ident(&a.label)), as_str));
+            if mod_bounds.is_some() && !lean_knows(&a.formula, &ob.var_widths) {
+                continue;
+            }
+            let name = format!("h_p{}_{}", ai, sanitize_lean_ident(&a.label));
+            if as_str == "False" {
+                impossible = Some(name.clone());
+            }
+            hyps.push((name, as_str));
         }
 
-        // Special-case Lean 4 core proof for variable modulo bounds `0 <= a % b && a % b < b`!
-        let is_var_mod_bounds = is_mod_bounds_goal(&ob.goal);
-
-        if !all_omega && !is_var_mod_bounds {
+        if !all_omega && mod_bounds.is_none() {
             // Document non-linear obligation transparently as a comment (delegated to Z3 QF_NIA)
             // so the Lean file ALWAYS stays 100% `sorry`-free and `axiom`-free!
             s.push_str(&format!(
@@ -746,18 +771,19 @@ pub fn emit_fn_lean4(fn_name: &str, obligations: &[CertObligation]) -> String {
             s.push_str(&format!("    ({} : {})\n", hname, hty));
         }
         s.push_str(&format!("    : {} := by\n", goal_str));
-        if is_var_mod_bounds {
-            if let Some((a_t, b_t)) = extract_mod_bounds_terms(&ob.goal) {
-                let la = lean_term(&a_t, &ob.var_widths).0;
-                let lb = lean_term(&b_t, &ob.var_widths).0;
-                s.push_str(&format!("  have h_pos : (0 : Int) < {} := by omega\n", lb));
-                s.push_str(&format!("  have h_ne : {} ≠ (0 : Int) := by omega\n", lb));
-                s.push_str(&format!("  have h_mod_nn : (0 : Int) ≤ {} % {} := Int.emod_nonneg {} h_ne\n", la, lb, la));
-                s.push_str(&format!("  have h_mod_lt : {} % {} < {} := Int.emod_lt_of_pos {} h_pos\n", la, lb, lb, la));
-                s.push_str("  omega\n\n");
-            } else {
-                s.push_str("  omega\n\n");
-            }
+        if goal_str == "True" {
+            // `omega` looks at numbers only.
+            s.push_str("  trivial\n\n");
+        } else if let Some(h) = impossible {
+            s.push_str(&format!("  exact {}.elim\n\n", h));
+        } else if let Some((a_t, b_t)) = mod_bounds {
+            let la = lean_term(&a_t, &ob.var_widths).0;
+            let lb = lean_term(&b_t, &ob.var_widths).0;
+            s.push_str(&format!("  have h_pos : (0 : Int) < {} := by omega\n", lb));
+            s.push_str(&format!("  have h_ne : {} ≠ (0 : Int) := by omega\n", lb));
+            s.push_str(&format!("  have h_mod_nn : (0 : Int) ≤ {} % {} := Int.emod_nonneg {} h_ne\n", la, lb, la));
+            s.push_str(&format!("  have h_mod_lt : {} % {} < {} := Int.emod_lt_of_pos {} h_pos\n", la, lb, lb, la));
+            s.push_str("  omega\n\n");
         } else {
             s.push_str("  omega\n\n");
         }
@@ -769,10 +795,6 @@ pub fn emit_fn_lean4(fn_name: &str, obligations: &[CertObligation]) -> String {
     }
     s.push_str(&format!("end SchrimpProof.{}\n", ns));
     s
-}
-
-fn is_mod_bounds_goal(goal: &Formula) -> bool {
-    extract_mod_bounds_terms(goal).is_some()
 }
 
 fn extract_mod_bounds_terms(goal: &Formula) -> Option<(Term, Term)> {
