@@ -406,6 +406,8 @@ class Fn {
 
   waysFor(t, d, e) {
     const { R } = this;
+    const sign = () => R.pick(['+', '-', '*', '/']);
+    const onLanes = () => [() => `(${e(t)} ${sign()} ${e(R.pick([t, F32]))})`, () => `(${e(F32)} ${sign()} ${e(t)})`, () => `(-(${e(t)}))`];
     switch (t.k) {
       case 'int': {
         const ways = [
@@ -447,8 +449,9 @@ class Fn {
         () => `(${this.value(R.pick(INTS))}).to_string()`,
         () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['to_uppercase', 'to_lowercase'])}()`,
       ];
-      case 'vec3': return [() => `(${e(t)} ${R.pick(['+', '-'])} ${e(t)})`, () => `scale_v3(${e(t)}, ${e(F32)})`, () => `(${e(t)} * ${e(t)})`];
+      case 'vec3': return [...onLanes(), () => `scale_v3(${e(t)}, ${e(F32)})`];
       case 'lanes': return [
+        ...onLanes(),
         () => `${e(t)}.${R.pick(['add', 'mul', 'min'])}(${e(t)})`,
         () => `F32x4::load(${this.use(this.placeToRead((x) => (x.k === 'vec' || x.k === 'slice') && x.of === F32), 'read')}, ${this.small()})`,
       ];
@@ -742,8 +745,9 @@ class Fn {
   assign() {
     const { R } = this;
     const p = this.placeToChange((x) => x.k !== 'slice' && x.k !== 'fn');
-    const op = p.t.k === 'int' || p.t.k === 'float' ? R.pick(['=', '=', '+=', '-=', '*=']) : p.t === STR ? R.pick(['=', '+=']) : '=';
-    const value = p.t === STR && op === '+=' ? this.text() : this.expr(p.t);
+    const vector = p.t.k === 'vec3' || p.t.k === 'lanes';
+    const op = p.t.k === 'int' || p.t.k === 'float' || vector ? R.pick(['=', '=', '+=', '-=', '*=']) : p.t === STR ? R.pick(['=', '+=']) : '=';
+    const value = p.t === STR && op === '+=' ? this.text() : this.expr(vector && op !== '=' ? R.pick([p.t, F32]) : p.t);
     const text = this.use(p, 'change');
     if (p.path === '' && op === '=' && p.root.loop === this.loops) p.root.moved = false;
     return line(`${text} ${op} ${value};`);

@@ -1,0 +1,67 @@
+mod vector_operators;
+// Operators on vectors work lane by lane, and a number beside a vector stands for every lane.
+
+const HALF: F32x4 = F32x4::splat(0.5);
+const STEPS: F32x4 = F32x4::new(0.0, 1.0, 2.0, 3.0);
+const LOW_BITS: U32x4 = U32x4::splat(255);
+const UP: Vec3 = vec3(0.0, 1.0, 0.25);
+const TABLE: []F32x4 = [F32x4::splat(1.5), STEPS];
+const ENDS: [I16x8; 2] = [I16x8::splat(-3), I16x8::new(1, 2, 3, 4, 5, 6, 7, 32767)];
+const UP_Z: f32 = UP.z * 2.0;
+const ROOT: f32 = UP.z.sqrt();
+comptime fn ramp(from: f32) F32x4 { ret F32x4::new(from, from + 1.0, from + 2.0, from + 3.0); }
+const RAMP: F32x4 = ramp(10.0);
+
+fn four(xs: []f32) F32x4 { ret F32x4::load(xs, 0); }
+
+//= floats([1, 2, 3, 4], 2, [0, 0, 0, 0]) -> void; out=[1.75, 4.25, 7.75, 12.25]
+pub fn floats(xs: []f32, k: f32, mut out: []f32) { let v = four(xs); let w = (v * v + v * k) / 2.0 + 1.0 - 0.75; w.store(mut out, 0); }
+//= number_first([1, 2, 4, -8], [0, 0, 0, 0]) -> void; out=[7, 0, -8, 25]
+pub fn number_first(xs: []f32, mut out: []f32) { let v = four(xs); (8.0 / v + 2.0 - 3.0 * v).store(mut out, 0); }
+//= negative([1, -2, 0, 4], [0, 0, 0, 0]) -> void; out=[-1, 2, 0, -4]
+pub fn negative(xs: []f32, mut out: []f32) { let v = -four(xs); (v + 0.0).store(mut out, 0); }
+//= assigned([1, 2, 3, 4], 3, [0, 0, 0, 0]) -> void; out=[2, 3.25, 4.5, 5.75]
+pub fn assigned(xs: []f32, k: f32, mut out: []f32) { let mut v = four(xs); v += k; v *= four(xs) * 0.0 + 5.0; v -= 4.0; v /= 4.0; v -= 2.0; v += 0.0; v -= STEPS * 0.0; v.store(mut out, 0); }
+//= doubles([1.5, 2.5], 2) -> 33
+pub fn doubles(xs: []f64, k: f64) f64 { let v = F64x2::load(xs, 0); let mut s = v * k + 1.0; s += v * v - 0.25; s *= 2.0; ret s.hsum() - 2.0 * (v / v).hsum() - (-v).hsum() + 1.0 / F64x2::splat(1.0).hsum() - 0.5 - 3.0; }
+
+//= bits(4080, 255) -> 4094
+pub fn bits(x: u32, y: u32) u32 { let a = U32x4::splat(x); let b = U32x4::splat(y); let mut v = (a & b) >> 4 | b << 4; v ^= !a & 1; v &= !b | 254; v |= 256 & a; v >>= 1; v <<= 1; ret v.lane(2); }
+//= signed(-17, 3) -> -3
+pub fn signed(x: i32, k: u32) i32 { ret (I32x4::splat(x) >> k).lane(0); }
+//= signed(-17, 32) -> trap
+//= shorts(-300) -> -2392
+pub fn shorts(x: i32) i32 { let v = I16x8::new(1, 2, 3, 4, 5, 6, 7, 8) & 0 | -300; ret ((v >> 1) << 1 | 1).hsum() + (x + 300); }
+//= bytes(200) -> 1024
+pub fn bytes(x: u8) u32 { let v = U8x16::splat(x); ret ((!v ^ 3) & 127 | 4).hsum() + 192; }
+//= inside([1, 5, 9, 12], 2, 10) -> 6
+pub fn inside(xs: []f32, lo: f32, hi: f32) u32 { let v = four(xs); let m = v.gt(F32x4::splat(lo)) & v.lt(F32x4::splat(hi)); ret m.bitmask(); }
+//= outside([1, 5, 9, 12], 2, 10) -> 9
+pub fn outside(xs: []f32, lo: f32, hi: f32) u32 { let v = four(xs); let mut m = v.lt(F32x4::splat(lo)); m |= v.gt(F32x4::splat(hi)); ret (!!m ^ M32x4::splat(false)).bitmask(); }
+
+//= small(2) -> 14.25
+pub fn small(k: f32) f32 { let mut v = vec3(1.0, 2.0, 3.0) * k + UP; v -= 1.0; v /= 2.0; v *= vec3(1.0, 1.0, 1.0); v += 1.0 / vec3(1.0, 2.0, 4.0); let w = -v + 2.0 * v; let p = vec2(k, 1.0) / 4.0; let q = 1.0 - vec4(k, k, 1.0, 0.0); ret w.x + w.y + w.z + p.x * 8.0 + p.y * 4.0 + q.x + q.w + q.z + 2.375; }
+
+//= constants([1, 1, 1, 1]) -> 100.5
+pub fn constants(xs: []f32) f32 { ret (four(xs) * HALF + STEPS).hsum() + TABLE[0].hsum() + TABLE[1].hsum() + UP.y + UP_Z + ROOT + RAMP.hsum() + ENDS[0].lane(7) as f32 * 0.0 + (LOW_BITS >> 6).lane(0) as f32 + 29.5; }
+//= at_compile_time() -> 32767
+pub fn at_compile_time() i32 { let v = comptime { I32x4::splat(32000 + 767) }; ret v.lane(3) + (ENDS[1].lane(7) as i32) - 32767; }
+
+// In lists, structs, generic code and closures.
+struct Ball { at: Vec3, speed: Vec3, lanes: F32x4 }
+//= moved(0.5) -> 9.5
+pub fn moved(dt: f32) f32 { let mut b = Ball { at: vec3(1.0, 1.0, 1.0), speed: vec3(2.0, 4.0, 6.0), lanes: STEPS }; b.at += b.speed * dt; b.lanes *= dt; ret b.at.x + b.at.y + b.at.z + b.lanes.hsum() - 2.5; }
+//= in_a_list([1, 2, 3, 4, 5, 6, 7, 8]) -> 80
+pub fn in_a_list(xs: []f32) f32 { let mut v: Vec[F32x4] = vec_filled(F32x4::splat(1.0), 2); for i in 0..v.len { v[i] += F32x4::load(xs, 4 * i); v[i] *= 2.0; } let n = v.len; v[n - 1] -= 1.0; v[0] += v[1] * 0.0; ret v[0].hsum() + v[1].hsum() - 4.0; }
+//= in_a_loop([1, 2, 3, 4, 5, 6, 7, 8], 2) -> 108
+//= in_a_loop([1, 2, 3, 4, 5, 6, 7], 2) -> trap
+pub fn in_a_loop(xs: []f32, n: usize) f32 { let mut s = F32x4::splat(0.0); let mut count: i32 = 0; for i in 0..n { let v = F32x4::load(xs, 4 * i); s += v * 3.0; count += 1; } ret s.hsum() * count as f32 / 2.0; }
+//= by_a_closure([1, 2, 3, 4]) -> 24
+pub fn by_a_closure(xs: []f32) f32 { let scaled = |v, k| v * k + 1.0; ret scaled(four(xs), 2.0).hsum(); }
+//= by_a_match(1) -> 6
+//= by_a_match(-1) -> 0
+pub fn by_a_match(x: f32) f32 { let v = if x > 0.0 { some(vec3(x, x, x)) } else { None }; ret match v { Some(p) => { let q = p * 2.0; q.x + q.y + q.z }, None => 0.0 }; }
+@verify(bounds, arith)
+fn proved(xs: []f32, k: f32) f32 { req xs.len >= 4; let v = F32x4::load(xs, 0) * k + 1.0; let m = v.lt(-v) | v.gt(HALF); ret (m.select(v, -v) / 2.0).hsum() + (U32x4::splat(7) & 3).lane(0) as f32; }
+//= checked([1, 2, 3, 4], 2) -> 15
+pub fn checked(xs: []f32, k: f32) f32 { ret if xs.len >= 4 { proved(xs, k) } else { 0.0 }; }

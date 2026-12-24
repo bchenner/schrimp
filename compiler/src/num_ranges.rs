@@ -223,7 +223,7 @@ pub fn builtin_rets() -> &'static HashMap<&'static str, &'static str> {
         CORE_RUNTIME_PRELUDE
             .lines()
             .filter_map(|l| {
-                let l = l.trim_start_matches("#[inline(always)]").trim_start_matches("#[inline]").trim_start();
+                let l = l.trim_start_matches("#[inline(always)]").trim_start_matches("#[inline]").trim_start().trim_start_matches("const ");
                 let sig = l.strip_prefix("fn ")?.split('{').next()?;
                 let (name, rest) = sig.split_once('(')?;
                 let ret = rest.rsplit_once("->")?.1.trim();

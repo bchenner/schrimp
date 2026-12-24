@@ -493,18 +493,29 @@ fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp_f32((x - e0) 
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec2 { pub x: f32, pub y: f32 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq)] pub struct Vec4 { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
-impl std::ops::Add for Vec2 { type Output = Self; fn add(self, r: Self) -> Self { Self { x: self.x + r.x, y: self.y + r.y } } }
-impl std::ops::Sub for Vec2 { type Output = Self; fn sub(self, r: Self) -> Self { Self { x: self.x - r.x, y: self.y - r.y } } }
-impl std::ops::Mul for Vec2 { type Output = Self; fn mul(self, r: Self) -> Self { Self { x: self.x * r.x, y: self.y * r.y } } }
-impl std::ops::Add for Vec3 { type Output = Self; fn add(self, r: Self) -> Self { Self { x: self.x + r.x, y: self.y + r.y, z: self.z + r.z } } }
-impl std::ops::Sub for Vec3 { type Output = Self; fn sub(self, r: Self) -> Self { Self { x: self.x - r.x, y: self.y - r.y, z: self.z - r.z } } }
-impl std::ops::Mul for Vec3 { type Output = Self; fn mul(self, r: Self) -> Self { Self { x: self.x * r.x, y: self.y * r.y, z: self.z * r.z } } }
-impl std::ops::Add for Vec4 { type Output = Self; fn add(self, r: Self) -> Self { Self { x: self.x + r.x, y: self.y + r.y, z: self.z + r.z, w: self.w + r.w } } }
-impl std::ops::Sub for Vec4 { type Output = Self; fn sub(self, r: Self) -> Self { Self { x: self.x - r.x, y: self.y - r.y, z: self.z - r.z, w: self.w - r.w } } }
-impl std::ops::Mul for Vec4 { type Output = Self; fn mul(self, r: Self) -> Self { Self { x: self.x * r.x, y: self.y * r.y, z: self.z * r.z, w: self.w * r.w } } }
-fn vec2(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
-fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
-fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { Vec4 { x, y, z, w } }
+// The operators, lane by lane. A number beside a vector stands for a vector full of it.
+macro_rules! __smp_small_vector { ($v:ident $($x:ident)+) => {
+    impl $v {
+        #[inline(always)] fn __smp_splat(x: f32) -> $v { $v { $($x: x),+ } }
+        #[inline(always)] fn __smp_each(self, r: $v, f: impl Fn(f32, f32) -> f32) -> $v { $v { $($x: f(self.$x, r.$x)),+ } }
+    }
+    impl std::ops::Neg for $v { type Output = $v; #[inline(always)] fn neg(self) -> $v { $v { $($x: -self.$x),+ } } }
+    __smp_small_vector!(@ $v Add add AddAssign add_assign +);
+    __smp_small_vector!(@ $v Sub sub SubAssign sub_assign -);
+    __smp_small_vector!(@ $v Mul mul MulAssign mul_assign *);
+    __smp_small_vector!(@ $v Div div DivAssign div_assign /);
+}; (@ $v:ident $Op:ident $op:ident $Set:ident $set:ident $sign:tt) => {
+    impl std::ops::$Op for $v { type Output = $v; #[inline(always)] fn $op(self, r: $v) -> $v { self.__smp_each(r, |a, b| a $sign b) } }
+    impl std::ops::$Op<f32> for $v { type Output = $v; #[inline(always)] fn $op(self, r: f32) -> $v { self $sign $v::__smp_splat(r) } }
+    impl std::ops::$Op<$v> for f32 { type Output = $v; #[inline(always)] fn $op(self, r: $v) -> $v { $v::__smp_splat(self) $sign r } }
+    impl<T> std::ops::$Set<T> for $v where $v: std::ops::$Op<T, Output = $v> { #[inline(always)] fn $set(&mut self, r: T) { *self = *self $sign r; } }
+} }
+__smp_small_vector!(Vec2 x y);
+__smp_small_vector!(Vec3 x y z);
+__smp_small_vector!(Vec4 x y z w);
+const fn vec2(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
+const fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+const fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 { Vec4 { x, y, z, w } }
 fn scale_v2(v: Vec2, s: f32) -> Vec2 { Vec2 { x: v.x * s, y: v.y * s } }
 fn scale_v3(v: Vec3, s: f32) -> Vec3 { Vec3 { x: v.x * s, y: v.y * s, z: v.z * s } }
 fn scale_v4(v: Vec4, s: f32) -> Vec4 { Vec4 { x: v.x * s, y: v.y * s, z: v.z * s, w: v.w * s } }
@@ -1535,8 +1546,8 @@ mod __smp_simd {
             #[repr(C, align(16))] #[derive(Clone, Copy)] pub struct $v(raw::$v);
             impl $v {
                 #[inline(always)] fn arr(self) -> [$t; $n] { unsafe { core::mem::transmute(self.0) } }
-                #[inline(always)] fn of(a: [$t; $n]) -> Self { Self(unsafe { core::mem::transmute(a) }) }
-                #[inline(always)] pub fn new($($p: $t),+) -> Self { Self::of([$($p),+]) }
+                #[inline(always)] const fn of(a: [$t; $n]) -> Self { Self(unsafe { core::mem::transmute(a) }) }
+                #[inline(always)] pub const fn new($($p: $t),+) -> Self { Self::of([$($p),+]) }
                 #[inline(always)] pub fn load(xs: &[$t], at: usize) -> Self { Self::of(*window(xs, at)) }
                 #[inline(always)] pub fn store(self, xs: &mut [$t], at: usize) { *window_mut(xs, at) = self.out().arr(); }
                 /// # Safety: all lanes must be inside `xs`.
@@ -1861,6 +1872,34 @@ mod __smp_simd {
         }
         #[inline(always)] pub fn hmax(self) -> u8 { !self.not().hmin() }
     }
+
+    // The operators are the methods above. A number beside a vector stands for a vector full of it.
+    macro_rules! operator { ($Op:ident $op:ident $Set:ident $set:ident $of:ident: $($v:ident $($t:ident)?,)+) => { $(
+        impl core::ops::$Op for $v { type Output = $v; #[inline(always)] fn $op(self, o: $v) -> $v { $v::$of(self, o) } }
+        impl core::ops::$Set for $v { #[inline(always)] fn $set(&mut self, o: $v) { *self = $v::$of(*self, o); } }
+        $(impl core::ops::$Op<$t> for $v { type Output = $v; #[inline(always)] fn $op(self, x: $t) -> $v { $v::$of(self, $v::splat(x)) } }
+        impl core::ops::$Op<$v> for $t { type Output = $v; #[inline(always)] fn $op(self, o: $v) -> $v { $v::$of($v::splat(self), o) } }
+        impl core::ops::$Set<$t> for $v { #[inline(always)] fn $set(&mut self, x: $t) { *self = $v::$of(*self, $v::splat(x)); } })?
+    )+ } }
+    operator!(Add add AddAssign add_assign add: F32x4 f32, F64x2 f64,);
+    operator!(Sub sub SubAssign sub_assign sub: F32x4 f32, F64x2 f64,);
+    operator!(Mul mul MulAssign mul_assign mul: F32x4 f32, F64x2 f64,);
+    operator!(Div div DivAssign div_assign div: F32x4 f32, F64x2 f64,);
+    operator!(BitAnd bitand BitAndAssign bitand_assign and: I32x4 i32, U32x4 u32, I16x8 i16, U8x16 u8, M32x4, M64x2, M16x8, M8x16,);
+    operator!(BitOr bitor BitOrAssign bitor_assign or: I32x4 i32, U32x4 u32, I16x8 i16, U8x16 u8, M32x4, M64x2, M16x8, M8x16,);
+    operator!(BitXor bitxor BitXorAssign bitxor_assign xor: I32x4 i32, U32x4 u32, I16x8 i16, U8x16 u8, M32x4, M64x2, M16x8, M8x16,);
+    macro_rules! shifts { ($($v:ident)+) => { $(
+        impl core::ops::Shl<u32> for $v { type Output = $v; #[inline(always)] fn shl(self, k: u32) -> $v { $v::shl(self, k) } }
+        impl core::ops::Shr<u32> for $v { type Output = $v; #[inline(always)] fn shr(self, k: u32) -> $v { $v::shr(self, k) } }
+        impl core::ops::ShlAssign<u32> for $v { #[inline(always)] fn shl_assign(&mut self, k: u32) { *self = $v::shl(*self, k); } }
+        impl core::ops::ShrAssign<u32> for $v { #[inline(always)] fn shr_assign(&mut self, k: u32) { *self = $v::shr(*self, k); } }
+    )+ } }
+    shifts!(I32x4 U32x4 I16x8);
+    macro_rules! prefix { ($Op:ident $op:ident $of:ident: $($v:ident)+) => { $(
+        impl core::ops::$Op for $v { type Output = $v; #[inline(always)] fn $op(self) -> $v { $v::$of(self) } }
+    )+ } }
+    prefix!(Neg neg neg: F32x4 F64x2);
+    prefix!(Not not not: I32x4 U32x4 I16x8 U8x16 M32x4 M64x2 M16x8 M8x16);
 }
 pub type F32x4 = __smp_simd::F32x4;
 pub type F64x2 = __smp_simd::F64x2;

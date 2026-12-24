@@ -135,8 +135,9 @@ pub fn peak(xs: []f32) f32 {
 }
 ```
 
+- Float vectors have `+ - * / -v` and `+=`, also with a number of the lane type: `v * 0.5 + w`. Integer vectors and masks have `& | ^ !` and shifts; their `add sub mul` wrap around and are methods. The same `+ - * /` work on `Vec2 Vec3 Vec4`. Vectors can be constants: `const UP: Vec3 = vec3(0.0, 1.0, 0.0);`.
 - `v.store(mut out, i)` needs the `mut`. Compare gives a mask: `v.lt(w).select(a, b)`. Lanes of `swizzle(2, 1, 0, 3)` are literals.
-- Use `a.mul(b).add(c)`; `fma` rounds once on every target and is slow software without FMA hardware.
+- Use `a * b + c`; `fma` rounds once on every target and is slow software without FMA hardware.
 - A plain loop over slices with no branch and no `f32` sum is often vectorized by LLVM already: measure with `node scripts/bench-simd.mjs` before you write it by hand.
 
 ## 5. Multi-Target Build Cheat Sheet

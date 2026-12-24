@@ -2503,7 +2503,7 @@ fn check_gpu_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
                         "GPU011",
                         format!("`{}` uses the constant `{}`, which a shader cannot hold", f.sig.name, c.name),
                         c.span,
-                        "a constant for the GPU is a finite number that fits 32 bits, or a bool",
+                        "a constant for the GPU is a finite number that fits 32 bits, a bool, or a `Vec2`, `Vec3` or `Vec4`",
                     )
                     .with_secondary(f.sig.span, "used in this function"),
                 );

@@ -2022,12 +2022,21 @@ impl RustGen {
         if self.names.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
     }
 
+    /// Kind and bounds of a value. The type checker knows more floats and vectors than `nums`.
+    fn num(&self, e: &Expr) -> Num {
+        match (self.nums.num(e), self.ty(e)) {
+            (Num::Unknown, Ty::Float(_) | Ty::AnyFloat) => Num::NotInt,
+            (Num::Unknown, Ty::Named(n, _)) if builtins::OPERATORS.iter().any(|o| o.on == n) => Num::NotInt,
+            (num, _) => num,
+        }
+    }
+
     /// How `l op r` has to be written so that an overflow stops the program; `None` if it cannot overflow.
     fn arith_check(&self, op: ArithOp, l: &Expr, r: &Expr, span: Span) -> Option<Checked> {
         if self.plain_arith || self.fits_proved.contains(&(span.start, span.end)) {
             return None;
         }
-        match (self.nums.num(l), self.nums.num(r)) {
+        match (self.num(l), self.num(r)) {
             (Num::NotInt, _) | (_, Num::NotInt) => None,
             (Num::Int { .. }, Num::Int { .. }) if self.nums.always_fits(op, l, r) => None,
             (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(match op {
@@ -2048,7 +2057,8 @@ impl RustGen {
         if self.plain_arith || self.fits_proved.contains(&(span.start, span.end)) {
             return None;
         }
-        match (self.nums.num(x), self.nums.num(k)) {
+        match (self.num(x), self.num(k)) {
+            (Num::NotInt, _) => None,
             (Num::Int { ty: Some(t), .. }, Num::Int { range, .. }) if range.lo >= 0 && range.hi < i128::from(t.sure_bits()) => None,
             (Num::Int { .. }, Num::Int { .. }) => Some(Checked::Same(if right { "__smp_shr" } else { "__smp_shl" })),
             _ => Some(Checked::Any("__smp_shift_ok")),
@@ -2934,7 +2944,7 @@ impl RustGen {
         if self.plain_arith || matches!(x.kind, ExprKind::Int(_)) || self.fits_proved.contains(&(span.start, span.end)) {
             return None;
         }
-        match self.nums.num(x) {
+        match self.num(x) {
             Num::NotInt => None,
             Num::Int { .. } if self.nums.neg_always_fits(x) => None,
             Num::Int { .. } => Some(Checked::Same("__smp_neg")),
@@ -3011,6 +3021,9 @@ impl RustGen {
     }
 
     fn infer_vec_rank(&self, expr: &Expr) -> Option<u8> {
+        if let Ty::Named(n, _) = self.ty(expr) {
+            return vec_rank_of_type(&TypeExpr::Named(n.clone(), Vec::new()));
+        }
         match &expr.kind {
             ExprKind::Ident(name) => self.names.vec_vars.get(name).copied(),
             ExprKind::Call { callee, .. } => {
@@ -3037,7 +3050,7 @@ impl RustGen {
                     None
                 }
             }
-            ExprKind::Binary(_, l, _) => self.infer_vec_rank(l),
+            ExprKind::Binary(_, l, r) => self.infer_vec_rank(l).or_else(|| self.infer_vec_rank(r)),
             _ => None,
         }
     }

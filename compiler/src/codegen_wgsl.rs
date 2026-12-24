@@ -107,12 +107,18 @@ pub fn wgsl_const(c: &ConstDecl) -> Option<String> {
         },
         other => other.clone(),
     };
+    let float = |v: f64| (v as f32).is_finite().then(|| format!("{:?}", v as f32));
     let value = match (ty, number) {
         ("u32", ExprKind::Int(v)) => format!("{}u", u32::try_from(v).ok()?),
         // WGSL reads `-2147483648i` as a minus and a number that is too large.
         ("i32", ExprKind::Int(v)) if v == i128::from(i32::MIN) => "(-2147483647i - 1i)".to_string(),
         ("i32", ExprKind::Int(v)) => format!("{}i", i32::try_from(v).ok()?),
-        ("f32", ExprKind::Float(v)) if v.is_finite() && (v as f32).is_finite() => format!("{:?}", v as f32),
+        ("f32", ExprKind::Float(v)) => float(v)?,
+        // `vec3(..)`, all that is left of a vector.
+        (_, ExprKind::Call { args, .. }) if ty.starts_with("vec") => {
+            let lanes: Option<Vec<String>> = args.iter().map(|a| if let ExprKind::Float(v) = a.expr.kind { float(v) } else { None }).collect();
+            format!("{}({})", ty, lanes?.join(", "))
+        }
         (_, ExprKind::Bool(b)) => return Some(format!("const {}: bool = {};", c.name, b)),
         _ => return None,
     };

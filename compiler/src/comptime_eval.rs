@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::ast_walk::{Visit, walk_block};
+use crate::builtins::VECTORS;
 use crate::check::type_size_align_by_name;
 use crate::span::{Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, check_types};
@@ -30,6 +31,8 @@ pub enum ComptimeVal {
         name: String,
         fields: BTreeMap<String, ComptimeVal>,
     },
+    /// `Vec3`, `F32x4` and the like.
+    Vector { name: &'static str, lanes: Vec<ComptimeVal> },
     Void,
 }
 
@@ -53,11 +56,28 @@ fn float_expr(v: f64, span: Span, ty: Option<&Ty>) -> ExprKind {
     }
 }
 
+/// `vec3(a, b, c)`, `F32x4::new(a, b, c, d)`, `F32x4::splat(a)`.
+fn vector_of(callee: &Expr, vals: &[ComptimeVal]) -> Option<ComptimeVal> {
+    let (name, lanes) = match &callee.kind {
+        ExprKind::Ident(f) => (["Vec2", "Vec3", "Vec4"].into_iter().find(|v| v.to_lowercase() == *f)?, vals.to_vec()),
+        ExprKind::Path(p) => {
+            let v = VECTORS.iter().find(|v| simd_type(&p[0]) == Some(v.name) && v.lane != "bool")?;
+            match (p[1].as_str(), vals) {
+                ("new", _) => (v.name, vals.to_vec()),
+                ("splat", [x]) => (v.name, vec![x.clone(); 16 / type_size_align_by_name(v.lane).0]),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(ComptimeVal::Vector { name, lanes })
+}
+
 impl ComptimeVal {
     fn byte_cost(&self) -> usize {
         match self {
             ComptimeVal::Str(s) => s.len() + 24,
-            ComptimeVal::Array(vs) => 24 + vs.iter().map(|v| v.byte_cost()).sum::<usize>(),
+            ComptimeVal::Array(vs) | ComptimeVal::Vector { lanes: vs, .. } => 24 + vs.iter().map(|v| v.byte_cost()).sum::<usize>(),
             ComptimeVal::Struct { fields, .. } => {
                 32 + fields.values().map(|v| v.byte_cost()).sum::<usize>()
             }
@@ -78,6 +98,17 @@ impl ComptimeVal {
                     _ => None,
                 };
                 ExprKind::ArrayLit(elems.iter().map(|e| e.to_expr(span, elem)).collect())
+            }
+            ComptimeVal::Vector { name, lanes } => {
+                let simd = VECTORS.iter().find(|v| v.name == *name);
+                let f32_lanes = simd.is_none_or(|v| v.lane == "f32");
+                let lane = f32_lanes.then_some(Ty::Float("f32"));
+                let callee = match simd {
+                    Some(_) => ExprKind::Path(vec![name.to_string(), "new".to_string()]),
+                    None => ExprKind::Ident(name.to_lowercase()),
+                };
+                let args = lanes.iter().map(|x| CallArg { mode: ParamMode::Read, expr: x.to_expr(span, lane.as_ref()) }).collect();
+                ExprKind::Call { callee: Box::new(Expr { kind: callee, span }), args }
             }
             ComptimeVal::Struct { name, fields } => ExprKind::StructLit {
                 name: name.clone(),
@@ -555,6 +586,15 @@ impl<'a> EvalCtx<'a> {
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => self.has_value(l) && self.has_value(r),
             ExprKind::ArrayLit(es) => es.iter().all(|x| self.has_value(x)),
             ExprKind::StructLit { fields, rest, .. } => rest.is_none() && fields.iter().all(|(_, x)| self.has_value(x)),
+            ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Path(p) if simd_type(&p[0]).is_some()) => {
+                args.iter().all(|a| self.has_value(&a.expr))
+            }
+            // Methods of integers are `const` in Rust, but for those that `call_method` knows.
+            ExprKind::MethodCall { receiver, method, args } => {
+                let here = matches!(method.as_str(), "min" | "max" | "clamp" | "abs" | "clone") || method.starts_with("wrapping_");
+                let by_rustc = method == "to_bits" || !here && matches!(self.ty(receiver), Some(Ty::Int(_) | Ty::AnyInt));
+                !by_rustc && self.has_value(receiver) && args.iter().all(|a| self.has_value(&a.expr))
+            }
             ExprKind::Call { callee, args } => {
                 matches!(&callee.kind, ExprKind::Ident(n) if !matches!(n.as_str(), "Some" | "Ok" | "Err" | "some" | "ok" | "err"))
                     && args.iter().all(|a| self.has_value(&a.expr))
@@ -912,6 +952,7 @@ impl<'a> EvalCtx<'a> {
                     ComptimeVal::Array(vs) if field == "len" => Some(ComptimeVal::Int(vs.len() as i128)),
                     ComptimeVal::Str(s) if field == "len" => Some(ComptimeVal::Int(s.len() as i128)),
                     ComptimeVal::Struct { mut fields, .. } if fields.contains_key(field) => fields.remove(field),
+                    ComptimeVal::Vector { lanes, .. } if "xyzw".contains(field.as_str()) => lanes.get("xyzw".find(field.as_str())?).cloned(),
                     _ => self.cannot(&format!("`.{}`", field), expr.span),
                 }
             }
@@ -945,11 +986,20 @@ impl<'a> EvalCtx<'a> {
             ExprKind::Block(blk) => self.eval_inner_block(blk, env),
             ExprKind::Comptime(blk) => self.eval_body(blk, env),
             ExprKind::Call { callee, args } => {
-                let ExprKind::Ident(name) = &callee.kind else {
-                    let msg = "indirect call is forbidden inside pure comptime".to_string();
-                    return self.fail("CMP001", msg, expr.span, "only pure `comptime fn` calls are allowed");
+                let own = matches!(&callee.kind, ExprKind::Ident(n) if self.runtime_fns.contains(n.as_str()) || self.comptime_fns.contains_key(n.as_str()));
+                let name = match &callee.kind {
+                    ExprKind::Ident(name) => name,
+                    ExprKind::Path(p) if vector_of(callee, &[ComptimeVal::Void]).is_none() => return self.cannot(&format!("`{}`", p.join("::")), expr.span),
+                    ExprKind::Path(p) => &p[1],
+                    _ => {
+                        let msg = "indirect call is forbidden inside pure comptime".to_string();
+                        return self.fail("CMP001", msg, expr.span, "only pure `comptime fn` calls are allowed");
+                    }
                 };
                 let vals = self.eval_args(args, env)?;
+                if let (false, Some(v)) = (own, vector_of(callee, &vals)) {
+                    return Some(v);
+                }
                 match self.comptime_fns.get(name.as_str()).copied() {
                     Some(f) => self.call(f, args, vals, expr.span),
                     None => self.call_builtin(name, vals, expr),

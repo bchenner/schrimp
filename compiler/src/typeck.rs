@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use crate::abilities::{Can, Runtime, of_runtime_type};
 use crate::array_lens::ARRAY_LENGTH;
 use crate::ast::*;
-use crate::builtins::{self, Place};
+use crate::builtins::{self, Operators, Place};
 use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lexer::lex;
@@ -1604,16 +1604,14 @@ impl<'w> Checker<'w> {
                 let v = self.infer(value);
                 let (sides, sign) = (((target, &t), (value, &v)), op.as_str());
                 let bin = op.bin().expect("`=` is handled above");
-                let fine = match bin {
-                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => self.bits(sign, sides.0, sides.1, *span).is_some(),
-                    BinOp::Shl | BinOp::Shr => self.shift(sign, sides.0, sides.1, *span).is_some(),
-                    _ => self.arithmetic(bin, sign, sides.0, sides.1, *span).is_some(),
+                let result = match bin {
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => self.bits(bin, sign, sides.0, sides.1, *span),
+                    BinOp::Shl | BinOp::Shr => self.shift(bin, sign, sides.0, sides.1, *span),
+                    _ => self.arithmetic(bin, sign, sides.0, sides.1, *span),
                 };
-                // `a += b` exists for numbers and `str` only.
-                let no_assign = matches!(self.seen(&t), Ty::Named(..)) && !self.gpu;
-                if fine && no_assign {
-                    let t = self.deep(&t);
-                    self.report(BAD_OPERAND, format!("cannot use `{}` on `{}`", op.as_str(), t), *span, "write `a = a + b`");
+                // `x *= v` with a number `x` and a vector `v`.
+                if result.is_some_and(|r| !self.fits(&t, &r)) {
+                    self.bad_operands(sign, sides.0, sides.1, *span);
                 }
             }
             Stmt::If { cond, then_blk, else_blk: Some(e), .. } => drop(self.if_value(cond, then_blk, e, NO_VALUE)),
@@ -2170,22 +2168,43 @@ impl<'w> Checker<'w> {
             }
             UnOp::Not => is_plain(&seen) && seen != Ty::Bool || matches!(seen, Ty::Float(_) | Ty::AnyFloat),
         };
-        if bad || self.is_user_type(&seen) || self.operators(&seen).is_some() {
-            let sign = if op == UnOp::Neg { "-" } else { "!" };
-            self.report(BAD_OPERAND, format!("cannot use `{}` on `{}`", sign, self.deep(&seen)), span, "the type has no such operator");
+        let sign = if op == UnOp::Neg { "-" } else { "!" };
+        if bad || self.is_user_type(&seen) || self.operators(&seen).is_some_and(|o| o.unary != sign) {
+            let wraps = op == UnOp::Neg && self.operators(&seen).is_some_and(|o| o.lane.starts_with('i'));
+            let label = if wraps { "integer lanes wrap around in silence, so this is a method: `v.neg()`" } else { "the type has no such operator" };
+            self.report(BAD_OPERAND, format!("cannot use `{}` on `{}`", sign, self.deep(&seen)), span, label);
             return Ty::Unknown;
         }
         t
     }
 
-    /// The binary operators of a runtime type. In a `gpu fn` WGSL decides.
-    fn operators(&self, t: &Ty) -> Option<&'static str> {
+    /// The operators of a runtime type. In a `gpu fn` WGSL decides.
+    fn operators(&self, t: &Ty) -> Option<&'static Operators> {
         match t {
             Ty::Named(n, _) if !self.gpu && !self.is_user_type(t) && runtime_type_args(n).is_some() => {
-                Some(builtins::OPERATORS.iter().find(|(o, _)| o == n).map_or("", |(_, ops)| *ops))
+                Some(builtins::OPERATORS.iter().find(|o| o.on == n).unwrap_or(&builtins::NO_OPERATORS))
             }
             _ => None,
         }
+    }
+
+    /// The type of `l op r` where one side is a vector with this operator, and the other fits it: a vector
+    /// of the same type, or a number for all lanes.
+    fn on_lanes(&mut self, op: BinOp, l: &Ty, r: &Ty) -> Option<Ty> {
+        let (a, b) = (self.seen(l), self.seen(r));
+        let has = |c: &Self, t: &Ty| c.operators(t).filter(|o| o.has(op.as_str()));
+        let (v, o, other) = match (has(self, &a), has(self, &b)) {
+            (Some(o), _) => (a, o, r),
+            (None, Some(o)) => (b, o, l),
+            (None, None) => return None,
+        };
+        let lane = match o.lane {
+            "" => return self.unify(&v, other).then_some(v),
+            t if t.starts_with('f') => Ty::Float(t),
+            t => Ty::Int(t),
+        };
+        let number = is_number(&self.seen(other));
+        self.unify(if number { &lane } else { &v }, other).then_some(v)
     }
 
     fn is_user_type(&self, t: &Ty) -> bool {
@@ -2221,9 +2240,9 @@ impl<'w> Checker<'w> {
                 Ty::Bool
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
-                self.bits(op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown)
+                self.bits(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown)
             }
-            BinOp::Shl | BinOp::Shr => self.shift(op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
+            BinOp::Shl | BinOp::Shr => self.shift(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
             _ => self.arithmetic(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
         }
     }
@@ -2232,23 +2251,29 @@ impl<'w> Checker<'w> {
         let (a, b) = (self.deep(l.1), self.deep(r.1));
         let int_literal = |e: &Expr| matches!(e.kind, ExprKind::Int(_));
         let is_float = |t: &Ty| matches!(t, Ty::Float(_) | Ty::AnyFloat);
+        let lane = [&a, &b].iter().find_map(|t| self.operators(t)).map_or("", |o| o.lane);
+        let has_number = is_number(&a) || is_number(&b);
         let label = match (l.0, r.0) {
-            _ if sign.starts_with("<<") || sign.starts_with(">>") => {
-                "a shift works on an integer, by an integer; the bits of a float are `x.to_bits()`".to_string()
+            _ if sign.ends_with('=') && !lane.is_empty() && is_number(&a) => "the result is a vector: give it a name of its own".to_string(),
+            _ if lane.starts_with('f') && has_number && ![&a, &b].contains(&&Ty::AnyInt) && "+-*/".contains(&sign[..1]) => {
+                format!("a number beside this vector must be a `{0}`, like its lanes: `x as {0}`", lane)
             }
-            (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b)) => "write the number with a decimal point: `2.0`".to_string(),
+            _ if lane.starts_with(['i', 'u']) && "+-*".contains(&sign[..1]) => {
+                "integer lanes wrap around in silence, so these are methods: `a.add(b)`, `a.sub(b)`, `a.mul(b)`".to_string()
+            }
+            _ if matches!(sign, "==" | "!=" | "<" | "<=" | ">" | ">=") && [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
+                "lanes are compared with methods that give a mask: `a.lt(b)`, `a.eq(b)`".to_string()
+            }
+            _ if sign.starts_with("<<") || sign.starts_with(">>") => {
+                "a shift works on an integer by any integer, and on `I32x4`, `U32x4` and `I16x8` by a `u32`; the bits of a float are `x.to_bits()`".to_string()
+            }
+            (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b) || lane.starts_with('f')) => "write the number with a decimal point: `2.0`".to_string(),
             _ if self.is_param(&a) || self.is_param(&b) => {
                 let t = if self.is_param(&a) { &a } else { &b };
                 let has = "only what its bounds give: `+ - * / %` between two of them with `Num`, `<` with `Ord`, `==` with `Eq`";
                 format!("a `{}` has {}", t, has)
             }
             _ if is_number(&a) && is_number(&b) => "convert one side with `as`: numbers are never converted silently".to_string(),
-            _ if [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
-                "a SIMD vector has methods instead of operators: `a.add(b)`, `a.lt(b)`".to_string()
-            }
-            _ if matches!(b, Ty::Float(_) | Ty::AnyFloat) && matches!(&a, Ty::Named(n, _) if n.starts_with("Vec")) => {
-                "use `scale_v2`, `scale_v3` or `scale_v4` to multiply a vector by a number".to_string()
-            }
             _ => "both sides must have a type that has this operator".to_string(),
         };
         self.report(BAD_OPERAND, format!("cannot use `{}` on `{}` and `{}`", sign, a, b), span, label);
@@ -2256,6 +2281,9 @@ impl<'w> Checker<'w> {
 
     /// `+ - * / %` and their assignment forms. `None` after a report.
     fn arithmetic(&mut self, op: BinOp, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Option<Ty> {
+        if let Some(t) = self.on_lanes(op, l.1, r.1) {
+            return Some(t);
+        }
         let (a, b) = (self.seen(l.1), self.seen(r.1));
         let ok = match (&a, &b) {
             _ if is_number(&a) && is_number(&b) => {
@@ -2275,11 +2303,7 @@ impl<'w> Checker<'w> {
             (Ty::Str, Ty::Str | Ty::Unknown) if op == BinOp::Add => return Some(Ty::Str),
             _ if is_plain(&a) || self.is_user_type(&a) => false,
             _ if is_number(&a) => !is_plain(&b) && !self.is_user_type(&b) && self.operators(&b).is_none(),
-            _ => match self.operators(&a) {
-                Some(ops) if a == b && ops.contains(op.as_str()) => return Some(a),
-                Some(_) => matches!(b, Ty::Unknown | Ty::Never | Ty::Param(_)),
-                None => true,
-            },
+            _ => self.operators(&a).is_none(),
         };
         if ok {
             return Some(Ty::Unknown);
@@ -2289,11 +2313,13 @@ impl<'w> Checker<'w> {
     }
 
     /// `x << k`: the amount can have another integer type than `x`. `None` after a report.
-    fn shift(&mut self, sign: &str, x: (&Expr, &Ty), k: (&Expr, &Ty), span: Span) -> Option<Ty> {
+    fn shift(&mut self, op: BinOp, sign: &str, x: (&Expr, &Ty), k: (&Expr, &Ty), span: Span) -> Option<Ty> {
         let (a, b) = (self.seen(x.1), self.seen(k.1));
         let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::AnyInt);
         let open = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Param(_)) || (self.gpu && !is_plain(t));
-        if !(int(&a) || open(&a)) || !(int(&b) || open(&b)) || self.is_param(&a) || self.is_param(&b) {
+        let on_lanes = self.operators(&a).filter(|o| o.has(op.as_str())).map(|o| Ty::Int(o.lane));
+        let fine = if on_lanes.is_some() { self.unify(&Ty::Int("u32"), k.1) } else { (int(&a) || open(&a)) && (int(&b) || open(&b)) };
+        if !fine || self.is_param(&a) || self.is_param(&b) {
             self.bad_operands(sign, x, k, span);
             return None;
         }
@@ -2306,13 +2332,16 @@ impl<'w> Checker<'w> {
             _ => None,
         };
         if let Some(k_value) = amount {
-            self.shifts.push((k.0.span, k_value, x.1.clone()));
+            self.shifts.push((k.0.span, k_value, on_lanes.clone().unwrap_or_else(|| x.1.clone())));
         }
-        Some(if int(&a) { x.1.clone() } else { Ty::Unknown })
+        Some(if int(&a) || on_lanes.is_some() { x.1.clone() } else { Ty::Unknown })
     }
 
     /// `& | ^`. `None` after a report.
-    fn bits(&mut self, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Option<Ty> {
+    fn bits(&mut self, op: BinOp, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Option<Ty> {
+        if let Some(t) = self.on_lanes(op, l.1, r.1) {
+            return Some(t);
+        }
         let (a, b) = (self.seen(l.1), self.seen(r.1));
         let no_bits = |c: &Self, t: &Ty| {
             matches!(t, Ty::Float(_) | Ty::AnyFloat)

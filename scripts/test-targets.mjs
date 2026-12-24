@@ -230,17 +230,20 @@ pub fn first(xs: []i64) i64 { let mut i: usize = 0; while i < xs.len { ret xs[i]
 const SCALE: f32 = 2.5;
 const FIRST: i32 = -3;
 const COUNT: u32 = 4 * 2;
+const UP: Vec3 = vec3(0.0, 1.0, -SCALE);
 const UNUSED: f32 = 9.0;
 @gpu_helper fn scaled(x: f32) f32 { ret x * SCALE; }
+@gpu_helper fn lifted(v: Vec3) Vec3 { let mut w = 2.0 * v + UP; w /= 3.0; ret -w; }
 gpu fn a(xs: []f32, mut out: []f32) { if tid < COUNT { out[tid] = scaled(xs[tid]); } }
 gpu fn b(mut out: []i32) { out[tid] = FIRST; }
+gpu fn c(mut out: []f32) { out[tid] = lifted(vec3(1.0, 1.0, 1.0)).z; }
 `);
     const r = runSmp(['build', src, '--target=wgsl', '-o', tmp]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = (f) => fs.readFileSync(path.join(tmp, f), 'utf8');
     const consts = (s) => [...s.matchAll(/^const (.*);$/gm)].map((m) => m[1]);
-    assert.deepEqual(consts(text('gconst.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'COUNT: u32 = 8u']);
-    assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i']);
+    assert.deepEqual(consts(text('gconst.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'COUNT: u32 = 8u', 'UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
+    assert.deepEqual(consts(text('gconst_b.wgsl')), ['SCALE: f32 = 2.5', 'FIRST: i32 = -3i', 'UP: vec3<f32> = vec3<f32>(0.0, 1.0, -2.5)']);
   },
 
   'hoist: loops over vectors have a copy without bounds tests'() {

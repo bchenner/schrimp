@@ -237,12 +237,39 @@ pub const OPAQUE_TYPES: &[&str] = &[
     "Tile", "SharedTile", "Shared", "Cap", "Scope", "Fence", "atomic", "AtomicU32", "AtomicI32",
 ];
 
-/// Binary operators of runtime types, both sides and the result of the same type. Types of `TYPES` that
-/// are not listed here have none, and no runtime type has `-x`, `!x`, `&`, `|` or `^`.
-pub const OPERATORS: &[(&str, &str)] = &[
-    ("Vec2", "+-*"), ("Vec3", "+-*"), ("Vec4", "+-*"), ("Vec2u", ""), ("Vec3u", ""),
-    ("F32x4", ""), ("F64x2", ""), ("I32x4", ""), ("U32x4", ""), ("I16x8", ""), ("U8x16", ""),
-    ("M32x4", ""), ("M64x2", ""), ("M16x8", ""), ("M8x16", ""),
+/// Operators of a runtime type. They work lane by lane and give the same type.
+pub struct Operators {
+    pub on: &'static str,
+    /// Between two of them, or one and a number of type `lane`, which then stands for every lane. The
+    /// right side of a shift is a `u32`.
+    pub binary: &'static str,
+    /// In front of one.
+    pub unary: &'static str,
+    pub lane: &'static str,
+}
+
+impl Operators {
+    pub fn has(&self, op: &str) -> bool {
+        self.binary.split(' ').any(|o| o == op)
+    }
+}
+
+/// Those of any other runtime type.
+pub const NO_OPERATORS: Operators = operators("", "", "", "");
+
+const fn operators(on: &'static str, binary: &'static str, unary: &'static str, lane: &'static str) -> Operators {
+    Operators { on, binary, unary, lane }
+}
+
+/// Types of `TYPES` that are not listed here have none. `+ - *` on integer lanes wrap around, and an
+/// operator never does that in silence: they are methods only.
+pub const OPERATORS: &[Operators] = &[
+    operators("Vec2", "+ - * /", "-", "f32"), operators("Vec3", "+ - * /", "-", "f32"), operators("Vec4", "+ - * /", "-", "f32"),
+    operators("F32x4", "+ - * /", "-", "f32"), operators("F64x2", "+ - * /", "-", "f64"),
+    operators("I32x4", "& | ^ << >>", "!", "i32"), operators("U32x4", "& | ^ << >>", "!", "u32"),
+    operators("I16x8", "& | ^ << >>", "!", "i16"), operators("U8x16", "& | ^", "!", "u8"),
+    operators("M32x4", "& | ^", "!", ""), operators("M64x2", "& | ^", "!", ""),
+    operators("M16x8", "& | ^", "!", ""), operators("M8x16", "& | ^", "!", ""),
 ];
 
 pub struct Methods {

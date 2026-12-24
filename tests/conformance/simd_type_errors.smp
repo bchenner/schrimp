@@ -1,12 +1,27 @@
 //! reject TYP001 x3
-//! reject TYP002 x3
+//! reject TYP002 x18
 //! reject NAM003 x1
 //! reject NAM002 x1
 mod simd_type_errors;
-// Vectors have methods and no operators, and each has its own lane type and mask.
+// Each vector has its own lane type, mask and operators.
 
-fn plus(a: F32x4, b: F32x4) F32x4 { ret a + b; }
-fn both(a: M32x4, b: M32x4) M32x4 { ret a & b; }
+fn less(a: F32x4, b: F32x4) bool { ret a < b; }
+fn remainder(a: F32x4) F32x4 { ret a % 2.0; }
+fn float_bits(a: F32x4, b: F32x4) F32x4 { ret a & b; }
+fn lanes_that_wrap(a: I32x4, b: I32x4) I32x4 { ret a + b; }
+fn negated_lanes(a: I32x4) I32x4 { ret -a; }
+fn flipped_floats(a: F32x4) F32x4 { ret !a; }
+fn added_masks(a: M32x4, b: M32x4) M32x4 { ret a + b; }
+fn a_number_and_a_mask(a: M32x4) M32x4 { ret a & 1; }
+fn wide_and_narrow(a: F32x4, b: F64x2) F32x4 { ret a * b; }
+fn a_wide_number(a: F32x4, k: f64) F32x4 { ret a * k; }
+fn a_whole_number(a: F32x4) F32x4 { ret 2 * a; }
+fn a_long_shift(a: U32x4, k: u64) U32x4 { ret a << k; }
+fn shifted_bytes(a: U8x16) U8x16 { ret a << 1; }
+fn shifted_number(a: U32x4) U32x4 { ret 1 << a; }
+fn two_sizes(a: Vec3, b: Vec4) Vec3 { ret a + b; }
+fn into_a_number(mut x: f32, v: Vec3) { x *= v; }
+fn into_a_vector(mut v: Vec3, k: f64) { v *= k; }
 fn from_a_number(x: f32) F32x4 { ret x as F32x4; }
 fn other_width(a: F32x4, b: F64x2) F32x4 { ret a.add(b); }
 fn other_lane(xs: []u32) F32x4 { ret F32x4::load(xs, 0); }

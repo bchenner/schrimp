@@ -262,7 +262,8 @@ fn classify<'a>(src: &'a str, t: &[Tok<'a>], macro_needs: &HashMap<&'a str, Hash
     if kw == "macro_rules" {
         defines.insert(t[head + 2].text);
     } else if let (true, Some(needs)) = (is_call, macro_needs.get(kw)) {
-        return Item { text, defines, needs: Some(needs.clone()), refs };
+        // The types it is called with are needed too.
+        return Item { text, defines, needs: Some(needs | &impl_header(&t[head + 1..])), refs };
     } else if kw == "const" && t[head + 1].text == "fn" {
         defines.insert(t[head + 2].text);
     } else if is_call || kw == "trait" {
@@ -294,6 +295,8 @@ fn quote(c: char) -> String { format!("{}{}", c, r#""}"#) }
 macro_rules! ints { ($($t:ty)*) => { $(impl Num for $t { fn num(self) -> i64 { self as i64 } })* }; }
 trait Num { fn num(self) -> i64; }
 ints! { u8 u16 }
+macro_rules! neg { ($v:ident $x:ident) => { impl std::ops::Neg for $v { type Output = $v; fn neg(self) -> $v { $v { $x: -self.$x } } } } }
+neg!(V x);
 static A: u8 = 1;
 #[cfg(a)] type W = u32;
 #[cfg(not(a))] type W = u64;
@@ -312,7 +315,8 @@ static A: u8 = 1;
     #[test]
     fn keeps_what_is_reached_and_nothing_else() {
         assert_eq!(prelude_for(P, "fn f() {}"), "");
-        has("mk(1.0)", &["struct V", "Add for V", "fn mk"], &["unused", "Show", "Num", "static A"]);
+        has("mk(1.0)", &["struct V", "Add for V", "fn mk", "neg!(V x)", "macro_rules! neg"], &["unused", "Show", "Num", "static A"]);
+        has("quote('a')", &[], &["neg", "struct V"]);
         has("x.show()", &["trait Show", "Show for f32", "fn quote"], &["Show for V", "struct V"]);
         has("mk(1.0).show()", &["Show for V", "Show for f32", "struct V"], &["Num"]);
         has("3u8.num()", &["macro_rules! ints", "ints! { u8 u16 }", "trait Num"], &["Show"]);
