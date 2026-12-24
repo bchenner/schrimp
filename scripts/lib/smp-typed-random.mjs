@@ -73,8 +73,9 @@ function put(t, from, to) {
 const NAMES = ['a', 'b', 'c', 'd', 'e', 'g', 'h', 'k', 'm', 'n', 'p', 'q', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'part', 'list', 'out', 'spec'];
 const TEXTS = ['""', '"a"', '"x y"', '"abc"'];
 
-/// Says that no value can be made here; the caller takes another way.
-class Stuck extends Error {}
+/// Says that no value can be made here; the caller takes another way. Not an `Error`: to note where each one
+/// comes from took more time than all the rest.
+class Stuck {}
 
 const line = (text) => ({ text });
 const base = (t) => t.s.split('[')[0];
@@ -227,7 +228,7 @@ class Program {
     if (pick < 80) return arr(this.type(d - 1, false), R.pick([1, 2, 3, 3, 3, 4]));
     if (pick < 87) {
       const of = this.type(d - 1, false);
-      return nests(of) && R.chance(0.7) ? of : opt(of);
+      return nests(of) && R.chance(0.7) ? of : R.chance(0.25) ? res(of, R.pick([STR, U32, U8])) : opt(of);
     }
     if (pick < 90) return map(R.pick([STR, STR, I64, U32, BOOL, vec(U32), opt(I64), vec(STR), arr(I32, 2)]), this.type(0), R.chance(0.3));
     if (pick < 92) return R.pick([LANES, ...SIMD]);
@@ -489,6 +490,8 @@ class Fn {
         return `{ let ${v.name}: ${shown(of, this.R)} = ${init}; ${e(t)} }`;
       }),
       () => `${this.readable1(opt(t))}.unwrap_or(${e(t)})`,
+      () => `${this.readable1(opt(t))}.unwrap_or_else(${this.closure([], () => this.given(t))})`,
+      () => { const [r, from] = this.result((x) => x.of === t); return this.R.chance(0.5) ? `${r}.unwrap_or(${e(t)})` : `${r}.unwrap_or_else(${this.closure([from.err], () => this.given(t))})`; },
       () => `same(${own()})`,
       ...this.waysFor(t, d, e),
     ];
@@ -583,6 +586,12 @@ class Fn {
     return this.copies(t) ? this.use(p, 'read') : `copy(${this.use(p, 'read')})`;
   }
 
+  /// The same for a result, and its type.
+  result(want) {
+    const { t } = this.placeToRead((x) => x.k === 'res' && want(x));
+    return [this.readable1(t), t];
+  }
+
   waysFor(t, d, e) {
     const { R } = this;
     const sign = () => R.pick(['+', '-', '*', '/']);
@@ -616,6 +625,12 @@ class Fn {
           ways.push(() => `${this.use(this.placeToRead(long), 'read')}.len`, () => `${this.use(this.placeToRead((x) => x === SOA), 'read')}.len()`);
           ways.push(() => `count(${this.borrowed(slice(this.p.type(1, false)))})`);
           ways.push(() => `${this.chain(this.p.copyType(1))}.count()`);
+          ways.push(() => {
+            const p = this.placeToRead((x) => isList(x) && this.copies(x.of));
+            const [xs, of] = [this.use(p, 'read'), p.t.of];
+            if (this.p.ordered(of, true) && R.chance(0.5)) return `${xs}.binary_search(${this.leaf(of)}).unwrap_or_else(|x| x)`;
+            return `${xs}.partition_point(${this.closure([of], () => this.cond(0))})`;
+          });
           ways.push(() => { const of = this.p.copyType(1); return `${this.chain(of)}.position(${this.closure([of], () => this.cond(0))}).unwrap_or(${e(t)})`; });
         }
         if (t === U32) ways.push(() => { const v = e(R.pick(SIMD)); return `${v}.${R.pick(['lt', 'eq', 'ge'])}(${v}).count()`; });
@@ -646,7 +661,9 @@ class Fn {
       case 'str': return [
         () => `(${this.text()} + ${this.text()})`,
         () => `(${this.value(R.pick(INTS))}).to_string()`,
-        () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['to_uppercase', 'to_lowercase'])}()`,
+        () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['to_uppercase', 'to_lowercase', 'trim'])}()`,
+        () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.replace(${this.text()}, ${this.text()})`,
+        () => `${this.use(this.placeToRead(listOf(STR)), 'read')}.join(${this.text()})`,
       ];
       case 'vec3': return [
         ...onLanes(),
@@ -673,6 +690,7 @@ class Fn {
         () => `vec_filled(${e(t.of)}, ${this.small()})`,
         () => `copy(${this.part(slice(t.of))})`,
         () => `${this.part(slice(t.of))}.to_vec()`,
+        () => `${this.use(this.placeToChange((x) => x === t), 'change')}.split_off(${this.index(false)})`,
         () => { if (!this.copies(t.of)) throw new Stuck(); return `${this.chain(t.of)}.collect()`; },
       ];
       case 'opt': {
@@ -688,14 +706,21 @@ class Fn {
             return `${this.chain(t.of)}.${R.pick(ends)}`;
           },
           () => { const of = this.p.copyType(1); return `${this.readable1(opt(of))}.map(${this.closure([of], () => this.given(t.of))})`; },
-          () => `${this.readable1(t)}.or(${e(t)})`,
+          () => `${this.readable1(t)}.${R.pick(['or', 'xor'])}(${e(t)})`,
+          () => { const { t: from } = this.placeToRead((x) => x.k === 'opt'); return `${this.readable1(from)}.and_then(${this.closure([from.of], () => this.given(t))})`; },
+          () => `${this.result((x) => x.of === t.of)[0]}.ok()`,
+          () => `${this.result((x) => x.err === t.of)[0]}.err()`,
+          () => { if (t.of !== STR) throw new Stuck(); return `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['strip_prefix', 'strip_suffix'])}(${this.text()})`; },
           () => {
             const p = this.placeToRead((x) => x.k === 'map' && x.val === t.of);
             return `${this.use(p, 'read')}.get(${this.keyFor(p.t.key)})`;
           },
         ];
       }
-      case 'res': return [() => `ok(${e(t.of)})`, () => `err(${e(t.err)})`, () => `${this.readable1(opt(t.of))}.ok_or(${e(t.err)})`];
+      case 'res': return [() => `ok(${e(t.of)})`, () => `err(${e(t.err)})`, () => `${this.readable1(opt(t.of))}.ok_or(${e(t.err)})`,
+        () => { const [r, from] = this.result((x) => x.err === t.err); return `${r}.map(${this.closure([from.of], () => this.given(t.of))})`; },
+        () => { const [r, from] = this.result((x) => x.of === t.of); return `${r}.map_err(${this.closure([from.err], () => this.given(t.err))})`; },
+      ];
       case 'struct': return [...this.constant(t), ...(t.s === 'Dot' ? [() => `${this.use(this.placeToRead((x) => x === SOA), 'read')}.get(${this.index(false)})`] : []), () => `${base(t)} { ${this.p.fields(t).map((f) => `${f.name}: ${e(f.t)}`).join(', ')} }`];
       case 'enum': return [() => {
         const v = R.pick(this.p.variants(t));
@@ -733,6 +758,16 @@ class Fn {
       },
       () => `(${this.cond(d - 1)} ${R.pick(['&&', '||'])} ${this.cond(d - 1)})`,
       () => `${this.use(this.placeToRead((x) => x.k === 'opt'), 'read')}.${R.pick(['is_some', 'is_none'])}()`,
+      () => {
+        const { t } = this.placeToRead((x) => x.k === 'opt');
+        return `${this.readable1(t)}.is_some_and(${this.closure([t.of], () => this.cond(0))})`;
+      },
+      () => `${this.use(this.placeToRead((x) => x.k === 'res'), 'read')}.${R.pick(['is_ok', 'is_err'])}()`,
+      () => {
+        const p = this.placeToRead((x) => isList(x) && this.p.equals(x.of));
+        const xs = this.use(p, 'read');
+        return this.p.ordered(p.t.of) && R.chance(0.5) ? `${xs}.is_sorted()` : `${xs}.${R.pick(['starts_with', 'ends_with'])}(${this.borrowed(slice(p.t.of))})`;
+      },
       () => `${this.use(this.placeToRead((x) => isList(x) || x === STR), 'read')}.is_empty()`,
       () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['contains', 'starts_with', 'ends_with'])}(${this.text()})`,
       () => {
@@ -825,7 +860,7 @@ class Fn {
     const bindTo = (of) => () => {
       const takes = !place || (!this.copies(of) && !place.path.includes('[') && R.chance(0.3) && this.takeable(place.root));
       if (place && takes) place.root.moved = true;
-      return this.bind({ name, t: of, own: takes || this.copies(of), roots: new Set(place && !takes && !this.copies(of) ? [place.root] : []) });
+      return this.bind({ name, t: of, own: takes || this.copies(of), roots: new Set(place && !takes && !this.copies(of) ? [place.root, ...place.root.roots] : []) });
     };
     const all = (rows) => {
       if (rows.length > 1 && R.chance(0.25)) return [...rows.slice(0, 1 + R.int(rows.length - 1)), R.chance(0.6) ? { pattern: '_' } : { pattern: name, bind: bindTo(t) }];
@@ -980,7 +1015,7 @@ class Fn {
     } finally {
       this.closures--;
     }
-    const uses = new Set([...this.read, ...this.changed].filter((v) => this.vars.includes(v)));
+    const uses = new Set([...this.read, ...this.changed].filter((v) => this.vars.includes(v)).flatMap((v) => [v, ...v.roots]));
     const excl = this.changed.size > 0;
     for (const v of this.read) read.add(v);
     for (const v of this.changed) changed.add(v);
@@ -1024,7 +1059,7 @@ class Fn {
     };
     const ways = {
       vec: () => R.pick([
-        () => `push(${e(p.t.of)})`, () => `push(${e(p.t.of)})`, () => `insert(${n()}, ${e(p.t.of)})`, () => `remove(${n()})`, () => 'pop()',
+        () => `push(${e(p.t.of)})`, () => `push(${e(p.t.of)})`, () => `insert(${n()}, ${e(p.t.of)})`, () => `${R.pick(['remove', 'swap_remove'])}(${n()})`, () => 'pop()',
         () => `truncate(${n()})`, () => 'clear()', () => `swap(${n()}, ${n()})`, () => 'reverse()', () => `resize(${n()}, ${e(p.t.of)})`,
         () => `extend_from_slice(${beside(() => this.borrowed(slice(p.t.of)))})`,
         () => { if (!this.p.equals(p.t.of)) throw new Stuck(); return 'dedup()'; },
@@ -1032,7 +1067,7 @@ class Fn {
         () => { const of = R.pick([I32, F32]); return `sort_by_key(${beside(() => this.closure([p.t.of], () => this.given(of)))})`; },
         () => { if (!this.may(this.p.ordered(p.t.of, true))) throw new Stuck(); return 'sort()'; },
       ])(),
-      slice: () => R.pick([() => `swap(${n()}, ${n()})`, () => 'reverse()', () => `fill(${e(p.t.of)})`, () => `swap(0, ${p.text.includes('[?') ? 1 : `${p.text}.len - 1`})`])(),
+      slice: () => R.pick([() => `swap(${n()}, ${n()})`, () => 'reverse()', () => `rotate_left(${n()})`, () => `fill(${e(p.t.of)})`, () => `swap(0, ${p.text.includes('[?') ? 1 : `${p.text}.len - 1`})`])(),
       map: () => R.pick([() => `insert(${e(p.t.key)}, ${e(p.t.val)})`, () => (p.t.fast ? 'len()' : `remove(${this.keyFor(p.t.key)})`)])(),
       str: () => R.pick([() => `push_str(${beside(() => this.text())})`, () => 'clear()', () => `truncate(${n()})`])(),
       soa: () => {
@@ -1230,7 +1265,7 @@ class Fn {
     this.sig = { params, ret, param: this.param, calls: this.calls };
     for (const x of params) {
       const lets = x.mode !== 'read' && !(x.mode === 'move' && x.t.k === 'slice');
-      this.bind({ name: x.name, t: x.t, mut: lets, own: x.mode === 'move' || x.t === this.param || this.copies(x.t), kind: 'param' });
+      this.bind({ name: x.name, t: x.t, mut: lets, own: x.mode === 'move' || (x.mode === 'read' && x.t === this.param) || this.copies(x.t), kind: 'param' });
       if (x.t.k === 'slice') this.vars[this.vars.length - 1].own = false;
     }
     const body = this.stmts(3 + R.int(6), 2);
@@ -1268,7 +1303,7 @@ class Fn {
       ['OWN002', () => { const v = owned().name; return `let zz1 = ${v}; let zz2 = ${v};`; }],
       ['OWN002', () => { const v = whole((x) => x.own && x.t.k === 'vec' && !this.borrowers(x).length).name; return `let zz1 = || ${v}; let zz2 = zz1(); let zz3 = zz1();`; }],
       ['OWN002', () => { const v = owned(); return `let mut zz1: Vec[${v.t.s}] = vec_new(); for zz2 in 0..3 { zz1.push(${v.name}); }`; }],
-      ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'int').name} += 1;`],
+      ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'int' && !/^i\d/.test(v.name)).name} += 1;`],
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'vec').name}.clear();`],
       ['OWN007', () => `let zz1 = same(${whole((v) => v.kind === 'param' && !v.own && !this.copies(v.t)).name});`],
       ['OWN007', () => `let zz1 = ${whole((v) => (v.t.k === 'vec' || v.t.k === 'slice') && !this.copies(v.t.of)).name}[0];`],
