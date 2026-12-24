@@ -261,7 +261,7 @@ impl<'a> Wgsl<'a> {
             self.shared(b);
         }
         self.line("");
-        if f.whole_groups {
+        if f.in_groups {
             self.guarded_reads();
         }
         let (x, y) = f.size;
@@ -348,7 +348,7 @@ impl<'a> Wgsl<'a> {
             Grid::Elements(b) => (format!("arrayLength(&{})", self.buf(&f.bufs[b])), two.then(|| "1u".to_string())),
             Grid::One => ("1u".to_string(), two.then(|| "1u".to_string())),
         };
-        if f.whole_groups {
+        if f.in_groups {
             let high = h.map_or(String::new(), |h| format!(" && gid.y < {}", h));
             self.line(&format!("let smp_in = gid.x < {}{};", w, high));
         } else {
@@ -428,7 +428,7 @@ impl<'a> Wgsl<'a> {
 
     /// A write into a buffer, which an invocation outside the grid does not do.
     fn inside(&mut self, set: &str) {
-        self.line(&if self.f.whole_groups { format!("if (smp_in) {{ {}; }}", set) } else { format!("{};", set) });
+        self.line(&if self.f.in_groups { format!("if (smp_in) {{ {}; }}", set) } else { format!("{};", set) });
     }
 
     fn count(&mut self, var: usize, start: &KExpr, end: &KExpr, inclusive: bool, body: &[S]) {
@@ -562,7 +562,7 @@ impl<'a> Wgsl<'a> {
             Kind::Len(b) => format!("arrayLength(&{})", self.buf(&self.f.bufs[*b])),
             Kind::Load(b, i) => {
                 let b = &self.f.bufs[*b];
-                if self.f.whole_groups && matches!(b.kind, BufKind::Slice { .. }) {
+                if self.f.in_groups && matches!(b.kind, BufKind::Slice { .. }) {
                     let i = if i.ty == KTy::I32 { format!("u32({})", self.e(i)) } else { self.e(i) };
                     return format!("smp_at_{}({})", self.buf(b), i);
                 }

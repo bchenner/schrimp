@@ -288,10 +288,9 @@ pub struct KFn {
     pub size: (u32, Option<u32>),
     pub grid: Grid,
     pub ret: Option<KTy>,
-    /// `@shared`, `@shared_tile` or `sync_block`: the CPU version runs whole workgroups too.
+    /// It has `@shared`, `@shared_tile`, `sync_block` or `plane_*`. No invocation of a workgroup may leave early then,
+    /// since the others wait for it, and the CPU version runs whole workgroups too.
     pub in_groups: bool,
-    /// No invocation of a workgroup may leave early, since the others wait for it.
-    pub whole_groups: bool,
     pub uses_planes: bool,
     pub uses_diff: bool,
     /// The `@gpu_helper`s it calls.
@@ -387,8 +386,9 @@ pub fn any_stmt(body: &[S], f: &dyn Fn(&S) -> bool) -> bool {
     })
 }
 
+/// The invocations of a workgroup wait for each other. `plane_*` is always the value of a `Let`.
 pub fn has_barrier(body: &[S]) -> bool {
-    any_stmt(body, &|s| matches!(s, S::Barrier(_)))
+    any_stmt(body, &|s| matches!(s, S::Barrier(_) | S::Let(_, KExpr { kind: Kind::Plane(..), .. })))
 }
 
 /// Whether nothing after the statements runs. WGSL compilers refuse code there.
@@ -664,7 +664,6 @@ impl<'a> Lower<'a> {
             grid: Grid::One,
             ret: None,
             in_groups: false,
-            whole_groups: false,
             uses_planes: false,
             uses_diff: false,
             calls: Vec::new(),
@@ -737,7 +736,7 @@ impl<'a> Lower<'a> {
         let here = match &e.kind {
             Kind::Local(i) => !self.k.locals[*i].changes,
             Kind::Load(b, _) => matches!(self.k.bufs[*b].kind, BufKind::Slice { writes: false, .. }),
-            Kind::Tile(..) | Kind::Plane(..) => false,
+            Kind::Tile(..) => false,
             Kind::Call(f, _) => !f.starts_with("tex_"),
             _ => true,
         };
@@ -781,8 +780,7 @@ impl<'a> Lower<'a> {
         self.k.body = std::mem::take(&mut self.out);
         let planes = any_expr(&self.k.body, &|e| matches!(e.kind, Kind::Plane(..)));
         self.k.uses_planes = planes || self.k.uses(Var::Lane) || self.k.uses(Var::PlaneSize);
-        self.k.in_groups |= has_barrier(&self.k.body);
-        self.k.whole_groups = self.k.in_groups || planes;
+        self.k.in_groups |= has_barrier(&self.k.body) || self.k.uses_planes;
         if self.k.is_kernel && self.diags.is_empty() {
             self.diags = Flow::uneven(&self.k);
         }
@@ -955,7 +953,12 @@ impl<'a> Lower<'a> {
                 });
                 match v {
                     Ok(v) if name == "_" => self.run(v),
-                    Ok(v) => {
+                    Ok(mut v) => {
+                        // `let s = plane_any(p);` needs no second name.
+                        let last = self.out.pop_if(|s| matches!((s, &v.kind), (S::Let(t, KExpr { kind: Kind::Plane(..), .. }), Kind::Local(u)) if t == u));
+                        if let Some(S::Let(_, plane)) = last {
+                            v = plane;
+                        }
                         let l = self.local(name, v.ty.clone(), *is_mut);
                         self.out.push(S::Let(l, v));
                         self.bind(name, Named::Local(l));
@@ -1397,7 +1400,7 @@ impl<'a> Lower<'a> {
         let a = self.condition(l)?;
         let (more, b) = self.capture(|s| s.condition(r));
         let b = b?;
-        if more.is_empty() && !b.any(&|e| matches!(e.kind, Kind::Plane(..))) {
+        if more.is_empty() {
             return self.bin(op, a, b, r.span);
         }
         let t = self.local("tmp", KTy::Bool, true);
@@ -1417,7 +1420,7 @@ impl<'a> Lower<'a> {
         let plain = |e: &KExpr| {
             e.ty != KTy::Place
                 && !matches!(e.ty, KTy::Struct(_))
-                && !e.any(&|e| matches!(&e.kind, Kind::Load(..) | Kind::Tile(..) | Kind::Plane(..) | Kind::Fn(..) | Kind::Diff(..)) || matches!(&e.kind, Kind::Call(f, _) if f.starts_with("tex_")))
+                && !e.any(&|e| matches!(&e.kind, Kind::Load(..) | Kind::Tile(..) | Kind::Fn(..) | Kind::Diff(..)) || matches!(&e.kind, Kind::Call(f, _) if f.starts_with("tex_")))
         };
         let ty = match (&a, &b) {
             (Val::Is(x), Val::Is(y)) if x.ty != y.ty => return self.mismatch(else_blk.span, &x.ty, &y.ty),
@@ -1540,7 +1543,7 @@ impl<'a> Lower<'a> {
             if name == "plane_broadcast" && value(&self.w.consts, &vs[1]).is_none() {
                 return self.no(e.span, "a `plane_broadcast` from a lane that is worked out", "write the number of the lane, or use `plane_shuffle`");
             }
-            return Ok(Kind::Plane(name.to_string(), vs, e.span).of(KTy::named(ret).unwrap_or(KTy::F32)));
+            return Ok(self.spill(Kind::Plane(name.to_string(), vs, e.span).of(KTy::named(ret).unwrap_or(KTy::F32))));
         }
         let ty = KTy::named(ret).unwrap_or(KTy::Place);
         let call = Kind::Call(name.to_string(), vs).of(ty);
@@ -1765,7 +1768,7 @@ impl State {
 
 impl Flow<'_> {
     fn uneven(k: &KFn) -> Vec<Diagnostic> {
-        if !k.whole_groups {
+        if !k.in_groups {
             return Vec::new();
         }
         let mut f = Flow { k, diags: Vec::new() };

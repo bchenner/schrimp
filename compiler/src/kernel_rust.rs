@@ -101,6 +101,10 @@ impl Homes {
                     self.expr(cond);
                     self.group(body);
                 }
+                Piece::Around(S::Let(l, KExpr { kind: Kind::Plane(_, args, _), .. })) => {
+                    args.iter().for_each(|a| self.expr(a));
+                    self.kept[*l] = true;
+                }
                 Piece::Around(_) => {}
             }
         }
@@ -309,10 +313,50 @@ impl Cpu<'_> {
                     self.group(body);
                     self.close();
                 }
+                Piece::Around(S::Let(l, KExpr { kind: Kind::Plane(name, args, _), .. })) => self.plane(*l, name, args),
                 // The barrier itself: the next piece starts when this one is done for all.
                 Piece::Around(_) => {}
             }
         }
+    }
+
+    /// Lanes of a subgroup: the workgroup, or 128 of it, the most that WGSL allows.
+    fn lanes(&self) -> usize {
+        self.invocations().min(128)
+    }
+
+    /// A subgroup function: the values of all lanes, then the result of each. Only lanes inside the grid count.
+    fn plane(&mut self, l: usize, name: &str, args: &[KExpr]) {
+        let (n, lanes) = (self.invocations(), self.lanes());
+        self.open("{");
+        self.line(&format!("let mut __on = vec![false; {}];", n));
+        for (i, a) in args.iter().enumerate() {
+            self.line(&format!("let mut __a{} = vec![{}; {}];", i, self.zero(&a.ty), n));
+        }
+        self.open(&format!("for __l in 0..{}usize {{", n));
+        self.line(&self.invocation());
+        self.line("__on[__l] = __in;");
+        for (i, a) in args.iter().enumerate() {
+            self.line(&format!("__a{}[__l] = {};", i, self.e(a)));
+        }
+        self.close();
+        self.open(&format!("for __l in 0..{}usize {{", n));
+        self.line(&format!("let __p = __l / {lanes} * {lanes}..(__l / {lanes} * {lanes} + {lanes}).min({n});"));
+        let from = |lane: &str| format!("*__a0[__p].get({}).unwrap_or(&0.0)", lane);
+        let value = match name {
+            "plane_reduce_sum" => "__p.filter(|i| __on[*i]).map(|i| __a0[i]).sum()".to_string(),
+            "plane_prefix_sum" => "(__p.start..__l).filter(|i| __on[*i]).map(|i| __a0[i]).sum()".to_string(),
+            "plane_reduce_min" => "__p.filter(|i| __on[*i]).map(|i| __a0[i]).fold(f32::MAX, f32::min)".to_string(),
+            "plane_reduce_max" => "__p.filter(|i| __on[*i]).map(|i| __a0[i]).fold(f32::MIN, f32::max)".to_string(),
+            "plane_any" => "__p.clone().any(|i| __on[i] && __a0[i])".to_string(),
+            "plane_all" => "__p.clone().all(|i| !__on[i] || __a0[i])".to_string(),
+            "plane_shuffle" | "plane_broadcast" => from("__a1[__l] as usize"),
+            "plane_shuffle_xor" => from("(__l - __p.start) ^ __a1[__l] as usize").replace("[__p]", "[__p.clone()]"),
+            _ => "__l == __p.start".to_string(),
+        };
+        self.line(&format!("{} = {};", self.var(l), value));
+        self.close();
+        self.close();
     }
 
     fn run(&mut self, body: &[S]) {
@@ -461,9 +505,8 @@ impl Cpu<'_> {
                 if c.wide { format!("({} as u32)", c.name) } else { c.name.clone() }
             }
             Kind::Local(l) => self.var(*l),
-            // Every invocation is a subgroup of its own.
-            Kind::Var(Var::Lane) => "0u32".to_string(),
-            Kind::Var(Var::PlaneSize) => "1u32".to_string(),
+            Kind::Var(Var::Lane) => format!("(__l % {}) as u32", self.lanes()),
+            Kind::Var(Var::PlaneSize) => format!("{}u32", self.lanes()),
             Kind::Var(v) => v.name().to_string(),
             Kind::Neg(a) if a.ty == KTy::I32 => format!("{}.wrapping_neg()", self.e(a)),
             Kind::Neg(a) => format!("(-{})", self.e(a)),
@@ -485,11 +528,7 @@ impl Cpu<'_> {
                 _ if name.starts_with("tex_") => format!("{}(&{})", name, list(args)),
                 _ => format!("{}({})", name, list(args)),
             },
-            Kind::Plane(name, args, _) => match name.as_str() {
-                "plane_elect" => "true".to_string(),
-                "plane_prefix_sum" => "0.0f32".to_string(),
-                _ => self.e(&args[0]),
-            },
+            Kind::Plane(..) => unreachable!("`plane` writes it"),
             Kind::Fn(name, args) => {
                 let wide = |i: usize| self.k.get(name).is_some_and(|f| f.scalars.iter().any(|s| s.param == i && s.wide));
                 let args: Vec<String> = args.iter().enumerate().map(|(i, a)| format!("{}{}", self.e(a), if wide(i) { " as usize" } else { "" })).collect();

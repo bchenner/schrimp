@@ -333,7 +333,9 @@ const SCALARS = ['i32', 'u32', 'f32', 'bool', 'usize', 'Vec3'];
 function kernel(R, name, consts, helpers) {
   const g = new Kernel(R, helpers, consts);
   const shared = R.chance(0.35) ? R.pick(['line', 'tile']) : null;
-  const size = shared === 'tile' ? [4, 4] : shared ? [8] : R.pick([[64], [4], [8, 8], [3, 5]]);
+  // The CPU version makes a subgroup of a workgroup, and so does a driver whose subgroups have 8 lanes.
+  const planes = shared !== 'tile' && R.chance(0.2);
+  const size = shared === 'tile' ? [4, 4] : shared || planes ? [8] : R.pick([[64], [4], [8, 8], [3, 5]]);
   const plane = size.length === 2;
   const params = [
     { name: 'us', slice: true, ty: 'u32' }, { name: 'si', slice: true, ty: 'i32' }, { name: 'fs', slice: true, ty: 'f32' },
@@ -350,7 +352,7 @@ function kernel(R, name, consts, helpers) {
   g.outs = params.filter((p) => p.mut);
 
   const attrs = [];
-  if (R.chance(0.8) || plane || shared) attrs.push(`@workgroup(${size.join(', ')})`);
+  if (R.chance(0.8) || plane || size[0] === 8) attrs.push(`@workgroup(${size.join(', ')})`);
   if (shared) {
     const ty = R.pick(['i32', 'u32', 'f32']);
     attrs.unshift(shared === 'line' ? `@shared(pool, ${ty}, 8)` : `@shared_tile(pool, ${ty}, 4, 4)`);
@@ -383,6 +385,23 @@ function kernel(R, name, consts, helpers) {
     }
     g.bufs.push(pool);
   }
+  if (planes) {
+    g.stmts(1);
+    for (let i = R.range(1, 3); i > 0; i--) {
+      const v = g.fit(g.f32(2), 7, 4).s;
+      const [ty, value] = R.pick([
+        ['f32', `${R.pick(['plane_reduce_sum', 'plane_reduce_min', 'plane_reduce_max', 'plane_prefix_sum'])}(${v})`],
+        ['f32', `plane_shuffle${R.pick(['', '_xor'])}(${v}, ${g.int('u32', 1)} % 8)`],
+        ['f32', `plane_broadcast(${v}, ${R.int(8)})`],
+        ['bool', `${R.pick(['plane_any', 'plane_all'])}(${g.bool(1)})`],
+        ['bool', 'plane_elect()'],
+        ['u32', `plane_lane_id() + ${R.pick(['plane_size()', 'lane_id', 'sg_size'])}`],
+      ]);
+      const name = g.name();
+      g.line(`let mut ${name}: ${ty} = ${value};`);
+      g.scope.push({ name, ty, mut: true });
+    }
+  }
   g.stmts(3);
   if (R.chance(0.3)) {
     g.line(`if ${g.bool(1)} { ret; }`);
@@ -390,7 +409,7 @@ function kernel(R, name, consts, helpers) {
   while (g.budget > 0) g.stmt(2);
   for (const o of g.outs) if (R.chance(0.8)) g.line(`${o.name}[tid] = ${g.value(o.loose ? 'loose' : o.ty, 3)};`);
   const decl = params.map((p) => `${p.mut ? 'mut ' : ''}${p.name}: ${p.slice ? '[]' : ''}${p.ty}`).join(', ');
-  return { name, params, size, text: `${attrs.join('\n')}\ngpu fn ${name}(${decl}) {\n${g.lines.join('\n')}\n}\n` };
+  return { name, params, size, planes, text: `${attrs.join('\n')}\ngpu fn ${name}(${decl}) {\n${g.lines.join('\n')}\n}\n` };
 }
 
 /// A program with `n` kernels.
