@@ -14,7 +14,7 @@ use crate::verify_ir::{
 };
 use crate::verify_smt::{SmtStatus, SolverBackend};
 
-pub const PROOF_CACHE_V2_SCHEMA: &str = "schrimp-proof-cache-v2:0.7.0+1";
+pub const PROOF_CACHE_V2_SCHEMA: &str = "schrimp-proof-cache-v2:0.7.0+2";
 
 #[derive(Debug, Clone)]
 pub struct CachedGpuProofV2 {
@@ -49,12 +49,16 @@ impl ModuleVerifyReport {
 // ============================================================================
 
 /// Computes opaque interface SHA-256 for every function, struct, and const in a program.
-/// Notice: ONLY interfaces (attrs, param modes/types, ret, req/ens/inv/decreases, struct
-/// fields & invariants, const values) enter these hashes — NEVER function bodies!
+/// ONLY interfaces (attrs, param modes/types, ret, req/ens/inv/decreases, struct fields &
+/// invariants, enum payloads, const values) enter these hashes, not function bodies. What a proof uses
+/// of a body is in there as a fact about the function: pure, may diverge, recursive with whom.
 pub struct ReadTraceIndex {
     pub fn_sig_hashes: HashMap<String, String>,
     pub struct_hashes: HashMap<String, String>,
     pub const_hashes: HashMap<String, String>,
+    enum_hashes: HashMap<String, String>,
+    /// The names that an interface mentions: their meaning is part of its meaning.
+    refs: HashMap<String, BTreeSet<String>>,
 }
 
 impl ReadTraceIndex {
@@ -62,11 +66,40 @@ impl ReadTraceIndex {
         let mut fn_sig_hashes = HashMap::new();
         let mut struct_hashes = HashMap::new();
         let mut const_hashes = HashMap::new();
+        let mut enum_hashes = HashMap::new();
+        let mut refs: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let idx = ProgramIndex::build(prog);
 
         for item in &prog.items {
+            let mut names = BTreeSet::new();
             match item {
                 Item::Fn(f) => {
-                    fn_sig_hashes.insert(f.sig.name.clone(), sha256_hex(canon_fn_sig(&f.sig).as_bytes()));
+                    let n = &f.sig.name;
+                    let mut cycle: Vec<&str> = idx.fns.keys().map(String::as_str).filter(|k| idx.same_scc(n, k)).collect();
+                    cycle.sort_unstable();
+                    let sig = format!(
+                        "{}|pure:{}|diverges:{}|cycle:{}",
+                        canon_fn_sig(&f.sig),
+                        idx.pure_fns.contains(n),
+                        idx.diverges.contains(n),
+                        cycle.join(",")
+                    );
+                    fn_sig_hashes.insert(n.clone(), sha256_hex(sig.as_bytes()));
+                    collect_refs_sig(&f.sig, &mut names);
+                    refs.insert(n.clone(), names);
+                }
+                Item::Enum(e) => {
+                    let mut ec = format!("enum:{}:", e.name);
+                    for v in &e.variants {
+                        ec.push_str(&v.name);
+                        if let Some(t) = &v.payload {
+                            ec.push_str(&format!("({})", t.format()));
+                            collect_type_refs(t, &mut names);
+                        }
+                        ec.push(';');
+                    }
+                    enum_hashes.insert(e.name.clone(), sha256_hex(ec.as_bytes()));
+                    refs.insert(e.name.clone(), names);
                 }
                 Item::Struct(s) => {
                     let mut sc = format!("struct:{}:", s.name);
@@ -75,23 +108,29 @@ impl ReadTraceIndex {
                         sc.push(':');
                         sc.push_str(&fld.ty.format());
                         sc.push(';');
+                        collect_type_refs(&fld.ty, &mut names);
                     }
                     for inv in &s.invariants {
                         sc.push_str("inv:");
                         canon_expr(&inv.expr, &mut sc);
                         sc.push(';');
+                        collect_refs_expr(&inv.expr, &mut names);
                     }
                     struct_hashes.insert(s.name.clone(), sha256_hex(sc.as_bytes()));
+                    refs.insert(s.name.clone(), names);
                 }
                 Item::Const(c) => {
                     let mut cc = format!("const:{}:{}:", c.name, c.ty.format());
                     canon_expr(&c.value, &mut cc);
                     const_hashes.insert(c.name.clone(), sha256_hex(cc.as_bytes()));
+                    collect_type_refs(&c.ty, &mut names);
+                    collect_refs_expr(&c.value, &mut names);
+                    refs.insert(c.name.clone(), names);
                 }
                 _ => {}
             }
         }
-        Self { fn_sig_hashes, struct_hashes, const_hashes }
+        Self { fn_sig_hashes, struct_hashes, const_hashes, enum_hashes, refs }
     }
 
     /// Computes a span-free, comment-free, verifier-fingerprinted proof key for `f`
@@ -111,32 +150,25 @@ impl ReadTraceIndex {
         payload.push_str("|body:");
         canon_block(&f.body, &mut payload);
 
-        let mut refs = BTreeSet::new();
-        collect_refs_block(&f.body, &mut refs);
-        for c in &f.sig.contracts {
-            collect_refs_expr(&c.expr, &mut refs);
-            for ex in &c.extra_exprs {
-                collect_refs_expr(ex, &mut refs);
+        // Everything that the body and the signature mention, and what that mentions in turn.
+        let mut todo = BTreeSet::from([f.sig.name.clone()]);
+        collect_refs_block(&f.body, &mut todo);
+        collect_refs_sig(&f.sig, &mut todo);
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        while let Some(r) = todo.pop_first() {
+            if let (true, Some(more)) = (seen.insert(r.clone()), self.refs.get(&r)) {
+                todo.extend(more.iter().filter(|m| !seen.contains(*m)).cloned());
             }
         }
-        for p in &f.sig.params {
-            collect_type_refs(&p.ty, &mut refs);
-        }
-        collect_type_refs(&f.sig.ret, &mut refs);
 
         payload.push_str("|trace:");
-        for r in refs {
-            if r == f.sig.name {
-                continue;
-            }
-            if let Some(h) = self.fn_sig_hashes.get(&r) {
-                payload.push_str(&format!("fn:{}={};", r, h));
-            }
-            if let Some(h) = self.struct_hashes.get(&r) {
-                payload.push_str(&format!("st:{}={};", r, h));
-            }
-            if let Some(h) = self.const_hashes.get(&r) {
-                payload.push_str(&format!("cn:{}={};", r, h));
+        for r in seen {
+            for (kind, map) in
+                [("fn", &self.fn_sig_hashes), ("st", &self.struct_hashes), ("cn", &self.const_hashes), ("en", &self.enum_hashes)]
+            {
+                if let Some(h) = map.get(&r) {
+                    payload.push_str(&format!("{}:{}={};", kind, r, h));
+                }
             }
         }
         sha256_hex(payload.as_bytes())
@@ -888,6 +920,15 @@ fn collect_type_refs(t: &TypeExpr, out: &mut BTreeSet<String>) {
     }
 }
 
+fn collect_refs_sig(sig: &FnSig, out: &mut BTreeSet<String>) {
+    for c in &sig.contracts {
+        collect_refs_expr(&c.expr, out);
+        c.extra_exprs.iter().for_each(|x| collect_refs_expr(x, out));
+    }
+    sig.params.iter().for_each(|p| collect_type_refs(&p.ty, out));
+    collect_type_refs(&sig.ret, out);
+}
+
 fn collect_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
     for st in &blk.stmts {
         match st {
@@ -941,12 +982,34 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
         ExprKind::Ident(n) => {
             out.insert(n.clone());
         }
-        ExprKind::StructLit { name, fields, .. } => {
+        ExprKind::Path(p) => out.extend(p.iter().cloned()),
+        ExprKind::StructLit { name, fields, rest } => {
             out.insert(name.clone());
             for (_, fe) in fields {
                 collect_refs_expr(fe, out);
             }
+            rest.iter().for_each(|r| collect_refs_expr(r, out));
         }
+        ExprKind::SliceIndex { base, args } => {
+            collect_refs_expr(base, out);
+            slice_parts(args).into_iter().for_each(|x| collect_refs_expr(x, out));
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_refs_expr(scrutinee, out);
+            for a in arms {
+                match &a.pattern {
+                    Pattern::Ident(n) => drop(out.insert(n.clone())),
+                    Pattern::EnumVariant { enum_name: Some(n), .. } => drop(out.insert(n.clone())),
+                    _ => {}
+                }
+                collect_refs_expr(&a.body, out);
+            }
+        }
+        ExprKind::Supervise { body, on_err } => {
+            collect_refs_block(body, out);
+            on_err.iter().for_each(|b| collect_refs_block(b, out));
+        }
+        ExprKind::Closure { body, .. } => collect_refs_expr(body, out),
         ExprKind::Call { callee, args } => {
             collect_refs_expr(callee, out);
             for a in args {
@@ -981,8 +1044,31 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
             }
         }
         ExprKind::Block(b) | ExprKind::Comptime(b) => collect_refs_block(b, out),
-        _ => {}
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {}
     }
+}
+
+fn slice_parts(args: &[SliceArg]) -> Vec<&Expr> {
+    let mut out = Vec::new();
+    for a in args {
+        match a {
+            SliceArg::Index(x) => out.push(x),
+            SliceArg::Range { start, end, step, .. } => out.extend([start, end, step].into_iter().flatten().map(|x| &**x)),
+        }
+    }
+    out
+}
+
+/// `(mode:a,mode:b)`
+fn canon_args(args: &[CallArg], out: &mut String) {
+    out.push('(');
+    for (k, a) in args.iter().enumerate() {
+        if k > 0 { out.push(','); }
+        out.push_str(a.mode.as_kw());
+        out.push(':');
+        canon_expr(&a.expr, out);
+    }
+    out.push(')');
 }
 
 fn canon_block(blk: &Block, out: &mut String) {
@@ -1074,16 +1160,13 @@ fn canon_block(blk: &Block, out: &mut String) {
     out.push('}');
 }
 
+/// Two expressions with the same text here have the same meaning: no kind may be left out.
 fn canon_expr(e: &Expr, out: &mut String) {
     match &e.kind {
         ExprKind::Int(n) => out.push_str(&n.to_string()),
         ExprKind::Float(f) => out.push_str(&format!("{:x}", f.to_bits())),
         ExprKind::Bool(b) => out.push_str(if *b { "T" } else { "F" }),
-        ExprKind::Str(s) => {
-            out.push('"');
-            out.push_str(s);
-            out.push('"');
-        }
+        ExprKind::Str(s) => out.push_str(&format!("{:?}", s)),
         ExprKind::Ident(n) => out.push_str(n),
         ExprKind::Path(segs) => out.push_str(&segs.join("::")),
         ExprKind::Binary(op, l, r) => {
@@ -1110,24 +1193,13 @@ fn canon_expr(e: &Expr, out: &mut String) {
         }
         ExprKind::Call { callee, args } => {
             canon_expr(callee, out);
-            out.push('(');
-            for (k, a) in args.iter().enumerate() {
-                if k > 0 { out.push(','); }
-                out.push_str(a.mode.as_kw());
-                canon_expr(&a.expr, out);
-            }
-            out.push(')');
+            canon_args(args, out);
         }
         ExprKind::MethodCall { receiver, method, args } => {
             canon_expr(receiver, out);
             out.push('.');
             out.push_str(method);
-            out.push('(');
-            for (k, a) in args.iter().enumerate() {
-                if k > 0 { out.push(','); }
-                canon_expr(&a.expr, out);
-            }
-            out.push(')');
+            canon_args(args, out);
         }
         ExprKind::Cast(x, t) => {
             out.push('(');
@@ -1136,7 +1208,7 @@ fn canon_expr(e: &Expr, out: &mut String) {
             out.push_str(&t.format());
             out.push(')');
         }
-        ExprKind::StructLit { name, fields, .. } => {
+        ExprKind::StructLit { name, fields, rest } => {
             out.push_str(name);
             out.push('{');
             for (k, (fnm, fe)) in fields.iter().enumerate() {
@@ -1144,6 +1216,10 @@ fn canon_expr(e: &Expr, out: &mut String) {
                 out.push_str(fnm);
                 out.push(':');
                 canon_expr(fe, out);
+            }
+            if let Some(r) = rest {
+                out.push_str("..");
+                canon_expr(r, out);
             }
             out.push('}');
         }
@@ -1163,6 +1239,52 @@ fn canon_expr(e: &Expr, out: &mut String) {
             out.push(']');
         }
         ExprKind::Block(b) => canon_block(b, out),
-        _ => out.push('_'),
+        ExprKind::Comptime(b) => {
+            out.push_str("comptime");
+            canon_block(b, out);
+        }
+        ExprKind::Try(x) => {
+            canon_expr(x, out);
+            out.push('?');
+        }
+        ExprKind::SliceIndex { base, args } => {
+            canon_expr(base, out);
+            out.push('[');
+            for a in args {
+                match a {
+                    SliceArg::Index(x) => canon_expr(x, out),
+                    SliceArg::Range { start, end, step, inclusive, .. } => {
+                        start.iter().for_each(|x| canon_expr(x, out));
+                        out.push_str(if *inclusive { "..=" } else { ".." });
+                        end.iter().for_each(|x| canon_expr(x, out));
+                        out.push_str("..");
+                        step.iter().for_each(|x| canon_expr(x, out));
+                    }
+                }
+                out.push(',');
+            }
+            out.push(']');
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            out.push_str("match(");
+            canon_expr(scrutinee, out);
+            out.push_str("){");
+            for a in arms {
+                out.push_str(&format!("{:?}=>", a.pattern));
+                canon_expr(&a.body, out);
+                out.push(',');
+            }
+            out.push('}');
+        }
+        ExprKind::Supervise { body, on_err } => {
+            out.push_str("supervise");
+            canon_block(body, out);
+            on_err.iter().for_each(|b| canon_block(b, out));
+        }
+        ExprKind::Closure { params, body } => {
+            out.push_str(&format!("(|{}|", params.join(",")));
+            canon_expr(body, out);
+            out.push(')');
+        }
     }
 }

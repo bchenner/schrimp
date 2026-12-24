@@ -126,7 +126,7 @@ fn scan_formula(f: &Formula, widths: &BTreeMap<String, IntWidth>, feat: &mut Smt
 fn term_is_obviously_non_neg(t: &Term, widths: &BTreeMap<String, IntWidth>) -> bool {
     match t {
         Term::Const(c) => !c.is_neg(),
-        Term::Var(v) => v.ends_with("_len") || widths.get(v).is_some_and(|w| w.is_unsigned()),
+        Term::Var(v) => widths.get(v).is_some_and(|w| w.is_unsigned()),
         Term::Add(a, b) | Term::Mul(a, b) => {
             term_is_obviously_non_neg(a, widths) && term_is_obviously_non_neg(b, widths)
         }
@@ -157,10 +157,19 @@ pub fn sanitize_smt_ident(s: &str) -> String {
     if matches!(
         out.as_str(),
         "let" | "as" | "div" | "mod" | "and" | "or" | "not" | "ite" | "true" | "false" | "Int" | "Bool" | "abs" | "select" | "store"
+            | "distinct" | "xor" | "forall" | "exists" | "match" | "par" | "implies" | "iff" | "if" | "assert" | "is" | "Real" | "Array" | "String"
     ) {
         out.push_str("_v");
     }
     out
+}
+
+/// A name for a solver variable that both sanitizers leave as it is and that no function symbol has: two
+/// names that became one in a certificate would make its proof about something else.
+pub(crate) fn plain_ident(s: &str) -> String {
+    let s = sanitize_lean_ident(&sanitize_smt_ident(s));
+    let taken = ["fn_", "fld_", "h_"].iter().any(|p| s.starts_with(p)) || matches!(s.as_str(), "seq_len" | "len" | "word_max");
+    if taken { format!("v_{s}") } else { s }
 }
 
 fn smt_int(c: &ExactInt) -> String {
@@ -372,8 +381,6 @@ pub fn emit_single_obligation_smt2(fn_name: &str, ob: &CertObligation) -> String
             if let Some(h) = hi {
                 s.push_str(&format!("(assert (<= {} {}))\n", sv, smt_int(&h)));
             }
-        } else if v.ends_with("_len") {
-            s.push_str(&format!("(assert (>= {} 0))\n", sanitize_smt_ident(v)));
         }
     }
 
@@ -381,7 +388,7 @@ pub fn emit_single_obligation_smt2(fn_name: &str, ob: &CertObligation) -> String
     for a in &ob.assumptions {
         s.push_str(&format!(
             "; premise: {}\n(assert {})\n",
-            a.label,
+            a.label.replace(char::is_control, " "),
             smt_formula(&a.formula, &ob.var_widths)
         ));
     }
@@ -474,8 +481,6 @@ pub fn emit_fn_smt2(fn_name: &str, obligations: &[CertObligation]) -> String {
                 if let Some(h) = hi {
                     s.push_str(&format!("(assert (<= {} {}))\n", sv, smt_int(&h)));
                 }
-            } else if v.ends_with("_len") {
-                s.push_str(&format!("(assert (>= {} 0))\n", sanitize_smt_ident(v)));
             }
         }
         for a in &ob.assumptions {
@@ -704,8 +709,6 @@ pub fn emit_fn_lean4(fn_name: &str, obligations: &[CertObligation]) -> String {
                 if let Some(h) = hi {
                     hyps.push((format!("h_hi_{}", lv), format!("{} ≤ ({} : Int)", lv, h)));
                 }
-            } else if v.ends_with("_len") {
-                hyps.push((format!("h_nn_{}", lv), format!("(0 : Int) ≤ {}", lv)));
             }
         }
         for (ai, a) in ob.assumptions.iter().enumerate() {

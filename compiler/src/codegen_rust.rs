@@ -13,6 +13,7 @@ use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::span::Span;
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
+use crate::verify_vcgen::implied_reqs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitKind {
@@ -47,11 +48,13 @@ pub fn emit_rust_with_source(
 ) -> String {
     let mut verify_reports: HashMap<String, FnVerificationReport> = HashMap::new();
     let mut unchecked_entry_fns: HashSet<String> = HashSet::new();
-    if release {
-        let p_idx = ProgramIndex::build(prog);
-        for item in &prog.items {
-            if let Item::Fn(f) = item {
-                if !f.sig.is_gpu && fn_needs_verification(f) && !f.sig.attrs.iter().any(|a| a.name == "lemma") {
+    let mut implied: HashMap<String, Vec<Contract>> = HashMap::new();
+    let p_idx = ProgramIndex::build(prog);
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            if !f.sig.is_gpu && fn_needs_verification(f) && !f.sig.attrs.iter().any(|a| a.name == "lemma") {
+                implied.insert(f.sig.name.clone(), implied_reqs(f, &p_idx));
+                if release {
                     let rep = verify_cpu_fn(f, &p_idx, source_text, SolverBackend::Builtin);
                     if rep.all_proved() && rep.used_req_for_bounds_proof && f.sig.type_params.is_empty() {
                         unchecked_entry_fns.insert(f.sig.name.clone());
@@ -84,6 +87,7 @@ pub fn emit_rust_with_source(
         proved_fast_calls: BTreeMap::new(),
         verify_reports,
         unchecked_entry_fns,
+        implied_reqs: implied,
         current_fn_name: String::new(),
         current_type_params: HashSet::new(),
         current_fn_ret: TypeExpr::Void,
@@ -469,6 +473,8 @@ struct RustGen {
     proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
     verify_reports: HashMap<String, FnVerificationReport>,
     unchecked_entry_fns: HashSet<String>,
+    /// What the proofs of a function take for granted because of the types of its parameters.
+    implied_reqs: HashMap<String, Vec<Contract>>,
     current_fn_name: String,
     current_type_params: HashSet<String>,
     current_fn_ret: TypeExpr,
@@ -1001,7 +1007,8 @@ impl RustGen {
         let has_fast_internal = self.release && self.unchecked_entry_fns.contains(&f.sig.name);
         let retain_req_entry = !self.release || used_req_for_proof;
         if retain_req_entry {
-            for c in &f.sig.contracts {
+            let implied = self.implied_reqs.get(&f.sig.name).cloned().unwrap_or_default();
+            for c in f.sig.contracts.iter().chain(&implied) {
                 if c.kind == ContractKind::Req {
                     let cond = self.expr_str(&c.expr);
                     self.line(&format!(
@@ -2173,6 +2180,7 @@ impl RustGen {
             proved_fast_calls: self.proved_fast_calls.clone(),
             verify_reports: HashMap::new(),
             unchecked_entry_fns: self.unchecked_entry_fns.clone(),
+            implied_reqs: HashMap::new(),
             current_fn_name: self.current_fn_name.clone(),
             current_type_params: self.current_type_params.clone(),
             current_fn_ret: self.current_fn_ret.clone(),
