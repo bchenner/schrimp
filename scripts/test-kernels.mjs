@@ -200,7 +200,7 @@ for (let i = 0; i < mistakes; i++) {
   fs.writeFileSync(file, text);
   const built = wgsl(file, dir);
   if (built.status !== 0) {
-    if (!/error\[\w+\]/.test(built.stderr)) fail(`the compiler stopped without an error: ${what}`, `${built.signal}\n${built.stderr.slice(0, 1000)}\n${text}`);
+    if (!/"code":"\w+"/.test(built.stderr)) fail(`the compiler stopped without an error: ${what}`, `${built.signal}\n${built.stderr.slice(0, 1000)}\n${text}`);
     continue;
   }
   const wrong = valid(path.join(dir, `${name}.wgsl`));
@@ -241,7 +241,7 @@ for (const [i, f] of files.entries()) {
   const kernels = [];
   for (const m of src.matchAll(/(?:@workgroup\((\d+)(?:,\s*(\d+))?\)[^{}]*?)?\bgpu fn (\w+)\s*\(([^)]*)\)/g)) {
     const params = m[4].split(',').map((s) => /^\s*(?:(mut|move)\s+)?(\w+)\s*:\s*(\[\])?\s*(f32|i32|u32|usize|bool|Vec[234])\s*$/.exec(s));
-    const body = src.slice(m.index, src.indexOf('\ngpu fn', m.index + m[0].length) >>> 0);
+    const body = src.slice(m.index, src.indexOf('\n}', m.index));
     if (params.includes(null) || /\b(plane_\w+|tile_mma|ptx_inline)\(/.test(body)) { notes.left.push(m[3]); continue; }
     const size = [Number(m[1] ?? 64), ...(m[2] ? [Number(m[2])] : [])];
     kernels.push({ name: m[3], size, params: params.map((p) => ({ name: p[2], slice: !!p[3], mut: p[1] === 'mut', ty: p[4], loose: scalar(p[4]) === 'f32' })) });

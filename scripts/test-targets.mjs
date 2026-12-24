@@ -485,7 +485,7 @@ gpu fn blur(xs: []i32, mut out: []i32, mut far: []f32) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'gtypes.wgsl'), 'utf8').replace(/[ ()]/g, '');
     for (const want of [
-      'vars=0i;', 'varn=0u;', 'vark:i32=-2i;k<3i;k=k+1i', ',0i,99i;', '*3i;', 'vark:u32=0u;k<4u;k=k+1u', 'n=n+k*2u;',
+      'vars=0i;', 'varn=0u;', 'vark:i32=-2i;k<3i;k=k+1i', ',0i,99i;', '*3i;', 'vark_1:u32=0u;k_1<4u;k_1=k_1+1u', 'n=n+k_1*2u;',
       'ifs>-1i{', 's=maxs,7i-1i;', '=s<<2u;', '*2.0f;',
     ]) {
       assert.ok(text.includes(want), `${want}\n${text}`);

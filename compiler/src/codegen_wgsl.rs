@@ -583,13 +583,15 @@ impl<'a> Wgsl<'a> {
             Kind::Plane(name, args, _) => self.plane(name, args),
             Kind::Fn(name, args) => format!("{}({})", item_name(name), self.list(args.iter())),
             Kind::Diff(name, args) => format!("{}({})", name, self.list(args.iter().map(|(a, _)| a))),
-            Kind::Select(c, a, b) => format!("select({}, {}, {})", self.e(b), self.e(a), self.e(c)),
+            Kind::Select(c, a, b) => format!("select({})", self.list([&**b, a, c].into_iter())),
             Kind::Buf(b) => self.buf(&self.f.bufs[*b]),
         }
     }
 
+    /// `f(a < b, c > d)` would be read as `a<b, c>` with something after it.
     fn list<'e>(&self, args: impl Iterator<Item = &'e KExpr>) -> String {
-        args.map(|a| self.e(a)).collect::<Vec<_>>().join(", ")
+        let arg = |a: &KExpr| if matches!(a.kind, Kind::Bin(BinOp::Lt, ..)) { self.atom(a) } else { self.e(a) };
+        args.map(arg).collect::<Vec<_>>().join(", ")
     }
 
     fn call(&self, name: &str, args: &[KExpr]) -> String {
