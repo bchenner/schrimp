@@ -606,8 +606,10 @@ impl NumEnv {
         match &e.kind {
             ExprKind::Int(n) => Some(Range { lo: *n, hi: *n }),
             ExprKind::Ident(n) => self.var(n).and_then(|v| v.range),
-            ExprKind::Call { callee, .. } => match &callee.kind {
-                ExprKind::Ident(n) if self.var(n).is_none() => self.sigs.fn_ranges.get(n).copied(),
+            ExprKind::Call { callee, args } => match &callee.kind {
+                ExprKind::Ident(n) if self.var(n).is_some() => None,
+                ExprKind::Ident(n) if self.sigs.fn_rets.contains_key(n) => self.sigs.fn_ranges.get(n).copied(),
+                ExprKind::Ident(n) => self.limited(int_limit(n)?.0, args),
                 _ => None,
             },
             ExprKind::Unary(UnOp::Neg, x) => Some(self.range(x)?.negated()),
@@ -670,6 +672,21 @@ impl NumEnv {
             ExprKind::IfExpr { cond, then_blk, else_blk } => {
                 let branch = |b: &Block, holds| self.under(cond, holds, b).range(plain_tail(b)?);
                 Some(branch(then_blk, true)?.join(branch(else_blk, false)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// The result of `min_i32`, `max_i32` or `clamp_i32`.
+    fn limited(&self, what: &str, args: &[CallArg]) -> Option<Range> {
+        let rs = args.iter().map(|a| self.range(&a.expr)).collect::<Option<Vec<_>>>()?;
+        match (what, &rs[..]) {
+            ("min", [a, b]) => Some(a.smaller(*b)),
+            ("max", [a, b]) => Some(a.larger(*b)),
+            ("clamp", [x, lo, hi]) => {
+                let r = x.smaller(*hi).larger(*lo);
+                // With `lo` above `hi` a number that is not below `lo` gives `hi`.
+                Some(if lo.hi <= hi.lo { r } else { r.join(*hi) })
             }
             _ => None,
         }

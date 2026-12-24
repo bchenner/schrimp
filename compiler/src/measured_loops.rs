@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::ast_walk::{NameEffects, ParamUses, Visit, callee_name, mentions, name_effects, place_root, vector_load, vector_store, walk_block, walk_expr};
+use crate::builtins::is_number_type;
 use crate::hoist::{HoistCheck, Poly};
 use crate::loop_sums::OpenSum;
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
@@ -655,7 +656,7 @@ fn is_number(ty: &str) -> bool {
 fn is_quiet_builtin(name: &str) -> bool {
     matches!(name, "vec2" | "vec3" | "vec4" | "dot2" | "dot3" | "dot4" | "len2" | "len3" | "norm2" | "norm3" | "cross3")
         || name.rsplit_once('_').is_some_and(|(what, ty)| {
-            matches!(ty, "f32" | "f64" | "i64" | "u32" | "i32" | "u64" | "v2" | "v3" | "v4")
+            (is_number_type(ty) || matches!(ty, "v2" | "v3" | "v4"))
                 && matches!(
                     what,
                     "min" | "max" | "abs" | "clamp" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sqrt" | "sin" | "cos" | "tan"

@@ -220,7 +220,7 @@ fn number_function(name: &str, args: &[ComptimeVal]) -> Option<ComptimeVal> {
 fn number_builtin(name: &str, args: &[ComptimeVal]) -> Option<ComptimeVal> {
     use ComptimeVal::{Float, Int};
     let (op, ty) = name.rsplit_once('_')?;
-    if !matches!(ty, "i64" | "u32" | "f32" | "f64") {
+    if !crate::builtins::is_number_type(ty) {
         return None;
     }
     // As the runtime has them: a NaN is never smaller or larger.

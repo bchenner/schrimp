@@ -2780,15 +2780,15 @@ impl<'a> VcGen<'a> {
                 let data = Term::var(self.fresh("vec", None));
                 return V { ty, val: Val::Seq(data, n) };
             }
-            ("min_i64" | "min_u32" | "max_i64" | "max_u32", 2) => {
+            (_, 2) if int_limit(name).is_some_and(|(what, _)| what != "clamp") => {
                 let ty = named(&name[4..]);
                 let (a, b) = (self.typed(v(0), &ty, "a", false), self.typed(v(1), &ty, "b", false));
                 let (a, b) = (self.as_int(&a), self.as_int(&b));
                 let first = if name.starts_with("min") { Formula::Le(a.clone(), b.clone()) } else { Formula::Ge(a.clone(), b.clone()) };
                 return V { ty, val: Val::Int(ite(first, a, b)) };
             }
-            ("clamp_i64", 3) => {
-                let ty = named("i64");
+            (_, 3) if int_limit(name).is_some_and(|(what, _)| what == "clamp") => {
+                let ty = named(&name[6..]);
                 let [x, lo, hi] = [0, 1, 2].map(|i| {
                     let a = self.typed(v(i), &ty, "x", false);
                     self.as_int(&a)

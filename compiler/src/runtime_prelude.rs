@@ -430,8 +430,36 @@ fn __smp_supervise<T, F: FnOnce() -> T>(f: F) -> std::thread::Result<T> {
     let _g = Guard;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
 }
+fn min_i8(a: i8, b: i8) -> i8 { if a < b { a } else { b } }
+fn max_i8(a: i8, b: i8) -> i8 { if a > b { a } else { b } }
+fn clamp_i8(x: i8, lo: i8, hi: i8) -> i8 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_i16(a: i16, b: i16) -> i16 { if a < b { a } else { b } }
+fn max_i16(a: i16, b: i16) -> i16 { if a > b { a } else { b } }
+fn clamp_i16(x: i16, lo: i16, hi: i16) -> i16 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_i32(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+fn max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 { if x < lo { lo } else if x > hi { hi } else { x } }
 fn min_i64(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 fn max_i64(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_isize(a: isize, b: isize) -> isize { if a < b { a } else { b } }
+fn max_isize(a: isize, b: isize) -> isize { if a > b { a } else { b } }
+fn clamp_isize(x: isize, lo: isize, hi: isize) -> isize { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_u8(a: u8, b: u8) -> u8 { if a < b { a } else { b } }
+fn max_u8(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
+fn clamp_u8(x: u8, lo: u8, hi: u8) -> u8 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_u16(a: u16, b: u16) -> u16 { if a < b { a } else { b } }
+fn max_u16(a: u16, b: u16) -> u16 { if a > b { a } else { b } }
+fn clamp_u16(x: u16, lo: u16, hi: u16) -> u16 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_u32(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
+fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn min_usize(a: usize, b: usize) -> usize { if a < b { a } else { b } }
+fn max_usize(a: usize, b: usize) -> usize { if a > b { a } else { b } }
+fn clamp_usize(x: usize, lo: usize, hi: usize) -> usize { if x < lo { lo } else if x > hi { hi } else { x } }
 fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
 fn max_f64(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
 fn min_f32(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
@@ -440,9 +468,6 @@ fn abs_f64(x: f64) -> f64 { x.abs() }
 fn abs_f32(x: f32) -> f32 { x.abs() }
 fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
 fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x > hi { hi } else { x } }
-fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
-fn min_u32(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
-fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
 // === @smp-bits-begin ===
 // A shift by the width of the value or more traps in every build; `>>` alone would mask the amount in
 // a release build. A constant amount leaves no test behind. `shr_i32` and `shr_i64` copy the sign bit.

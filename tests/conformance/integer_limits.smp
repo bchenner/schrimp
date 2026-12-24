@@ -1,0 +1,189 @@
+mod integer_limits;
+// `min_T`, `max_T` and `clamp_T` for every integer type.
+
+//= all_i8(-5, 3, 100) -> 6
+//= all_i8(100, 3, -5) -> 6
+pub fn all_i8(a: i8, b: i8, c: i8) u32 {
+  let low = min_i8(min_i8(a, b), c);
+  let high = max_i8(a, max_i8(b, c));
+  let mut ok: u32 = 0;
+  if clamp_i8(a, low, high) == a { ok += 1; }
+  if clamp_i8(a, b, b) == b { ok += 1; }
+  if clamp_i8(low, b, high) == b { ok += 1; }
+  if clamp_i8(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_i8(b, b) == b && max_i8(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_i16(-5, 3, 100) -> 6
+//= all_i16(100, 3, -5) -> 6
+pub fn all_i16(a: i16, b: i16, c: i16) u32 {
+  let low = min_i16(min_i16(a, b), c);
+  let high = max_i16(a, max_i16(b, c));
+  let mut ok: u32 = 0;
+  if clamp_i16(a, low, high) == a { ok += 1; }
+  if clamp_i16(a, b, b) == b { ok += 1; }
+  if clamp_i16(low, b, high) == b { ok += 1; }
+  if clamp_i16(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_i16(b, b) == b && max_i16(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_i32(-5, 3, 100) -> 6
+//= all_i32(100, 3, -5) -> 6
+pub fn all_i32(a: i32, b: i32, c: i32) u32 {
+  let low = min_i32(min_i32(a, b), c);
+  let high = max_i32(a, max_i32(b, c));
+  let mut ok: u32 = 0;
+  if clamp_i32(a, low, high) == a { ok += 1; }
+  if clamp_i32(a, b, b) == b { ok += 1; }
+  if clamp_i32(low, b, high) == b { ok += 1; }
+  if clamp_i32(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_i32(b, b) == b && max_i32(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_i64(-5n, 3n, 100n) -> 6
+//= all_i64(100n, 3n, -5n) -> 6
+pub fn all_i64(a: i64, b: i64, c: i64) u32 {
+  let low = min_i64(min_i64(a, b), c);
+  let high = max_i64(a, max_i64(b, c));
+  let mut ok: u32 = 0;
+  if clamp_i64(a, low, high) == a { ok += 1; }
+  if clamp_i64(a, b, b) == b { ok += 1; }
+  if clamp_i64(low, b, high) == b { ok += 1; }
+  if clamp_i64(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_i64(b, b) == b && max_i64(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_isize(-5, 3, 100) -> 6
+//= all_isize(100, 3, -5) -> 6
+pub fn all_isize(a: isize, b: isize, c: isize) u32 {
+  let low = min_isize(min_isize(a, b), c);
+  let high = max_isize(a, max_isize(b, c));
+  let mut ok: u32 = 0;
+  if clamp_isize(a, low, high) == a { ok += 1; }
+  if clamp_isize(a, b, b) == b { ok += 1; }
+  if clamp_isize(low, b, high) == b { ok += 1; }
+  if clamp_isize(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_isize(b, b) == b && max_isize(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_u8(1, 3, 200) -> 6
+//= all_u8(200, 3, 1) -> 6
+pub fn all_u8(a: u8, b: u8, c: u8) u32 {
+  let low = min_u8(min_u8(a, b), c);
+  let high = max_u8(a, max_u8(b, c));
+  let mut ok: u32 = 0;
+  if clamp_u8(a, low, high) == a { ok += 1; }
+  if clamp_u8(a, b, b) == b { ok += 1; }
+  if clamp_u8(low, b, high) == b { ok += 1; }
+  if clamp_u8(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_u8(b, b) == b && max_u8(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_u16(1, 3, 200) -> 6
+//= all_u16(200, 3, 1) -> 6
+pub fn all_u16(a: u16, b: u16, c: u16) u32 {
+  let low = min_u16(min_u16(a, b), c);
+  let high = max_u16(a, max_u16(b, c));
+  let mut ok: u32 = 0;
+  if clamp_u16(a, low, high) == a { ok += 1; }
+  if clamp_u16(a, b, b) == b { ok += 1; }
+  if clamp_u16(low, b, high) == b { ok += 1; }
+  if clamp_u16(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_u16(b, b) == b && max_u16(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_u32(1, 3, 200) -> 6
+//= all_u32(200, 3, 1) -> 6
+pub fn all_u32(a: u32, b: u32, c: u32) u32 {
+  let low = min_u32(min_u32(a, b), c);
+  let high = max_u32(a, max_u32(b, c));
+  let mut ok: u32 = 0;
+  if clamp_u32(a, low, high) == a { ok += 1; }
+  if clamp_u32(a, b, b) == b { ok += 1; }
+  if clamp_u32(low, b, high) == b { ok += 1; }
+  if clamp_u32(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_u32(b, b) == b && max_u32(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_u64(1n, 3n, 200n) -> 6
+//= all_u64(200n, 3n, 1n) -> 6
+pub fn all_u64(a: u64, b: u64, c: u64) u32 {
+  let low = min_u64(min_u64(a, b), c);
+  let high = max_u64(a, max_u64(b, c));
+  let mut ok: u32 = 0;
+  if clamp_u64(a, low, high) == a { ok += 1; }
+  if clamp_u64(a, b, b) == b { ok += 1; }
+  if clamp_u64(low, b, high) == b { ok += 1; }
+  if clamp_u64(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_u64(b, b) == b && max_u64(b, b) == b { ok += 1; }
+  ret ok;
+}
+//= all_usize(1, 3, 200) -> 6
+//= all_usize(200, 3, 1) -> 6
+pub fn all_usize(a: usize, b: usize, c: usize) u32 {
+  let low = min_usize(min_usize(a, b), c);
+  let high = max_usize(a, max_usize(b, c));
+  let mut ok: u32 = 0;
+  if clamp_usize(a, low, high) == a { ok += 1; }
+  if clamp_usize(a, b, b) == b { ok += 1; }
+  if clamp_usize(low, b, high) == b { ok += 1; }
+  if clamp_usize(high, low, b) == b { ok += 1; }
+  if low < b && b < high { ok += 1; }
+  if min_usize(b, b) == b && max_usize(b, b) == b { ok += 1; }
+  ret ok;
+}
+
+// The usual loop over pixels: an index and a value that stay in range.
+//= blurred([0, 30, 60, 90], 1, [0, 0, 0, 0]) -> void; out=[10, 30, 60, 80]
+//= blurred([7], 3, [0]) -> void; out=[7]
+pub fn blurred(xs: []i32, radius: i32, mut out: []i32) req out.len == xs.len {
+  let last = (xs.len as i32) - 1;
+  for i in 0..xs.len {
+    let mut s: i32 = 0;
+    for k in 0 - radius..radius + 1 { s += xs[clamp_i32((i as i32) + k, 0, last) as usize]; }
+    out[i] = s / (2 * radius + 1);
+  }
+}
+
+// Codegen leaves out an overflow check where the limits bound the number, and only there.
+//= bounded(5) -> 15
+//= bounded(2147483647) -> 765
+//= bounded(-2147483648) -> 0
+pub fn bounded(x: i32) i32 { ret clamp_i32(x, 0, 255) * 3; }
+//= too_wide(200) -> 2000000000
+//= too_wide(255) -> trap
+pub fn too_wide(x: i32) i32 { ret clamp_i32(x, 0, 255) * 10000000; }
+//= one_side(100) -> 200
+//= one_side(200) -> 200
+pub fn one_side(x: u8) u8 { ret min_u8(x, 100) * 2; }
+//= other_side(100) -> 200
+//= other_side(200) -> trap
+pub fn other_side(x: u8) u8 { ret max_u8(x, 100) * 2; }
+//= not_below(3) -> 0
+//= not_below(9) -> 4
+pub fn not_below(x: usize) usize { ret max_usize(x, 5) - 5; }
+//= below(3) -> trap
+pub fn below(x: usize) usize { ret min_usize(x, 5) - 5; }
+
+// The limits the wrong way round: a number below `lo` gives `lo`, every other one gives `hi`.
+//= reversed(10) -> 200
+//= reversed(250) -> 100
+pub fn reversed(x: u8) u8 { ret clamp_u8(x, 200, 100); }
+//= reversed_less(10) -> 50
+//= reversed_less(250) -> trap
+pub fn reversed_less(x: u8) u8 { ret clamp_u8(x, 200, 100) - 150; }
+
+const LAST: usize = min_usize(900, 256 - 1);
+const FLOOR: i32 = max_i32(-7, clamp_i32(-90, -8, 8));
+const BYTE: u8 = clamp_u8(250, 16, 235);
+//= constants() -> 1
+pub fn constants() u32 { ret (LAST == 255 && FLOOR == -7 && BYTE == 235) as u32; }
