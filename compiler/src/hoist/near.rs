@@ -59,7 +59,7 @@ impl<'a> Nears<'a> {
     fn scan<'s>(&'s self, parts: Range<usize>, inp: &'s HoistInput<'s>, harmless: &Harmless) -> (Vec<Access<'s>>, HashSet<(usize, usize)>) {
         let mut fx = NameEffects::default();
         parts.clone().for_each(|i| fx.join(self.effects(i, inp.param_uses)));
-        let mut sc = Scanner { inp, fx: &fx, conditional: false, all_rounds: true, rounds: None, lets: Vec::new(), accesses: Vec::new(), all_spans: Vec::new() };
+        let mut sc = Scanner { inp, fx: &fx, conditional: false, small: Small::Innermost, rounds: 1, missed: false, lets: Vec::new(), accesses: Vec::new(), all_spans: Vec::new() };
         for part in self.parts[parts].iter().copied() {
             // `f(x)? + xs[p]` may leave before it comes to `xs`. After the statement the scanner looks at that itself.
             let leaves_inside = match part {
@@ -80,7 +80,7 @@ impl<'a> Nears<'a> {
     /// The tests to make before statement `k`. `fixed` tells whether a list has a length that rustc knows.
     pub fn plan<'s>(&'s self, k: usize, inp: &'s HoistInput<'s>, harmless: &Harmless, fixed: &dyn Fn(&Expr) -> bool) -> Vec<NearTest> {
         let mut out = Vec::new();
-        let usable = |a: &Access| a.exact && a.cover.tests.is_empty() && a.first.terms == a.index.terms && !(inp.done)(&a.span);
+        let usable = |a: &Access| a.exact && a.cover.tests.is_empty() && !(inp.done)(&a.span);
         let key = |a: &Access| (a.slice.clone(), a.index.terms.clone(), a.ty.clone());
         let mut seen = BTreeSet::new();
         let mut scans = BTreeMap::new();
@@ -100,18 +100,26 @@ impl<'a> Nears<'a> {
             let (all, twice) = scans.entry(until).or_insert_with(|| self.scan(k..until, inp, harmless));
             let near = || all.iter().filter(|a| usable(a) && !twice.contains(&a.span) && key(a) == key(&first));
             let Some(last) = near().filter(|a| a.certain).map(|a| a.index.konst).max() else { continue };
-            let covered = || near().filter(|a| a.index.konst <= last);
-            let from = first.first.konst;
-            let several = covered().any(|a| a.rounds.is_some()) || covered().map(|a| a.index.konst).collect::<BTreeSet<_>>().len() > 1;
-            if !several || last < from {
+            let mut spans: BTreeMap<(usize, usize), Vec<&Access>> = BTreeMap::new();
+            near().filter(|a| a.index.konst <= last).for_each(|a| spans.entry(a.span).or_default().push(a));
+            // In every round of a small loop.
+            spans.retain(|_, of| of.len() == of[0].rounds);
+            let covered = || spans.values().flatten();
+            let from = first.index.konst - (first.lanes - 1);
+            if covered().map(|a| a.index.konst).collect::<BTreeSet<_>>().len() < 2 || last < from {
                 continue;
             }
-            let check = |a: &Access| HoistCheck { slice: a.slice.clone(), loop_var: String::new(), index: a.any.clone(), lanes: a.lanes, rounds: a.rounds.clone() };
+            let check = |of: &[&Access]| HoistCheck {
+                slice: first.slice.clone(),
+                loop_var: String::new(),
+                index: of.iter().map(|a| a.index.clone()).collect(),
+                lanes: of[0].lanes,
+            };
             out.push(NearTest {
                 at: Some(at).filter(|_| !first.index.terms.is_empty()),
                 from,
                 more: last - from,
-                spans: covered().map(|a| (a.span, check(a))).collect(),
+                spans: spans.iter().map(|(span, of)| (*span, check(of))).collect(),
                 fits: covered().flat_map(|a| a.cover.fits.iter().copied()).collect(),
                 slice: first.slice,
                 until,

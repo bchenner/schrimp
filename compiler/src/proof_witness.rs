@@ -88,32 +88,29 @@ impl SiteWitness {
     /// Mints a witness for an access in the unchecked copy of a versioned loop (see `hoist.rs`).
     /// The VC: if the largest index over the loop is in bounds and the smallest is not below zero, the
     /// index at every iteration is in bounds. Terms that are added grow with the loop variable, those
-    /// that are taken away shrink the index, so each side is tested at its own end of the loop.
+    /// that are taken away shrink the index, so each side is tested at its own end of the loop. One for each round
+    /// of the small loops inside that the test covers too.
     pub fn mint_hoisted(fn_name: String, check: &HoistCheck, span: (usize, usize)) -> Self {
         let loop_var = check.loop_var.as_str();
-        let mut names: Vec<&str> = check.index.terms.iter().flat_map(|t| t.vars.iter().map(|v| v.as_str())).collect();
-        names.retain(|v| *v != loop_var && check.rounds.as_ref().is_none_or(|r| r.name != *v));
-        names.sort();
-        names.dedup();
-        let mut decls: String = names
-            .iter()
-            .map(|v| format!("(declare-const {v} Int)(assert (>= {v} 0))"))
-            .collect();
-        let mut ends = (check.index.clone(), check.index.clone());
-        if let Some(r) = &check.rounds {
-            // The tests are about the first and the last round of the loop.
-            decls.push_str(&format!("(declare-const {0} Int)(assert (and (<= {1} {0}) (<= {0} {2})))", r.name, r.first, r.last));
-            let at = |n| check.index.with(&r.name, n).unwrap_or_else(|| check.index.clone());
-            ends = (at(r.first), at(r.last));
+        let mut vc_text = String::new();
+        for index in &check.index {
+            let mut names: Vec<&str> = index.terms.iter().flat_map(|t| t.vars.iter().map(|v| v.as_str())).collect();
+            names.retain(|v| *v != loop_var);
+            names.sort();
+            names.dedup();
+            let decls: String = names
+                .iter()
+                .map(|v| format!("(declare-const {v} Int)(assert (>= {v} 0))"))
+                .collect();
+            let first = index.minus(check.lanes - 1);
+            vc_text.push_str(&format!(
+                "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_first Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_first) (<= smp_first smp_i) (<= smp_i smp_last)))(assert (< {largest} smp_len))(assert (<= 0 {smallest}))(assert (not (and (<= 0 {low}) (< {high} smp_len))))(check-sat)",
+                largest = index.smt(loop_var, "smp_last", "smp_first"),
+                smallest = first.smt(loop_var, "smp_first", "smp_last"),
+                low = first.smt(loop_var, "smp_i", "smp_i"),
+                high = index.smt(loop_var, "smp_i", "smp_i"),
+            ));
         }
-        let first = check.index.minus(check.lanes - 1);
-        let vc_text = format!(
-            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_first Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_first) (<= smp_first smp_i) (<= smp_i smp_last)))(assert (< {largest} smp_len))(assert (<= 0 {smallest}))(assert (not (and (<= 0 {low}) (< {high} smp_len))))(check-sat)",
-            largest = ends.1.smt(loop_var, "smp_last", "smp_first"),
-            smallest = ends.0.minus(check.lanes - 1).smt(loop_var, "smp_first", "smp_last"),
-            low = first.smt(loop_var, "smp_i", "smp_i"),
-            high = check.index.smt(loop_var, "smp_i", "smp_i"),
-        );
         Self {
             witness_id: format!("{}#hoist_{}", fn_name, check.slice),
             kind: UnsafeSiteKind::HoistedLoopElision,
