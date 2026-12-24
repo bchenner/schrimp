@@ -84,14 +84,15 @@ function genFn(R, cfg, name, helpers, isHelper) {
   const isArray = (x) => ['slice', 'mutslice', 'vec'].includes(x.kind);
   const vars = (sc, f) => [...new Map(sc.map((x) => [x.name, x])).values()].filter(f);
   const scalars = (sc, ty) => vars(sc, (x) => !isArray(x) && x.ty === ty);
-  const v = (x) => ({ k: 'var', name: x.name, ty: x.ty });
+  // `loose`: a loop variable between two literals. Only its use gives it a type, so rustc cannot find its methods.
+  const v = (x) => ({ k: 'var', name: x.name, ty: x.ty, loose: x.loose });
   const lit = (ty, x) => ({ k: 'lit', ty, v: x });
   const num = (ty, n) => lit(ty, BigInt(n));
   const literal = (ty, edge) => lit(ty, isInt(ty) ? intValue(R, ty, edge) : floatValue(R, ty));
   const bin = (op, l, r) => ({ k: 'bin', op, l, r, ty: l.ty });
   const len = (a) => ({ k: 'len', arr: a.name, ty: 'usize' });
   // Its type follows from its parts, without a hint from the place it stands in.
-  const typed = (e) => ({ lit: () => false, bin: () => typed(e.l) || typed(e.r), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
+  const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
 
   // Usually in bounds: affine in the loop variables, or taken from data.
   function index(sc, arr) {
@@ -149,7 +150,8 @@ function genFn(R, cfg, name, helpers, isHelper) {
       const x = anyExpr(sc, 0);
       if (isInt(x.ty)) return { k: 'match', x, arms: [0n, 1n, 2n].slice(0, R.range(1, 3)).map((n) => [n, expr(sc, ty, d - 1)]), d: expr(sc, ty, d - 1), ty };
     }
-    if (c < 88 && isInt(ty) && cfg.wrapping && vs.length) return { k: 'wrap', op: R.pick(['+', '-', '*']), l: v(R.pick(vs)), r: expr(sc, ty, d - 1), ty };
+    const known = vs.filter((x) => !x.loose);
+    if (c < 88 && isInt(ty) && cfg.wrapping && known.length) return { k: 'wrap', op: R.pick(['+', '-', '*']), l: v(R.pick(known)), r: expr(sc, ty, d - 1), ty };
     if (c < 92 && vs.length && (isFloat(ty) || INT[ty][0])) return { k: 'neg', x: v(R.pick(vs)), ty };
     const as = vars(sc, isArray);
     if (c < 95 && ty === 'usize' && as.length) return len(R.pick(as));
@@ -249,7 +251,7 @@ function genFn(R, cfg, name, helpers, isHelper) {
     const t = R.int(10);
     if (t < 2 && end.k !== 'lit') end = bin('+-'[t], end, num(end.ty, 1));
     else if (t === 2 && end.k !== 'lit') end = bin('/', end, num(end.ty, R.range(2, 4)));
-    const x = { name: fresh('i'), ty: end.ty, kind: 'loop' };
+    const x = { name: fresh('i'), ty: end.ty, kind: 'loop', loose: !typed(start) && !typed(end) };
     return { k: 'for', v: x.name, ty: x.ty, lo: start, hi: end, incl: R.chance(0.12), body: block([...sc, x], depth - 1, loops + 1, R.range(1, 3)) };
   }
 

@@ -247,10 +247,10 @@ gpu fn b(mut out: []i32) { out[tid] = FIRST; }
     const h = path.join(tmp, 'e.h');
     const values = (body) => {
       fs.writeFileSync(h, `#define BASE 40\ntypedef enum { ${body} } Kind;\n`);
-      return runSmp(['import-c', h, '--json']);
+      return runSmp(['import-c', h]);
     };
     const ok = values('A = BASE, B, C = A, D');
-    assert.match(ok.stdout.replace(/\s/g, ''), /A\D+40\D+B\D+41\D+C\D+40\D+D\D+41/, ok.stdout);
+    assert.deepEqual(ok.stdout.match(/const [ABCD]: i32 = -?\d+/g), ['const A: i32 = 40', 'const B: i32 = 41', 'const C: i32 = 40', 'const D: i32 = 41'], ok.stdout);
     const bad = values('A = sizeof(int), B');
     assert.match(bad.stdout + bad.stderr, /FFI002/);
   },
