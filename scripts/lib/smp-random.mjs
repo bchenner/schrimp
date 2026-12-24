@@ -308,8 +308,13 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
   function cond(sc, d) {
     if (cfg.logic && d > 0 && R.chance(0.3)) return { k: 'logic', op: R.pick(['&&', '||']), l: cond(sc, d - 1), r: cond(sc, d - 1), ty: 'bool' };
     if (d > 0 && R.chance(0.05)) return { k: 'not', x: cond(sc, d - 1), ty: 'bool' };
-    const l = anyExpr(sc, d);
-    return { k: 'cmp', op: R.pick(['<', '<=', '>', '>=', '==', '!=']), l, r: expr(sc, l.ty, Math.min(d, 1)), ty: 'bool' };
+    let l = anyExpr(sc, d);
+    const op = R.pick(['<', '<=', '>', '>=', '==', '!=']);
+    const r = expr(sc, l.ty, Math.min(d, 1));
+    // `i > 3000000000` for an `i` between two literals: with no type on either side they are `i32`, and one does not fit.
+    const large = (e) => (e.k === 'lit' ? isInt(e.ty) && BigInt.asIntN(32, e.v) !== e.v : Object.values(e).flat().some((x) => x && typeof x === 'object' && large(x)));
+    if (isInt(l.ty) && !typed(l) && !typed(r) && (large(l) || large(r))) l = cast(l, l.ty);
+    return { k: 'cmp', op, l, r, ty: 'bool' };
   }
 
   function block(sc, depth, loops, n) {
@@ -439,9 +444,11 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
       return { k: 'let', name: t.name, mut: false, ty: a.ty, e };
     };
     const body = [];
-    for (let n = R.range(2, 4); n > 0; n--) {
+    // A statement in between may give one of the names to something else.
+    const hidden = (x) => x && inner.findLast((y) => y.name === x.name) !== x;
+    for (let n = R.range(2, 4); n > 0 && !hidden(p) && !hidden(r) && !hidden(a); n--) {
       const s = R.chance(0.3) ? rounds() : one();
-      body.push(s.k !== 'let' && R.chance(0.2) ? { k: 'if', c: cond(sc, 1), t: [s], e: null } : s);
+      body.push(s.k !== 'let' && R.chance(0.2) ? { k: 'if', c: cond(inner, 1), t: [s], e: null } : s);
       if (R.chance(0.3)) body.push(...stmt(inner, Math.min(depth, 1), loops));
     }
     const fits = { k: 'cmp', op: '<', l: cast(v(p), 'usize'), r: { k: 'limit', what: 'max', args: [len(a), num('usize', far + (r ? 4 : 0))], ty: 'usize' }, ty: 'bool' };
