@@ -100,3 +100,21 @@ pub fn put_in_part(mut xs: []u32) u32 req xs.len > 2 { put(mut xs[0..2], 1, 9); 
 @verify(bounds)
 //= copied([4, 5, 6], 2) -> 6
 pub fn copied(xs: []u32, i: usize) u32 req i < xs.len { let v: Vec[u32] = copy(xs); ret v[i]; }
+// A remainder by a number, of an element and of a negative number.
+@verify(bounds, arith)
+//= bucket([5, 6, 7, 8], [9, 258], 1) -> 7
+pub fn bucket(hist: []u32, xs: []u32, i: usize) u32 req hist.len >= 4 && i < xs.len { ret hist[(xs[i] % 4) as usize]; }
+@verify(bounds, arith)
+//= top_bits([5, 6, 7, 8], [4294967295], 0) -> 8
+pub fn top_bits(hist: []u32, xs: []u32, i: usize) u32 req hist.len >= 4 && i < xs.len { ret hist[(xs[i] >> 30) as usize]; }
+@verify(bounds, arith)
+//= around([1, 2, 3, 4, 5, 6, 7], -7) -> 1
+//= around([1, 2, 3, 4, 5, 6, 7], 7) -> 7
+pub fn around(xs: []u32, k: i32) u32 req xs.len > 6 { ret xs[(k % 4 + 3) as usize]; }
+@verify(bounds, arith)
+//= positive([1, 2, 3], 5) -> 3
+//= positive([1, 2, 3], -5) -> 0
+pub fn positive(xs: []u32, k: i32) u32 req xs.len > 2 { let m = k % 3; if m < 0 { ret 0; } ret xs[m as usize]; }
+@verify(bounds, arith)
+//= bits([1, 2, 3, 4, 5, 6, 7, 8], 200) -> 211
+pub fn bits(xs: []u32, a: u8) u8 req xs.len > 7 { let k = 5 | 2; if a > 200 { ret 0; } ret a + (8 | 2) + (xs[k] % 7) as u8; }

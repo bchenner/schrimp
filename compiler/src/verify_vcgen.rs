@@ -2091,6 +2091,12 @@ impl<'a> VcGen<'a> {
 
     /// `|` and `^`: the solver has no term for them, but it can know how large the result gets.
     fn bit_op(&mut self, op: BinOp, x: Term, y: Term, w: Option<IntWidth>) -> Term {
+        // The bits of two numbers do not depend on how many of them the type has.
+        if let (Term::Const(a), Term::Const(b)) = (&x, &y)
+            && let (Some(a), Some(b)) = (a.to_i128(), b.to_i128())
+        {
+            return Term::Const(ExactInt::from_i128(if op == BinOp::BitOr { a | b } else { a ^ b }));
+        }
         let (r, new) = self.known(format!("{} {x:?} {y:?}", op.as_str()), if op == BinOp::BitOr { "bitor" } else { "bitxor" }, w);
         if let (Term::Var(v), true, true) = (&r, new, w.is_some_and(IntWidth::is_unsigned)) {
             let mut all = vec![Formula::Le(r.clone(), Term::add(x.clone(), y.clone()))];
