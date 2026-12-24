@@ -16,6 +16,7 @@ mod comptime_eval;
 mod db;
 mod fmt;
 mod grammar;
+mod harmless;
 mod hoist;
 mod lexer;
 mod lockfile;

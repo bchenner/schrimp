@@ -15,6 +15,10 @@
 //! is wrong: the access may sit under a condition, or after a `break`, and never run. An `assert!`
 //! there would stop a correct program. With two copies, `--release` traps exactly when debug does.
 //!
+//! There is no second copy for an access that every iteration makes (`HoistPlan::must`): if its largest
+//! index is out of bounds, the last iteration is sure to trap, so the program stops before the loop. See
+//! `Scanner::is_certain` for what "sure" takes.
+//!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
 //! lose their check, and each was proved from names that nothing in the body can rebind or write.
 //! The same goes for the overflow checks of the index arithmetic (`HoistPlan::fits`): `Scanner::cover`
@@ -179,6 +183,8 @@ pub struct HoistCheck {
 pub struct HoistPlan {
     /// Tests to make once before the loop. All must hold for the unchecked copy to run.
     pub tests: Vec<LoopTest>,
+    /// Tests of `Below` and `Fits` that only fail when an iteration of the loop is going to trap.
+    pub must: Vec<LoopTest>,
     /// The accesses those tests cover, and the index each one uses.
     pub spans: HashMap<(usize, usize), HoistCheck>,
     /// Arithmetic in those indexes that cannot leave its type then.
@@ -202,8 +208,10 @@ pub struct HoistInput<'a> {
     /// Cover `xs[i]` in `for i in 0..xs.len` too: LLVM does not see that it is in bounds once codegen has
     /// cut the loop into blocks.
     pub in_blocks: bool,
-    /// The integer type of a name from outside the body, if it is known to have one.
+    /// The integer type of the loop variable or a name from outside the body, if it is known to have one.
     pub int_type_of: &'a dyn Fn(&str) -> Option<IntTy>,
+    /// The body comes to an end, and nobody outside the program sees how much of it ran before a trap.
+    pub harmless: bool,
 }
 
 struct Access {
@@ -216,6 +224,8 @@ struct Access {
     cover: Cover,
     /// May be skipped in an iteration that starts.
     conditional: bool,
+    /// When a test of this access fails, the last iteration traps if it makes the access.
+    certain: bool,
 }
 
 /// What `Scanner::cover` finds out about the steps of an index.
@@ -227,6 +237,8 @@ struct Cover {
     /// The names from outside the body.
     names: BTreeSet<String>,
     subtracts: bool,
+    /// A test can fail although no step of the index traps and the index is in bounds.
+    doubtful: bool,
 }
 
 /// The loop's tests, with one constant for each group of indexes that differ in nothing else.
@@ -286,6 +298,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
 
     let mut plan = HoistPlan::default();
     let mut tests = Tests::default();
+    let mut must = Tests::default();
     for a in accesses {
         if dup.contains(&a.span) || (inp.done)(&a.span) {
             continue;
@@ -309,6 +322,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
                 continue;
             }
         }
+        let tests = if a.certain && inp.harmless && !leaves_early { &mut must } else { &mut tests };
         let first = a.index.minus(a.lanes - 1);
         if first.subtracts() {
             tests.add(LoopTest::NotNegative(first));
@@ -323,7 +337,14 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
         plan.fits.extend(a.cover.fits);
         plan.spans.insert(a.span, HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: a.index, lanes: a.lanes });
     }
-    plan.tests = tests.list();
+    let implied = |t: &LoopTest| match t {
+        LoopTest::Below { index, ty, slice } => {
+            must.below.get(&(slice.clone(), index.terms.clone(), ty.clone())).is_some_and(|k| *k >= index.konst)
+        }
+        _ => false,
+    };
+    plan.tests = tests.list().into_iter().filter(|t| !implied(t)).collect();
+    plan.must = must.list();
     (!plan.spans.is_empty()).then_some(plan)
 }
 
@@ -535,7 +556,29 @@ impl<'a> Scanner<'a> {
         let mut cover = Cover::default();
         let ty = self.type_of(at, scope);
         if (index.terms.is_empty() || ty.is_some()) && self.cover(at, scope, true, &mut cover).is_some() {
-            self.accesses.push(Access { slice: s.clone(), span, index, ty, lanes, cover, conditional: self.conditional });
+            let certain = !self.conditional && self.is_certain(&index, ty.as_ref(), lanes, &cover);
+            self.accesses.push(Access { slice: s.clone(), span, index, ty, lanes, cover, conditional: self.conditional, certain });
+        }
+    }
+
+    /// Whether a failed test means that the last iteration traps, in this access or on the way to its index.
+    /// The tests are about sums of products of names. They are exact when no name is negative, nothing is
+    /// taken away or cut off, and no step is larger than the index: numbers too large for the tests are
+    /// also too large for an index.
+    fn is_certain(&self, index: &Poly, ty: Option<&OfType>, lanes: i64, cover: &Cover) -> bool {
+        let never_negative = |n: &String| {
+            (self.inp.int_type_of)(n).is_some_and(|t| !t.is_signed())
+                || n == self.inp.loop_var && matches!(self.inp.start.kind, ExprKind::Int(n) if n >= 0)
+        };
+        // The last lane may not fit the type of the first one's index.
+        let holds_last_lane = lanes == 1 || self.int_type(ty).is_some_and(IntTy::holds_lengths) || index.terms.is_empty();
+        !cover.doubtful && !index.subtracts() && holds_last_lane && cover.names.iter().all(never_negative)
+    }
+
+    fn int_type(&self, ty: Option<&OfType>) -> Option<IntTy> {
+        match ty? {
+            OfType::Var(n) => (self.inp.int_type_of)(n),
+            OfType::Named(n) => IntTy::named(n),
         }
     }
 
@@ -610,6 +653,8 @@ impl<'a> Scanner<'a> {
                     if !bounded {
                         out.tests.push(self.fits(e, scope)?);
                     }
+                    let (from, to) = (self.int_type(self.type_of(x, scope).as_ref()), self.int_type(self.type_of(e, scope).as_ref()));
+                    out.doubtful |= !matches!((from, to), (Some(from), Some(to)) if from.values().hi <= to.limits().hi);
                     self.cover(x, scope, false, out)
                 }
                 _ => Some(()),
@@ -626,6 +671,7 @@ impl<'a> Scanner<'a> {
                 out.tests.push(LoopTest::NotNegative(value));
             }
             out.subtracts = true;
+            out.doubtful = true;
             out.fits.push(span);
             self.cover(l, scope, false, out)?;
             return self.cover(r, scope, true, out);
@@ -634,12 +680,20 @@ impl<'a> Scanner<'a> {
             out.tests.push(self.fits(e, scope)?);
         }
         if *op == BinOp::Shl {
+            // Bits that do not fit are dropped without a trap.
+            out.doubtful = true;
             return self.cover(l, scope, true, out);
         }
         out.fits.push(span);
         for (part, other) in [(l, r), (r, l)] {
             // `(a + b) * c` is smaller than `a + b` when `c` is zero.
             let part_is_less = *op == BinOp::Add || matches!(other.kind, ExprKind::Int(n) if n > 0);
+            let is_leaf = match &part.kind {
+                ExprKind::Int(_) => true,
+                ExprKind::Ident(n) => self.let_at(n, scope).is_none(),
+                _ => false,
+            };
+            out.doubtful |= !part_is_less && !is_leaf;
             self.cover(part, scope, part_is_less, out)?;
         }
         Some(())

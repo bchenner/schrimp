@@ -5,6 +5,7 @@ use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
 use crate::ast_walk::{ParamUse, Visit, callee_name, comptime_fns_called, mentions, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
+use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, plan_sums};
@@ -84,6 +85,7 @@ pub fn emit_rust_with_source(
         hoisted: HashMap::new(),
         no_hoist: false,
         quiet_fns: Rc::new(quiet_fns(prog)),
+        harmless: Rc::new(Harmless::new(prog)),
         nums: NumEnv::new(prog),
         fits_proved: HashSet::new(),
         plain_arith: false,
@@ -508,6 +510,7 @@ struct RustGen {
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
     quiet_fns: Rc<QuietFns>,
+    harmless: Rc<Harmless>,
     /// Integer types and value bounds of the names in scope.
     nums: NumEnv,
     /// Arithmetic that a proof or a test before the loop showed to fit its type.
@@ -1637,14 +1640,15 @@ impl RustGen {
             return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_measured(head, from, body, &m));
         }
         let plan = self.plan_hoist(head, body, false).unwrap_or_default();
-        if plan.tests.is_empty() && sums.sums.is_empty() {
+        if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() {
             self.emit_loop(head, &head.from, &head.to, body);
         } else {
             self.emit_copies(head, body, plan, &sums, |g, from| g.emit_loop(head, from, "__smp_end", body));
         }
     }
 
-    /// Two copies of a loop: `fast` when the tests before it hold, else one with every check.
+    /// Two copies of a loop: `fast` when the tests before it hold, else one with every check. Tests that
+    /// only fail when the loop is going to trap stop the program right away, and need no second copy.
     fn emit_copies(&mut self, head: &ForHead, body: &Block, plan: HoistPlan, sums: &SumPlan, fast: impl FnOnce(&mut Self, &str)) {
         self.line("{");
         self.indent += 1;
@@ -1656,7 +1660,7 @@ impl RustGen {
         };
         self.line(&format!("let __smp_end = ({});", head.to));
         let mut tests: Vec<String> = Vec::new();
-        if !plan.tests.is_empty() {
+        if !plan.tests.is_empty() || !plan.must.is_empty() {
             self.line(&format!(
                 "let __smp_last = {}(__smp_end);",
                 if head.inclusive { "__smp_wide" } else { "__smp_wide_before" }
@@ -1666,7 +1670,17 @@ impl RustGen {
                 let first = if from_name { "__smp_wide(__smp_start)".to_string() } else { format!("({} as SmpWide)", from) };
                 self.line(&format!("let __smp_first = {};", first));
             }
-            if from_name {
+            if !plan.must.is_empty() {
+                self.line(&format!("if {} {} __smp_end {{", from, if head.inclusive { "<=" } else { "<" }));
+                self.indent += 1;
+                for t in &plan.must {
+                    let stop = self.hoist_must(t, head.var);
+                    self.line(&stop);
+                }
+                self.indent -= 1;
+                self.line("}");
+            }
+            if from_name && !plan.tests.is_empty() {
                 tests.push("__smp_nonneg(__smp_start)".to_string());
             }
             tests.extend(plan.tests.iter().map(|t| self.hoist_test(t, head.var)));
@@ -1886,6 +1900,7 @@ impl RustGen {
             lanes_of: &|name| self.nums.lanes_of(name),
             in_blocks,
             int_type_of: &|name| self.nums.int_type_of(name),
+            harmless: self.harmless.block(body),
         })
     }
 
@@ -1975,14 +1990,32 @@ impl RustGen {
         terms.chain(konst).reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t)).unwrap_or_else(|| "0".to_string())
     }
 
-    /// Rust text of a test before a loop. `__smp_first` and `__smp_last` are the ends of the loop variable.
-    fn hoist_test(&self, t: &LoopTest, loop_var: &str) -> String {
-        let largest = |p: &Poly| (self.hoist_side(p, 1, loop_var, "__smp_last"), self.hoist_side(p, -1, loop_var, "__smp_first"));
-        let of_type = |ty: &OfType| match ty {
+    /// Rust text of a value with a type, for the runtime functions that look at its type only.
+    fn of_type(&self, ty: &OfType, loop_var: &str) -> String {
+        match ty {
             OfType::Var(v) if v == loop_var => "__smp_end".to_string(),
             OfType::Var(v) => self.read_name(v),
             OfType::Named(n) => format!("(0 as {})", rust_type(&TypeExpr::Named(n.clone(), Vec::new()), ParamMode::Move)),
-        };
+        }
+    }
+
+    /// Rust text that stops the program when a test of `HoistPlan::must` fails.
+    fn hoist_must(&self, t: &LoopTest, loop_var: &str) -> String {
+        let last = |p: &Poly| self.hoist_side(p, 1, loop_var, "__smp_last");
+        match t {
+            LoopTest::Below { index, ty, slice } => {
+                let ty = ty.as_ref().filter(|_| !index.terms.is_empty()).map_or("0usize".to_string(), |t| self.of_type(t, loop_var));
+                format!("__smp_must_index({}, {}, {}.len(), {:?});", last(index), ty, slice, slice)
+            }
+            LoopTest::Fits { value, ty } => format!("__smp_must_fit({}, {});", last(value), self.of_type(ty, loop_var)),
+            LoopTest::NotNegative(_) | LoopTest::NameNotNegative(_) => unreachable!("see `Scanner::is_certain`"),
+        }
+    }
+
+    /// Rust text of a test before a loop. `__smp_first` and `__smp_last` are the ends of the loop variable.
+    fn hoist_test(&self, t: &LoopTest, loop_var: &str) -> String {
+        let largest = |p: &Poly| (self.hoist_side(p, 1, loop_var, "__smp_last"), self.hoist_side(p, -1, loop_var, "__smp_first"));
+        let of_type = |ty: &OfType| self.of_type(ty, loop_var);
         match t {
             LoopTest::Below { index, ty, slice } => {
                 let Some(ty) = ty.as_ref().filter(|_| !index.terms.is_empty()) else {
@@ -2558,6 +2591,7 @@ impl RustGen {
             hoisted: self.hoisted.clone(),
             no_hoist: self.no_hoist,
             quiet_fns: self.quiet_fns.clone(),
+            harmless: self.harmless.clone(),
             nums: self.nums.clone(),
             fits_proved: self.fits_proved.clone(),
             plain_arith: self.plain_arith,

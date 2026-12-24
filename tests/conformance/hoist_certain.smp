@@ -1,0 +1,94 @@
+mod hoist_certain;
+// A loop whose every iteration reads `xs[i]` has no checked copy: the program stops before it when the last
+// index is out of bounds. That must never happen to a loop that would have gone well.
+
+//= every_round([1, 2, 3], 3) -> 6
+//= every_round([1, 2, 3], 4) -> trap
+//= every_round([], 0) -> 0
+//= every_round([], 1) -> trap
+pub fn every_round(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[i]; } ret s; }
+//= up_to([1, 2, 3], 2) -> 6
+//= up_to([1, 2, 3], 3) -> trap
+pub fn up_to(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..=n { s += xs[i]; } ret s; }
+//= no_round([1], 7, 7) -> 0
+//= no_round([1], 9, 7) -> 0
+//= no_round([1], 0, 1) -> 1
+//= no_round([1], 0, 2) -> trap
+pub fn no_round(xs: []u32, from: usize, to: usize) u32 { let mut s: u32 = 0; for i in from..to { s += xs[3 * i]; } ret s; }
+//= no_round_inclusive([1], 9, 7) -> 0
+//= no_round_inclusive([1, 2], 0, 1) -> 3
+//= no_round_inclusive([1, 2], 1, 2) -> trap
+pub fn no_round_inclusive(xs: []u32, from: u32, to: u32) u32 { let mut s: u32 = 0; for i in from..=to { s += xs[i as usize]; } ret s; }
+
+// Not in every round, or not in the last one.
+//= sometimes([5, 6], 4) -> 11
+pub fn sometimes(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { if i < 2 { s += xs[i]; } } ret s; }
+//= right_side([5, 6], 4) -> 2
+pub fn right_side(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { if i < 2 && xs[i] > 0 { s += 1; } } ret s; }
+//= after_cont([5, 6], 4) -> 11
+pub fn after_cont(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { if i > 1 { cont; } s += xs[i]; } ret s; }
+//= stops_early([5, 0, 9], 9) -> 5
+//= stops_early([5, 1, 9], 9) -> trap
+pub fn stops_early(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { if xs[i] == 0 { break; } s += xs[i]; } ret s; }
+//= returns_early([5, 0, 9], 9) -> 5
+//= returns_early([5, 1, 9], 9) -> trap
+pub fn returns_early(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[i]; if s == 5 && xs[i + 1] == 0 { ret s; } } ret 0; }
+//= in_an_inner_loop([1, 2], 5, 0) -> 0
+//= in_an_inner_loop([1, 2], 2, 1) -> 3
+//= in_an_inner_loop([1, 2], 3, 1) -> trap
+pub fn in_an_inner_loop(xs: []u32, n: usize, m: usize) u32 { let mut s: u32 = 0; for i in 0..n { for k in 0..m { s += xs[i]; } } ret s; }
+fn pick(xs: []u32, i: usize) u32 { if i < xs.len { ret xs[i]; } ret 100; }
+//= through_a_function([1, 2], [7, 8, 9], 3) -> 127
+//= through_a_function([1, 2], [7, 8], 3) -> trap
+pub fn through_a_function(xs: []u32, ys: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += pick(xs, i) + ys[i]; } ret s; }
+
+// The test before the loop is about whole numbers, and the program computes with types.
+//= times_zero([1, 2, 3], 4000000000, 0) -> 6
+//= times_zero([1, 2, 3], 1, 1) -> trap
+//= times_zero([1, 2, 3, 4, 5], 1, 1) -> 12
+pub fn times_zero(xs: []u32, y: u32, w: u32) u32 { let mut s: u32 = 0; for x in 0..3 { s += xs[((y + 1) * w + x) as usize]; } ret s; }
+//= let_times_zero([1, 2, 3], 4000000000, 0) -> 6
+//= let_times_zero([1, 2, 3], 4294967295, 0) -> trap
+pub fn let_times_zero(xs: []u32, y: u32, w: u32) u32 { let mut s: u32 = 0; for x in 0..3 { let o = y + 1; s += xs[(o * w + x) as usize]; } ret s; }
+//= cut_by_a_cast([1, 2, 3], 256) -> 6
+//= cut_by_a_cast([1, 2, 3], 255) -> trap
+pub fn cut_by_a_cast(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[((i + k) as u8) as usize]; } ret s; }
+//= cut_by_usize([1, 2, 3], 4294967296n) -> 6
+//= cut_by_usize([1, 2, 3], 4294967297n) -> trap
+pub fn cut_by_usize(xs: []u32, k: u64) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[(i + k) as usize]; } ret s; }
+//= negative_twice([1, 2, 3, 4], -1, -1) -> 9
+//= negative_twice([1, 2, 3, 4], -1, 1) -> trap
+pub fn negative_twice(xs: []u32, a: i32, b: i32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[(a * b + i) as usize]; } ret s; }
+//= bits_that_drop([1, 2, 3], 268435456) -> 6
+//= bits_that_drop([1, 2, 3], 1) -> trap
+pub fn bits_that_drop(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[((k << 4) + i) as usize]; } ret s; }
+//= there_and_back([1, 2, 3], 4294967290) -> 6
+//= there_and_back([1, 2, 3], 4294967294) -> trap
+pub fn there_and_back(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[((i + k) - k) as usize]; } ret s; }
+//= mirrored([1, 2, 3], 3) -> 321
+//= mirrored([1, 2, 3], 4) -> trap
+pub fn mirrored(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s = s * 10 + xs[n - 1 - i]; } ret s; }
+//= too_large_for_u8([1, 2, 3, 4, 5, 6], 3) -> 9
+//= too_large_for_u8([1, 2, 3, 4, 5, 6], 200) -> trap
+pub fn too_large_for_u8(xs: []u32, n: u8) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[(i * 2) as usize]; } ret s; }
+//= last_lane(300, 250, 254) -> 4
+//= last_lane(255, 250, 254) -> trap
+pub fn last_lane(len: usize, from: u8, to: u8) f32 { let xs: Vec[f32] = vec_filled(0.25, len); let mut s: f32 = 0.0; for i in from..to { s += F32x4::load(xs, i as usize).hsum(); } ret s; }
+
+// Lists of a fixed length, and loops that always run.
+//= small([1, 2, 3, 4], 0) -> 10
+//= small([1, 2, 3, 4], 1) -> trap
+pub fn small(xs: []u32, at: usize) u32 { let mut t: [u32; 4] = [0; 4]; for k in 0..4 { t[k] = xs[at + k]; } let mut s: u32 = 0; for k in 0..4 { s += t[k]; } ret s; }
+//= constant_index([1, 2], 3) -> 6
+//= constant_index([1], 0) -> 0
+//= constant_index([1], 1) -> trap
+pub fn constant_index(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[1]; } ret s; }
+//= rows_of_three([1, 2, 3, 4, 5, 6], 2) -> 21
+//= rows_of_three([1, 2, 3, 4, 5, 6], 3) -> trap
+pub fn rows_of_three(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { let o = 3 * i; for k in 0..3 { s += xs[o + k]; } } ret s; }
+//= stores(4, 4, [0, 0, 0, 0]) -> 6; out=[0, 1, 2, 3]
+//= stores(5, 4, [0, 0, 0, 0]) -> trap
+pub fn stores(n: usize, m: usize, mut out: []u32) u32 { for i in 0..n { out[i] = i as u32; } let mut s: u32 = 0; for i in 0..m { s += out[i]; } ret s; }
+//= both_kinds([1, 2, 3], [9], 3) -> 15
+//= both_kinds([1, 2], [9], 3) -> trap
+pub fn both_kinds(xs: []u32, ys: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[i]; if i < ys.len { s += ys[i]; } } ret s; }

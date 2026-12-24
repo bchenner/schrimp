@@ -242,6 +242,10 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
 #[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+// For an access that every iteration makes: a last index that does not fit is a trap that is sure to come.
+#[inline(always)] fn __smp_must_index<T: SmpInt>(last: SmpWide, of_type: T, len: usize, slice: &str) { if !__smp_index_fits(last, of_type, len) { __smp_loop_index(slice, last, len) } }
+#[inline(always)] fn __smp_must_fit<T: SmpInt>(last: SmpWide, of_type: T) { if !__smp_value_fits(last, 0, of_type) { __smp_overflow("compute an index") } }
+#[cold] #[inline(never)] fn __smp_loop_index(slice: &str, last: SmpWide, len: usize) -> ! { panic!("index out of bounds: the loop goes up to `{}[{}]` but the length is {}", slice, last, len) }
 // The same for an index of `plus - minus`; a side of `SMP_WIDE_MAX` stands for a value that is not known.
 #[inline(always)] fn __smp_index_within<T: SmpInt>(plus: SmpWide, minus: SmpWide, of_type: T, len: usize) -> bool { __smp_value_fits(plus, minus, of_type) && plus < len as SmpWide + minus }
 #[inline(always)] fn __smp_value_fits<T: SmpInt>(plus: SmpWide, minus: SmpWide, _of_type: T) -> bool { plus < SMP_WIDE_MAX && minus < SMP_WIDE_MAX && plus <= T::MAX_WIDE + minus }
