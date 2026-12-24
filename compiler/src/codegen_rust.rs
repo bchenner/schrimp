@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
@@ -15,6 +16,7 @@ use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
+use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
 use crate::typeck::{Ty, closure_block};
@@ -40,20 +42,6 @@ impl EmitKind {
 }
 
 pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
-    emit_rust_with_source(prog, kind, release, "", "")
-}
-
-pub fn emit_rust_with_file(prog: &Program, kind: EmitKind, release: bool, source_file: &str) -> String {
-    emit_rust_with_source(prog, kind, release, source_file, "")
-}
-
-pub fn emit_rust_with_source(
-    prog: &Program,
-    kind: EmitKind,
-    release: bool,
-    source_file: &str,
-    source_text: &str,
-) -> String {
     let mut verify_reports: HashMap<String, FnVerificationReport> = HashMap::new();
     let mut unchecked_entry_fns: HashSet<String> = HashSet::new();
     let mut implied: HashMap<String, Vec<Contract>> = HashMap::new();
@@ -63,7 +51,7 @@ pub fn emit_rust_with_source(
             if !f.sig.is_gpu && fn_needs_verification(f) && !f.sig.attrs.iter().any(|a| a.name == "lemma") {
                 implied.insert(f.sig.name.clone(), implied_reqs(f, &p_idx));
                 if release {
-                    let rep = verify_cpu_fn(f, &p_idx, source_text, SolverBackend::Builtin);
+                    let rep = verify_cpu_fn(f, &p_idx, SolverBackend::Builtin);
                     if rep.all_proved() && rep.used_req_for_bounds_proof && f.sig.type_params.is_empty() {
                         unchecked_entry_fns.insert(f.sig.name.clone());
                     }
@@ -80,7 +68,7 @@ pub fn emit_rust_with_source(
         indent: 0,
         kind,
         release,
-        source_file: source_file.to_string(),
+        files: prog.files.clone(),
         fn_params: HashMap::new(),
         fn_type_params: HashMap::new(),
         fn_rets: HashMap::new(),
@@ -329,19 +317,31 @@ fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
 }
 
-/// The start of `impl SmpInspect for` a struct or enum of the program.
-fn inspect_impl(name: &str, tps: &[TypeParam]) -> String {
+/// The start of `impl SmpInspect for` a struct or enum of the program, or of another trait.
+fn impl_for(of: &str, name: &str, tps: &[TypeParam]) -> String {
     if tps.is_empty() {
-        return format!("impl SmpInspect for {}", name);
+        return format!("impl {} for {}", of, name);
     }
-    let with_inspect = |t: &TypeParam| TypeParam { bounds: t.bounds.iter().cloned().chain(["SmpInspect".to_string()]).collect(), ..t.clone() };
-    let bounds = format_rust_type_params(&tps.iter().map(with_inspect).collect::<Vec<_>>());
+    let with_bound = |t: &TypeParam| TypeParam { bounds: t.bounds.iter().cloned().chain([of.to_string()]).collect(), ..t.clone() };
+    let bounds = format_rust_type_params(&tps.iter().map(with_bound).collect::<Vec<_>>());
     let names: Vec<&str> = tps.iter().map(|t| t.name.as_str()).collect();
-    format!("impl{} SmpInspect for {}<{}>", bounds, name, names.join(", "))
+    format!("impl{} {} for {}<{}>", bounds, of, name, names.join(", "))
 }
 
 fn value_derives(attrs: &[Attr]) -> &'static str {
     if is_copy_decl(attrs) { "#[derive(Clone, Copy, Debug, PartialEq)]" } else { "#[derive(Clone, Debug, PartialEq)]" }
+}
+
+/// The struct with this `derive` line in front. Rust's own `Debug` would show a longer name than the source has.
+pub fn with_debug(files: &Sources, derive: &str, name: &str, tps: &[TypeParam], fields: &[&str]) -> String {
+    let plain = files.plain(name);
+    if plain == name {
+        return derive.to_string();
+    }
+    let fields: String = fields.iter().map(|f| format!(".field(\"{0}\", &self.{0})", f)).collect();
+    let body = format!("f.debug_struct(\"{}\"){}.finish()", plain, fields);
+    let head = impl_for("std::fmt::Debug", name, tps);
+    format!("{} {{ fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ {} }} }} {}", head, body, derive.replace("Debug, ", ""))
 }
 
 fn is_ffi_scalar_sig(sig: &FnSig) -> bool {
@@ -564,7 +564,7 @@ struct RustGen {
     indent: usize,
     kind: EmitKind,
     release: bool,
-    source_file: String,
+    files: Arc<Sources>,
     fn_params: HashMap<String, Vec<Param>>,
     fn_type_params: HashMap<String, HashSet<String>>,
     fn_rets: HashMap<String, TypeExpr>,
@@ -742,7 +742,7 @@ impl RustGen {
         let lints = "unconditional_panic, arithmetic_overflow, unused, unused_comparisons, non_snake_case, non_camel_case_types, non_upper_case_globals, while_true, private_interfaces, unreachable_pub, missing_docs, clippy::all, clippy::pedantic";
         let module = match self.kind {
             EmitKind::Module { .. } => {
-                let name = module_ident(&self.source_file);
+                let name = module_ident(self.files.files.first().map_or("", |f| &f.path));
                 self.line("// One module without crate-level attributes, an allocator or a `main`: use it with `mod` or `include!`.");
                 self.line(&format!("#[allow({})]", lints));
                 self.line("#[rustfmt::skip]");
@@ -811,6 +811,7 @@ impl RustGen {
     }
 
     /// The public face of a module: the program's `pub` items and the runtime types in their signatures.
+    /// Those of another file are types that a host needs for the items of this one.
     fn emit_reexports(&mut self, prog: &Program, module: &str, runtime: &str) {
         let mut names: Vec<&str> = Vec::new();
         let mut types = String::new();
@@ -844,6 +845,12 @@ impl RustGen {
             }))
             .collect();
         runtime_types.sort_unstable();
+        let mut taken: HashSet<String> = names.iter().chain(&runtime_types).map(|n| n.to_string()).collect();
+        let with_plain_name = |n: &&str| match self.files.plain(n) {
+            plain if plain != *n && taken.insert(plain.to_string()) => format!("{} as {}", n, plain),
+            _ => n.to_string(),
+        };
+        let names: Vec<String> = names.iter().map(with_plain_name).collect();
         self.line("#[allow(unused_imports)]");
         self.line(&format!("pub use self::{}::smp_user::{{{}}};", module, names.join(", ")));
         if !runtime_types.is_empty() {
@@ -898,10 +905,11 @@ impl RustGen {
     }
 
     fn emit_struct(&mut self, s: &StructDecl) {
-        if s.open_rest.is_none() {
-            self.line("#[repr(C)]");
-        }
-        self.line(value_derives(&s.attrs));
+        let repr = if s.open_rest.is_none() { format!("#[repr(C)]\n{}", "    ".repeat(self.indent)) } else { String::new() };
+        let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+        let all: Vec<&str> = fields.iter().copied().chain(s.open_rest.iter().map(|r| r.name.as_str())).collect();
+        let derives = with_debug(&self.files, &(repr + value_derives(&s.attrs)), &s.name, &s.type_params, &all);
+        self.line(&derives);
         let vis = if s.is_pub { "pub " } else { "" };
         let tps = format_rust_type_params(&s.type_params);
         self.line(&format!("{}struct {}{} {{", vis, s.name, tps));
@@ -931,9 +939,9 @@ impl RustGen {
             }
             self.inspect_impls.push_str(&format!(
                 "{} {{ fn smp_inspect(&self) -> String {{ let parts: Vec<String> = vec![{}]; format!(\"{}{{{{{}}}}}\", parts.join(\", \")) }} }}\n",
-                inspect_impl(&s.name, &s.type_params),
+                impl_for("SmpInspect", &s.name, &s.type_params),
                 fmt_parts.join(", "),
-                s.name,
+                self.files.plain(&s.name),
                 "{}"
             ));
         }
@@ -1050,7 +1058,9 @@ impl RustGen {
         // Emit `@soa` Soa_<Name> contiguous Structure-of-Arrays container if annotated
         if s.attrs.iter().any(|a| a.name == "soa") && s.type_params.is_empty() && s.open_rest.is_none() {
             let soa_name = format!("Soa_{}", s.name);
-            self.line("#[derive(Clone, Debug, PartialEq, Default)]");
+            let fields: &[&str] = if fields.is_empty() { &["__len"] } else { &fields };
+            let derives = with_debug(&self.files, "#[derive(Clone, Debug, PartialEq, Default)]", &soa_name, &[], fields);
+            self.line(&derives);
             self.line(&format!("{}struct {} {{", vis, soa_name));
             self.indent += 1;
             for f in &s.fields {
@@ -1119,7 +1129,7 @@ impl RustGen {
             None => format!("Self::{0} => \"{0}\".to_string()", v.name),
         });
         let body = if e.variants.is_empty() { "String::new()".to_string() } else { format!("match self {{ {} }}", arms.collect::<Vec<_>>().join(", ")) };
-        self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", inspect_impl(&e.name, &e.type_params), body));
+        self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", impl_for("SmpInspect", &e.name, &e.type_params), body));
         self.line("");
     }
 
@@ -1214,7 +1224,7 @@ impl RustGen {
         let implied = self.implied_reqs.get(&f.sig.name).cloned().unwrap_or_default();
         for c in f.sig.contracts.iter().chain(&implied).filter(|c| c.kind == ContractKind::Req) {
             let cond = self.expr_str(&c.expr);
-            self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, f.sig.name));
+            self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, self.files.plain(&f.sig.name)));
         }
         self.nums.assume_reqs(f);
         if has_fast_internal {
@@ -1337,7 +1347,8 @@ impl RustGen {
                 let cond = self.expr_str(&c.expr);
                 self.line(&format!(
                     "assert!({}, \"Schrimp postcondition failed in {}\");",
-                    cond, f.sig.name
+                    cond,
+                    self.files.plain(&f.sig.name)
                 ));
             }
             if f.sig.ret != TypeExpr::Void {
@@ -1402,7 +1413,7 @@ impl RustGen {
         self.line(&format!(
             "pub {}extern \"C\" fn {}({}){} {{",
             if slices.is_empty() { "" } else { "unsafe " },
-            sig.name,
+            self.files.plain(&sig.name),
             c_params.join(", "),
             ret_str
         ));
@@ -2320,16 +2331,12 @@ impl RustGen {
                                 ExprKind::Str(s) => format!("{:?}", s),
                                 _ => self.expr_str(&a1.expr),
                             };
-                            return format!(
-                                "__smp_inspect_check({:?}, {}, {}, true, &({}), {})",
-                                self.source_file, a1.expr.span.start, a1.expr.span.end, val_str, exp_str
-                            );
+                            let (file, at) = self.files.local(a1.expr.span);
+                            return format!("__smp_inspect_check({:?}, {}, {}, true, &({}), {})", file.path, at.start, at.end, val_str, exp_str);
                         } else {
-                            let ins = expr.span.end.saturating_sub(1);
-                            return format!(
-                                "__smp_inspect_check({:?}, {}, {}, false, &({}), \"\")",
-                                self.source_file, ins, ins, val_str
-                            );
+                            let (file, at) = self.files.local(expr.span);
+                            let ins = at.end.saturating_sub(1);
+                            return format!("__smp_inspect_check({:?}, {}, {}, false, &({}), \"\")", file.path, ins, ins, val_str);
                         }
                     }
                     if (name == "buggify" || name == "dst_fault") && self.release && self.kind != EmitKind::TestRunner {
@@ -2964,7 +2971,7 @@ impl RustGen {
             indent: 0,
             kind: self.kind,
             release: self.release,
-            source_file: self.source_file.clone(),
+            files: self.files.clone(),
             fn_params: self.fn_params.clone(),
             fn_type_params: self.fn_type_params.clone(),
             fn_rets: self.fn_rets.clone(),

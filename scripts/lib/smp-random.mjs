@@ -505,6 +505,15 @@ export function printProgram(prog) {
   return `mod fuzz;\n${[...prog.helpers, ...prog.fns].map(fn).join('\n')}${consts.join('')}`;
 }
 
+/// The same program as two files: the helpers in `shared.smp`, next to private functions with the names of the first file.
+export function printInTwoFiles(prog) {
+  const names = prog.helpers.map((h) => h.name);
+  const shared = printProgram({ ...prog, helpers: [], fns: prog.helpers.map((h) => ({ ...h, pub: true })), traps: [] });
+  const others = prog.fns.map((f) => `fn ${f.name}() bool { ret true; }\n`).join('');
+  const text = printProgram({ ...prog, helpers: [] });
+  return [names.length ? text.replace('\n', `\nuse shared::{${names.join(', ')}};\n`) : text, shared.replace('mod fuzz;', 'mod shared;') + others];
+}
+
 // ---- interpreter ------------------------------------------------------------------------------
 
 class Trap extends Error {}

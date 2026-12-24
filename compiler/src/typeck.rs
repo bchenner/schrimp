@@ -11,7 +11,7 @@
 //! on purpose, so only its variable names are checked.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::abilities::{Can, Runtime, of_runtime_type};
 use crate::array_lens::ARRAY_LENGTH;
@@ -21,6 +21,8 @@ use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lexer::lex;
 use crate::parser::Parser;
+use crate::resolver::IMPORT_BY_NAME;
+use crate::sources::Sources;
 use crate::span::{Applicability, Diagnostic, Span};
 
 pub const UNDEFINED_VARIABLE: &str = "NAM001";
@@ -464,6 +466,7 @@ struct EnumInfo {
 }
 
 struct World {
+    files: Arc<Sources>,
     names: Names,
     fns: HashMap<String, Sig>,
     structs: HashMap<String, StructInfo>,
@@ -501,6 +504,7 @@ impl World {
         }
 
         let mut w = World {
+            files: prog.files.clone(),
             names,
             fns: HashMap::new(),
             structs: HashMap::new(),
@@ -571,7 +575,7 @@ impl World {
 pub fn check_types(prog: &Program) -> TypeInfo {
     let world = World::new(prog);
     let mut info = TypeInfo::default();
-    for (i, item) in prog.items.iter().enumerate() {
+    for item in &prog.items {
         let mut c = Checker::new(&world);
         let owner = c.item(item);
         if let Some(name) = owner {
@@ -584,30 +588,9 @@ pub fn check_types(prog: &Program) -> TypeInfo {
             info.types.insert(name, types);
         }
         c.diags.sort_by_key(|d| d.span.start);
-        if i >= prog.imported {
-            info.diags.append(&mut c.diags);
-        } else {
-            // The span is an offset in the other file: show the import instead.
-            let name = item_name(item);
-            let by_name = prog.uses.iter().find(|u| u.names.contains(&name));
-            let at = by_name.or(prog.uses.first()).map_or(Span::new(0, 0), |u| u.span);
-            for d in c.diags {
-                let msg = format!("in imported `{}`: {}", name, d.message);
-                info.diags.push(Diagnostic::error(&d.code, msg, at, "run `smp check` on the imported file"));
-            }
-        }
+        info.diags.append(&mut c.diags);
     }
     info
-}
-
-fn item_name(item: &Item) -> String {
-    match item {
-        Item::Fn(f) => f.sig.name.clone(),
-        Item::Struct(s) => s.name.clone(),
-        Item::Enum(e) => e.name.clone(),
-        Item::Const(c) => c.name.clone(),
-        _ => String::new(),
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1094,8 +1077,12 @@ impl<'w> Checker<'w> {
         if !self.reported.insert((code.to_string(), format!("{}{}", what, name))) {
             return;
         }
-        let near = closest(name, others);
-        let label = match (&near, hint) {
+        let w = self.w;
+        // The exact name in a file that is imported from says more than one that looks like it.
+        let is_item = matches!(code, UNDEFINED_VARIABLE | UNDEFINED_FUNCTION | UNDEFINED_TYPE);
+        let import = w.files.how_to_import(span, name).filter(|_| is_item);
+        let near = closest(name, others.filter_map(|n| w.files.seen_from(span, n))).filter(|_| import.is_none());
+        let label = match (&near, import.or(hint)) {
             (Some(n), _) => format!("did you mean `{}`?", n),
             (None, Some(h)) => h,
             (None, None) => "no such name is in scope here".to_string(),
@@ -2599,7 +2586,10 @@ impl<'w> Checker<'w> {
     }
 
     fn path(&mut self, segs: &[String], span: Span) -> Ty {
-        let [name, last] = segs else { return Ty::Unknown };
+        let [name, last] = segs else {
+            self.path_root(segs, span);
+            return Ty::Unknown;
+        };
         let at = Span::new(span.end.saturating_sub(last.len()), span.end);
         if let ("Option", "None") = (name.as_str(), last.as_str()) {
             return Ty::Option(Box::new(self.fresh(Kind::Any)));
@@ -2617,17 +2607,24 @@ impl<'w> Checker<'w> {
             (Ty::Float(_), "EPSILON" | "INFINITY" | "NEG_INFINITY" | "NAN" | "MIN_POSITIVE") => return ty,
             _ => {}
         }
-        self.path_root(name, span);
+        self.path_root(segs, span);
         Ty::Unknown
     }
 
-    /// `Foo::bar` where `Foo` looks like a type but is not one. Lower case names are modules.
-    fn path_root(&mut self, name: &str, span: Span) {
-        if name.starts_with(|c: char| c.is_ascii_uppercase())
-            && !is_known_type(name, &self.tps, &self.w.names)
-            && !self.w.from_outside(name)
-        {
-            self.undefined_type(name, span, Some(Span::new(span.start, span.start + name.len())));
+    /// `Foo::bar` where `Foo` is not a type. In lower case it looks like the name of a file.
+    fn path_root(&mut self, segs: &[String], span: Span) {
+        let [name, .., last] = segs else { return };
+        if is_known_type(name, &self.tps, &self.w.names) || self.w.from_outside(name) || matches!(name.as_str(), "std" | "core" | "alloc") {
+            return;
+        }
+        if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            if segs.len() == 2 {
+                self.undefined_type(name, span, Some(Span::new(span.start, span.start + name.len())));
+            }
+        } else {
+            let file = segs[..segs.len() - 1].join("::");
+            let hint = format!("write `use {}::{{{}}};` at the top of the file, and then `{}` alone", file, last, last);
+            self.report(IMPORT_BY_NAME, format!("`{}::{}` is not a way to use something from another file", file, last), span, hint);
         }
     }
 
@@ -2714,9 +2711,7 @@ impl<'w> Checker<'w> {
             return Ty::Never;
         }
         self.maybe_diverged |= std;
-        if segs.len() == 2 {
-            self.path_root(&segs[0], path_span);
-        }
+        self.path_root(segs, path_span);
         Ty::Unknown
     }
 

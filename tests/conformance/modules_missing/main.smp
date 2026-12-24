@@ -1,0 +1,7 @@
+//! reject MOD002 at main.smp:7
+//! reject IMP002 at main.smp:5
+//! reject IMP003 at main.smp:6
+//! reject IMP001 at shared.smp:1
+use shared::{nothing};
+use shared::{hidden};
+use nowhere::{f};

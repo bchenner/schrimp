@@ -9,6 +9,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { runRustc, runSmp } from './lib/smp-wasm.mjs';
 
@@ -22,6 +23,21 @@ function build(dir, ...args) {
   const r = runSmp(['build', SRC, '-o', out, ...args]);
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   return { out, warnings: r.stderr };
+}
+// Writes a program of several files; `run` does a command on the first one.
+function program(dir, files) {
+  const out = path.join(tmp, dir);
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(out, name)), { recursive: true });
+    fs.writeFileSync(path.join(out, name), text);
+  }
+  const src = path.join(out, Object.keys(files)[0]);
+  const run = (command, ...args) => {
+    const r = runSmp(command === 'query' ? [command, args[0], src, ...args.slice(1)] : [command, src, ...args]);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    return r;
+  };
+  return { out, src, run };
 }
 function rustc(...args) {
   const r = runRustc(args);
@@ -406,6 +422,145 @@ gpu fn mix(xs: []u32, ks: []i32, mut out: []u32) {
     assert.match(text, /<<= ?u32\(ks\[/);
     assert.match(text, /h &= /);
     assert.match(text, /h %= /);
+  },
+
+  'imports: two kernels that share a file, in one crate with --extern-c'() {
+    const { out } = program('share', {
+      'shared.smp': `mod shared;
+pub struct Rng3 { state: u32, step: u32 }
+pub struct Inner { at: u32 }
+const START: u32 = 5;
+fn mix(a: u32, b: u32) u32 { ret a * 31 + b; }
+pub fn next(mut r: Rng3) u32 { r.state = mix(r.state, r.step); ret r.state; }
+pub fn rng(step: u32) Rng3 { ret Rng3 { state: START, step: step }; }
+pub fn sin3(x: f64) f64 { ret x.sin() * 3.0; }
+pub fn nobody(x: u32) u32 { let i = Inner { at: x }; ret i.at; }
+`,
+      'gain.smp': `mod gain;
+use shared::{sin3, rng, next};
+fn mix(a: f64, b: f64) f64 { ret a + b; }
+pub fn gain(xs: []f64, mut out: []f64) { for i in 0..xs.len { out[i] = mix(sin3(xs[i]), 1.0); } }
+pub fn dice(step: u32) u32 { let mut r = rng(step); ret next(mut r); }
+`,
+      'noise.smp': `mod noise;
+use shared::{Rng3, next, sin3};
+pub fn noise(seed: u32) u32 { let mut r = Rng3 { state: seed, step: 2 }; ret next(mut r); }
+pub fn step(r: Rng3) Rng3 { let mut q = copy(r); let x = next(mut q); q.step = x; ret q; }
+pub fn wave(x: f64) f64 { ret sin3(x); }
+`,
+    });
+    const text = {};
+    for (const k of ['gain', 'noise']) {
+      const r = runSmp(['build', path.join(out, `${k}.smp`), '-o', out, '--target=rust-module', '--extern-c', '--release']);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      text[k] = fs.readFileSync(path.join(out, `${k}.rs`), 'utf8');
+      // What nobody calls is not there, and what is there keeps to itself.
+      assert.doesNotMatch(text[k], /nobody|Inner/);
+    }
+    assert.doesNotMatch(text.gain, /pub use[^;]*(Rng3|sin3|next)/);
+    fs.writeFileSync(path.join(out, 'lib.rs'), `#![deny(warnings)]
+      #[path = "gain.rs"] pub mod gain;
+      #[path = "noise.rs"] pub mod noise;
+      #[no_mangle] pub extern "C" fn host_fn() -> u32 {
+        let r: noise::Rng3 = noise::step(&noise::Rng3 { state: 1, step: 2 });
+        r.state + r.step + gain::dice(3) + noise::noise(4)
+      }`);
+    const wasm = path.join(out, 'host.wasm');
+    rustc('--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-O', path.join(out, 'lib.rs'), '-o', wasm);
+    assert.deepEqual(wasmExports(wasm), ['dice', 'gain', 'host_fn', 'noise', 'wave']);
+    const { exports: e } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(wasm)));
+    assert.deepEqual([e.dice(3), e.noise(4), e.host_fn()], [158, 126, 33 + 33 + 158 + 126]);
+    assert.ok(Math.abs(e.wave(0.5) - Math.sin(0.5) * 3) < 1e-12);
+  },
+
+  'imports: a rust-module says which files it was made from'() {
+    const files = { 'k.smp': 'mod k;\nuse lib::one::{one};\npub fn two() u32 { ret one() + 1; }\n', 'lib/one.smp': 'pub fn one() u32 { ret 1; }\n' };
+    const first = (more = {}) => {
+      const { out, run } = program('stale', { ...files, ...more });
+      run('build', '--target=rust-module', '-o', out);
+      return fs.readFileSync(path.join(out, 'k.rs'), 'utf8').split('\n')[0];
+    };
+    const line = first();
+    const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+    assert.ok(line.includes(`made from k.smp (sha256 ${hash(files['k.smp'])}), lib/one.smp (sha256 ${hash(files['lib/one.smp'])}) by`), line);
+    assert.notEqual(first({ 'lib/one.smp': 'pub fn one() u32 { ret 2; }\n' }), line);
+    assert.equal(first(), line);
+  },
+
+  'imports: a library exports the functions of the file that is built'() {
+    const { out, run } = program('exports', {
+      'k.smp': 'mod k;\nuse shared::{twice, Peak, peak};\npub fn four() u32 { ret twice(2); }\npub fn top(xs: []f32) Peak { ret peak(xs); }\n',
+      'shared.smp': 'pub struct Peak { at: u32, value: f32 }\npub fn twice(x: u32) u32 { ret x * 2; }\n'
+        + 'pub fn peak(xs: []f32) Peak { ret Peak { at: twice(1), value: xs[0] }; }\npub fn nobody(x: u32) u32 { ret x; }\n',
+    });
+    run('build', '--target=wasm', '-o', out);
+    const names = wasmExports(path.join(out, 'k.wasm'));
+    assert.ok(names.includes('four'), names.join());
+    for (const n of names) assert.doesNotMatch(n, /twice|peak|nobody|shared/);
+    run('build', '--target=py', '-o', path.join(out, 'py'));
+    fs.writeFileSync(path.join(out, 'py/host.py'), 'import k\nassert k.four() == 4\nassert not hasattr(k, "twice") and not hasattr(k, "nobody")\n');
+    const r = spawnSync(python, [path.join(out, 'py/host.py')], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  },
+
+  'imports: fix changes the file it was given, and names the other one'() {
+    const shared = 'pub fn count(n: u32) u32 { let c: u32 = 0; c += n; ret c; }\n';
+    const { out, src, run } = program('fix', { 'k.smp': 'mod k;\nuse shared::{count};\npub fn f(n: u32) u32 { let d: u32 = 1; d += count(n); ret d; }\n', 'shared.smp': shared });
+    const said = JSON.parse(run('fix', '--apply-safe', '--json').stdout);
+    assert.match(fs.readFileSync(src, 'utf8'), /let mut d: u32 = 1; d \+= count\(n\)/);
+    assert.equal(fs.readFileSync(path.join(out, 'shared.smp'), 'utf8'), shared);
+    assert.deepEqual(said.other_files.map((f) => path.basename(f)), ['shared.smp']);
+    assert.equal(runSmp(['fix', path.join(out, 'shared.smp'), '--apply-safe']).status, 0);
+    assert.equal(runSmp(['check', src]).status, 0);
+  },
+
+  'imports: test --update writes each snapshot into its own file'() {
+    const { out, src, run } = program('snapshots', {
+      'k.smp': 'mod k;\nuse shared::{seen};\ntest both { seen(4); inspect(seen(1) + 1, "old"); }\n',
+      'shared.smp': '// A longer first line, so that no place is the same in both files.\npub fn seen(x: u32) u32 { inspect(x > 0, "old"); ret x * 2; }\n',
+    });
+    run('test', '--update');
+    assert.match(fs.readFileSync(src, 'utf8'), /^mod k;\nuse shared::\{seen\};\ntest both \{ seen\(4\); inspect\(seen\(1\) \+ 1, "3"\); \}\n$/);
+    assert.match(fs.readFileSync(path.join(out, 'shared.smp'), 'utf8'), /in both files\.\npub fn seen\(x: u32\) u32 \{ inspect\(x > 0, "true"\); ret x \* 2; \}\n$/);
+    assert.match(run('test').stdout, /"passed":1,"failed":0/);
+  },
+
+  'imports: test, verify and query look at the right file'() {
+    const { out, src, run } = program('tools', {
+      'k.smp': `mod k;
+use shared::{half, get};
+@verify(bounds) pub fn first(xs: []u32) u32 req xs.len > 0 { ret get(xs, 0); }
+@verify(arith) pub fn mine(x: u32) u32 req x < 10 { ret x + half(4); }
+test halves { assert(half(8) == 4, "half of 8"); }
+`,
+      'shared.smp': `mod shared;
+// A comment, so that lines differ from the other file.
+@verify(bounds) pub fn get(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+@verify(arith) pub fn half(x: u32) u32 ens result <= x { ret x / 2; }
+test of_the_other_file { assert(false, "runs only with its own file"); }
+`,
+    });
+    assert.match(run('test').stdout, /"passed":1,"failed":0/);
+    assert.equal(runSmp(['test', path.join(out, 'shared.smp')]).status, 1);
+
+    // Goals of the other file name it, and their places are in it.
+    const { goals } = JSON.parse(run('query', 'goals').stdout.replace(/^[^{]*/, ''));
+    const of = (f) => goals.filter((g) => (g.fn ?? g.function) === f);
+    assert.ok(goals.length, 'no goals');
+    for (const g of of('get')) assert.ok(g.file?.endsWith('shared.smp') && g.line === 3, JSON.stringify(g));
+    for (const g of of('first')) assert.ok(g.file === undefined && g.line === 3, JSON.stringify(g));
+
+    // The certificate holds the hash of every file, and its root covers them.
+    run('verify', `--emit-bundle=${path.join(out, 'cert')}`);
+    const cert = path.join(out, 'cert/k.smp.cert.json');
+    const { imported_sources: files } = JSON.parse(fs.readFileSync(cert, 'utf8'));
+    assert.equal(files.length, 1);
+    assert.equal(files[0].sha256, createHash('sha256').update(fs.readFileSync(path.join(out, 'shared.smp'))).digest('hex'));
+    const audit = () => spawnSync(python, [path.join(ROOT, 'scripts/verify-cert.py'), cert], { encoding: 'utf8' });
+    const good = audit();
+    assert.equal(good.status, 0, good.stdout + good.stderr);
+    fs.writeFileSync(cert, fs.readFileSync(cert, 'utf8').replace(files[0].sha256, '0'.repeat(64)));
+    assert.notEqual(audit().status, 0);
   },
 
   'import-c: an enum value it cannot compute is an error, a named constant is not'() {

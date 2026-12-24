@@ -1,0 +1,1 @@
+pub fn base(x: u32) u32 { ret x + 10; }

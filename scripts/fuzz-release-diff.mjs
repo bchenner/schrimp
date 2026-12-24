@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Invalid, genArgs, genProgram, interpreter, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
+import { Invalid, genArgs, genProgram, interpreter, printInTwoFiles, printProgram, rng, printTraps, smallerFn } from './lib/smp-random.mjs';
 import { fuzzVerified } from './lib/smp-verify-fuzz.mjs';
 import { WasmModule, buildWasm, buildWasmModuleHost, parseExports, runSmp, sameOutcome, show, showOutcome } from './lib/smp-wasm.mjs';
 
@@ -39,6 +39,7 @@ if (opt.verify) {
 const CALLS_PER_FN = 12;
 const MAX_SHRINK_BUILDS = 120;
 
+const texts = (prog) => (prog.inTwoFiles ? printInTwoFiles(prog) : [printProgram(prog)]);
 let builds = 0;
 // Builds `prog` in each mode and makes every call. Returns the first disagreement, or null.
 function check(prog, calls, modes, stats) {
@@ -49,8 +50,9 @@ function check(prog, calls, modes, stats) {
   const dir = path.join(tmp, `p${builds++}`);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'fuzz.smp');
-  const src = printProgram(prog);
+  const [src, shared] = texts(prog);
   fs.writeFileSync(file, src);
+  if (shared) fs.writeFileSync(path.join(dir, 'shared.smp'), shared);
   const sigs = parseExports(src);
   try {
     for (const mode of modes) {
@@ -133,12 +135,14 @@ for (; programs < PROGRAMS && Date.now() < deadline; programs++) {
   const seed = SEED + programs;
   const R = rng(seed);
   let prog = genProgram(R, FNS);
+  // Every third program is two files, which must change nothing.
+  prog.inTwoFiles = seed % 3 === 0;
   const inputs = prog.fns.flatMap((f) => Array.from({ length: CALLS_PER_FN }, () => [f.name, genArgs(R, f, prog.cfg)]));
   let fail = check(prog, inputs, MODES, calls);
   if (!fail) continue;
   failed++;
   if (!opt['no-shrink']) ({ prog, fail } = shrink(prog, fail, inputs));
-  const text = printProgram(prog);
+  const text = texts(prog).join('\n// ---- shared.smp\n');
   if (opt.keep) {
     fs.mkdirSync(opt.keep, { recursive: true });
     fs.writeFileSync(path.join(opt.keep, `seed${seed}.smp`), text);

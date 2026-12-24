@@ -1,0 +1,5 @@
+use base::{base};
+fn mix(x: u32) u32 { ret base(x) + 11; }
+pub struct Pair { a: u32, b: u32 }
+pub fn through_right(x: u32) u32 { ret mix(x); }
+pub fn swapped(p: Pair) Pair { ret Pair { a: p.b, b: p.a }; }

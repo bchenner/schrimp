@@ -677,6 +677,7 @@ fn canonical_contracts(contracts: &[Contract]) -> HashSet<String> {
                 span: c.span,
             })],
             imported: 0,
+            files: Default::default(),
         };
         let compact = format_program(&dummy, FmtMode::Compact);
         set.insert(format!("{}:{}", c.kind.as_kw(), compact));
@@ -2322,7 +2323,7 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
         }
     }
     for (name, span) in names.locals.into_iter().chain(names.others) {
-        if RUST_WORDS.contains(&name.as_str()) {
+        if RUST_WORDS.contains(&&*prog.files.plain(&name)) {
             diags.push(Diagnostic::error(
                 "NAM007",
                 format!("`{}` cannot be a name: it is a word of Rust, which Schrimp code is compiled to", name),

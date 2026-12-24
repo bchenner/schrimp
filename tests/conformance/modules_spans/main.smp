@@ -1,0 +1,21 @@
+mod spans; use other::{read2, sum2, add2};
+// The functions of the other file stand at the same bytes as the ones here. Here everything is proved, so a
+// release build leaves tests out. There nothing is, and every test has to stay.
+@verify(bounds) pub fn read1(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+pub fn sum1(xs: []u32, ys: []u32) u32 { let mut s: u32 = 0; for i in 0..xs.len { s ^= xs[i]; } ret s; }
+@verify(arith) pub fn add1(x: u32) u32 req x < 10 { ret x + 1; }
+
+//= read1([5, 6], 1) -> 6
+//= read1([5, 6], 2) -> trap
+//= read([5, 6], 1) -> 6
+//= read([5, 6], 2) -> trap
+pub fn read(xs: []u32, i: usize) u32 { ret read2(xs, i); }
+//= sum1([5, 6], [1, 2, 3]) -> 3
+//= sum([5, 6], [1, 2]) -> 3
+//= sum([5, 6], [1, 2, 3]) -> trap
+pub fn sum(xs: []u32, ys: []u32) u32 { ret sum2(xs, ys); }
+//= add1(9) -> 10
+//= add1(10) -> trap
+//= add(10) -> 11
+//= add(4294967295) -> trap
+pub fn add(x: u32) u32 { ret add2(x); }

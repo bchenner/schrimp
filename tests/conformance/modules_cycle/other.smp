@@ -1,0 +1,2 @@
+use main::{g};
+pub fn f(x: u32) u32 { ret g(x); }

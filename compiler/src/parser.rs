@@ -230,6 +230,7 @@ impl Parser {
             uses,
             items,
             imported: 0,
+            files: Default::default(),
         }
     }
 
@@ -1866,9 +1867,17 @@ mod tests {
 
     fn sources() -> Vec<(String, String)> {
         let mut paths = Vec::new();
-        for dir in ["tests/conformance", "examples", "benchmarks", "stdlib/verified"] {
-            let files = std::fs::read_dir(format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), dir)).expect("the folder is there");
-            paths.extend(files.map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "smp")));
+        let mut dirs: Vec<_> = ["tests/conformance", "examples", "benchmarks", "stdlib/verified"]
+            .map(|dir| std::path::PathBuf::from(format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), dir)))
+            .into();
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).expect("the folder is there").map(|f| f.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "smp") {
+                    paths.push(path);
+                }
+            }
         }
         paths.sort();
         paths.into_iter().map(|p| (p.display().to_string(), std::fs::read_to_string(&p).unwrap())).collect()

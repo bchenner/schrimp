@@ -66,7 +66,7 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
     // Compile-time code is gone before Rust sees the program, and so are the functions only it calls.
     let not_written = |f: &FnDecl| f.sig.is_comptime && !called.contains(&f.sig.name) && !(f.sig.is_pub && returned_slice_has_owner(&f.sig));
     let mut out = Ownership::default();
-    for (i, item) in prog.items.iter().enumerate() {
+    for item in &prog.items {
         let (name, body, sig) = match item {
             Item::Fn(f) if !f.sig.is_gpu && !has(&f.sig.attrs, "lemma") && !not_written(f) => (f.sig.name.clone(), &f.body, Some(&f.sig)),
             Item::Test(t) => (format!("test {}", t.name), &t.body, None),
@@ -84,13 +84,11 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
         b.passed_on = names_passed_on(body);
         b.function(body, sig);
         let mut diags = b.finish();
-        if !types.with_errors.contains(&name) && i >= prog.imported {
+        if !types.with_errors.contains(&name) {
             diags.sort_by_key(|d| d.span.start);
             out.diags.append(&mut diags);
         }
-        if i >= prog.imported {
-            out.copied.extend(b.copied);
-        }
+        out.copied.extend(b.copied);
         out.ref_arms.insert(name.clone(), b.ref_arms);
         out.taking.insert(name, b.taking);
     }

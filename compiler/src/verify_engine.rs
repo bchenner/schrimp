@@ -369,7 +369,6 @@ fn store_cached_v2(key: &str, e: &CachedEntryV2) {
 /// Proof Cache v2!
 pub fn verify_program_v2(
     prog: &Program,
-    src: &str,
     diags: &mut Vec<Diagnostic>,
     use_cache: bool,
     backend: SolverBackend,
@@ -454,7 +453,7 @@ pub fn verify_program_v2(
         uncached_cpu
             .iter()
             .map(|(f, key)| {
-                let mut r = verify_cpu_fn(f, &p_idx, src, backend);
+                let mut r = verify_cpu_fn(f, &p_idx, backend);
                 r.proof_key_sha256 = key.clone();
                 r
             })
@@ -469,7 +468,7 @@ pub fn verify_program_v2(
                 let p_ref = &p_idx;
                 s.spawn(move || {
                     for (local_i, (f, key)) in slice.iter().enumerate() {
-                        let mut r = verify_cpu_fn(f, p_ref, src, backend);
+                        let mut r = verify_cpu_fn(f, p_ref, backend);
                         r.proof_key_sha256 = key.clone();
                         out_chunk[local_i] = Some(r);
                     }
@@ -482,7 +481,7 @@ pub fn verify_program_v2(
     // Emit diagnostics & populate proof cache v2 for newly verified CPU functions
     let mut fresh_map: HashMap<String, FnVerificationReport> = HashMap::new();
     for r in fresh_cpu {
-        emit_cpu_report_diagnostics(&r, diags);
+        emit_cpu_report_diagnostics(&r, &p_idx, diags);
         if use_cache && r.all_proved() && !r.vacuous_req {
             let witnesses: Vec<(usize, usize, String, String, bool)> = r
                 .proved_bounds_witnesses
@@ -619,7 +618,7 @@ pub fn verify_program_v2(
     }
 }
 
-pub fn emit_cpu_report_diagnostics(r: &FnVerificationReport, diags: &mut Vec<Diagnostic>) {
+pub fn emit_cpu_report_diagnostics(r: &FnVerificationReport, idx: &ProgramIndex<'_>, diags: &mut Vec<Diagnostic>) {
     if r.vacuous_req {
         diags.push(Diagnostic::error(
             "VAC001",
@@ -627,7 +626,7 @@ pub fn emit_cpu_report_diagnostics(r: &FnVerificationReport, diags: &mut Vec<Dia
                 "function `{}` has unsatisfiable (vacuous) `req` preconditions — every postcondition would be vacuously true",
                 r.fn_name
             ),
-            Span::new(0, 0),
+            idx.fns.get(&r.fn_name).map_or(Span::new(0, 0), |f| f.sig.span),
             "check for contradictory `req` clauses (e.g. `req x > 10 && x < 5`)",
         ));
     }
@@ -683,13 +682,13 @@ pub fn emit_cpu_report_diagnostics(r: &FnVerificationReport, diags: &mut Vec<Dia
 }
 
 /// Fast strict-check hook used by `smp check`: verifies all `@verify`/`@total`/`@lemma`/`ens` CPU fns.
-pub fn check_cpu_verification_v2(prog: &Program, src: &str, diags: &mut Vec<Diagnostic>) {
+pub fn check_cpu_verification_v2(prog: &Program, diags: &mut Vec<Diagnostic>) {
     let p_idx = ProgramIndex::build(prog);
     for item in &prog.items {
         if let Item::Fn(f) = item {
             if !f.sig.is_gpu && fn_needs_verification(f) {
-                let r = verify_cpu_fn(f, &p_idx, src, SolverBackend::Builtin);
-                emit_cpu_report_diagnostics(&r, diags);
+                let r = verify_cpu_fn(f, &p_idx, SolverBackend::Builtin);
+                emit_cpu_report_diagnostics(&r, &p_idx, diags);
             }
         }
     }
@@ -801,7 +800,6 @@ pub fn format_v2_verify_json(
 pub fn format_query_goals_json(
     prog: &Program,
     file: &str,
-    src: &str,
     fn_filter: Option<&str>,
     backend: SolverBackend,
 ) -> String {
@@ -818,13 +816,16 @@ pub fn format_query_goals_json(
                 continue;
             }
             if let Some(flt) = fn_filter {
-                if f.sig.name != flt {
+                if prog.files.plain(&f.sig.name) != flt {
                     continue;
                 }
             }
-            let rep = verify_cpu_fn(f, &p_idx, src, backend);
+            let rep = verify_cpu_fn(f, &p_idx, backend);
+            let (at, _) = prog.files.local(f.sig.span);
+            let in_file = if prog.files.in_entry(f.sig.span) { String::new() } else { format!("\"file\":{},", json_str(&at.path)) };
             for ob in &rep.obligations {
                 total += 1;
+                let (_, span) = prog.files.local(ob.span);
                 let (status_str, solver_str, extra_field) = match &ob.status {
                     SmtStatus::Proved { unsat_core, solver } => {
                         proved += 1;
@@ -854,16 +855,17 @@ pub fn format_query_goals_json(
                 };
                 let hyps_j: Vec<String> = ob.hypotheses.iter().map(|h| json_str(h)).collect();
                 goals_json.push(format!(
-                    "{{\"id\":{},\"fn\":{},\"kind\":{},\"code\":{},\"label\":{},\"line\":{},\"col\":{},\"span\":[{},{}],\"expr\":{},\"status\":{},\"solver\":{},\"relied_on_req\":{},\"vc_smt2_sha256\":{},\"hypotheses\":[{}],\"goal\":{},\"hint\":{},{}}}",
+                    "{{\"id\":{},\"fn\":{},{}\"kind\":{},\"code\":{},\"label\":{},\"line\":{},\"col\":{},\"span\":[{},{}],\"expr\":{},\"status\":{},\"solver\":{},\"relied_on_req\":{},\"vc_smt2_sha256\":{},\"hypotheses\":[{}],\"goal\":{},\"hint\":{},{}}}",
                     json_str(&ob.id),
                     json_str(&ob.fn_name),
+                    in_file,
                     json_str(ob.kind.as_str()),
                     json_str(&ob.code),
                     json_str(&ob.label),
                     ob.cert.line,
                     ob.cert.col,
-                    ob.span.start,
-                    ob.span.end,
+                    span.start,
+                    span.end,
                     json_str(&ob.expr_text),
                     json_str(status_str),
                     json_str(solver_str),
@@ -879,16 +881,17 @@ pub fn format_query_goals_json(
                 total += 1;
                 open += 1;
                 goals_json.push(format!(
-                    "{{\"id\":{},\"fn\":{},\"kind\":\"totality\",\"code\":\"TOT001\",\"status\":\"open\",\"goal\":{},\"hint\":\"add `decreases <expr>` or remove panicking calls\"}}",
+                    "{{\"id\":{},\"fn\":{},{}\"kind\":\"totality\",\"code\":\"TOT001\",\"status\":\"open\",\"goal\":{},\"hint\":\"add `decreases <expr>` or remove panicking calls\"}}",
                     json_str(&format!("{}#tot", f.sig.name)),
                     json_str(&f.sig.name),
+                    in_file,
                     json_str(&tv.message)
                 ));
             }
         }
     }
 
-    format!(
+    let json = format!(
         "{{\"file\":{},\"elapsed_us\":{},\"summary\":{{\"total\":{},\"proved\":{},\"open\":{}}},\"goals\":[{}]}}",
         json_str(file),
         t0.elapsed().as_micros(),
@@ -896,7 +899,8 @@ pub fn format_query_goals_json(
         proved,
         open,
         goals_json.join(",")
-    )
+    );
+    prog.files.show(&json).into_owned()
 }
 
 // ============================================================================

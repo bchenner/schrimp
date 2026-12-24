@@ -27,7 +27,9 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `NAM001–006` | Undefined variable / function / method / field / type / enum variant | Use the suggested name, declare it, or import it with `use mod::{name};` |
 | `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
-| `NAM009` | Two functions, constants, types, fields, variants or parameters with one name | Rename one of them |
+| `NAM009` | Two functions, constants, types, fields, variants or parameters with one name, also an own item and an imported one | Rename one of them |
+| `IMP004` | `use shared;`, `use shared::twice;` or `shared::twice(x)` | List the name, `use shared::{twice};`, and use it alone: `twice(x)` |
+| `IMP002–003` | An imported name that the file does not have, or has without `pub` | Use one of the names the hint lists, or mark the item `pub` in its file |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
 | `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..` |
@@ -141,7 +143,24 @@ pub fn peak(xs: []f32) f32 {
 - Use `a * b + c`; `fma` rounds once on every target and is slow software without FMA hardware.
 - A plain loop over slices with no branch and no `f32` sum is often vectorized by LLVM already: measure with `node scripts/bench-simd.mjs` before you write it by hand.
 
-## 5. Multi-Target Build Cheat Sheet
+## 5. Several Files
+```schrimp
+// shared.smp
+pub struct Rng3 { state: u32 }
+pub fn next(mut r: Rng3) u32 { r.state = mix(r.state); ret r.state; }
+fn mix(x: u32) u32 { ret x.wrapping_mul(31) ^ 7; } // private: no other file sees it
+
+// kernel.smp, in the same folder (`use lib::shared::{..}` for lib/shared.smp)
+use shared::{Rng3, next};
+fn mix(a: f32, b: f32) f32 { ret a * 0.5 + b; } // no clash
+pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); }
+```
+
+- Check, build and test the kernel file; the imported file comes along. Its own `test` blocks need `smp test shared.smp`.
+- A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
+- A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
+
+## 6. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`
 - Browser/Node Wasm (`+simd128`): `smp build mod.smp --target=wasm --release -o out`
 - Rust module for another crate (safe functions over slices, no allocator, no `main`): `smp build mod.smp --target=rust-module [--extern-c] -o src`, then `mod mod_name;`
