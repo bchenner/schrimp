@@ -208,10 +208,10 @@ impl Types<'_> {
         }
     }
 
-    /// Numbers, `bool`s and vectors, and what is made of them.
+    /// Values that borrow nothing. Text is a `String` where it is a part of something.
     fn is_plain(&self, t: &Ty) -> bool {
         match t {
-            Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Bool => true,
+            Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Bool | Ty::Str | Ty::Param(_) => true,
             Ty::Vec(t) | Ty::Array(t, _) | Ty::Option(t) => self.is_plain(t),
             Ty::Result(t, e) => self.is_plain(t) && self.is_plain(e),
             Ty::Named(n, args) if args.is_empty() && simd_type(n).is_some() => true,

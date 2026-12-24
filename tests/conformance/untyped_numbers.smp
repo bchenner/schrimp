@@ -48,3 +48,12 @@ pub fn cast_from_a_block(k: u32) u32 {
     let c = { let x = k; 300 } as u8;
     ret if a == b && c == 44 { (match k { 5 => -1, _ => 1 }) as u32 } else { 0 };
 }
+struct Beside[A, B] { left: A, right: B }
+// The type of the number is known from a later line, also beside text or a `T`.
+//= beside_text("ab") -> 15
+pub fn beside_text(s: str) u32 { let w = Beside { left: copy(s), right: 47 >> 4 }; let k = w.right.pow(2); let r: u32 = w.right; ret k * r + r * r + w.left.len as u32 + 1; }
+fn beside_a_t[T](move x: T) u64 { let w = Beside { left: x, right: 6 }; let k = w.right.pow(2); let r: u64 = w.right; ret k + r; }
+//= beside_a_parameter() -> 42n
+pub fn beside_a_parameter() u64 { ret beside_a_t("a"); }
+//= in_a_map("a") -> 12n
+pub fn in_a_map(s: str) u64 { let mut m = DetMap::new(); m.insert(copy(s), 3); let k = m.get_or(s, 1).pow(2); let r: DetMap[str, u64] = m; ret k + r.get_or(s, 1); }

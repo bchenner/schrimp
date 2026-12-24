@@ -2922,7 +2922,9 @@ impl<'w> Checker<'w> {
                 };
                 let params = payload.into_iter().map(|p| ("value".to_string(), p)).collect();
                 let sig = Sig { tps: vec![], bounds: vec![], params, ret: ty };
-                return self.apply(&segs.join("::"), &sig, &[], args, span);
+                let ty = self.apply(&segs.join("::"), &sig, &[], args, span);
+                self.made.push((span, format!("`{}(..)`", segs.join("::")), ty.clone()));
+                return ty;
             }
             // `F16::from_f32(x)`, `Vec::new()`, `Soa_Rec::new()`
             let me = match self.lower(&TypeExpr::Named(name.clone(), vec![])) {
