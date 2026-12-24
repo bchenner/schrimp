@@ -1,4 +1,4 @@
-//! reject TYP009 x10
+//! reject TYP009 x11
 mod types_not_told;
 
 pub fn a_list() usize { let v = vec_new(); ret v.len; }
@@ -24,3 +24,5 @@ pub fn fine() u32 {
     if w != vec_new() || count([o, None]) != 2 || made() != w { ret 0; }
     ret v[0] as u32;
 }
+enum Either[L, R] { Left(L), Right(R), Neither }
+pub fn a_variant() bool { ret Either::Neither == Either::Neither; }

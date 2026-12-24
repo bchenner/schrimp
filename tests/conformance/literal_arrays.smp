@@ -1,0 +1,18 @@
+mod literal_arrays;
+// `[a, b]` is an array where its place needs one, also inside of a struct, an option or a block.
+
+struct Duo[T] { left: T, right: T }
+fn sum(d: Duo[[u32; 2]]) u32 { ret d.left[0] * 1000 + d.left[1] * 100 + d.right[0] * 10 + d.right[1]; }
+
+//= in_a_struct(1) -> 1234
+pub fn in_a_struct(x: u32) u32 { ret sum(Duo { left: [x, 2], right: [3, 4] }); }
+//= in_an_option(1) -> 13
+pub fn in_an_option(x: u32) u32 { ret match made(x) { Some(d) => d.left[0] + d.right[1], None => 0 }; }
+fn made(x: u32) Duo[[u32; 2]]? { if x == 0 { ret none; } ret some(Duo { left: [x, 2], right: [3, 12] }); }
+//= behind_a_block(5) -> 6
+pub fn behind_a_block(x: u32) u32 { ret match counted(x) { Ok(a) => a[0] + a[1], Err(_) => 0 }; }
+fn counted(x: u32) [u32; 2]!str { ret ok({ let y = x; [y, 1] }); }
+//= behind_an_if(5) -> 7
+//= behind_an_if(0) -> 3
+pub fn behind_an_if(x: u32) u32 { ret match either(x) { Some(a) => a[0] + a[1], None => 9 }; }
+fn either(x: u32) [u32; 2]? { ret some(if x == 0 { [1, 2] } else { [x, 2] }); }

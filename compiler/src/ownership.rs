@@ -82,7 +82,7 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
             as_slices: types.as_slices.get(&name).unwrap_or(&none),
         };
         let mut b = Body::new(&w, facts);
-        b.passed_on = names_passed_on(body);
+        b.passed_on = names_passed_on(body, of);
         b.function(body, sig);
         let mut diags = b.finish();
         if !types.with_errors.contains(&name) {
@@ -1882,16 +1882,17 @@ enum ArgUse {
     Take,
 }
 
-/// The names that `body` uses for more than a call.
-fn names_passed_on(body: &Block) -> HashSet<String> {
-    #[derive(Default)]
-    struct Uses(HashMap<String, (usize, usize)>);
-    impl crate::ast_walk::Visit for Uses {
+/// The names of closures that `body` uses for more than a call.
+fn names_passed_on(body: &Block, types: &HashMap<ArmSpan, Ty>) -> HashSet<String> {
+    struct Uses<'a>(HashMap<String, (usize, usize)>, &'a HashMap<ArmSpan, Ty>);
+    impl crate::ast_walk::Visit for Uses<'_> {
         fn expr(&mut self, e: &Expr) -> bool {
+            // Another variable can have the same name.
+            let is_other = |e: &Expr| self.1.get(&(e.span.start, e.span.end)).is_some_and(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown));
             match &e.kind {
-                ExprKind::Ident(n) => self.0.entry(n.clone()).or_default().0 += 1,
+                ExprKind::Ident(n) if !is_other(e) => self.0.entry(n.clone()).or_default().0 += 1,
                 ExprKind::Call { callee, .. } => {
-                    if let ExprKind::Ident(n) = &callee.kind {
+                    if let (ExprKind::Ident(n), false) = (&callee.kind, is_other(callee)) {
                         self.0.entry(n.clone()).or_default().1 += 1;
                     }
                 }
@@ -1900,7 +1901,7 @@ fn names_passed_on(body: &Block) -> HashSet<String> {
             true
         }
     }
-    let mut v = Uses::default();
+    let mut v = Uses(HashMap::new(), types);
     crate::ast_walk::walk_block(&mut v, body);
     v.0.into_iter().filter(|(_, (all, calls))| all > calls).map(|(n, _)| n).collect()
 }

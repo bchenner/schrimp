@@ -1335,6 +1335,18 @@ impl<'w> Checker<'w> {
                     let key = self.lower(key);
                     self.need(span, &key, if n == "DetMap" { Can::Sort } else { Can::Hash }, format!("as a key of a `{}`", n));
                 }
+                if let ("SoaVec", Some(of)) = (n.as_str(), args.first()) {
+                    let of = self.lower(of);
+                    let has_columns = match &of {
+                        Ty::Unknown => true,
+                        Ty::Named(s, _) => w.structs.get(s).is_some_and(|s| s.soa),
+                        _ => false,
+                    };
+                    if !has_columns {
+                        let msg = format!("`{}` cannot be in a `SoaVec`, which has a list for each field", of);
+                        self.report(NO_ABILITY, msg, span, "it holds a struct marked `@soa`, without type parameters");
+                    }
+                }
             }
         }
     }
@@ -1812,6 +1824,11 @@ impl<'w> Checker<'w> {
                 Ty::Vec(elem)
             }
             _ if self.array_value(e, want, site) => want.clone(),
+            // `Duo { left: [1, 2] }` learns from its place that `left` is an array.
+            ExprKind::StructLit { name, fields, rest } if self.has_array(want) && matches!(self.shallow(want), Ty::Named(n, _) if n == *name) => {
+                let Ty::Named(_, args) = self.shallow(want) else { unreachable!("the guard") };
+                self.struct_lit(name, fields, rest.as_deref(), e.span, &args)
+            }
             ExprKind::Closure { params, body } if matches!(want, Ty::Fn(..)) => {
                 let Ty::Fn(wanted, ret) = want else { unreachable!("the guard") };
                 if params.len() == wanted.len() {
@@ -1853,6 +1870,16 @@ impl<'w> Checker<'w> {
         want.clone()
     }
 
+    fn has_array(&self, t: &Ty) -> bool {
+        match self.shallow(t) {
+            Ty::Array(..) => true,
+            Ty::Vec(t) | Ty::Option(t) => self.has_array(&t),
+            Ty::Result(t, e) => self.has_array(&t) || self.has_array(&e),
+            Ty::Named(_, args) => args.iter().any(|t| self.has_array(t)),
+            _ => false,
+        }
+    }
+
     /// `[a, b, c]` is a `Vec`, unless an array is needed in its place.
     fn array_value(&mut self, e: &Expr, want: &Ty, site: Site) -> bool {
         match (&e.kind, self.shallow(want)) {
@@ -1879,7 +1906,8 @@ impl<'w> Checker<'w> {
             // `ret some([x, y])`
             (ExprKind::Call { callee, args }, Ty::Option(of) | Ty::Result(of, _)) => match (&callee.kind, &args[..]) {
                 (ExprKind::Ident(f), [a]) if matches!(f.as_str(), "some" | "Some" | "ok" | "Ok") => {
-                    let fits = matches!(&a.expr.kind, ExprKind::ArrayLit(_)) && matches!(self.shallow(&of), Ty::Array(..));
+                    let has_parts = matches!(&a.expr.kind, ExprKind::ArrayLit(_) | ExprKind::StructLit { .. } | ExprKind::Block(_) | ExprKind::IfExpr { .. } | ExprKind::Match { .. });
+                    let fits = has_parts && self.has_array(&of);
                     if fits {
                         self.check(&a.expr, &of, Site::Elem);
                     }
@@ -2022,7 +2050,11 @@ impl<'w> Checker<'w> {
                 }
                 t
             }
-            ExprKind::Path(segs) => self.path(segs, e.span),
+            ExprKind::Path(segs) => {
+                let t = self.path(segs, e.span);
+                self.made.push((e.span, format!("`{}`", segs.join("::")), t.clone()));
+                t
+            }
             ExprKind::Unary(op, x) => self.unary(*op, x, e.span),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span),
             ExprKind::Cast(x, te) => self.cast(x, te, e.span),
@@ -2031,7 +2063,7 @@ impl<'w> Checker<'w> {
             ExprKind::Field(base, f) => self.field(base, f, e.span),
             ExprKind::Index(base, idx) => self.element(base, idx, e.span),
             ExprKind::SliceIndex { base, args } => self.slice(base, args, e.span),
-            ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e.span),
+            ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e.span, &[]),
             ExprKind::ArrayLit(es) => {
                 let elem = self.fresh(Kind::Any);
                 self.elements(es, &elem);
@@ -3314,7 +3346,7 @@ impl<'w> Checker<'w> {
         }
     }
 
-    fn struct_lit(&mut self, name: &str, fields: &[(String, Expr)], rest: Option<&Expr>, span: Span) -> Ty {
+    fn struct_lit(&mut self, name: &str, fields: &[(String, Expr)], rest: Option<&Expr>, span: Span, want: &[Ty]) -> Ty {
         let w = self.w;
         if let Some(own) = w.structs.get(name) {
             let mut seen = HashSet::new();
@@ -3342,7 +3374,7 @@ impl<'w> Checker<'w> {
                 return Ty::Unknown;
             }
         };
-        let args: Vec<Ty> = tps.iter().map(|_| self.fresh(Kind::Any)).collect();
+        let args: Vec<Ty> = (0..tps.len()).map(|i| want.get(i).cloned().unwrap_or_else(|| self.fresh(Kind::Any))).collect();
         let map: Vec<(&str, Ty)> = tps.iter().map(|s| s.as_str()).zip(args.iter().cloned()).collect();
         if let Some(s) = w.structs.get(name) {
             self.need_bounds(span, &s.bounds, &map, &format!("in `{}`", name));

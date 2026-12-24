@@ -57,11 +57,11 @@ fn begins_item(kind: &TokenKind) -> bool {
 /// A block, or a `match` with only blocks, that does not end in a value.
 fn has_no_value(e: &Expr) -> bool {
     fn block(b: &Block) -> bool {
-        b.tail.is_none()
-            && match b.stmts.last() {
-                Some(Stmt::If { then_blk, else_blk: Some(e), .. }) => block(then_blk) && block(e),
-                _ => true,
-            }
+        match (&b.tail, b.stmts.last()) {
+            (Some(t), _) => has_no_value(t),
+            (None, Some(Stmt::If { then_blk, else_blk: Some(e), .. })) => block(then_blk) && block(e),
+            _ => true,
+        }
     }
     match &e.kind {
         ExprKind::Block(b) => block(b),
