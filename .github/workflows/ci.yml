@@ -135,6 +135,16 @@ jobs:
           cargo install naga-cli --locked --version 31.0.1
           node scripts/test-shaders.mjs
 
+      - name: Shaders and their CPU versions compute the same (lavapipe, a Vulkan driver without a GPU)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        env:
+          PROGRAMS: ${{ inputs.fuzz_programs || '20' }}
+          SEED: ${{ inputs.fuzz_seed || '1' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers
+          cargo build --release --manifest-path compiler/gpu-runner/Cargo.toml
+          timeout 900 node scripts/test-kernels.mjs "--seed=$SEED" "--programs=$PROGRAMS"
+
       - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-simd.mjs

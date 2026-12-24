@@ -1,0 +1,58 @@
+mod gpu_barriers;
+// All invocations of a workgroup must come to a `sync_block`, or none. The compiler follows where a number comes from.
+//! reject GPU002 x7
+//! reject GPU002 at gpu_barriers.smp:9
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn through_a_name(mut out: []u32) {
+  let odd = (tid & 1) == 1;
+  if odd { sync_block(); }
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn through_an_assignment(n: u32, mut out: []u32) {
+  let mut k = n;
+  if tid > 4 { k = 1; }
+  if k > 1 { sync_block(); }
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn through_a_loop(xs: []u32, mut out: []u32) {
+  for i in 0..xs[tid] { sync_block(); }
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn after_a_return(mut out: []u32) {
+  if tid == 3 { ret; }
+  sync_block();
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn after_a_break(mut out: []u32) {
+  for i in 0..4 { if tid == i { break; } sync_block(); }
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn through_shared_memory(mut out: []u32) {
+  t[lid_x] = tid;
+  sync_block();
+  if t[0] == 0 { sync_block(); }
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn through_a_written_slice(mut out: []u32) {
+  if out[0] == 0 { sync_block(); }
+}
+@shared(t, u32, 8)
+@workgroup(8)
+gpu fn fine(xs: []u32, n: u32, mut out: []u32) {
+  t[lid_x] = xs[tid];
+  let rounds = min_u32(n, xs[0]);
+  for i in 0..rounds {
+    if i % 2 == 0 && n > 3 { sync_block(); }
+    if i > 5 { break; }
+    sync_block();
+  }
+  if tid == 3 { ret; }
+  out[tid] = t[(lid_x + 1) % 8];
+}

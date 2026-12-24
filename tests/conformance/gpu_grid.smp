@@ -1,0 +1,17 @@
+mod gpu_grid;
+// Two sizes say that the grid has two sides. Then the kernel must say how long they are.
+//! reject GPU015 x3
+//! reject GPU015 at gpu_grid.smp:6
+@workgroup(8, 8)
+gpu fn sides(xs: []f32, width: u32, mut out: []f32) { out[gid_y * width + gid_x] = xs[tid]; }
+@workgroup(8, 8)
+gpu fn typed(xs: []f32, width: i32, height: i32, mut out: []f32) { out[tid] = xs[gid_x]; }
+@shared(t, f32, 64)
+@workgroup(8, 8)
+gpu fn inside(xs: []f32, mut out: []f32) { t[lid_y * 8 + lid_x] = xs[tid]; }
+@workgroup(8, 8)
+gpu fn fine(xs: []f32, width: u32, height: usize, mut out: []f32) { out[gid_y * width + gid_x] = xs[tid]; }
+@workgroup(8, 8)
+gpu fn row(xs: []f32, mut out: []f32) { out[tid] = xs[tid]; }
+@workgroup(16)
+gpu fn line(xs: []f32, width: u32, mut out: []f32) { out[gid_x] = xs[tid] + (lid_x as f32); }
