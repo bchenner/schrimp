@@ -493,6 +493,7 @@ impl<'a> Walk<'_, 'a> {
             | ExprKind::SliceIndex { .. }
             | ExprKind::StructLit { .. }
             | ExprKind::ArrayLit(_)
+            | ExprKind::Repeat(..)
             | ExprKind::Match { .. }
             | ExprKind::Supervise { .. }
             | ExprKind::Comptime(_)
@@ -762,6 +763,7 @@ impl Visit for Quiet<'_, '_> {
             | ExprKind::SliceIndex { .. }
             | ExprKind::StructLit { .. }
             | ExprKind::ArrayLit(_)
+            | ExprKind::Repeat(..)
             | ExprKind::Match { .. }
             | ExprKind::Supervise { .. }
             | ExprKind::Comptime(_)

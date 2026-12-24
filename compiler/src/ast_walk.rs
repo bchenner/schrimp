@@ -111,7 +111,7 @@ pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
         | ExprKind::Str(_)
         | ExprKind::Ident(_)
         | ExprKind::Path(_) => {}
-        ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Try(x) => walk_expr(v, x),
+        ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Repeat(x, _) => walk_expr(v, x),
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             walk_expr(v, l);
             walk_expr(v, r);
@@ -199,7 +199,7 @@ pub fn plain_range(args: &[SliceArg]) -> Option<(Option<&Expr>, Option<&Expr>, b
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamUse {
     Read,
-    /// `mut []T`: may write the elements but not change the length.
+    /// `mut []T`, `mut [T; N]`: may write the elements but not change the length.
     WriteElements,
     /// `mut T`, `out T`.
     Write,
@@ -210,7 +210,7 @@ pub enum ParamUse {
 impl ParamUse {
     pub fn of(p: &Param) -> ParamUse {
         match p.mode {
-            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_)) => ParamUse::WriteElements,
+            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_) | TypeExpr::Array(..)) => ParamUse::WriteElements,
             ParamMode::Mut | ParamMode::Out => ParamUse::Write,
             ParamMode::Move => ParamUse::Take,
             ParamMode::Read | ParamMode::Cap => ParamUse::Read,

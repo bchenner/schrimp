@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::array_lens::resolve_array_lens;
 use crate::ast::*;
 use crate::c_header::parse_c_header_file;
 use crate::lexer::lex;
@@ -79,15 +80,14 @@ pub fn resolve_program(entry_file: &str, entry_prog: Program) -> (Program, Vec<D
         merged_items = imported_c_items;
     }
 
-    (
-        Program {
-            mod_name: entry_prog.mod_name,
-            uses: entry_prog.uses,
-            imported: merged_items.len() - own_items,
-            items: merged_items,
-        },
-        diags,
-    )
+    let mut prog = Program {
+        mod_name: entry_prog.mod_name,
+        uses: entry_prog.uses,
+        imported: merged_items.len() - own_items,
+        items: merged_items,
+    };
+    resolve_array_lens(&mut prog, &mut diags);
+    (prog, diags)
 }
 
 fn is_builtin_root(seg: &str) -> bool {

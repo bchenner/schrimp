@@ -424,13 +424,11 @@ pub fn analyze_cpu_fn_bounds(f: &FnDecl) -> CpuBoundsAnalysis {
             TypeExpr::Slice(_) => {
                 indexable_vars.insert(p.name.clone());
             }
-            TypeExpr::Named(n, args) if n == "Arr" => {
+            TypeExpr::Array(_, n) => {
                 indexable_vars.insert(p.name.clone());
-                if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
-                    if let Ok(k) = sz_s.parse::<i64>() {
-                        facts.fixed_lens.insert(p.name.clone(), k);
-                        facts.add_eq(SymTerm::Len(p.name.clone()), SymTerm::Const(i128::from(k)), false);
-                    }
+                if let Some(k) = n.number() {
+                    facts.fixed_lens.insert(p.name.clone(), k as i64);
+                    facts.add_eq(SymTerm::Len(p.name.clone()), SymTerm::Const(k as i128), false);
                 }
             }
             TypeExpr::Named(n, args) if n == "Vec" => {
@@ -523,25 +521,18 @@ fn check_block(
                     if is_unsigned_type(t) {
                         facts.non_neg.insert(name.clone());
                     }
-                    if matches!(t, TypeExpr::Slice(_))
-                        || matches!(t, TypeExpr::Named(n, _) if n == "Vec" || n == "Arr")
-                    {
+                    if matches!(t, TypeExpr::Slice(_) | TypeExpr::Array(..)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec") {
                         indexable.insert(name.clone());
                     }
-                    if let TypeExpr::Named(n, args) = t {
-                        if n == "Arr" {
-                            if let Some(TypeExpr::Named(sz_s, _)) = args.get(1) {
-                                if let Ok(k) = sz_s.parse::<i64>() {
-                                    facts.fixed_lens.insert(name.clone(), k);
-                                    facts.add_eq(SymTerm::Len(name.clone()), SymTerm::Const(i128::from(k)), false);
-                                }
-                            }
-                        }
-                    }
                 }
-                if let ExprKind::ArrayLit(elems) = &value.kind {
+                let len = match (ty, &value.kind) {
+                    (Some(TypeExpr::Array(_, n)), _) | (_, ExprKind::Repeat(_, n)) => n.number(),
+                    (_, ExprKind::ArrayLit(elems)) => Some(elems.len()),
+                    _ => None,
+                };
+                if let Some(n) = len {
                     indexable.insert(name.clone());
-                    let n = elems.len() as i64;
+                    let n = n as i64;
                     facts.fixed_lens.insert(name.clone(), n);
                     facts.add_eq(SymTerm::Len(name.clone()), SymTerm::Const(i128::from(n)), false);
                 }
@@ -781,6 +772,10 @@ fn check_expr(
                 proved_spans, proved_sites, unproved_sites, totality_violations, used_req,
             );
         }
+        ExprKind::Repeat(x, _) => check_expr(
+            x, fn_name, wants_total, facts, indexable, total_sites,
+            proved_spans, proved_sites, unproved_sites, totality_violations, used_req,
+        ),
         ExprKind::ArrayLit(es) => {
             for e in es {
                 check_expr(
@@ -877,10 +872,10 @@ fn emit_cpu_bounds_smt2(
     s.push_str("(set-logic QF_LIA)\n");
     for p in &f.sig.params {
         match &p.ty {
-            TypeExpr::Slice(_) => {
+            TypeExpr::Slice(_) | TypeExpr::Array(..) => {
                 s.push_str(&format!("(declare-const {}_len Int)\n(assert (>= {}_len 0))\n", p.name, p.name));
             }
-            TypeExpr::Named(n, _) if n == "Vec" || n == "Arr" => {
+            TypeExpr::Named(n, _) if n == "Vec" => {
                 s.push_str(&format!("(declare-const {}_len Int)\n(assert (>= {}_len 0))\n", p.name, p.name));
             }
             _ => {
@@ -1065,6 +1060,7 @@ fn collect_callees_expr(e: &Expr, out: &mut BTreeSet<String>) {
             collect_callees_block(then_blk, out);
             collect_callees_block(else_blk, out);
         }
+        ExprKind::Repeat(x, _) => collect_callees_expr(x, out),
         ExprKind::ArrayLit(es) => {
             for x in es {
                 collect_callees_expr(x, out);
@@ -1220,6 +1216,13 @@ fn canon_expr(e: &Expr, out: &mut String) {
             out.push(')');
             canon_block(then_blk, out);
             canon_block(else_blk, out);
+        }
+        ExprKind::Repeat(x, n) => {
+            out.push('[');
+            canon_expr(x, out);
+            out.push(';');
+            out.push_str(&n.format());
+            out.push(']');
         }
         ExprKind::ArrayLit(es) => {
             out.push('[');

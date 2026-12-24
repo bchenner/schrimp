@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use crate::array_lens::ARRAY_LENGTH;
 use crate::ast::*;
 use crate::builtins::{self, Place};
 use crate::comptime_eval::int_type_range;
@@ -54,6 +55,8 @@ pub enum Ty {
     AnyFloat,
     Slice(Box<Ty>),
     Vec(Box<Ty>),
+    /// `[T; N]`
+    Array(Box<Ty>, usize),
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
     /// A type parameter of the function, or of a signature before it is used.
@@ -79,6 +82,7 @@ impl std::fmt::Display for Ty {
             Ty::AnyFloat => write!(f, "float"),
             Ty::Slice(t) => write!(f, "[]{}", t),
             Ty::Vec(t) => write!(f, "Vec[{}]", t),
+            Ty::Array(t, n) => write!(f, "[{}; {}]", t, n),
             Ty::Option(t) => write!(f, "{}?", t),
             Ty::Result(t, e) => write!(f, "{}!{}", t, e),
             Ty::Param(n) => write!(f, "{}", n),
@@ -270,6 +274,7 @@ fn lower(te: &TypeExpr, tps: &[String], names: &Names) -> Ty {
     let (name, args) = match te {
         TypeExpr::Void => return Ty::Unit,
         TypeExpr::Slice(t) => return Ty::Slice(Box::new(go(t))),
+        TypeExpr::Array(t, n) => return n.number().map_or(Ty::Unknown, |n| Ty::Array(Box::new(go(t)), n)),
         TypeExpr::Option(t) => return Ty::Option(Box::new(go(t))),
         TypeExpr::Result(t, e) => return Ty::Result(Box::new(go(t)), Box::new(go(e))),
         TypeExpr::Named(n, a) => (n.as_str(), a),
@@ -333,6 +338,7 @@ fn subst(t: &Ty, map: &[(&str, Ty)]) -> Ty {
         Ty::Param(n) => map.iter().find(|(k, _)| k == n).map(|(_, t)| t.clone()).unwrap_or_else(|| t.clone()),
         Ty::Slice(t) => Ty::Slice(go(t)),
         Ty::Vec(t) => Ty::Vec(go(t)),
+        Ty::Array(t, n) => Ty::Array(go(t), *n),
         Ty::Option(t) => Ty::Option(go(t)),
         Ty::Result(t, e) => Ty::Result(go(t), go(e)),
         Ty::Named(n, a) => Ty::Named(n.clone(), a.iter().map(|t| subst(t, map)).collect()),
@@ -598,7 +604,7 @@ fn is_number(t: &Ty) -> bool {
 fn is_plain(t: &Ty) -> bool {
     matches!(
         t,
-        Ty::Unit | Ty::Bool | Ty::Str | Ty::Slice(_) | Ty::Vec(_) | Ty::Option(_) | Ty::Result(..)
+        Ty::Unit | Ty::Bool | Ty::Str | Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..) | Ty::Option(_) | Ty::Result(..)
     )
 }
 
@@ -784,6 +790,8 @@ impl<'w> Checker<'w> {
                 label = format!("{}; convert with `as {}`", label, w)
             }
             (_, Ty::Option(w), g) if **w == *g => label = format!("{}; wrap it in `some(..)`", label),
+            (_, Ty::Array(..), Ty::Vec(_)) => label = format!("{}; `[a, b]` is a `Vec` unless its variable has the type `[T; N]`", label),
+            (_, Ty::Vec(_), Ty::Array(..)) => label = format!("{}; `copy(x[..])` makes a `Vec`", label),
             _ => {}
         }
         self.report(code, format!("mismatched types: expected `{}`, found `{}`", want, got), span, label);
@@ -819,6 +827,7 @@ impl<'w> Checker<'w> {
             },
             Ty::Slice(t) => Ty::Slice(go(&t)),
             Ty::Vec(t) => Ty::Vec(go(&t)),
+            Ty::Array(t, n) => Ty::Array(go(&t), n),
             Ty::Option(t) => Ty::Option(go(&t)),
             Ty::Result(t, e) => Ty::Result(go(&t), go(&e)),
             Ty::Named(n, a) => Ty::Named(n, a.iter().map(|t| self.deep(t)).collect()),
@@ -842,7 +851,7 @@ impl<'w> Checker<'w> {
     fn contains_var(&self, t: &Ty, var: usize) -> bool {
         match self.shallow(t) {
             Ty::Var(i) => i == var,
-            Ty::Slice(t) | Ty::Vec(t) | Ty::Option(t) => self.contains_var(&t, var),
+            Ty::Slice(t) | Ty::Vec(t) | Ty::Array(t, _) | Ty::Option(t) => self.contains_var(&t, var),
             Ty::Result(t, e) => self.contains_var(&t, var) || self.contains_var(&e, var),
             Ty::Named(_, a) => a.iter().any(|t| self.contains_var(t, var)),
             _ => false,
@@ -874,8 +883,9 @@ impl<'w> Checker<'w> {
                 }
                 ok
             }
-            // A `Vec` borrows as a slice.
-            (Ty::Slice(x) | Ty::Vec(x), Ty::Slice(y)) | (Ty::Slice(x), Ty::Vec(y)) | (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
+            // A `Vec` and an array borrow as a slice.
+            (Ty::Slice(x) | Ty::Vec(x), Ty::Slice(y)) | (Ty::Slice(x), Ty::Vec(y) | Ty::Array(y, _)) | (Ty::Vec(x), Ty::Vec(y)) => self.unify(x, y),
+            (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.unify(x, y),
             (Ty::Option(x), Ty::Option(y)) => self.unify(x, y),
             (Ty::Result(x, e), Ty::Result(y, f)) => self.unify(x, y) & self.unify(e, f),
             (Ty::Named(n, x), Ty::Named(m, y)) => {
@@ -900,7 +910,7 @@ impl<'w> Checker<'w> {
     fn type_names(&mut self, te: &TypeExpr, span: Span) {
         match te {
             TypeExpr::Void => {}
-            TypeExpr::Slice(t) | TypeExpr::Option(t) => self.type_names(t, span),
+            TypeExpr::Slice(t) | TypeExpr::Array(t, _) | TypeExpr::Option(t) => self.type_names(t, span),
             TypeExpr::Result(t, e) => {
                 self.type_names(t, span);
                 self.type_names(e, span);
@@ -1039,6 +1049,7 @@ impl<'w> Checker<'w> {
                 }
             }
             ExprKind::ArrayLit(es) => es.iter().for_each(|e| self.proof(e)),
+            ExprKind::Repeat(x, _) => self.proof(x),
             ExprKind::IfExpr { cond, then_blk, else_blk } => {
                 self.proof(cond);
                 self.proof_block(then_blk);
@@ -1307,6 +1318,7 @@ impl<'w> Checker<'w> {
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, Some((want, site))),
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, Some((want, site))),
             ExprKind::Comptime(b) => self.comptime(b, want, site),
+            _ if self.array_value(e, want, site) => want.clone(),
             _ => {
                 let t = self.infer(e);
                 if !self.fits(want, &t) {
@@ -1317,6 +1329,40 @@ impl<'w> Checker<'w> {
         };
         self.spans.push((e.span, t));
         want.clone()
+    }
+
+    /// `[a, b, c]` is a `Vec`, unless an array is needed in its place.
+    fn array_value(&mut self, e: &Expr, want: &Ty, site: Site) -> bool {
+        match (&e.kind, self.shallow(want)) {
+            (ExprKind::ArrayLit(es), Ty::Array(of, n)) => {
+                es.iter().for_each(|x| drop(self.check(x, &of, Site::Elem)));
+                if es.len() != n {
+                    let got = Ty::Array(of, es.len());
+                    self.mismatch(want, &got, Some(e), e.span, site);
+                }
+                true
+            }
+            (ExprKind::ArrayLit(es), Ty::Vec(of)) if matches!(self.shallow(&of), Ty::Array(..) | Ty::Vec(_)) => {
+                es.iter().for_each(|x| drop(self.check(x, &of, Site::Elem)));
+                true
+            }
+            (ExprKind::Repeat(x, m), Ty::Array(of, n)) if m.number() == Some(n) => {
+                self.check(x, &of, Site::Elem);
+                true
+            }
+            // `ret some([x, y])`
+            (ExprKind::Call { callee, args }, Ty::Option(of) | Ty::Result(of, _)) => match (&callee.kind, &args[..]) {
+                (ExprKind::Ident(f), [a]) if matches!(f.as_str(), "some" | "Some" | "ok" | "Ok") => {
+                    let fits = matches!(&a.expr.kind, ExprKind::ArrayLit(_)) && matches!(self.shallow(&of), Ty::Array(..));
+                    if fits {
+                        self.check(&a.expr, &of, Site::Elem);
+                    }
+                    fits
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn infer(&mut self, e: &Expr) -> Ty {
@@ -1363,6 +1409,10 @@ impl<'w> Checker<'w> {
                 }
                 Ty::Vec(Box::new(elem))
             }
+            ExprKind::Repeat(x, n) => {
+                let t = Box::new(self.infer(x));
+                n.number().map_or(Ty::Unknown, |n| Ty::Array(t, n))
+            }
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, None),
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, None),
             ExprKind::Block(b) => self.block(b, None),
@@ -1389,7 +1439,7 @@ impl<'w> Checker<'w> {
                 let t = self.infer(x);
                 match self.seen(&t) {
                     Ty::Option(t) | Ty::Result(t, _) => *t,
-                    t if is_number(&t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Vec(_) | Ty::Slice(_)) => {
+                    t if is_number(&t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Vec(_) | Ty::Slice(_) | Ty::Array(..)) => {
                         let msg = format!("cannot use `?` on `{}`", self.deep(&t));
                         self.report(BAD_OPERAND, msg, e.span, "`?` needs an option `T?` or a result `T!E`");
                         Ty::Unknown
@@ -2029,7 +2079,7 @@ impl<'w> Checker<'w> {
             Ty::Bool => vec![get("bool", vec![])],
             Ty::Str => vec![get("str", vec![])],
             Ty::Vec(e) => vec![get("Vec", vec![(**e).clone()]), get("[]", vec![(**e).clone()])],
-            Ty::Slice(e) => vec![get("[]", vec![(**e).clone()])],
+            Ty::Slice(e) | Ty::Array(e, _) => vec![get("[]", vec![(**e).clone()])],
             Ty::Option(e) => vec![get("Option", vec![(**e).clone()])],
             Ty::Result(e, f) => vec![get("Result", vec![(**e).clone(), (**f).clone()])],
             Ty::Named(n, a) if n == "SoaVec" => vec![Some((&ix.soa, a.clone()))],
@@ -2176,6 +2226,15 @@ impl<'w> Checker<'w> {
         let t = self.infer(base);
         self.index_value(idx, "usize");
         match self.seen(&t) {
+            Ty::Array(of, n) => {
+                if let ExprKind::Int(i) = &idx.kind {
+                    if *i >= n as i128 {
+                        let msg = format!("`{}` has no element {}", self.deep(&t), i);
+                        self.report(ARRAY_LENGTH, msg, idx.span, "the first element is 0");
+                    }
+                }
+                *of
+            }
             Ty::Vec(t) | Ty::Slice(t) => *t,
             Ty::Named(n, mut args) if n == "StridedView1" && args.len() == 1 => args.remove(0),
             t if is_number(&t) || is_plain(&t) || self.is_user_type(&t) => {
@@ -2219,8 +2278,8 @@ impl<'w> Checker<'w> {
         let view = |n: &str, t: &Ty| Ty::Named(n.to_string(), vec![t.clone()]);
         match (&seen, args) {
             // Without a step it is a slice itself: codegen writes `__smp_part`.
-            (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { step: None, .. }]) => Ty::Slice(t.clone()),
-            (Ty::Vec(t) | Ty::Slice(t), [SliceArg::Range { .. }]) => view("StridedView1", t),
+            (Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _), [SliceArg::Range { step: None, .. }]) => Ty::Slice(t.clone()),
+            (Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _), [SliceArg::Range { .. }]) => view("StridedView1", t),
             (Ty::Named(n, _), [SliceArg::Range { .. }]) if n == "StridedView1" => seen,
             (Ty::Named(n, a), [r, c]) if n == "StridedView2" => match (r, c) {
                 (SliceArg::Index(_), SliceArg::Index(_)) => a[0].clone(),

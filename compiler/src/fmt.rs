@@ -781,6 +781,14 @@ impl Formatter {
                 }
                 self.out.push('}');
             }
+            ExprKind::Repeat(x, n) => {
+                self.out.push('[');
+                self.write_expr(x);
+                self.out.push(';');
+                self.sp();
+                self.out.push_str(&n.format());
+                self.out.push(']');
+            }
             ExprKind::ArrayLit(elems) => {
                 self.out.push('[');
                 for (i, e) in elems.iter().enumerate() {

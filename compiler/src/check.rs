@@ -168,8 +168,12 @@ pub fn check_program_with_options(
                 }
                 // Enforce second-class borrows: struct fields cannot store raw borrowed slices `[]T` or `StridedView`
                 for field in &s.fields {
-                    let is_second_class = matches!(field.ty, TypeExpr::Slice(_))
-                        || matches!(&field.ty, TypeExpr::Named(n, _) if n == "StridedView" || n == "View");
+                    let mut part = &field.ty;
+                    while let TypeExpr::Array(t, _) = part {
+                        part = t;
+                    }
+                    let is_second_class = matches!(part, TypeExpr::Slice(_))
+                        || matches!(part, TypeExpr::Named(n, _) if n == "StridedView" || n == "View");
                     if is_second_class {
                         diags.push(
                             Diagnostic::error(
@@ -190,7 +194,7 @@ pub fn check_program_with_options(
                                 format!(
                                     "{}: Vec[{}]",
                                     field.name,
-                                    match &field.ty {
+                                    match part {
                                         TypeExpr::Slice(inner) => inner.format(),
                                         _ => "T".to_string(),
                                     }
@@ -1947,6 +1951,9 @@ fn check_expr_with_ghost(
                 check_expr_with_ghost(r, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             }
         }
+        ExprKind::Repeat(x, _) => {
+            check_expr_with_ghost(x, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        }
         ExprKind::ArrayLit(elems) => {
             for e in elems {
                 check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
@@ -2098,6 +2105,10 @@ fn type_size_align(ty: &TypeExpr) -> (usize, usize) {
     match ty {
         TypeExpr::Named(n, _) => type_size_align_by_name(n.as_str()),
         TypeExpr::Slice(_) => (16, 8),
+        TypeExpr::Array(t, n) => {
+            let (size, align) = type_size_align(t);
+            (size * n.number().unwrap_or(0), align)
+        }
         TypeExpr::Void => (0, 1),
         _ => (16, 8),
     }
@@ -2337,7 +2348,7 @@ fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
     /// The part of the type that would need memory of its own.
     fn owned<'a>(ty: &'a TypeExpr, structs: &HashMap<&str, &'a StructDecl>, depth: usize) -> Option<&'a TypeExpr> {
         match ty {
-            TypeExpr::Slice(t) => owned(t, structs, depth + 1),
+            TypeExpr::Slice(t) | TypeExpr::Array(t, _) => owned(t, structs, depth + 1),
             TypeExpr::Named(n, _) => match n.as_str() {
                 "str" if depth == 0 => None,
                 "str" | "Vec" | "DetMap" | "FastDetMap" | "Arena" | "DenseArena" | "Signal" | "SoaVec" => Some(ty),
@@ -2427,7 +2438,7 @@ fn not_on_gpu(ty: &TypeExpr) -> Option<&str> {
             others.contains(&n.as_str()).then_some(n.as_str())
         }
         TypeExpr::Named(_, args) => args.iter().find_map(not_on_gpu),
-        TypeExpr::Slice(t) | TypeExpr::Option(t) => not_on_gpu(t),
+        TypeExpr::Slice(t) | TypeExpr::Array(t, _) | TypeExpr::Option(t) => not_on_gpu(t),
         TypeExpr::Result(t, e) => not_on_gpu(t).or_else(|| not_on_gpu(e)),
         TypeExpr::Void => None,
     }
@@ -2443,10 +2454,21 @@ fn check_gpu_numbers(prog: &Program, diags: &mut Vec<Diagnostic>) {
             true
         }
         fn expr(&mut self, e: &Expr) -> bool {
-            if let ExprKind::Cast(_, ty) = &e.kind {
-                self.0.push((ty.clone(), e.span));
+            match &e.kind {
+                ExprKind::Cast(_, ty) => self.0.push((ty.clone(), e.span)),
+                ExprKind::Repeat(_, n) => self.0.push((TypeExpr::Array(Box::new(TypeExpr::Void), n.clone()), e.span)),
+                _ => {}
             }
             true
+        }
+    }
+    fn has_array(ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Array(..) => true,
+            TypeExpr::Named(_, args) => args.iter().any(has_array),
+            TypeExpr::Slice(t) | TypeExpr::Option(t) => has_array(t),
+            TypeExpr::Result(t, e) => has_array(t) || has_array(e),
+            TypeExpr::Void => false,
         }
     }
     for item in &prog.items {
@@ -2461,6 +2483,10 @@ fn check_gpu_numbers(prog: &Program, diags: &mut Vec<Diagnostic>) {
         }
         walk_block(&mut types, &f.body);
         for (ty, span) in &types.0 {
+            if has_array(ty) {
+                let msg = format!("`{}` uses an array `[T; N]`, which GPU code cannot hold yet", f.sig.name);
+                diags.push(Diagnostic::error("GPU013", msg, *span, "use a `Vec4`, separate variables or a `[]T` parameter"));
+            }
             if let Some(n) = not_on_gpu(ty) {
                 diags.push(Diagnostic::error(
                     "GPU012",
@@ -2543,7 +2569,7 @@ fn check_copy_types(prog: &Program, diags: &mut Vec<Diagnostic>) {
 
 fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
     match ty {
-        TypeExpr::Option(t) => copies_implicitly(t, params, marked),
+        TypeExpr::Option(t) | TypeExpr::Array(t, _) => copies_implicitly(t, params, marked),
         TypeExpr::Named(n, args) => {
             is_copy_value_type(ty)
                 || params.iter().any(|p| &p.name == n)

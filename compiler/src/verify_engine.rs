@@ -879,7 +879,7 @@ fn collect_type_refs(t: &TypeExpr, out: &mut BTreeSet<String>) {
                 collect_type_refs(a, out);
             }
         }
-        TypeExpr::Slice(inner) | TypeExpr::Option(inner) => collect_type_refs(inner, out),
+        TypeExpr::Slice(inner) | TypeExpr::Array(inner, _) | TypeExpr::Option(inner) => collect_type_refs(inner, out),
         TypeExpr::Result(a, b) => {
             collect_type_refs(a, out);
             collect_type_refs(b, out);
@@ -980,6 +980,7 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
                 collect_refs_expr(x, out);
             }
         }
+        ExprKind::Repeat(x, _) => collect_refs_expr(x, out),
         ExprKind::Block(b) | ExprKind::Comptime(b) => collect_refs_block(b, out),
         _ => {}
     }
@@ -1153,6 +1154,13 @@ fn canon_expr(e: &Expr, out: &mut String) {
             out.push(')');
             canon_block(then_blk, out);
             canon_block(else_blk, out);
+        }
+        ExprKind::Repeat(x, n) => {
+            out.push('[');
+            canon_expr(x, out);
+            out.push(';');
+            out.push_str(&n.format());
+            out.push(']');
         }
         ExprKind::ArrayLit(es) => {
             out.push('[');

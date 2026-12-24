@@ -1,0 +1,188 @@
+mod arrays_fixed;
+// `[T; N]`: the elements themselves, without memory of their own.
+
+const N: usize = 4;
+const TWICE: usize = N * 2 + 1 - 1;
+const ORDER: [usize; 5] = [16, 17, 18, 0, 8];
+const TABLE: [[i32; 2]; 3] = [[1, 2], [3, 4], [5, 6]];
+const ZEROS: [f32; N] = [0.0; N];
+const LISTS: [[]u32; 2] = [[1], [2, 3]];
+const SQUARES: [u32; 16] = squares();
+const ORIGIN: Point = Point { at: [1.0, 2.0, 3.0], id: 7 };
+const FIRST: usize = ORDER[0];
+
+@copy
+struct Point { at: [f64; 3], id: u32 }
+struct Mesh { corners: [[f32; 3]; 2], names: Vec[u32] }
+@copy
+enum Cell { Empty, Full([i32; 2]) }
+
+comptime fn squares() [u32; 16] {
+  let mut t: [u32; 16] = [0; 16];
+  for i in 0..t.len { t[i] = (i * i) as u32; }
+  ret t;
+}
+
+fn total(xs: []i32) i32 { let mut s = 0; for i in 0..xs.len { s += xs[i]; } ret s; }
+fn double_all(mut xs: []i32) { for i in 0..xs.len { xs[i] *= 2; } }
+fn cross(a: [f64; 3], b: [f64; 3]) [f64; 3] {
+  ret [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+fn shift(mut a: [i32; 3], by: i32) { for i in 0..3 { a[i] += by; } }
+fn taken(move a: [i32; 3]) i32 { a[0] = 100; ret a[0] + a[1] + a[2]; }
+fn divide(a: i32, b: i32) [i32; 2]? { if b == 0 { ret None; } ret some([a / b, a % b]); }
+fn checked(a: i32) [i32; 2]!i32 { if a < 0 { ret err(a); } ret ok([a, a + 1]); }
+fn last[T: Num](xs: [T; 3]) T { ret xs[2]; }
+
+//= in_a_let(2) -> 30
+//= in_a_let(3) -> trap
+pub fn in_a_let(i: usize) i32 { let t: [i32; 3] = [10, 20, 30]; ret t[i]; }
+//= written(1, 5) -> 9
+//= written(4, 5) -> trap
+pub fn written(i: usize, v: i32) i32 { let mut t: [i32; 4] = [1; 4]; t[i] = v; t[0] += 1; ret t[0] + t[1] + t[2] + t[3]; }
+//= no_type_given(3) -> 13
+pub fn no_type_given(n: usize) u32 { let mut t = [0; 8]; for i in 0..n { t[i] = 3; t[7 - i] += 1; } ret t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7] + 1; }
+//= length() -> 4008
+pub fn length() usize { let a: [u8; N] = [0; N]; let b = [1.5; TWICE]; ret a.len * 1000 + b.len; }
+//= a_copy() -> 111
+pub fn a_copy() i32 { let mut a: [i32; 2] = [1, 10]; let b = a; a[0] = 100; ret a[0] + a[1] + b[0]; }
+//= assigned() -> 7
+pub fn assigned() i32 { let mut a: [i32; 2] = [1, 10]; let b: [i32; 2] = [3, 4]; a = b; a[0] += 0; ret a[0] + a[1]; }
+//= literal_assigned() -> 11
+pub fn literal_assigned() i32 { let mut a: [i32; 2] = [1, 10]; a = [5, 6]; ret a[0] + a[1]; }
+//= returned() -> 1
+pub fn returned() f64 { let c = cross([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]); ret c[0] * 100.0 + c[1] * 10.0 + c[2]; }
+//= changed_by_a_call() -> 36
+pub fn changed_by_a_call() i32 { let mut a: [i32; 3] = [1, 2, 3]; shift(mut a, 10); ret a[0] + a[1] + a[2]; }
+//= moved() -> 106
+pub fn moved() i32 { let a: [i32; 3] = [1, 2, 3]; ret taken(a) + a[0]; }
+//= as_a_slice() -> 126
+pub fn as_a_slice() i32 { let mut a: [i32; 3] = [1, 2, 3]; let s = total(a); double_all(mut a); ret s + total(a) * 10; }
+//= a_part([5, 6, 7, 8]) -> 2013
+pub fn a_part(xs: []i32) i32 {
+  let mut a: [i32; 6] = [1, 2, 3, 4, 5, 6];
+  double_all(mut a[4..]);
+  let part = a[1..4];
+  ret total(a[4..6]) * 100 + total(part) - 200 + total(xs[0..2]) - 7;
+}
+fn through(a: [i32; 3], mut b: [i32; 3]) i32 { double_all(mut b); shift(mut b, 1); let c = a; let d = b; ret total(a) + total(b) * 10 + c[0] + d[0]; }
+//= parameters_go_on() -> 164
+pub fn parameters_go_on() i32 { let mut b: [i32; 3] = [1, 2, 3]; ret through([1, 2, 3], mut b) + total(b) - 11; }
+//= nested(1, 2) -> 6
+//= nested(2, 0) -> trap
+//= nested(0, 3) -> trap
+pub fn nested(i: usize, j: usize) i32 { let m: [[i32; 3]; 2] = [[1, 2, 3], [4, 5, 6]]; ret m[i][j]; }
+//= nested_written() -> 1033
+pub fn nested_written() i32 {
+  let mut m = [[0; 3]; 3];
+  for i in 0..3 { m[i][i] = 1; m[i][2] += 10; }
+  double_all(mut m[1]);
+  let row = m[2];
+  ret m[0][0] + m[1][1] + m[1][2] + row[2] * 100 - 100 + total(m[0]) - 1 + m[2][0];
+}
+//= in_a_struct() -> 616
+pub fn in_a_struct() f64 {
+  let mut p = Point { at: [1.0, 2.0, 3.0], id: 1 };
+  let q = p;
+  p.at[1] = 10.0;
+  p.at = [p.at[0], p.at[1], 5.0];
+  let c = p.at;
+  ret (c[0] + c[1] + c[2]) + (q.at[0] + q.at[1] + q.at[2]) * 100.0;
+}
+//= deep_in_a_struct() -> 47
+pub fn deep_in_a_struct() f32 {
+  let ids: Vec[u32] = vec_filled(2, 2);
+  let mut m = Mesh { corners: [[0.0; 3], [1.0, 2.0, 3.0]], names: ids };
+  m.corners[0][1] = 4.0;
+  m.corners[1] = [5.0, 6.0, 30.0];
+  let corner = m.corners[1];
+  ret m.corners[0][1] + corner[0] + corner[1] + corner[2] + m.names[0] as f32;
+}
+//= in_a_vec(3) -> 123
+//= in_a_vec(0) -> trap
+pub fn in_a_vec(n: usize) i32 {
+  let mut v: Vec[[i32; 3]] = vec_new();
+  for i in 0..n { v.push([i as i32, 2, 3]); }
+  v[0][0] = 100;
+  let row: [i32; 3] = v[n - 1];
+  ret v[0][0] + row[0] * 10 + v[0][2];
+}
+//= a_filled_vec() -> 18
+pub fn a_filled_vec() f32 { let mut v = vec_filled([1.0; 3], 5); v[4][2] = 4.0; let mut s: f32 = 0.0; for i in 0..5 { for j in 0..3 { s += v[i][j]; } } ret s; }
+//= of_vecs() -> 13
+pub fn of_vecs() u32 {
+  let mut buckets: [Vec[u32]; 4] = [vec_new(); 4];
+  for i in 0..10 { buckets[i % 4].push(i as u32); }
+  ret buckets[1][2] + buckets[0].len as u32 + buckets[3].len as u32 - 1;
+}
+//= in_an_option(17, 5) -> 32
+//= in_an_option(17, 0) -> -1
+pub fn in_an_option(a: i32, b: i32) i32 { ret match divide(a, b) { Some(r) => r[0] * 10 + r[1], None => -1 }; }
+//= in_a_result(4) -> 9
+//= in_a_result(-3) -> -3
+pub fn in_a_result(a: i32) i32 { ret match checked(a) { Ok(r) => r[0] + r[1], Err(e) => e }; }
+//= in_an_enum(5) -> 12
+pub fn in_an_enum(a: i32) i32 { let c = Cell::Full([a, a + 2]); let d = c; ret match d { Cell::Full(r) => r[0] + r[1], Cell::Empty => 0 }; }
+//= of_any_type() -> 33
+pub fn of_any_type() i32 { let a: [i32; 3] = [1, 2, 3]; let b: [u8; 3] = [10, 20, 30]; ret last(a) + last(b) as i32; }
+//= compared(2) -> 1
+//= compared(3) -> 0
+pub fn compared(x: i32) u32 { let a: [i32; 2] = [1, 2]; let b: [i32; 2] = [1, x]; if a == b { ret 1; } ret 0; }
+//= from_an_if(1) -> 3
+//= from_an_if(0) -> 7
+pub fn from_an_if(c: u32) i32 { let a: [i32; 2] = if c == 1 { [1, 2] } else { [3, 4] }; ret a[0] + a[1]; }
+//= with_methods() -> 1239
+pub fn with_methods() i32 { let mut a: [i32; 4] = [9, 3, 1, 2]; a.sort(); a.swap(0, 1); a.swap(0, 1); ret a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3]; }
+//= filled() -> 28
+pub fn filled() i32 { let mut a = [0; 4]; a.fill(7); ret total(a); }
+
+//= constant(1) -> 17
+//= constant(5) -> trap
+pub fn constant(i: usize) usize { ret ORDER[i]; }
+//= constant_table(2, 1) -> 6
+pub fn constant_table(i: usize, j: usize) i32 { ret TABLE[i][j]; }
+//= constant_as_a_value() -> 18
+pub fn constant_as_a_value() i32 { let mut t = TABLE; t[0][0] = 10; let row = TABLE[1]; ret t[0][0] + TABLE[0][0] + row[0] + row[1]; }
+//= constant_as_a_slice() -> 67
+pub fn constant_as_a_slice() i32 { let z = ZEROS; ret total(TABLE[2]) + (count(ORDER) - 3) as i32 + z[3] as i32; }
+fn count(xs: []usize) usize { let mut s = 0; for i in 0..xs.len { s += xs[i]; } ret s - 0; }
+//= constant_from_code(15) -> 225
+pub fn constant_from_code(i: usize) u32 { ret SQUARES[i]; }
+//= constant_struct() -> 13
+pub fn constant_struct() f64 { let p = ORIGIN; ret p.at[0] + p.at[1] + ORIGIN.at[2] + p.id as f64; }
+//= constant_of_slices() -> 7
+pub fn constant_of_slices() u32 { ret LISTS[0][0] + LISTS[1][0] + LISTS[1][1] + LISTS.len as u32 - 1; }
+//= constant_from_a_constant() -> 16
+pub fn constant_from_a_constant() usize { ret FIRST; }
+//= at_compile_time() -> 30
+pub fn at_compile_time() u32 { let t: [u32; 4] = comptime { let mut t: [u32; 4] = [5; 4]; t[1] = 15; t }; ret t[0] + t[1] + t[2] + t[3]; }
+
+// The histogram of the kernels: a table with a fixed length, and indexes a `u8` cannot take out of it.
+//= histogram([1, 1, 255, 0], [0, 0]) -> void; out=[2, 1]
+pub fn histogram(xs: []u8, mut out: []u32) { let mut h: [u32; 256] = [0; 256]; for i in 0..xs.len { h[xs[i] as usize] += 1; } out[0] = h[1]; out[1] = h[255]; }
+//= in_a_loop([1, 2, 3, 4, 5, 6]) -> 91
+//= in_a_loop([1, 2, 3, 4]) -> 30
+pub fn in_a_loop(xs: []f32) f32 {
+  let mut s: f32 = 0.0;
+  for i in 0..xs.len / 2 { let p: [f32; 2] = [xs[2 * i], xs[2 * i + 1]]; s += p[0] * p[0] + p[1] * p[1]; }
+  ret s;
+}
+//= too_far(4) -> 10
+//= too_far(5) -> trap
+pub fn too_far(n: usize) i32 { let t: [i32; 4] = [1, 2, 3, 4]; let mut s = 0; for i in 0..n { s += t[i]; } ret s; }
+//= overflows(2147483647) -> trap
+//= overflows(5) -> 8
+pub fn overflows(x: i32) i32 { let mut t: [i32; 2] = [x, 3]; t[0] += t[1]; ret t[0]; }
+//= sorts_a_row([3, 1, 2]) -> 1230
+pub fn sorts_a_row(xs: []i32) i32 {
+  let mut t: [i32; 3] = [xs[0], xs[1], xs[2]];
+  for i in 0..2 { for j in 0..2 - i { if t[j] > t[j + 1] { let x = t[j]; t[j] = t[j + 1]; t[j + 1] = x; } } }
+  ret t[0] * 1000 + t[1] * 100 + t[2] * 10;
+}
+//= proved(3) -> 40
+@verify(bounds, arith)
+pub fn proved(i: usize) i32 req i < 4 { let t: [i32; 4] = [10, 20, 30, 40]; ret t[i]; }
+@verify(bounds)
+fn third(a: [f32; 3]) f32 { ret a[2]; }
+//= proved_parameter() -> 3
+pub fn proved_parameter() f32 { ret third([1.0, 2.0, 3.0]); }

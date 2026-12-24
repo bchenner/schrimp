@@ -74,7 +74,7 @@ impl ComptimeVal {
             ComptimeVal::Str(s) => ExprKind::Str(s.clone()),
             ComptimeVal::Array(elems) => {
                 let elem = match ty {
-                    Some(Ty::Slice(t) | Ty::Vec(t)) => Some(t.as_ref()),
+                    Some(Ty::Slice(t) | Ty::Vec(t) | Ty::Array(t, _)) => Some(t.as_ref()),
                     _ => None,
                 };
                 ExprKind::ArrayLit(elems.iter().map(|e| e.to_expr(span, elem)).collect())
@@ -96,7 +96,7 @@ impl ComptimeVal {
     fn to_typed_expr(&self, span: Span, ty: Option<&Ty>) -> Expr {
         let mut e = self.to_expr(span, ty);
         let (number, ty) = match (&mut e.kind, ty) {
-            (ExprKind::ArrayLit(es), Some(Ty::Vec(t))) if !es.is_empty() => (&mut es[0], t.as_ref()),
+            (ExprKind::ArrayLit(es), Some(Ty::Vec(t) | Ty::Array(t, _))) if !es.is_empty() => (&mut es[0], t.as_ref()),
             (_, Some(t)) => (&mut e, t),
             _ => return e,
         };
@@ -450,6 +450,7 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
                 fold_expr(e, ctx, fuel_budget);
             }
         }
+        ExprKind::Repeat(x, _) => fold_expr(x, ctx, fuel_budget),
         ExprKind::IfExpr {
             cond,
             then_blk,
@@ -550,7 +551,7 @@ impl<'a> EvalCtx<'a> {
                 n != "None" && !self.only_rustc.contains(n.as_str())
             }
             ExprKind::Path(segs) => number_constant(segs).is_some(),
-            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => self.has_value(x),
+            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Repeat(x, _) => self.has_value(x),
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => self.has_value(l) && self.has_value(r),
             ExprKind::ArrayLit(es) => es.iter().all(|x| self.has_value(x)),
             ExprKind::StructLit { fields, rest, .. } => rest.is_none() && fields.iter().all(|(_, x)| self.has_value(x)),
@@ -875,6 +876,12 @@ impl<'a> EvalCtx<'a> {
                 }
                 Some(ComptimeVal::Array(out))
             }
+            ExprKind::Repeat(x, n) => {
+                let v = self.eval_expr(x, env)?;
+                let n = n.number()?;
+                self.charge_alloc(v.byte_cost().saturating_mul(n), expr.span)?;
+                Some(ComptimeVal::Array(vec![v; n]))
+            }
             ExprKind::StructLit { name, fields, rest: None } => {
                 let mut map = BTreeMap::new();
                 for (k, fe) in fields {
@@ -1192,7 +1199,7 @@ fn compared(op: BinOp, o: Option<std::cmp::Ordering>) -> Option<bool> {
 fn bind_params(want: &TypeExpr, got: &Ty, tps: &[TypeParam], out: &mut Vec<(String, Ty)>) {
     match (want, got) {
         (TypeExpr::Named(n, _), _) if tps.iter().any(|t| t.name == *n) => out.push((n.clone(), got.clone())),
-        (TypeExpr::Slice(t), Ty::Slice(g) | Ty::Vec(g)) => bind_params(t, g, tps, out),
+        (TypeExpr::Slice(t), Ty::Slice(g) | Ty::Vec(g) | Ty::Array(g, _)) | (TypeExpr::Array(t, _), Ty::Array(g, _)) => bind_params(t, g, tps, out),
         (TypeExpr::Named(n, args), Ty::Vec(g)) if n == "Vec" && args.len() == 1 => bind_params(&args[0], g, tps, out),
         _ => {}
     }

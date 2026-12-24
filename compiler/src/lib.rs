@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+mod array_lens;
 mod ast;
 mod ast_walk;
 mod autodiff;
