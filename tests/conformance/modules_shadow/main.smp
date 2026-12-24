@@ -1,0 +1,9 @@
+mod shadow;
+// The other file means the `clamp_f32` of the language, not the one here.
+use shared::{limited, total};
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) f32 { ret x + lo + hi; }
+pub fn sum(xs: []u32) u32 { ret total(xs) + 1; }
+//= clamp_f32(5.0, 1.0, 2.0) -> 8
+//= theirs(5.0) -> 2
+pub fn theirs(x: f32) f32 { ret limited(x); }
+//= sum([1, 2, 3]) -> 7

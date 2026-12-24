@@ -1,4 +1,5 @@
 // Language conformance tests: every `//= call(args) -> expected` line in tests/conformance/*.smp
+// and in the `main.smp` of a folder there, a program of several files,
 // must hold in debug, in --release and as a --target=rust-module inside another crate, with the
 // same slice contents afterwards. Contents after a trap are checked in debug only: an optimized
 // build may miss writes that came before it.
@@ -7,6 +8,8 @@
 //   //= get([1, 2, 3], 9) -> trap    traps in both modes
 //   //= fill([0, 0], 5) -> void; xs=[5, 5]   also checks a `mut` slice after the call
 //   //! reject CODE                  `smp check` must fail with this diagnostic code
+//   //! reject CODE x2               ... that many times
+//   //! reject CODE at shared.smp:3  ... in this file and line
 //
 // usage: node scripts/test-conformance.mjs [name-filter]
 
@@ -25,20 +28,23 @@ let passed = 0;
 const failures = [];
 const check = (ok, msg) => { if (ok) passed++; else failures.push(msg); };
 
-for (const file of fs.readdirSync(DIR).filter((f) => f.endsWith('.smp') && f.includes(filter)).sort()) {
+const programs = fs.readdirSync(DIR, { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/main.smp` : e.name));
+for (const file of programs.filter((f) => f.endsWith('.smp') && f.includes(filter)).sort()) {
   const full = path.join(DIR, file);
   const src = fs.readFileSync(full, 'utf8');
 
-  const rejects = [...src.matchAll(/^\/\/!\s*reject\s+(\w+)(?:\s+x(\d+))?/gm)];
+  const rejects = [...src.matchAll(/^\/\/!\s*reject\s+(\w+)(?:\s+x(\d+))?(?:\s+at\s+(\S+):(\d+))?/gm)];
   if (rejects.length) {
     const r = runSmp(['check', full, '--json']);
-    let codes = [];
-    try { codes = JSON.parse(r.stdout).diagnostics.map((d) => d.code); } catch { /* reported below */ }
+    let found = [];
+    try { found = JSON.parse(r.stdout).diagnostics; } catch { /* reported below */ }
+    const place = (d) => `${path.relative(path.dirname(full), d.file).replaceAll('\\', '/')}:${d.line}`;
+    const codes = found.map((d) => `${d.code} at ${place(d)}`);
     for (const m of rejects) {
-      const n = codes.filter((c) => c === m[1]).length;
+      const n = found.filter((d) => d.code === m[1] && (!m[3] || place(d) === `${m[3]}:${m[4]}`)).length;
       const want = m[2] ? Number(m[2]) : null;
       check(r.status !== 0 && (want === null ? n > 0 : n === want),
-        `${file}: expected check to report ${m[1]}${want ? ` x${want}` : ''}, got [${codes.join(', ')}] (exit ${r.status})`);
+        `${file}: expected check to report ${m[0].slice(3).trim()}, got [${codes.join(', ')}] (exit ${r.status})`);
     }
     continue;
   }

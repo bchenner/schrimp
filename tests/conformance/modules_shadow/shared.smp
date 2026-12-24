@@ -1,0 +1,2 @@
+pub fn limited(x: f32) f32 { ret clamp_f32(x, 1.0, 2.0); }
+pub fn total(xs: []u32) u32 { let mut sum: u32 = 0; for i in 0..xs.len { sum += xs[i]; } ret sum; }

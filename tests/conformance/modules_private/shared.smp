@@ -1,0 +1,3 @@
+fn hidden(x: u32) u32 { ret x; }
+pub fn twice(x: u32) u32 { ret hidden(x) * 2; }
+pub fn thrice(x: u32) u32 { ret x * 3; }

@@ -1,0 +1,3 @@
+// Imports start at the folder of the file that has them.
+use helpers::{square};
+pub fn cube(x: u32) u32 { ret square(x) * x; }

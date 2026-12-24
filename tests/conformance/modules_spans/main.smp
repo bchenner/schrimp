@@ -1,0 +1,11 @@
+mod spans_a; use other::{read2};
+// `read1` here and `read2` in the other file stand at the same bytes. This one is proved, so a release build
+// does not test its index; the other one is not, and has to.
+@verify(bounds)
+pub fn read1(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+
+//= read1([5, 6], 1) -> 6
+//= read1([5, 6], 2) -> trap
+//= theirs([5, 6], 1) -> 6
+//= theirs([5, 6], 2) -> trap
+pub fn theirs(xs: []u32, i: usize) u32 { ret read2(xs, i); }

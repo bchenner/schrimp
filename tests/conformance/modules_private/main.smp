@@ -1,0 +1,8 @@
+//! reject NAM002 x2
+//! reject NAM002 at main.smp:7
+//! reject NAM002 at main.smp:8
+mod private;
+use shared::{twice};
+pub fn ok(x: u32) u32 { ret twice(x); }
+pub fn unlisted(x: u32) u32 { ret thrice(x); }
+pub fn private(x: u32) u32 { ret hidden(x); }

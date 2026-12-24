@@ -1,0 +1,8 @@
+//! reject IMP004 x3
+//! reject IMP004 at main.smp:6
+//! reject IMP004 at main.smp:7
+//! reject IMP004 at main.smp:8
+mod whole;
+use shared;
+use shared::twice;
+pub fn f(x: f32) f32 { ret shared::twice(x); }

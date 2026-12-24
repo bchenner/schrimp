@@ -905,12 +905,10 @@ impl RustGen {
     }
 
     fn emit_struct(&mut self, s: &StructDecl) {
-        if s.open_rest.is_none() {
-            self.line("#[repr(C)]");
-        }
+        let repr = if s.open_rest.is_none() { format!("#[repr(C)]\n{}", "    ".repeat(self.indent)) } else { String::new() };
         let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
         let all: Vec<&str> = fields.iter().copied().chain(s.open_rest.iter().map(|r| r.name.as_str())).collect();
-        let derives = with_debug(&self.files, value_derives(&s.attrs), &s.name, &s.type_params, &all);
+        let derives = with_debug(&self.files, &(repr + value_derives(&s.attrs)), &s.name, &s.type_params, &all);
         self.line(&derives);
         let vis = if s.is_pub { "pub " } else { "" };
         let tps = format_rust_type_params(&s.type_params);

@@ -1,0 +1,4 @@
+use base::{base};
+fn mix(x: u32) u32 { ret base(x) + 1; }
+pub struct Pair { left: u32 }
+pub fn through_left(x: u32) u32 { let p = Pair { left: mix(x) }; ret p.left; }

@@ -1,0 +1,9 @@
+//! reject NAM009 x2
+//! reject NAM009 at main.smp:6
+//! reject NAM009 at main.smp:7
+mod clash;
+use one::{same, mine};
+use two::{same};
+use two::{also};
+fn also(x: u32) u32 { ret x; }
+pub fn f(x: u32) u32 { ret same(x) + mine(x) + also(x); }

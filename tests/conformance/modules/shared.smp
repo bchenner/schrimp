@@ -1,0 +1,20 @@
+mod shared;
+// What nobody imports from here is not visible anywhere else.
+fn mix(a: u32, b: u32) u32 { ret a * a + b * b; }
+fn hidden(x: u32) u32 { ret x * 1000; }
+fn secret(x: u32) u32 { ret hidden(x); }
+pub fn sin3(a: u32, b: u32) u32 { ret mix(a, b); }
+
+pub struct Rng3 { state: u32, step: u32 }
+pub fn next(mut r: Rng3) u32 { r.state = r.state * 3 + r.step; ret r.state; }
+
+const SEVEN: u32 = 7;
+pub const SCALE: u32 = SEVEN;
+comptime fn squares(n: usize) Vec[u32] { let mut v: Vec[u32] = vec_new(); for i in 0..n { v.push((i * i) as u32); } ret v; }
+pub const TABLE: []u32 = squares(4);
+
+pub enum Mode { On(u32), Off }
+pub fn pick(m: Mode) u32 { ret match m { Mode::On(v) => v, Mode::Off => 5 }; }
+pub fn largest[T: Ord + Copy](a: T, b: T) T { ret if a > b { a } else { b }; }
+pub comptime fn made_of(n: u32) u32 { let mut s: u32 = 0; for i in 0..n + 1 { s += i; } ret s; }
+pub fn clamp01(x: f32) f32 { ret x.min(1.0).max(0.0); }

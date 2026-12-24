@@ -1,0 +1,4 @@
+//! reject MOD001 at other.smp:1
+mod cycle;
+use other::{f};
+pub fn g(x: u32) u32 { ret f(x); }
