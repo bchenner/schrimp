@@ -304,6 +304,9 @@ pub fn reads_place(e: &Expr, place: &str) -> bool {
             !self.1 && path.is_none()
         }
     }
+    if broken("reads_place") {
+        return false;
+    }
     let mut v = V(place, false);
     walk_expr(&mut v, e);
     v.1
@@ -329,25 +332,39 @@ pub struct NameEffects {
     resized: HashSet<String>,
 }
 
+/// Throw-away: takes one rule away for paths.
+pub fn broken(rule: &str) -> bool {
+    std::env::var("SMP_BREAK").is_ok_and(|r| r == rule)
+}
+
 impl NameEffects {
     /// `place` may mean something else inside, because its variable is bound there.
     pub fn binds(&self, place: &str) -> bool {
-        self.bound.contains(root_of(place))
+        self.bound.contains(if broken("binds") { place } else { root_of(place) })
     }
 
     /// `place`, a part of it or something around it may be written.
     pub fn writes(&self, place: &str) -> bool {
+        if broken("writes_around") {
+            return self.written.iter().any(|w| is_in(w, place));
+        }
+        if broken("writes_all") && place.contains('.') {
+            return false;
+        }
         self.written.iter().any(|w| overlap(w, place))
     }
 
     /// The list at `place` may be another one or have another length afterwards.
     pub fn resizes(&self, place: &str) -> bool {
+        if broken("resizes_around") {
+            return self.resized.contains(place);
+        }
         self.resized.iter().any(|r| is_in(place, r))
     }
 
     /// A struct with `place` in it may be another one afterwards.
     pub fn replaces_around(&self, place: &str) -> bool {
-        self.resized.iter().any(|r| r != place && is_in(place, r))
+        !broken("replaces_around") && self.resized.iter().any(|r| r != place && is_in(place, r))
     }
 
     /// `place` names one number, before the block and anywhere in it.
@@ -384,7 +401,7 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                     self.write(&a.expr);
                 }
                 if matches!(u, ParamUse::Write | ParamUse::Take) {
-                    self.fx.resized.extend(before_index(&a.expr));
+                    self.fx.resized.extend(before_index(&a.expr).filter(|p| !broken("lent") || !p.contains('.')));
                 }
             }
         }
@@ -404,7 +421,7 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                 }
                 Stmt::Assign { target, .. } => {
                     self.write(target);
-                    self.fx.resized.extend(field_path(target));
+                    self.fx.resized.extend(field_path(target).filter(|p| !broken("assigned") || !p.contains('.')));
                 }
                 _ => {}
             }
@@ -415,7 +432,9 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
                 ExprKind::MethodCall { receiver, method, args } => {
                     if let (Some(p), false) = (field_path(receiver), keeps_length(method)) {
-                        self.fx.resized.insert(p);
+                        if !broken("methods") || !p.contains('.') {
+                            self.fx.resized.insert(p);
+                        }
                     }
                     if changes_number(method) {
                         self.write(receiver);

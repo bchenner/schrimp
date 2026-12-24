@@ -419,7 +419,7 @@ impl<'a> Walk<'_, 'a> {
             ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Path(_) => None,
             ExprKind::Ident(n) => self.name(n, e, ty),
             ExprKind::Field(..) => field_path(e).filter(|_| ty.is_some()).and_then(|p| {
-                let same = match p.strip_suffix(".len").filter(|xs| self.inp.env.is_list(xs)) {
+                let same = match p.strip_suffix(".len").filter(|xs| crate::ast_walk::broken("field_len") || self.inp.env.is_list(xs)) {
                     Some(xs) => !self.fx.binds(xs) && !self.fx.resizes(xs),
                     None => self.fx.keeps(&p) && self.inp.env.int_type_of(&p).is_some(),
                 };
@@ -560,7 +560,7 @@ impl<'a> Walk<'_, 'a> {
         if c.lanes != 1 || !matches!(&e.kind, ExprKind::Index(..)) {
             return false;
         }
-        if !self.fx.writes(&c.slice) {
+        if crate::ast_walk::broken("measurable") || !self.fx.writes(&c.slice) {
             return true;
         }
         let body = self.inp.body;
