@@ -262,7 +262,7 @@ pub fn is_copy_value_type(ty: &TypeExpr) -> bool {
     is_scalar_type(ty)
         || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4" | "Sampler" | "DevBuf" | "Dual" | "Vec2u" | "Vec3u" | "f16" | "bf16" | "f8e4" | "f8e5" | "F16" | "Bf16" | "F8E4" | "F8E5"))
         || matches!(ty, TypeExpr::Named(n, a) if a.is_empty() && simd_type(n).is_some())
-        || matches!(ty, TypeExpr::Named(n, _) if n == "Id")
+        || matches!(ty, TypeExpr::Named(n, _) if n == "Id" || n == "Index")
 }
 
 fn is_copy_decl(attrs: &[Attr]) -> bool {
