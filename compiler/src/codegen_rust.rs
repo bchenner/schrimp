@@ -20,6 +20,7 @@ use crate::kernel_ir::{Kernels, lower_kernels};
 use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, change_of, plan_sums};
+use crate::narrow_math::{NarrowInput, narrow_body};
 use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
@@ -1691,6 +1692,8 @@ impl RustGen {
 
     /// `for var in (from)..(to) { body }`
     fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let narrow = self.narrow_math(head, body);
+        let body = narrow.as_ref().unwrap_or(body);
         let dots = if head.inclusive { "..=" } else { ".." };
         self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
         self.indent += 1;
@@ -1868,15 +1871,35 @@ impl RustGen {
         self.line("}");
     }
 
-    fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
-        // Code that runs after a trap would see a total without the last block.
-        if head.inclusive || self.seen_after_trap {
+    /// The loop never has more than a few rounds.
+    fn is_short(&self, head: &ForHead) -> bool {
+        match (self.nums.num(head.start), self.nums.num(head.end)) {
+            (Num::Int { range: from, .. }, Num::Int { range: to, .. }) => to.hi.saturating_sub(from.lo) <= SHORT,
+            _ => false,
+        }
+    }
+
+    /// The body of a loop with its arithmetic in 16 bits (`narrow_math`).
+    fn narrow_math(&self, head: &ForHead, body: &Block) -> Option<Block> {
+        // LLVM unrolls a short loop, and then has a harder time with 16 bits than with 32.
+        if !self.release || self.no_hoist || self.plain_arith || head.inclusive || self.is_short(head) {
             return None;
         }
-        if let (Num::Int { range: from, .. }, Num::Int { range: to, .. }) = (self.nums.num(head.start), self.nums.num(head.end)) {
-            if to.hi.saturating_sub(from.lo) <= SHORT {
-                return None;
-            }
+        narrow_body(&NarrowInput {
+            loop_var: head.var,
+            end: head.end,
+            body,
+            env: &self.nums,
+            unchecked: &|sp| self.hoisted.contains_key(sp) || self.proved_witnesses.contains_key(sp),
+            fits: &|sp| self.fits_proved.contains(sp),
+            erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
+        })
+    }
+
+    fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
+        // Code that runs after a trap would see a total without the last block.
+        if head.inclusive || self.seen_after_trap || self.is_short(head) {
+            return None;
         }
         plan_narrow(&sums.sums, body, &|e| match self.ty(e) {
             Ty::Int(n) => IntTy::named(n).map_or(64, IntTy::most_bits),

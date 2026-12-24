@@ -1,0 +1,326 @@
+mod narrow_math;
+// Release code writes the arithmetic of pixel loops in 16 bits where every value in the middle fits. Each test here
+// computes all pairs of bytes in such a loop, and counts the results that differ from the same formula for one pixel in
+// 64 bits. So the answer is 0 for what fits, for what is one too large, and for what is far too large.
+
+const ALL: usize = 65536;
+
+fn each_a() Vec[u8] { let mut v = vec_filled(0 as u8, ALL); for i in 0..ALL { v[i] = (i & 255) as u8; } ret v; }
+fn each_b() Vec[u8] { let mut v = vec_filled(0 as u8, ALL); for i in 0..ALL { v[i] = (i >> 8) as u8; } ret v; }
+
+// ---- a weight and its rest --------------------------------------------------------------------
+
+fn blend_into(mut out: []u8, a: []u8, b: []u8, t: u32, add: u32) void req t <= 256 req add <= 1000 {
+  for i in 0..out.len { out[i] = ((a[i] as u32 * (256 - t) + b[i] as u32 * t + add) >> 8) as u8; }
+}
+//= blend(0, 128) -> 0
+//= blend(1, 128) -> 0
+//= blend(77, 128) -> 0
+//= blend(128, 0) -> 0
+//= blend(255, 255) -> 0
+//= blend(255, 256) -> 0
+//= blend(256, 255) -> 0
+//= blend(256, 256) -> 0
+//= blend(256, 1000) -> 0
+pub fn blend(t: u32, add: u32) u32 {
+  let a = each_a(); let b = each_b();
+  let mut out = vec_filled(7 as u8, ALL);
+  blend_into(mut out, a, b, t, add);
+  let mut wrong: u32 = 0;
+  for i in 0..ALL { if out[i] as u64 != (((a[i] as u64 * (256 - t as u64) + b[i] as u64 * t as u64 + add as u64) >> 8) & 255) { wrong += 1; } }
+  ret wrong;
+}
+
+// `>> 8` of 65535 and of 65536 differ in what a byte keeps. With 255 added all sums fit, with 256 the largest one does not.
+//= just_fits(0) -> 0
+//= just_fits(200) -> 0
+//= just_fits(256) -> 0
+pub fn just_fits(t: u32) u32 req t <= 256 {
+  let a = each_a(); let b = each_b();
+  let mut out = vec_filled(7 as u16, ALL);
+  let mut over = vec_filled(7 as u16, ALL);
+  let rest = 256 - t;
+  for i in 0..out.len { out[i] = ((a[i] as u32 * rest + t * b[i] as u32 + 255) / 3) as u16; }
+  for i in 0..over.len { over[i] = ((a[i] as u32 * rest + t * b[i] as u32 + 256) / 3) as u16; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let sum = a[i] as u64 * (256 - t as u64) + b[i] as u64 * t as u64;
+    if out[i] as u64 != (sum + 255) / 3 { wrong += 1; }
+    if over[i] as u64 != (sum + 256) / 3 { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// Two weights that have nothing to do with each other: 130,560 at most.
+//= two_weights(256, 256) -> 0
+//= two_weights(0, 256) -> 0
+//= two_weights(129, 128) -> 0
+pub fn two_weights(s: u32, t: u32) u32 req s <= 256 req t <= 256 {
+  let a = each_a(); let b = each_b();
+  let mut out = vec_filled(7 as u16, ALL);
+  for i in 0..out.len { out[i] = ((a[i] as u32 * s + b[i] as u32 * t) / 5) as u16; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL { if out[i] as u64 != (a[i] as u64 * s as u64 + b[i] as u64 * t as u64) / 5 { wrong += 1; } }
+  ret wrong;
+}
+
+// A weight for each pixel, and a division by 255 of every sum that is made of two bytes.
+//= cover(0) -> 0
+//= cover(85) -> 0
+//= cover(255) -> 0
+pub fn cover(first: u32) u32 req first <= 255 {
+  let a = each_a(); let b = each_b();
+  let mut k = vec_filled(0 as u8, ALL);
+  for i in 0..ALL { k[i] = ((a[i] as u32 * 3 + b[i] as u32 * 5 + first) & 255) as u8; }
+  let mut out = vec_filled(7 as u8, ALL);
+  let mut quick = vec_filled(7 as u8, ALL);
+  for i in 0..out.len { let w = k[i] as u32; out[i] = ((a[i] as u32 * (255 - w) + b[i] as u32 * w + 127) / 255) as u8; }
+  for i in 0..quick.len { let w = k[i] as u32; let v = b[i] as u32 * w + a[i] as u32 * (255 - w) + 128; quick[i] = ((v + v / 256) / 256) as u8; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let w = k[i] as u64;
+    let sum = a[i] as u64 * (255 - w) + b[i] as u64 * w;
+    if out[i] as u64 != (sum + 127) / 255 { wrong += 1; }
+    if quick[i] as u64 != (sum + 128 + (sum + 128) / 256) / 256 { wrong += 1; }
+  }
+  ret wrong;
+}
+// 65,279 is the last number that the short way to divide by 255 is right for.
+//= by_255() -> 0
+pub fn by_255() u32 {
+  let a = each_a(); let b = each_b();
+  let mut below = vec_filled(7 as u16, ALL);
+  let mut above = vec_filled(7 as u16, ALL);
+  let mut over = vec_filled(7 as u16, ALL);
+  for i in 0..below.len { below[i] = ((a[i] as u32 * b[i] as u32 + 254) / 255) as u16; }
+  for i in 0..above.len { above[i] = ((a[i] as u32 * b[i] as u32 + 510) / 255) as u16; }
+  for i in 0..over.len { over[i] = ((a[i] as u32 * b[i] as u32 + 511) / 255) as u16; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let v = a[i] as u64 * b[i] as u64;
+    if below[i] as u64 != (v + 254) / 255 { wrong += 1; }
+    if above[i] as u64 != (v + 510) / 255 { wrong += 1; }
+    if over[i] as u64 != (v + 511) / 255 { wrong += 1; }
+  }
+  ret wrong;
+}
+// Every number of 16 bits, and one more.
+//= whole_range() -> 0
+pub fn whole_range() u32 {
+  let a = each_a(); let b = each_b();
+  let mut out = vec_filled(7 as u16, ALL);
+  let mut over = vec_filled(7 as u16, ALL);
+  for i in 0..out.len { let v = b[i] as u32 * 256 + a[i] as u32; out[i] = (v / 255 + v % 7 + (v >> 15) + max_u32(v, 60000) / 9) as u16; }
+  for i in 0..over.len { let v = b[i] as u32 * 256 + a[i] as u32 + 1; over[i] = (v / 255 + v % 7 + (v >> 15) + max_u32(v, 60000) / 9) as u16; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    if out[i] as usize != i / 255 + i % 7 + (i >> 15) + max_usize(i, 60000) / 9 { wrong += 1; }
+    if over[i] as usize != (i + 1) / 255 + (i + 1) % 7 + ((i + 1) >> 15) + max_usize(i + 1, 60000) / 9 { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// Four pixels with two weights.
+//= between_four(0, 0) -> 0
+//= between_four(5, 11) -> 0
+//= between_four(16, 16) -> 0
+pub fn between_four(u: u32, v: u32) u32 req u <= 16 req v <= 16 {
+  let a = each_a(); let b = each_b();
+  let n = ALL - 257;
+  let mut out = vec_filled(7 as u8, n);
+  for i in 0..n {
+    out[i] = ((a[i] as u32 * (16 - u) * (16 - v) + a[i + 1] as u32 * u * (16 - v) + b[i + 256] as u32 * (16 - u) * v + b[i + 257] as u32 * u * v + 128) >> 8) as u8;
+  }
+  let x = u as u64; let y = v as u64;
+  let mut wrong: u32 = 0;
+  for i in 0..n {
+    let top = a[i] as u64 * (16 - x) + a[i + 1] as u64 * x;
+    let low = b[i + 256] as u64 * (16 - x) + b[i + 257] as u64 * x;
+    if out[i] as u64 != (top * (16 - y) + low * y + 128) / 256 { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// ---- numbers below zero -----------------------------------------------------------------------
+
+//= contrast(-64) -> 0
+//= contrast(-1) -> 0
+//= contrast(0) -> 0
+//= contrast(63) -> 0
+//= contrast(255) -> 0
+//= contrast(256) -> 0
+pub fn contrast(c: i32) u32 req c >= -256 req c <= 256 {
+  let a = each_a(); let b = each_b();
+  let mut out = vec_filled(7 as u8, ALL);
+  let mut cut = vec_filled(7 as u8, ALL);
+  for i in 0..out.len { out[i] = ((a[i] as i32 - 128) * c / 64 + b[i] as i32).clamp(0, 255) as u8; }
+  for i in 0..cut.len { let v = ((a[i] as i32 - 128) * c >> 5) - b[i] as i32; cut[i] = (if v < 0 { 0 } else if v > 255 { 255 } else { v }) as u8; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let v = (a[i] as i64 - 128) * c as i64;
+    if out[i] as i64 != clamp_i64(v / 64 + b[i] as i64, 0, 255) { wrong += 1; }
+    if cut[i] as i64 != clamp_i64((v >> 5) - b[i] as i64, 0, 255) { wrong += 1; }
+  }
+  ret wrong;
+}
+// 128 times the difference of two bytes fits in `i16`, 129 times does not.
+//= differences() -> 0
+pub fn differences() u32 {
+  let a = each_a(); let b = each_b();
+  let mut near = vec_filled(7 as i16, ALL);
+  let mut far = vec_filled(7 as i16, ALL);
+  let mut rest = vec_filled(7 as i8, ALL);
+  for i in 0..near.len { near[i] = ((a[i] as i32 - b[i] as i32) * 128 >> 3) as i16; }
+  for i in 0..far.len { far[i] = ((a[i] as i32 - b[i] as i32) * 129 >> 3) as i16; }
+  for i in 0..rest.len { let d = (a[i] as i32 - b[i] as i32) * 100; rest[i] = (d / 257 - d % 13) as i8; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let d = a[i] as i64 - b[i] as i64;
+    if near[i] as i64 != (d * 128) >> 3 { wrong += 1; }
+    if far[i] as i64 != (d * 129) >> 3 { wrong += 1; }
+    if rest[i] as i64 != d * 100 / 257 - d * 100 % 13 { wrong += 1; }
+  }
+  ret wrong;
+}
+// A limit above 16 bits is above every difference.
+//= apart(0) -> 0
+//= apart(100) -> 0
+//= apart(255) -> 0
+//= apart(65536) -> 0
+//= apart(65636) -> 0
+pub fn apart(t: u32) u32 {
+  let a = each_a(); let b = each_b();
+  let mut any = vec_filled(7 as u8, ALL);
+  let mut low = vec_filled(7 as u8, ALL);
+  let most = min_u32(t, 300);
+  for i in 0..any.len { let d = (a[i] as i32 - b[i] as i32).abs(); any[i] = if d as u32 > t { 255 } else { 0 }; }
+  for i in 0..low.len { let d = (a[i] as i32 - b[i] as i32).abs(); low[i] = if d as u32 * 3 > most { 255 } else { 9 }; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let d = max_i64(a[i] as i64 - b[i] as i64, b[i] as i64 - a[i] as i64);
+    if any[i] != (if d > t as i64 { 255 } else { 0 }) { wrong += 1; }
+    if low[i] != (if d * 3 > min_i64(t as i64, 300) { 255 } else { 9 }) { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// ---- other elements, and what wraps -----------------------------------------------------------
+
+//= wide_elements() -> 0
+pub fn wide_elements() u32 {
+  let mut h = vec_filled(0 as u16, ALL);
+  let mut s = vec_filled(0 as i16, ALL);
+  let mut c = vec_filled(0 as i8, ALL);
+  for i in 0..ALL { h[i] = i as u16; s[i] = i as u16 as i16; c[i] = i as u8 as i8; }
+  let mut half = vec_filled(7 as u16, ALL);
+  let mut part = vec_filled(7 as u16, ALL);
+  let mut down = vec_filled(7 as i16, ALL);
+  let mut sign = vec_filled(7 as u8, ALL);
+  for i in 0..half.len { half[i] = ((h[i] as u32 * 1 + 1 + h[i] as u32) >> 1) as u16; }
+  for i in 0..part.len { part[i] = (((h[i] as u32 & 1023) * 63 + (h[i] as u32 >> 6) + 60) >> 2) as u16; }
+  for i in 0..down.len { down[i] = ((s[i] as i32 - 1) * 1 + c[i] as i32 * 2 >> 1) as i16; }
+  for i in 0..sign.len { sign[i] = ((c[i] as i32 * 200 + s[i] as i32 % 50 + 7) >> 8) as u8; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let x = h[i] as u64; let y = s[i] as i64; let z = c[i] as i64;
+    if half[i] as u64 != (x + 1 + x) >> 1 { wrong += 1; }
+    if part[i] as u64 != ((x & 1023) * 63 + (x >> 6) + 60) >> 2 { wrong += 1; }
+    if down[i] as i64 != ((y - 1 + z * 2) >> 1) as i16 as i64 { wrong += 1; }
+    if sign[i] != ((z * 200 + y % 50 + 7) >> 8) as u8 { wrong += 1; }
+  }
+  ret wrong;
+}
+//= wraps(1) -> 0
+//= wraps(256) -> 0
+//= wraps(4294967295) -> 0
+//= wraps(65537) -> 0
+pub fn wraps(k: u32) u32 {
+  let a = each_a(); let b = each_b();
+  let mut low = vec_filled(7 as u8, ALL);
+  let mut high = vec_filled(7 as u8, ALL);
+  let mut bits = vec_filled(7 as u16, ALL);
+  for i in 0..low.len { low[i] = (a[i] as u32).wrapping_mul(k).wrapping_sub(b[i] as u32 * 3) as u8; }
+  for i in 0..high.len { high[i] = ((a[i] as u32).wrapping_mul(k).wrapping_sub(b[i] as u32 * 3) >> 12) as u8; }
+  for i in 0..bits.len { bits[i] = ((a[i] as u32 * 256 | b[i] as u32) ^ (k & 0xff00ff) ^ (a[i] as u32 << 9)) as u16; }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    let v = ((a[i] as u64 * k as u64 + (1 << 40)) - b[i] as u64 * 3) & 0xffffffff;
+    if low[i] as u64 != (v & 255) { wrong += 1; }
+    if high[i] as u64 != ((v >> 12) & 255) { wrong += 1; }
+    if bits[i] as u64 != (((a[i] as u64 * 256 + b[i] as u64) ^ (k as u64 & 0xff00ff) ^ (a[i] as u64 * 512)) & 65535) { wrong += 1; }
+  }
+  ret wrong;
+}
+//= limits(0) -> 0
+//= limits(3) -> 0
+//= limits(7) -> 0
+pub fn limits(s: u32) u32 req s <= 7 {
+  let a = each_a(); let b = each_b();
+  let mut out = vec_filled(7 as u8, ALL);
+  let mut two = vec_filled(7 as u8, ALL);
+  for i in 0..out.len { out[i] = min_u32((a[i] as u32 * b[i] as u32 + 200) >> s, 255) as u8; }
+  for i in 0..two.len {
+    let v = a[i] as i32 * 5 - b[i] as i32 * 3;
+    let v = v + (if v < 0 { 2 * s as i32 } else { v >> 1 });
+    two[i] = max_i32(v, -100).min(155 + s as i32) as u8;
+  }
+  let mut wrong: u32 = 0;
+  for i in 0..ALL {
+    if out[i] as u64 != min_u64((a[i] as u64 * b[i] as u64 + 200) >> s, 255) { wrong += 1; }
+    let v = a[i] as i64 * 5 - b[i] as i64 * 3;
+    let v = if v < 0 { v + 2 * s as i64 } else { v + v / 2 };
+    if two[i] != min_i64(max_i64(v, -100), 155 + s as i64) as u8 { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// ---- the same traps ---------------------------------------------------------------------------
+
+// Nothing says how large `t` is. With 40 pixels this is vector code.
+//= loose(Array(40).fill(0), Array(40).fill(255), Array(40).fill(7), 0) -> 255
+//= loose(Array(40).fill(0), Array(40).fill(255), Array(40).fill(255), 256) -> 255
+//= loose(Array(40).fill(0), Array(40).fill(7), Array(40).fill(9), 128) -> 8
+//= loose(Array(40).fill(0), Array(40).fill(0), Array(40).fill(0), 257) -> trap
+//= loose(Array(40).fill(0), Array(40).fill(1), Array(40).fill(1), 65536) -> trap
+//= loose(Array(40).fill(0), Array(40).fill(1), Array(40).fill(1), 4294967295) -> trap
+//= loose(Array(41).fill(0), Array(40).fill(1), Array(40).fill(1), 9) -> trap
+//= loose([], [], [], 257) -> 1000
+pub fn loose(mut out: []u8, a: []u8, b: []u8, t: u32) u32 {
+  for i in 0..out.len { out[i] = ((a[i] as u32 * (256 - t) + b[i] as u32 * t + 128) >> 8) as u8; }
+  ret if out.len == 0 { 1000 } else { out[out.len - 1] as u32 };
+}
+// The weight for the rest is made before the loop, so it stops the program without a pixel too.
+//= rest_first(Array(40).fill(9), Array(40).fill(5), 256) -> 5
+//= rest_first(Array(40).fill(9), Array(40).fill(5), 0) -> 9
+//= rest_first(Array(40).fill(9), Array(40).fill(5), 257) -> trap
+//= rest_first([], [], 256) -> 1000
+//= rest_first([], [], 257) -> trap
+pub fn rest_first(mut a: []u8, b: []u8, t: u32) u32 {
+  let rest = 256 - t;
+  for i in 0..a.len { a[i] = ((a[i] as u32 * rest + b[i] as u32 * t) >> 8) as u8; }
+  ret if a.len == 0 { 1000 } else { a[a.len - 1] as u32 };
+}
+// Below zero for one pixel only.
+//= down(Array(40).fill(9), Array(40).fill(4), 2) -> 2
+//= down(Array(40).fill(9), Array(40).fill(4), 3) -> trap
+//= down([...Array(39).fill(9), 1], [...Array(39).fill(4), 1], 1) -> 0
+//= down([...Array(39).fill(9), 1], Array(40).fill(4), 1) -> trap
+pub fn down(mut a: []u8, b: []u8, k: u32) u32 req k <= 100 {
+  for i in 0..a.len { a[i] = ((a[i] as u32 - b[i] as u32 * k) * 2) as u8; }
+  ret a[39] as u32;
+}
+
+// ---- rows and directions ----------------------------------------------------------------------
+
+//= turned(Array.from({ length: 40 }, (_, i) => i * 6), 256) -> [234, 228, 0]
+//= turned(Array.from({ length: 40 }, (_, i) => i * 6), 128) -> [117, 117, 117]
+pub fn turned(a: []u8, t: u32) [u32; 3] req t <= 256 {
+  let mut out = vec_filled(0 as u8, a.len);
+  for i in 0..a.len { out[i] = ((a[a.len - 1 - i] as u32 * t + a[i] as u32 * (256 - t)) >> 8) as u8; }
+  ret [out[0] as u32, out[1] as u32, out[39] as u32];
+}
+// Each pixel depends on the one before it.
+//= smear([255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 128) -> void; a=[255, 127, 63, 31, 15, 7, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+pub fn smear(mut a: []u8, t: u32) void req t <= 256 {
+  for i in 1..a.len { a[i] = ((a[i - 1] as u32 * t + a[i] as u32 * (256 - t)) >> 8) as u8; }
+}

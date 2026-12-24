@@ -867,7 +867,8 @@ impl<'a> Scanner<'a, '_> {
     }
 }
 
-fn is_len_of(e: &Expr, slice: &str) -> bool {
+/// `e` is `slice.len`.
+pub fn is_len_of(e: &Expr, slice: &str) -> bool {
     matches!(&e.kind, ExprKind::Field(b, f) if f == "len" && field_path(b).is_some_and(|p| p == slice))
 }
 
