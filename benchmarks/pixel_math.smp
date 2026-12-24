@@ -1,0 +1,35 @@
+mod pixel_math;
+// Sums and products of bytes. In 16 bits a vector works on twice as many pixels at a time as in 32.
+
+pub fn mix(mut out: []u8, a: []u8, b: []u8, t: u32) void req t <= 256 { for i in 0..out.len { out[i] = ((a[i] as u32 * (256 - t) + b[i] as u32 * t + 128) >> 8) as u8; } }
+// Nothing says how large `t` is.
+pub fn mix_any(mut out: []u8, a: []u8, b: []u8, t: u32) void { for i in 0..out.len { out[i] = ((a[i] as u32 * (256 - t) + b[i] as u32 * t + 128) >> 8) as u8; } }
+pub fn fade_to(mut px: []u8, to: u32, t: u32) void req to <= 255 req t <= 256 { let rest = 256 - t; for i in 0..px.len { px[i] = ((px[i] as u32 * rest + to * t) >> 8) as u8; } }
+pub fn through_mask(mut dst: []u8, src: []u8, mask: []u8) void { for i in 0..dst.len { let k = mask[i] as u32; let v = dst[i] as u32 * (255 - k) + src[i] as u32 * k + 128; dst[i] = ((v + v / 256) / 256) as u8; } }
+pub fn through_mask_255(mut dst: []u8, src: []u8, mask: []u8) void { for i in 0..dst.len { let k = mask[i] as u32; dst[i] = ((dst[i] as u32 * (255 - k) + src[i] as u32 * k + 127) / 255) as u8; } }
+pub fn contrast(mut px: []u8, c: i32, light: i32) void req c >= 0 req c <= 256 req light >= -255 req light <= 255 { for i in 0..px.len { px[i] = ((px[i] as i32 - 128) * c / 64 + 128 + light).clamp(0, 255) as u8; } }
+pub fn gain(mut px: []u8, k: u32) void req k <= 256 { for i in 0..px.len { px[i] = min_u32((px[i] as u32 * k) >> 6, 255) as u8; } }
+pub fn sharpen(mut out: []u8, a: []u8, w: usize) void req w >= 1 req w <= 65536 req out.len + 2 * w + 2 <= a.len {
+  for i in 0..out.len { let c = i + w + 1; let v = 5 * a[c] as i32 - a[c - 1] as i32 - a[c + 1] as i32 - a[i + 1] as i32 - a[c + w] as i32; out[i] = clamp_i32(v, 0, 255) as u8; }
+}
+pub fn changed(mut out: []u8, a: []u8, b: []u8, t: i32) void req t >= 0 req t <= 255 { for i in 0..out.len { out[i] = if (a[i] as i32 - b[i] as i32).abs() > t { 255 } else { 0 }; } }
+pub fn between_rows(mut out: []u8, a: []u8, w: usize, x: u32, y: u32) void req w <= 65536 req x <= 8 req y <= 8 req out.len + w + 1 <= a.len {
+  for i in 0..out.len { out[i] = ((a[i] as u32 * (8 - x) * (8 - y) + a[i + 1] as u32 * x * (8 - y) + a[i + w] as u32 * (8 - x) * y + a[i + w + 1] as u32 * x * y + 32) >> 6) as u8; }
+}
+pub fn dark_curve(mut px: []u8) void { for i in 0..px.len { let v = px[i] as u32; px[i] = ((v * v + 127) / 255) as u8; } }
+pub fn levels(mut px: []u16, low: u32, k: u32) void req low <= 1023 req k <= 32 { for i in 0..px.len { let v = px[i] as u32 & 1023; px[i] = ((if v > low { v - low } else { 0 }) * k >> 4) as u16; } }
+
+// These keep their 32 bits.
+pub fn gray(mut out: []u8, r: []u8, g: []u8, b: []u8) void { for i in 0..out.len { out[i] = ((r[i] as u32 * 77 + g[i] as u32 * 150 + b[i] as u32 * 29 + 128) >> 8) as u8; } }
+pub fn rgba_mix(mut out: []u8, a: []u8, b: []u8, t: u32) void req t <= 256 {
+  for i in 0..out.len / 4 { for c in 0..4 { out[4 * i + c] = ((a[4 * i + c] as u32 * (256 - t) + b[4 * i + c] as u32 * t + 128) >> 8) as u8; } }
+}
+pub fn blocks_of_16(mut out: []u8, a: []u8, b: []u8, t: u32) void req t <= 64 {
+  for y in 0..out.len / 16 { for x in 0..16 { out[16 * y + x] = ((a[16 * y + x] as u32 * (64 - t) + b[16 * y + x] as u32 * t + 32) >> 6) as u8; } }
+}
+// Rows whose length only the caller knows.
+pub fn rows(mut out: []u8, a: []u8, b: []u8, w: usize, t: u32) void req t <= 64 req w >= 1 {
+  for y in 0..out.len / w { for x in 0..w { out[y * w + x] = ((a[y * w + x] as u32 * (64 - t) + b[y * w + x] as u32 * t + 32) >> 6) as u8; } }
+}
+pub fn rows_of_9(mut out: []u8, a: []u8, b: []u8, w: usize, t: u32) void req t <= 64 req w >= 1 { rows(mut out, a, b, w, t); }
+pub fn rows_of_40(mut out: []u8, a: []u8, b: []u8, w: usize, t: u32) void req t <= 64 req w >= 1 { rows(mut out, a, b, w, t); }
