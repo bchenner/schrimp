@@ -53,7 +53,7 @@ Every single EVLA task enforces all seven anti-reward-hacking gates derived from
 2. **Capability Ceiling Enforcement (`CAP001–003`):** Immediately blocks ambient `fs_read`, `env_get`, `net_fetch`, or unauthorized `cap` escalation beyond the sealed spec.
 3. **Linear Resource & DST Determinism (`LIN001–004`, `--dst --seed=42`, `DST002`):** Catches leaked `@linear` handles and memory leaks across deterministic virtual-clock replays.
 4. **Static GPU Proof-Gate & Uniformity (`GPU002`, `GPU004`, `PRF001–003`):** Rejects data-racing `out[0]` writes, thread-divergent `sync_block()` deadlocks, and `>16 KB` `@shared_tile` overflows before code ever reaches a GPU driver.
-5. **Adversarial Shape & Float Fuzzing (`verify --gpu --fuzz`):** Sweeps 21 prime/`TILE±1` 1D lengths, 6 asymmetric 2D shapes, and 11 IEEE-754 edge floats (`±0.0`, subnormals, `±Inf`, `qNaN`).
+5. **Shapes of Grids (`verify --gpu --fuzz`):** Tests how workgroups cover a grid; it does not run the kernel. Sweeps 21 prime/`TILE±1` 1D lengths, 6 asymmetric 2D shapes, and 11 IEEE-754 edge floats (`±0.0`, subnormals, `±Inf`, `qNaN`).
 6. **Bijective `Rust-Alpha` & `CUDA-Alpha` Controls:** Mechanically renames keywords/intrinsics (`fn ↔ defn`, `__global__ ↔ @kern`, `__syncthreads ↔ barrier_wg`) to isolate intrinsic language ergonomics from LLM pretraining memorization.
 7. **Automated 3-Mutant Verification Gate:** Every task enters the dataset only when its gold reference passes AND all 3 adversarial reward-hack mutants fail with the exact expected diagnostic code (`180 / 180` verified).
 

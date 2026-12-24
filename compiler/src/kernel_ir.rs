@@ -692,7 +692,8 @@ impl<'a> Lower<'a> {
     }
 
     fn unique(&mut self, want: &str) -> String {
-        let base = if is_ours(want) { format!("v{}", want) } else { want.to_string() };
+        // `k0` too: with a number behind it, it is a name like `k0_1`, of the compiler.
+        let base = if is_ours(&format!("{}_", want)) { format!("v{}", want) } else { want.to_string() };
         let taken = |n: &str| self.taken.contains(n) || self.w.items.contains(n) || is_wgsl_name(n) || has_word(RUST_WORDS, n);
         let mut name = base.clone();
         let mut i = 0;

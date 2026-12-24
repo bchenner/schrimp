@@ -27,7 +27,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smp-kernels-'));
 function tool(exe, args) {
   const [cmd, all] = process.platform === 'win32' ? [exe, args] : ['sh', ['-c', 'ulimit -v 524288 2>/dev/null; exec "$0" "$@"', exe, ...args]];
   const r = spawnSync(cmd, all, { encoding: 'utf8', maxBuffer: 1 << 26, timeout: 60000 });
-  if (r.error) throw r.error;
+  if (r.error?.code === 'ETIMEDOUT') r.stderr += '\nstopped after a minute';
+  else if (r.error) throw r.error;
   return r;
 }
 const wgsl = (file, dir) => tool(findSmp(), ['build', file, '--target=wgsl', '-o', dir]);

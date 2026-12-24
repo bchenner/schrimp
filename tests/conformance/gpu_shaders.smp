@@ -43,3 +43,46 @@ pub fn counted_on_the_cpu(xs: []u32) f32 {
   counted(xs, mut out);
   ret out[0];
 }
+// `k` and `tid` need no `as`: both are `u32`, and so is `far`. An index may be an `i32`.
+gpu fn plain(xs: []u32, far: usize, mut out: []u32) {
+  let mut n: u32 = 0;
+  for k in 0..4 { n += k * 2 + (xs[tid + k] & 255); }
+  let at = clamp_i32(tid as i32 - 1, 0, 9);
+  out[tid] = n * 1000 + xs[at] + min_u32(far, xs.len);
+}
+//= plain_on_the_cpu([1, 2, 300, 4, 5], 9, [0, 0]) -> void; out=[63006, 67006]
+pub fn plain_on_the_cpu(xs: []u32, far: usize, mut out: []u32) { plain(xs, far, mut out); }
+// Two comparisons in one call are not the type `a<b, c>`. `filter` and `array` are words of WGSL.
+@gpu_helper fn either(a: bool, b: bool) f32 { ret if a || b { 1.0 } else { 0.0 }; }
+gpu fn placed(array: []f32, filter: Vec3, flip: bool, mut out: []f32) {
+  let on = either(array[tid] < filter.x, array[tid] > filter.y);
+  let v = if flip { filter.zyx } else { filter };
+  out[tid] = on * 10.0 + v.x;
+}
+//= placed_on_the_cpu([0, 2, 9], [0, 0, 0]) -> void; out=[17, 7, 17]
+pub fn placed_on_the_cpu(xs: []f32, mut out: []f32) { placed(xs, vec3(1.0, 5.0, 7.0), true, mut out); }
+// The highest number of all is the last round of a loop.
+gpu fn last_rounds(from: u32, to: u32, mut out: []u32) {
+  for i in from..=to { out[tid] += i & 7; }
+}
+//= last_rounds_on_the_cpu(4294967293, 4294967295, [0]) -> void; out=[18]
+pub fn last_rounds_on_the_cpu(from: u32, to: u32, mut out: []u32) { last_rounds(from, to, mut out); }
+// The compiler calls its own things `k0_..` and `smp_..`, and looked for a free name of these without end.
+gpu fn k0(k0: []u32, smp: u32, mut out: []u32) {
+  let mut n = smp;
+  if k0[tid] > 2 { let k0 = smp + 1; let smp = k0 * 2; n = smp; }
+  out[tid] = n + k0[tid];
+}
+//= k0_on_the_cpu([1, 5], 10, [0, 0]) -> void; out=[11, 27]
+pub fn k0_on_the_cpu(xs: []u32, by: u32, mut out: []u32) { k0(xs, by, mut out); }
+// Every lane gets the sum of its workgroup, if a subgroup is as large.
+@workgroup(4)
+gpu fn summed(xs: []f32, mut out: []f32) {
+  let all = plane_reduce_sum(xs[tid]);
+  let before = plane_prefix_sum(xs[tid]);
+  let first = if plane_elect() { 100.0 } else { 0.0 };
+  out[tid] = all * 10.0 + before + first + plane_shuffle(xs[tid], plane_lane_id() ^ 1);
+}
+//= summed_on_the_cpu([1, 2, 3, 4, 5], [0, 0, 0, 0, 0]) -> void; out=[202, 102, 107, 109, 150]
+pub fn summed_on_the_cpu(xs: []f32, mut out: []f32) { summed(xs, mut out); }
+
