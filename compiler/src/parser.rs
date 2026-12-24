@@ -1640,9 +1640,16 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> Pattern {
-        let tok = self.advance();
+        let mut tok = self.advance();
+        if let Some(word) = Self::contextual_ident_name(&tok.kind) {
+            tok.kind = TokenKind::Ident(word.to_string());
+        }
         match tok.kind {
             TokenKind::Int(n) => Pattern::Int(n),
+            TokenKind::Minus if matches!(self.peek().kind, TokenKind::Int(_)) => match self.advance().kind {
+                TokenKind::Int(n) => Pattern::Int(-n),
+                _ => Pattern::Wildcard,
+            },
             TokenKind::True => Pattern::Bool(true),
             TokenKind::False => Pattern::Bool(false),
             TokenKind::Str(s) => Pattern::Str(s),
@@ -1674,7 +1681,11 @@ impl Parser {
                     Pattern::Ident(name)
                 }
             }
-            _ => Pattern::Wildcard,
+            other => {
+                let msg = format!("expected a pattern, found `{:?}`", other);
+                self.diags.push(Diagnostic::error("SYN002", msg, tok.span, "a number, text, `true`, `false`, a variant, a name or `_`"));
+                Pattern::Wildcard
+            }
         }
     }
 }

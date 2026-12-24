@@ -390,7 +390,7 @@ spare_capacity_mut splice try_reserve try_reserve_exact",
         on: "[]T",
         rows: &[
             "fn len() usize", "fn is_empty() bool", "fn sort()", "fn sort_f64()", "fn reverse()", "fn swap(i: usize, j: usize)",
-            "fn first() T?", "fn last() T?", "fn get(i: usize) T?", "fn contains(x: Any) bool", "fn fill(x: T)",
+            "fn first() T?", "fn last() T?", "fn get(i: usize) T?", "fn contains(x: T) bool", "fn fill(x: T)",
             "fn copy_from_slice(o: []T)", "fn clone_from_slice(o: []T)", "fn rotate_left(k: usize)", "fn rotate_right(k: usize)",
             "fn is_sorted() bool", "fn to_vec() Vec[T]", "fn repeat(n: usize) Vec[T]",
         ],
@@ -727,6 +727,13 @@ map map_err map_or map_or_else map_or_default into_iter transpose is_ok_and is_e
     ("Signal", "set", ""),
     ("SoaVec", "push pop set swap_remove", ""),
     ("ViewMut", "set", "split_at"),
+    ("Task", "", "join"),
+    ("SmpScopeHandle", "", "join"),
+    ("Tex2D", "set_pixel", ""),
+    ("Tex3D", "set_voxel", ""),
+    ("StorageTex2D", "store", ""),
+    ("GpuGraphBuilder", "up alloc dispatch_1d down", ""),
+    ("GpuGraph", "", "join"),
 ];
 
 /// `on` is the name of the type: `Vec`, `[]`, `str`, `Option`, `Result`, or that of a runtime type.
@@ -781,7 +788,10 @@ pub fn copies(name: &str) -> Option<bool> {
         "Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io", "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
         "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf",
     ];
-    const OWN: &[&str] = &["Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut"];
+    const OWN: &[&str] = &[
+        "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",
+        "GpuGraphBuilder", "GpuGraph", "JsonVal",
+    ];
     if COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
         Some(true)
     } else {

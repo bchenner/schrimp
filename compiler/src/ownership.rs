@@ -1276,19 +1276,8 @@ impl<'a> Body<'a> {
             self.act(Act::Use(t));
             return Vec::new();
         }
-        let class = match &on {
-            Ty::Vec(_) => "Vec",
-            Ty::Slice(_) => "[]",
-            Ty::Str => "str",
-            Ty::Option(_) => "Option",
-            Ty::Result(..) => "Result",
-            Ty::Named(n, _) => n.as_str(),
-            _ => "",
-        };
-        let mut use_of_self = builtins::self_use(class, method);
-        if class == "str" && matches!(method, "remove" | "insert") {
-            use_of_self = SelfUse::Change;
-        }
+        let class = on.class();
+        let use_of_self = builtins::self_use(class, method);
         // A chain like `f(x).g(y)` runs `f` first; codegen runs arguments that change `v` before `v.g(..)`.
         let is_place = matches!(receiver.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
         let early = if is_place { None } else { Some(self.value(receiver, "")).map(|s| self.temp(s, receiver.span)) };

@@ -461,6 +461,11 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
     pub fn get_or(&self, k: K, default: V) -> V { self.inner.get(&k).cloned().unwrap_or(default) }
     pub fn remove(&mut self, k: K) -> Option<V> { self.inner.remove(&k) }
+    // The same for a key that does not copy by itself.
+    pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
+    pub fn __smp_get_or(&self, k: &K, default: V) -> V { self.inner.get(k).cloned().unwrap_or(default) }
+    pub fn __smp_remove(&mut self, k: &K) -> Option<V> { self.inner.remove(k) }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
     pub fn is_empty(&self) -> bool { self.inner.is_empty() }
@@ -494,6 +499,9 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn insert(&mut self, k: K, v: V) -> Option<V> { self.inner.insert(k, v) }
     pub fn get(&self, k: K) -> Option<V> { self.inner.get(&k).cloned() }
     pub fn get_or(&self, k: K, def: V) -> V { self.inner.get(&k).cloned().unwrap_or(def) }
+    pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
+    pub fn __smp_get_or(&self, k: &K, def: V) -> V { self.inner.get(k).cloned().unwrap_or(def) }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
 }
@@ -666,6 +674,9 @@ impl<T: Clone> DenseArena<T> {
     }
 }
 fn dense_arena_new<T: Clone>() -> DenseArena<T> { DenseArena::new() }
+
+// `a + b` of two texts
+fn __smp_join(a: &str, b: &str) -> String { [a, b].concat() }
 
 // Zero-copy multidimensional StridedView + Broadcasting
 fn __smp_norm_idx(x: isize, len: isize) -> isize { if x < 0 { len + x } else { x } }

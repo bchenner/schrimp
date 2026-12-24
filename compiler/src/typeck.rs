@@ -67,6 +67,44 @@ pub enum Ty {
     Var(usize),
 }
 
+impl Ty {
+    /// The name of the type without its arguments, as in `builtins::METHODS`. Empty if it has no name there.
+    pub fn class(&self) -> &str {
+        match self {
+            Ty::Vec(_) => "Vec",
+            Ty::Slice(_) => "[]",
+            Ty::Str => "str",
+            Ty::Option(_) => "Option",
+            Ty::Result(..) => "Result",
+            Ty::Named(n, _) => n,
+            _ => "",
+        }
+    }
+
+    /// The type as it is written in a program. `complete`: every type in the function is known, so a number
+    /// that nothing gives a type is an `i32` or `f64`.
+    pub fn written(&self, complete: bool) -> Option<TypeExpr> {
+        let go = |t: &Ty| t.written(complete);
+        let named = |n: &str, args: Vec<TypeExpr>| TypeExpr::Named(n.to_string(), args);
+        Some(match self {
+            Ty::Unknown | Ty::Never | Ty::Var(_) | Ty::Fn(..) => return None,
+            Ty::AnyInt if complete => named("i32", vec![]),
+            Ty::AnyFloat if complete => named("f64", vec![]),
+            Ty::AnyInt | Ty::AnyFloat => return None,
+            Ty::Unit => TypeExpr::Void,
+            Ty::Bool => named("bool", vec![]),
+            Ty::Str => named("str", vec![]),
+            Ty::Int(n) | Ty::Float(n) => named(n, vec![]),
+            Ty::Param(n) => named(n, vec![]),
+            Ty::Slice(t) => TypeExpr::Slice(Box::new(go(t)?)),
+            Ty::Vec(t) => named("Vec", vec![go(t)?]),
+            Ty::Option(t) => TypeExpr::Option(Box::new(go(t)?)),
+            Ty::Result(t, e) => TypeExpr::Result(Box::new(go(t)?), Box::new(go(e)?)),
+            Ty::Named(n, args) => named(n, args.iter().map(go).collect::<Option<Vec<_>>>()?),
+        })
+    }
+}
+
 /// Whether every part of the type is known.
 pub fn is_known(t: &Ty) -> bool {
     match t {
