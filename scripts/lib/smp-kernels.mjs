@@ -28,7 +28,10 @@ class Kernel {
 
   // ---- expressions: { s, b, q } for a float, text for all else ----
 
-  vars(ty, writable) { return this.scope.filter((v) => v.ty === ty && (!writable || v.mut)); }
+  // The inner of two variables with one name is the one that counts.
+  visible() { return this.scope.filter((v, i) => !this.scope.slice(i + 1).some((w) => w.name === v.name)); }
+
+  vars(ty) { return this.visible().filter((v) => v.ty === ty); }
 
   int(ty, d) {
     const { R } = this;
@@ -227,10 +230,11 @@ class Kernel {
 
   line(s) { this.lines.push(`  ${s}`); }
 
-  block(d, more = () => {}) {
+  block(d, first, last) {
     const outer = this.scope.length;
-    more();
+    if (first) this.scope.push(first);
     this.stmts(d - 1);
+    last?.();
     this.scope.length = outer;
   }
 
@@ -245,15 +249,9 @@ class Kernel {
     this.scope.push({ name, ty, mut });
   }
 
-  visible(ty) {
-    // The inner of two variables with one name is the one that counts.
-    const seen = this.scope.filter((v, i) => !this.scope.slice(i + 1).some((w) => w.name === v.name));
-    return seen.filter((v) => v.mut && (!ty || v.ty === ty));
-  }
-
   assign() {
     const { R } = this;
-    const to = this.visible().filter((v) => v.ty !== 'loose');
+    const to = this.visible().filter((v) => v.mut && v.ty !== 'loose');
     if (!to.length) return this.declare(true);
     const v = R.pick(to);
     if (v.ty === 'Vec3' && R.chance(0.6)) {
@@ -290,22 +288,24 @@ class Kernel {
     const { R } = this;
     if (this.loops >= 2) return this.assign();
     this.loops++;
+    const last = () => {
+      if (R.chance(0.4)) this.line(`if ${this.bool(1)} { ${R.pick(['break', 'cont'])}; }`);
+      if (R.chance(0.3)) this.stmt(0);
+    };
     const name = this.name();
     if (R.chance(0.7)) {
       const ty = R.pick(['i32', 'u32']);
       const from = ty === 'i32' ? R.range(-4, 3) : R.range(0, 5);
       const to = R.chance(0.6) ? `${from + R.range(0, 5)}` : `(${from + 1} + ${this.int(ty, 1)} % 4)`;
       this.line(`for ${name} in ${R.chance(0.5) ? `(${from} as ${ty})` : `${from} as ${ty}`}${R.pick(['..', '..='])}${to} {`);
-      this.block(d, () => this.scope.push({ name, ty, mut: false }));
+      this.block(d, { name, ty, mut: false }, last);
     } else {
       const turns = `turns${this.names++}`;
       this.line(`let mut ${turns} = ${R.range(1, 6)};`);
       this.line(`while ${turns} > 0${R.chance(0.5) ? ` && ${this.bool(1)}` : ''} {`);
       this.line(`${turns} -= 1;`);
-      this.block(d);
+      this.block(d, null, last);
     }
-    if (R.chance(0.4)) this.line(`if ${this.bool(1)} { ${R.pick(['break', 'cont'])}; }`);
-    if (R.chance(0.3)) this.stmt(0);
     this.line('}');
     this.loops--;
   }
