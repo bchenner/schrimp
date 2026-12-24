@@ -815,7 +815,7 @@ impl<'a> Body<'a> {
                 let p = self.place(b)?;
                 let p = self.through_slice(p, b);
                 self.value(i, "");
-                Some(p.step(if !crate::ast_walk::broken("vec_elem") && matches!(self.ty(b), Ty::Vec(_)) { Step::VecElem } else { Step::Elem }))
+                Some(p.step(if matches!(self.ty(b), Ty::Vec(_)) { Step::VecElem } else { Step::Elem }))
             }
             _ => {
                 let srcs = self.plain_value(e, "");
@@ -1504,9 +1504,6 @@ impl<'a> Body<'a> {
         }
         // An index is not a part of what a closure borrows or takes: `|| ps[i].k += 1` holds all of `ps`.
         let whole = |p: &Place| {
-            if crate::ast_walk::broken("closure_whole") {
-                return p.clone();
-            }
             let n = p.path.iter().position(Step::is_elem).unwrap_or(p.path.len());
             Place { local: p.local, path: p.path[..n].to_vec() }
         };

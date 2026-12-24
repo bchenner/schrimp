@@ -670,7 +670,6 @@ impl<'a> Scanner<'a> {
                         Some(())
                     }
                 },
-                ExprKind::Field(..) if crate::ast_walk::broken("cover_field") => Some(()),
                 ExprKind::Field(..) => {
                     out.names.insert(self.fixed_field(e)?);
                     Some(())

@@ -36,32 +36,3 @@ pub fn tally(a: []i32, b: []i32, rounds: usize) i32 {
   ret t.sum;
 }
 fn add_up(mut t: Tally) { for i in 0..t.a.len { t.sum += t.a[i] * t.b[i]; } }
-
-pub fn products_named(a: []f32, b: []f32, rounds: usize) f32 {
-  let mut p = copy(a); let q = copy(b);
-  let mut s: f32 = 0.0;
-  for r in 0..rounds { s += dot_named(p, q); p[r] = s; }
-  ret s;
-}
-fn dot_named(a: []f32, b: []f32) f32 { let mut s: f32 = 0.0; for i in 0..a.len { s += a[i] * b[i]; } ret s; }
-pub fn diffuse_named(at: []f32, w: usize, h: usize, rounds: usize, mut out: []f32) {
-  let mut a = copy(at); let mut b = copy(at);
-  for r in 0..rounds { step_named(mut a, mut b, w, h, 0.2); }
-  for i in 0..out.len { out[i] = a[i]; }
-}
-fn step_named(mut at: []f32, mut next: []f32, w: usize, h: usize, rate: f32) {
-  for y in 1..(h - 1) {
-    for x in 1..(w - 1) {
-      let p: usize = y * w + x;
-      let around = at[p - 1] + at[p + 1] + at[p - w] + at[p + w];
-      next[p] = at[p] + rate * (around - 4.0 * at[p]);
-    }
-  }
-  for i in 0..at.len { at[i] = next[i]; }
-}
-pub fn tally_named(a: []i32, b: []i32, rounds: usize) i32 {
-  let mut p = copy(a); let q = copy(b); let mut s: i32 = 0;
-  for r in 0..rounds { p[r] = r as i32; add_up_named(p, q, mut s); }
-  ret s;
-}
-fn add_up_named(a: []i32, b: []i32, mut sum: i32) { for i in 0..a.len { sum += a[i] * b[i]; } }

@@ -139,9 +139,6 @@ const FILES = {
     ['products', f32(N), f32(N), 20],
     ['diffuse', f32(256 * 256), 256, 256, 20, new Float32Array(256 * 256)],
     ['tally', i32(N, 30), i32(N, 30), 20],
-    ['products_named', f32(N), f32(N), 20],
-    ['diffuse_named', f32(256 * 256), 256, 256, 20, new Float32Array(256 * 256)],
-    ['tally_named', i32(N, 30), i32(N, 30), 20],
   ],
 };
 

@@ -1604,7 +1604,7 @@ fn check_expr_with_ghost(
                 let place = if in_gpu { place_root(&arg.expr).map(str::to_string) } else { place_name(&arg.expr) };
                 let Some(place) = place.filter(|_| !is_value) else { continue };
                 let is_mut = matches!(arg.mode, ParamMode::Mut | ParamMode::Out);
-                if let Some((other, was_mut, prev)) = lent.iter().find(|(p, m, _)| (is_mut || *m) && if crate::ast_walk::broken("same_place") { *p == place } else { overlap(p, &place) }) {
+                if let Some((other, was_mut, prev)) = lent.iter().find(|(p, m, _)| (is_mut || *m) && overlap(p, &place)) {
                     let shown = |p: &str| p.replace("[]", "[..]");
                     let (what, label, note) = match (is_mut, *was_mut) {
                         (true, true) => ("passed as `mut` twice in one call", "second mutable projection violates `noalias`", "first mutable projection here"),

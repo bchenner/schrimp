@@ -369,8 +369,7 @@ impl NumEnv {
     /// The type of a variable or of a field of one, and what is known about its value. The innermost name
     /// counts, whether that is the variable or something a condition said about the field.
     fn place(&self, place: &str) -> Option<(Ty, Option<Range>)> {
-        let v = self.vars.iter().rev().find(|v| v.name == place).filter(|_| crate::ast_walk::broken("innermost"));
-        let v = v.or_else(|| self.vars.iter().rev().find(|v| is_in(place, &v.name)))?;
+        let v = self.vars.iter().rev().find(|v| is_in(place, &v.name))?;
         let fields = place[v.name.len()..].split('.').skip(1);
         let ty = fields.fold(v.ty.clone(), |t, f| self.field_ty(&t, f));
         Some((ty, v.range.filter(|_| v.name == place)))
@@ -396,7 +395,7 @@ impl NumEnv {
         let uses = |callee: &str, i: usize| self.sigs.fn_uses.get(callee)?.get(i).copied();
         let effects = name_effects(code, &uses);
         let while_testing = name_effects(&Block { stmts: Vec::new(), tail: Some(Box::new(cond.clone())), span: cond.span }, &uses);
-        let writes = |n: &String| !(crate::ast_walk::broken("narrow") && n.contains('.')) && [&effects, &while_testing].iter().any(|fx| fx.writes(n) || fx.resizes(n));
+        let writes = |n: &String| [&effects, &while_testing].iter().any(|fx| fx.writes(n) || fx.resizes(n));
         for (name, r) in facts {
             if writes(&name) {
                 continue;
