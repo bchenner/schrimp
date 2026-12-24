@@ -317,7 +317,10 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     // `blend` needs no look at its elements: they are bytes.
     for (const [name, slices] of [['total', 1], ['dot', 2], ['scale', 1], ['blend', 0]]) {
       assert.equal(code(name).split('__smp_see(').length - 1, slices, code(name));
-      const [fast, rest] = code(name).split('\n').map((l) => l.trim()).join('\n').split('\n} {\n')[1].split('\n} else {\n');
+      const lines = code(name).split('\n').map((l) => l.trim()).join('\n');
+      // A loop that only writes numbers is measured while it runs.
+      const sums = name === 'total' || name === 'dot';
+      const [fast, rest] = sums ? lines.split('\nfor i in __smp_from..__smp_to {\n')[1].split('\nif !__smp_fit {\n') : lines.split('\n} {\n')[1].split('\n} else {\n');
       assert.doesNotMatch(fast, /__smp_(add|sub|mul)\(/);
       assert.match(rest, /__smp_(add|mul)\(/);
     }

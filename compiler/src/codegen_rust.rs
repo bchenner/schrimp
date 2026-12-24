@@ -1639,8 +1639,13 @@ impl RustGen {
         self.line("while __smp_from < __smp_end {");
         self.indent += 1;
         self.line("let __smp_to = if __smp_look { __smp_block_end(__smp_from, __smp_end) } else { __smp_end };");
-        self.line("if __smp_look && {");
-        self.emit_looked(head, "__smp_from", "__smp_to", body, m);
+        match &m.only_writes {
+            Some(names) if m.loads().next().is_some() => self.emit_looking(head, body, m, names),
+            _ => {
+                self.line("if __smp_look && {");
+                self.emit_looked(head, "__smp_from", "__smp_to", body, m);
+            }
+        }
         self.line("__smp_from = __smp_to;");
         self.indent -= 1;
         self.line("}");
@@ -1649,25 +1654,86 @@ impl RustGen {
     /// The look at one block (the rest of a condition) and the two loops it picks from.
     fn emit_looked(&mut self, head: &ForHead, from: &str, to: &str, body: &Block, m: &MeasuredLoop) {
         self.indent += 1;
-        let loads: Vec<(usize, &Expr)> =
-            m.steps.iter().enumerate().filter_map(|(k, s)| if let What::Load(e) = s.what { Some((k, e)) } else { None }).collect();
-        if !loads.is_empty() {
-            for (k, _) in &loads {
-                self.line(&format!("let mut __smp_seen{} = __smp_unseen();", k));
-            }
+        self.emit_unseen(m);
+        if m.loads().next().is_some() {
             self.line(&format!("for {} in {}..{} {{", head.var, from, to));
-            self.indent += 1;
-            let (scope, names) = (self.nums.mark(), self.names.clone());
-            m.lets.iter().for_each(|st| self.emit_stmt(st));
-            for (k, e) in &loads {
-                let x = self.expr_str(e);
-                self.line(&format!("__smp_see(&mut __smp_seen{}, {});", k, x));
-            }
-            self.nums.leave(scope);
-            self.names = names;
-            self.indent -= 1;
+            self.emit_see(m);
             self.line("}");
         }
+        let fits = self.emit_steps(m, from, to, &[]);
+        self.line(&fits);
+        self.indent -= 1;
+        self.line("} {");
+        self.indent += 1;
+        self.emit_fitting(m, |g| g.emit_loop(head, from, to, body));
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        self.emit_loop(head, from, to, body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// One block that is measured while it runs, and once more from the old values of `names` if that was
+    /// not good enough.
+    fn emit_looking(&mut self, head: &ForHead, body: &Block, m: &MeasuredLoop, names: &[String]) {
+        self.line("let mut __smp_fit = false;");
+        self.line("if __smp_look {");
+        self.indent += 1;
+        let old: Vec<String> = names.iter().map(|n| format!("{},", self.read_name(n))).collect();
+        self.line(&format!("let __smp_old = ({});", old.join(" ")));
+        self.emit_unseen(m);
+        self.line(&format!("for {} in __smp_from..__smp_to {{", head.var));
+        self.indent += 1;
+        self.line("{");
+        self.emit_see(m);
+        self.line("}");
+        self.emit_fitting(m, |g| g.emit_block_body(body));
+        self.indent -= 1;
+        self.line("}");
+        let fits = self.emit_steps(m, "__smp_from", "__smp_to", names);
+        self.line(&format!("__smp_fit = {};", fits));
+        let back: Vec<String> = names.iter().enumerate().map(|(k, n)| format!("{} = __smp_old.{};", self.read_name(n), k)).collect();
+        self.line(&format!("if !__smp_fit {{ {} }}", back.join(" ")));
+        self.indent -= 1;
+        self.line("}");
+        self.line("if !__smp_fit {");
+        self.indent += 1;
+        self.emit_loop(head, "__smp_from", "__smp_to", body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// Code in which the arithmetic that `m` is about needs no checks.
+    fn emit_fitting(&mut self, m: &MeasuredLoop, code: impl FnOnce(&mut Self)) {
+        let outer = self.fits_proved.clone();
+        self.fits_proved.extend(m.fits.iter().copied());
+        code(self);
+        self.fits_proved = outer;
+    }
+
+    fn emit_unseen(&mut self, m: &MeasuredLoop) {
+        for (k, _) in m.loads() {
+            self.line(&format!("let mut __smp_seen{} = __smp_unseen();", k));
+        }
+    }
+
+    fn emit_see(&mut self, m: &MeasuredLoop) {
+        self.indent += 1;
+        let (scope, names) = (self.nums.mark(), self.names.clone());
+        m.lets.iter().for_each(|st| self.emit_stmt(st));
+        for (k, e) in m.loads() {
+            let x = self.expr_str(e);
+            self.line(&format!("__smp_see(&mut __smp_seen{}, {});", k, x));
+        }
+        self.nums.leave(scope);
+        self.names = names;
+        self.indent -= 1;
+    }
+
+    /// Follows the arithmetic of a block on ranges. The result tells whether all of it fits. The old values
+    /// of `saved` are in `__smp_old`.
+    fn emit_steps(&mut self, m: &MeasuredLoop, from: &str, to: &str, saved: &[String]) -> String {
         let val = |v: &Val| match v {
             Val::Known(r) => format!("SmpSpan::new({:?}, {:?})", r.lo as f64, r.hi as f64),
             Val::Step(k) => format!("__smp_r{}", k),
@@ -1691,7 +1757,10 @@ impl RustGen {
                 What::Join(a, b) => format!("{}.join({})", val(a), val(b)),
                 What::Clip(a, r) => format!("{}.clip({})", val(a), val(&Val::Known(*r))),
                 What::Cast(a, t) => format!("{}.cast::<{}>()", val(a), t.name()),
-                What::Total(n, change) => format!("__smp_fixed({}).total({})", self.read_name(n), val(change)),
+                What::Total(n, change) => {
+                    let before = saved.iter().position(|s| s == n).map_or(self.read_name(n), |k| format!("__smp_old.{}", k));
+                    format!("__smp_fixed({}).total({})", before, val(change))
+                }
             };
             self.line(&format!("let __smp_r{} = {};", k, span));
             if let (true, Some(t)) = (s.check, s.ty) {
@@ -1704,20 +1773,7 @@ impl RustGen {
                 fits.push(format!("__smp_r{}.{}::<{}>()", k, f, t.name()));
             }
         }
-        self.line(&fits.join(" && "));
-        self.indent -= 1;
-        self.line("} {");
-        self.indent += 1;
-        let outer_fits = self.fits_proved.clone();
-        self.fits_proved.extend(m.fits.iter().copied());
-        self.emit_loop(head, from, to, body);
-        self.fits_proved = outer_fits;
-        self.indent -= 1;
-        self.line("} else {");
-        self.indent += 1;
-        self.emit_loop(head, from, to, body);
-        self.indent -= 1;
-        self.line("}");
+        fits.join(" && ")
     }
 
     fn plan_measured<'a>(&self, head: &ForHead, body: &'a Block, plan: &HoistPlan, sums: &SumPlan) -> Option<MeasuredLoop<'a>> {

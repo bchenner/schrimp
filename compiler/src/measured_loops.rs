@@ -15,6 +15,11 @@
 //! What the program does stays the same, down to the element it was at when it stopped: no number wraps,
 //! because no copy without checks starts before all its numbers are known to fit.
 //!
+//! A loop that writes nothing but a few numbers (`s += xs[i]`) is measured while it runs. If the
+//! measurements do not rule an overflow out, the numbers get their old values back and the block runs
+//! again with every check. Up to the first overflow both copies compute the same, so whatever stops the
+//! first one stops the second one too.
+//!
 //! The rules that keep this sound: every operator that would have a check is a step with a check here,
 //! whether its branch runs or not; an element is measured only if nothing in the loop writes it before it
 //! is read (`Walk::is_measurable`); and a range that is not known (`None`) fails every check that needs it.
@@ -102,12 +107,19 @@ pub struct MeasuredLoop<'a> {
     pub lets: Vec<&'a Stmt>,
     /// The operators that need no check once all steps passed.
     pub fits: HashSet<SpanKey>,
+    /// The names from outside that the loop writes, if they are plain numbers and it writes nothing else.
+    pub only_writes: Option<Vec<String>>,
 }
 
 /// Larger bodies are not copied once more.
 const MAX_SIZE: usize = 400;
 
-impl MeasuredLoop<'_> {
+impl<'a> MeasuredLoop<'a> {
+    /// The elements to measure, by the number of their step.
+    pub fn loads(&self) -> impl Iterator<Item = (usize, &'a Expr)> + '_ {
+        self.steps.iter().enumerate().filter_map(|(k, s)| if let What::Load(e) = s.what { Some((k, e)) } else { None })
+    }
+
     /// Is it worth a look at every block? Without elements and totals one look is enough for the loop.
     pub fn in_blocks(&self) -> bool {
         self.steps.iter().any(|s| matches!(s.what, What::Load(_) | What::Total(..)))
@@ -140,6 +152,9 @@ pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>
     if w.failed || w.fits.is_empty() {
         return None;
     }
+    let mut written: Vec<String> = w.fx.written.iter().filter(|n| inp.env.knows(n) || !w.fx.bound.contains(*n)).cloned().collect();
+    written.sort();
+    let only_writes = written.iter().all(|n| inp.env.is_plain_number(n)).then_some(written);
     let (steps, fits) = (needed(w.steps), w.fits);
     let mut lets = Vec::new();
     for s in &steps {
@@ -147,7 +162,7 @@ pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>
             lets_for(e, inp, &mut lets)?;
         }
     }
-    Some(MeasuredLoop { steps, lets, fits })
+    Some(MeasuredLoop { steps, lets, fits, only_writes })
 }
 
 /// Only the steps that a check depends on, numbered again.
