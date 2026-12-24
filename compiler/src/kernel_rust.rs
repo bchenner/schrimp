@@ -222,7 +222,10 @@ impl Cpu<'_> {
 
     fn tid(&self) -> String {
         match self.f.grid {
-            Grid::Size(w, _) => format!("gid_y.wrapping_mul({}).wrapping_add(gid_x)", self.f.locals[w].name),
+            Grid::Size(w, _) => {
+                let at = format!("gid_y.wrapping_mul({}).wrapping_add(gid_x)", self.f.locals[w].name);
+                if self.f.in_groups { format!("if __in {{ {} }} else {{ u32::MAX }}", at) } else { at }
+            }
             _ => "gid_x".to_string(),
         }
     }

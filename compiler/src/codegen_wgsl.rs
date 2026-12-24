@@ -355,7 +355,9 @@ impl<'a> Wgsl<'a> {
             let high = h.map_or(String::new(), |h| format!(" || gid.y >= {}", h));
             self.line(&format!("if (gid.x >= {}{}) {{ return; }}", w, high));
         }
+        // Right of the grid this would be the first element of the next row, which another workgroup may be writing.
         let tid = match f.grid {
+            Grid::Size(w, _) if f.in_groups => format!("select(4294967295u, gid.y * {} + gid.x, smp_in)", f.locals[w].name),
             Grid::Size(w, _) => format!("gid.y * {} + gid.x", f.locals[w].name),
             _ => "gid.x".to_string(),
         };

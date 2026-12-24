@@ -94,6 +94,17 @@ gpu fn passes(xs: []u32, rounds: u32, mut out: []u32) {
   out[tid] = sum;
 }
 
+// Right of the grid `tid` is not the first element of the next row.
+//= beside([1, 2, 3, 4, 5, 6], 3, 2, [0, 0, 0, 0, 0, 0]) -> void; out=[2, 3, 0, 5, 6, 0]
+pub fn beside(xs: []f32, width: u32, height: u32, mut out: []f32) { looks_right(xs, width, height, mut out); }
+@shared_tile(tile, f32, 4, 4)
+@workgroup(4, 4)
+gpu fn looks_right(xs: []f32, width: u32, height: u32, mut out: []f32) {
+  tile_set(tile, lid_y, lid_x, xs[tid]);
+  sync_block();
+  out[tid] = tile_get(tile, lid_y, (lid_x + 1) % 4);
+}
+
 //= turned([1, 2, 3, 4, 5, 6], 3, 2, [0, 0, 0, 0, 0, 0]) -> void; out=[1, 4, 0, 2, 5, 0]
 pub fn turned(xs: []f32, width: u32, height: u32, mut out: []f32) { turns(xs, width, height, mut out); }
 @shared_tile(tile, f32, 4, 4)
