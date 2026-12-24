@@ -1,0 +1,20 @@
+mod lists_read_themselves;
+// A method that changes a list, with arguments that read the same list.
+
+//= swaps([1, 2, 3]) -> 312
+pub fn swaps(xs: []u32) u32 { let mut v = copy(xs); v.swap(0, v.len - 1); v.swap(1, v.len - 1); ret v[0] * 100 + v[1] * 10 + v[2]; }
+//= swaps_an_array() -> 4231
+pub fn swaps_an_array() u32 { let mut t: [u32; 4] = [1, 2, 3, 4]; t.swap(0, t.len - 1); ret t[0] * 1000 + t[1] * 100 + t[2] * 10 + t[3]; }
+//= swaps_a_parameter([5, 6, 7], 1) -> 3; xs=[5, 7, 6]
+//= swaps_a_parameter([5, 6, 7], 3) -> trap
+pub fn swaps_a_parameter(mut xs: []u32, i: usize) usize { xs.swap(i, xs.len - 1); ret xs.len; }
+//= by_its_own_numbers([2, 0, 1]) -> 102
+pub fn by_its_own_numbers(ps: []usize) usize { let mut v = copy(ps); v.swap(v[0], v[1]); ret v[0] * 100 + v[1] * 10 + v[2]; }
+//= fills([7, 8, 9]) -> 27; xs=[9, 9, 9]
+pub fn fills(mut xs: []u32) u32 { xs.fill(xs[xs.len - 1]); ret xs[0] + xs[1] + xs[2]; }
+//= fills_a_vec([7, 8, 9]) -> 16
+pub fn fills_a_vec(xs: []u32) u32 { let mut v = copy(xs); v.fill(v[1]); ret v[0] + v[2]; }
+//= pushes(3) -> 6
+pub fn pushes(n: usize) usize { let mut v: Vec[usize] = []; for i in 0..n { v.push(v.len + i / 2); } let mut s: usize = v.len; for x in 0..v.len { s += v[x]; } ret s - 1; }
+//= pushes_a_row(4) -> 42
+pub fn pushes_a_row(x: u32) u32 { let mut rows: Vec[Vec[u32]] = [[x], [2]]; rows[1].push(rows[0][0]); rows[0].push(rows[1][0]); ret rows[1][1] * 10 + rows[0][1]; }
