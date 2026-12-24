@@ -188,11 +188,7 @@ impl Term {
             }
             Term::ShrConst(a, k) => {
                 let av = a.eval(env)?.to_i128()?;
-                if av >= 0 && *k < 64 {
-                    Some(ExactInt::from_i128(av >> k))
-                } else {
-                    None
-                }
+                (*k < 64).then(|| ExactInt::from_i128(av >> k))
             }
             Term::Ite(c, t, e) => {
                 if c.eval(env)? { t.eval(env) } else { e.eval(env) }
@@ -425,6 +421,15 @@ impl LinExpr {
     }
 }
 
+fn is_app(t: &Term) -> bool {
+    matches!(t, Term::App(..))
+}
+
+/// The name under which `TheoryCtx` keeps an application.
+fn app_key(t: &Term) -> String {
+    format!("@app:{}", t.format_human())
+}
+
 struct TheoryCtx {
     simplex: Simplex,
     euf: EufSolver,
@@ -605,8 +610,10 @@ impl TheoryCtx {
                 direct
             }
             Term::ShrConst(a, k) => self.eval_interval(a).shr_const(*k),
-            Term::App(sym, _) if sym == "len" => Interval::non_neg(),
-            Term::App(_, _) => Interval::top(),
+            Term::App(sym, _) => {
+                let known = self.var_intervals.get(&app_key(t)).cloned().unwrap_or_else(Interval::top);
+                if sym == "len" { known.intersect(&Interval::non_neg()) } else { known }
+            }
             Term::Ite(cond, t1, t2) => {
                 let i1 = self.eval_interval(t1);
                 let i2 = self.eval_interval(t2);
@@ -653,6 +660,16 @@ impl TheoryCtx {
     }
 
     fn tighten_one_formula(&mut self, f: &Formula) -> bool {
+        // A bound of an application, such as an element of a slice, is kept under its key.
+        let named = |t: &Term| if matches!(t, Term::App(..)) { Term::Var(app_key(t)) } else { t.clone() };
+        match f {
+            Formula::Le(a, b) if is_app(a) || is_app(b) => return self.tighten_one_formula(&Formula::Le(named(a), named(b))),
+            Formula::Lt(a, b) if is_app(a) || is_app(b) => return self.tighten_one_formula(&Formula::Lt(named(a), named(b))),
+            Formula::Ge(a, b) if is_app(a) || is_app(b) => return self.tighten_one_formula(&Formula::Ge(named(a), named(b))),
+            Formula::Gt(a, b) if is_app(a) || is_app(b) => return self.tighten_one_formula(&Formula::Gt(named(a), named(b))),
+            Formula::Eq(a, b) if is_app(a) || is_app(b) => return self.tighten_one_formula(&Formula::Eq(named(a), named(b))),
+            _ => {}
+        }
         match f {
             Formula::And(xs) => {
                 let mut ch = false;
@@ -945,8 +962,10 @@ impl TheoryCtx {
                     let iv_a = self.eval_interval(a);
                     let lb = self.purify(b, reason);
                     if let Some(k) = lb.as_const() {
-                        if k.is_pos() && iv_a.lo.as_ref().is_some_and(|l| !l.is_neg()) {
-                            // Exact linear `a = k*q + r, 0 <= r < k`
+                        if k.is_pos() {
+                            // Exact linear `a = k*q + r`. The facts about `q` give `r` the sign of `a`.
+                            let natural = iv_a.lo.as_ref().is_some_and(|l| !l.is_neg());
+                            let least = if natural { ExactInt::ZERO } else { ExactInt::ONE.sub(&k) };
                             let q_term = Term::div((**a).clone(), (**b).clone());
                             let _ = self.purify(&q_term, reason);
                             let q_key = format!("@div:{}", q_term.format_human());
@@ -954,7 +973,7 @@ impl TheoryCtx {
                                 Formula::Eq((**a).clone(), Term::add(Term::mul(Term::Const(k.clone()), Term::Var(q_key)), r_var.clone())),
                                 reason,
                             ));
-                            self.aux_facts.push((Formula::Ge(r_var.clone(), Term::int(0)), reason));
+                            self.aux_facts.push((Formula::Ge(r_var.clone(), Term::Const(least)), reason));
                             self.aux_facts.push((Formula::Lt(r_var, Term::Const(k)), reason));
                         } else {
                             self.has_overapprox = true;
@@ -1007,27 +1026,32 @@ impl TheoryCtx {
                     if let Some(hi) = iv.hi {
                         self.aux_facts.push((Formula::Le(Term::Var(key.clone()), Term::Const(hi)), reason));
                     }
+                    // `&` only takes bits away from a number that is not negative.
+                    for x in [a, b] {
+                        if self.eval_interval(x).lo.is_some_and(|l| !l.is_neg()) {
+                            self.aux_facts.push((Formula::Le(Term::Var(key.clone()), (**x).clone()), reason));
+                        }
+                    }
                 }
                 LinExpr::single(av)
             }
-            Term::ShrConst(_, _) => {
-                self.has_overapprox = true;
+            Term::ShrConst(a, k) => {
                 let key = format!("@bit:{}", t.format_human());
                 let av = self.get_arith_var(&key);
                 if self.purified_aux.insert(key.clone()) {
+                    let _ = self.purify(a, reason);
                     let iv = self.eval_interval(t);
-                    self.var_intervals.insert(key.clone(), iv.clone());
-                    if let Some(lo) = iv.lo {
-                        self.aux_facts.push((Formula::Ge(Term::Var(key.clone()), Term::Const(lo)), reason));
-                    }
-                    if let Some(hi) = iv.hi {
-                        self.aux_facts.push((Formula::Le(Term::Var(key.clone()), Term::Const(hi)), reason));
-                    }
+                    self.var_intervals.insert(key.clone(), iv);
+                    // `2^k * q <= a < 2^k * (q + 1)`, also when `a` is negative.
+                    let unit = ExactInt::from_u128(1u128 << (*k).min(63));
+                    let q = Term::mul(Term::Const(unit.clone()), Term::Var(key.clone()));
+                    self.aux_facts.push((Formula::Le(q.clone(), (**a).clone()), reason));
+                    self.aux_facts.push((Formula::Lt((**a).clone(), Term::add(q, Term::Const(unit))), reason));
                 }
                 LinExpr::single(av)
             }
             Term::App(sym, args) => {
-                let key = format!("@app:{}", t.format_human());
+                let key = app_key(t);
                 let av = self.get_arith_var(&key);
                 if self.purified_aux.insert(key.clone()) {
                     let et = self.lower_euf_term(t);

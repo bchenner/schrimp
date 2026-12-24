@@ -7,6 +7,8 @@ use crate::ast_walk::{Visit, comptime_fns_called, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
+use crate::declarations::check_declarations;
+use crate::ownership::check_ownership;
 use crate::typeck::check_types;
 use crate::verify_gpu::verify_gpu_program;
 
@@ -65,6 +67,7 @@ pub fn check_program_with_options(
         }
     }
 
+    check_declarations(prog, &mut diags);
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
     check_gpu_numbers(prog, &mut diags);
@@ -164,43 +167,6 @@ pub fn check_program_with_options(
                             rest.span,
                             "remove `@repr(c)` or remove `..rest` for C-ABI layout",
                         ));
-                    }
-                }
-                // Enforce second-class borrows: struct fields cannot store raw borrowed slices `[]T` or `StridedView`
-                for field in &s.fields {
-                    let mut part = &field.ty;
-                    while let TypeExpr::Array(t, _) = part {
-                        part = t;
-                    }
-                    let is_second_class = matches!(part, TypeExpr::Slice(_))
-                        || matches!(part, TypeExpr::Named(n, _) if n == "StridedView" || n == "View");
-                    if is_second_class {
-                        diags.push(
-                            Diagnostic::error(
-                                "OWN004",
-                                format!(
-                                    "struct `{}` field `{}` cannot store borrowed view/slice `{}` (borrows are second-class in Schrimp)",
-                                    s.name,
-                                    field.name,
-                                    field.ty.format()
-                                ),
-                                field.span,
-                                "use an owned `Vec[T]` or `Arena[T]`/`DenseArena[T]` handle `Id[T]` instead",
-                            )
-                            .with_suggestion(
-                                "replace borrowed slice with owned Vec",
-                                Applicability::MaybeIncorrect,
-                                field.span,
-                                format!(
-                                    "{}: Vec[{}]",
-                                    field.name,
-                                    match part {
-                                        TypeExpr::Slice(inner) => inner.format(),
-                                        _ => "T".to_string(),
-                                    }
-                                ),
-                            ),
-                        );
                     }
                 }
                 structs.insert(s.name.clone(), s);
@@ -682,8 +648,17 @@ pub fn check_program_with_options(
     check_autodiff(prog, &mut diags);
     let _ = verify_gpu_program(prog, &mut diags);
 
-    // 5. Undefined names and type errors (NAM001-006, TYP001-007)
-    diags.extend(check_types(prog).diags);
+    // 5. Undefined names and type errors (NAM001-006, TYP001-010)
+    let types = check_types(prog);
+    // 6. Values that moved, are borrowed or are gone (OWN002, OWN003, OWN007-009)
+    let ownership = check_ownership(prog, &types);
+    diags.retain(|d| d.code != "OWN002" || !d.secondary.iter().any(|s| ownership.copied.contains(&(s.span.start, s.span.end))));
+    for d in ownership.diags {
+        if !diags.iter().any(|o| o.span.start == d.span.start && o.code.starts_with("OWN")) {
+            diags.push(d);
+        }
+    }
+    diags.extend(types.diags);
 
     diags
 }
@@ -1127,12 +1102,7 @@ fn check_block_with_ghost(
                 let mut g_env = env.clone();
                 check_block_with_ghost(body, in_gpu, in_comptime, true, non_uniform_gpu_branch, false, &mut g_env, active_caps, fns, linear_structs, diags);
             }
-            Stmt::Assign {
-                target,
-                value,
-                span,
-                ..
-            } => {
+            Stmt::Assign { target, op, value, span } => {
                 let target_is_ghost = root_ident(target)
                     .and_then(|r| env.get(&r))
                     .is_some_and(|b| b.is_ghost);
@@ -1151,7 +1121,13 @@ fn check_block_with_ghost(
                                 "ghost code must not alter runtime state",
                             ));
                         }
-                        if let Some(mv) = info.moved_at {
+                        let whole = matches!(target.kind, ExprKind::Ident(_)) && *op == AssignOp::Set;
+                        if whole && info.moved_at.is_some() && info.is_mut && !info.is_linear {
+                            // `v = f(move v)`: the variable gets a new value.
+                            if let Some(info) = env.get_mut(&root) {
+                                info.moved_at = None;
+                            }
+                        } else if let Some(mv) = info.moved_at.filter(|_| info.is_mut) {
                             diags.push(
                                 Diagnostic::error(
                                     "OWN002",
@@ -1972,8 +1948,22 @@ fn check_expr_with_ghost(
         }
         ExprKind::Match { scrutinee, arms } => {
             check_expr_with_ghost(scrutinee, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            // One arm runs, so each starts with what is there before the `match`.
+            let before = env.clone();
             for a in arms {
-                check_expr_with_ghost(&a.body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let mut a_env = before.clone();
+                let bound = match &a.pattern {
+                    Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => Some(n),
+                    _ => None,
+                };
+                if let Some(n) = bound {
+                    a_env.remove(n);
+                }
+                check_expr_with_ghost(&a.body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, &mut a_env, active_caps, fns, linear_structs, diags);
+                // `ownership.rs` follows the other values.
+                for (name, b) in env.iter_mut().filter(|(name, b)| b.is_linear && Some(*name) != bound) {
+                    b.moved_at = b.moved_at.or(a_env.get(name).and_then(|x| x.moved_at));
+                }
             }
         }
         ExprKind::Supervise { body, on_err } => {

@@ -1,0 +1,23 @@
+//! reject NAM009 x11
+mod defined_twice;
+
+fn a(x: u32) u32 { ret x; }
+fn a(x: u32) u32 { ret x + 1; }
+const B: u32 = 1;
+const B: u32 = 2;
+const C: u32 = 1;
+fn C() u32 { ret 1; }
+struct D { x: u32 }
+struct D { y: u32 }
+enum F { X, Y }
+struct F { y: u32 }
+pub fn parameters(x: u32, x: u32) u32 { ret 1; }
+struct Fields { x: u32, x: u32 }
+enum Variants { X, Y, X }
+struct One { x: u32 }
+pub fn in_a_literal() One { ret One { x: 1, x: 2 }; }
+pub fn of_a_closure() u32 { let f = |p, p| 1; ret f(1, 2); }
+fn type_parameters[T, T](x: T) u32 { ret 1; }
+
+struct both_kinds { x: u32 }
+fn both_kinds(_: u32, _: u32) u32 { let x = 1; let x = x + 1; let f = |_, _| x; ret f(1, 2); }

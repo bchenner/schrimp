@@ -282,6 +282,11 @@ pub struct NameEffects {
     pub resized: HashSet<String>,
 }
 
+/// Methods of a number that change it.
+pub fn changes_number(method: &str) -> bool {
+    matches!(method, "clone_from" | "borrow_mut" | "make_ascii_lowercase" | "make_ascii_uppercase" | "toggle")
+}
+
 /// Methods that leave the length of a `Vec` alone.
 fn keeps_length(method: &str) -> bool {
     matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
@@ -333,6 +338,9 @@ pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
                 ExprKind::MethodCall { receiver, method, args } => {
                     if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
                         self.fx.resized.insert(n.clone());
+                        if changes_number(method) {
+                            self.fx.written.insert(n.clone());
+                        }
                     }
                     match vector_store(method, args) {
                         Some((xs, _)) => self.fx.written.extend(place_root(xs).map(String::from)),

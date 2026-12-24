@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+mod abilities;
 mod array_lens;
 mod ast;
 mod ast_walk;
@@ -14,6 +15,7 @@ mod codegen_wheel;
 mod codegen_wit;
 mod comptime_eval;
 mod db;
+mod declarations;
 mod fmt;
 mod grammar;
 mod harmless;
@@ -26,6 +28,7 @@ mod manifest;
 mod mid_ir;
 mod mid_tv;
 mod num_ranges;
+mod ownership;
 mod parser;
 mod prelude_parts;
 mod proof_witness;
@@ -37,13 +40,13 @@ mod stack_vecs;
 mod typeck;
 mod typed;
 mod verify_arith;
-mod verify_bounds;
 mod verify_cert;
 mod verify_engine;
 mod verify_euf;
 mod verify_gpu;
 mod verify_ir;
 mod verify_smt;
+mod verify_vcgen;
 
 use std::collections::BTreeMap;
 use std::env;

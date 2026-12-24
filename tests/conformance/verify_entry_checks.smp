@@ -1,0 +1,46 @@
+mod verify_entry_checks;
+// A proof that uses `req` holds for callers that keep it. All others are stopped at the entry, also when
+// the index itself is proved from something that was proved from the `req`.
+
+@verify(bounds)
+//= direct([1, 2, 3], 2) -> 3
+//= direct([1, 2, 3], 3) -> trap
+pub fn direct(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+@verify(bounds)
+//= through_inv([1, 2, 3], 2) -> 3
+//= through_inv([1, 2, 3], 9) -> trap
+pub fn through_inv(xs: []u32, n: usize) u32 req n < xs.len {
+  let mut k: usize = n;
+  let mut i: usize = 0;
+  while i < 3 inv k < xs.len { if k > 1 { k -= 1; k += 1; } i += 1; }
+  ret xs[k];
+}
+@verify(bounds)
+//= through_assert([1, 2, 3], 1) -> 2
+//= through_assert([1, 2, 3], 5) -> trap
+pub fn through_assert(xs: []u32, i: usize) u32 req i < xs.len { proof_assert(i < xs.len); ret xs[i]; }
+@verify(bounds)
+fn at(xs: []u32, i: usize) u32 req i < xs.len { ret xs[i]; }
+@verify(bounds)
+//= through_call([1, 2, 3], 1) -> 2
+//= through_call([1, 2, 3], 70000) -> trap
+pub fn through_call(xs: []u32, i: usize) u32 req i < xs.len { ret at(xs, i); }
+
+// A caller without `@verify` proves nothing.
+//= not_proved([1, 2, 3], 1) -> 2
+//= not_proved([1, 2, 3], 3) -> trap
+pub fn not_proved(xs: []u32, i: usize) u32 { ret at(xs, i); }
+
+// The `inv` of a struct, and the bound of an `Index[N]`, are contracts too.
+struct Pair { from: usize, to: usize } inv from <= to && to < 4
+@verify(bounds)
+fn first(xs: []u32, p: Pair) u32 req xs.len >= 4 { ret xs[p.from]; }
+//= broken_pair([1, 2, 3, 4], 3) -> 4
+//= broken_pair([1, 2, 3, 4], 4) -> trap
+pub fn broken_pair(xs: []u32, i: usize) u32 { ret first(xs, Pair { from: i, to: 3 }); }
+const FOUR: usize = 4;
+@verify(bounds)
+fn fourth(xs: []u32, i: Index[FOUR]) u32 req xs.len >= 4 { ret xs[i]; }
+//= broken_index([1, 2, 3, 4], 3) -> 4
+//= broken_index([1, 2, 3, 4], 4) -> trap
+pub fn broken_index(xs: []u32, i: usize) u32 { ret fourth(xs, i); }

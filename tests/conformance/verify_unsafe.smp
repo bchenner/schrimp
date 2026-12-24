@@ -1,0 +1,16 @@
+//! reject NAM002 x1
+//! reject NAM003 x4
+mod verify_unsafe;
+// No program can leave out a test by itself, least of all inside an index that is proved.
+
+@verify(bounds)
+fn small(y: usize) usize req y < 3 { ret y; }
+
+@verify(bounds)
+pub fn past_req(xs: []u32, y: usize) u32 req xs.len > 3 { ret xs[__smp_unchecked_small(y) & 3]; }
+@verify(bounds)
+pub fn element(xs: []u32, ys: []usize) u32 req xs.len > 3 { ret xs[ys.get_unchecked(9) & 3]; }
+@verify(bounds)
+pub fn option(xs: []u32, y: usize?) u32 req xs.len > 3 { ret xs[y.unwrap_unchecked() & 3]; }
+pub fn add(x: u32) u32 { ret x.unchecked_add(1); }
+pub fn length(n: usize) u32 { let mut v: Vec[u32] = vec_filled(1, 3); v.set_len(n); ret v[0]; }

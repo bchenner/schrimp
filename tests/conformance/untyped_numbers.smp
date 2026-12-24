@@ -18,3 +18,25 @@ pub fn root(x: f32) f32 { let two = 2.0; let r = two.sqrt(); ret r * x; }
 pub fn narrow(x: u8) u8 { let top = 255; let sum = top + x; ret sum; }
 //= from_a_block(4) -> 536870912
 pub fn from_a_block(x: u32) u32 { let h = if x > 3 { 1 } else { 2 }; ret h.rotate_right(x - 1); }
+
+struct Duo[A, B] { left: A, right: B }
+enum Way { One, Two }
+//= named_in_an_arm(7) -> 7
+pub fn named_in_an_arm(k: u32) u32 {
+    let mut d = Duo { left: Way::One, right: 23 };
+    match d.right { 0 => {}, n => { d.right += n.saturating_sub(20); } }
+    ret if d.right == 26 { k } else { 0 };
+}
+//= in_a_field(7) -> 7
+pub fn in_a_field(k: u32) u32 {
+    let d = Duo { left: "a", right: 2147483647 };
+    let low = match d.right { 0 => 0, n => n.wrapping_add(1) };
+    ret if d.right.wrapping_add(1) < 0 && low < 0 { k } else { 0 };
+}
+//= cast_from_a_block(5) -> 4294967295
+pub fn cast_from_a_block(k: u32) u32 {
+    let a = { let x = k; -8 } as u32;
+    let b = (if k > 3 { -8 } else { 1 }) as u32;
+    let c = { let x = k; 300 } as u8;
+    ret if a == b && c == 44 { (match k { 5 => -1, _ => 1 }) as u32 } else { 0 };
+}

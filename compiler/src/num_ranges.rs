@@ -217,7 +217,7 @@ impl NumSigs {
 }
 
 /// Result types of the runtime's own scalar functions, read from their Rust source.
-fn builtin_rets() -> &'static HashMap<&'static str, &'static str> {
+pub fn builtin_rets() -> &'static HashMap<&'static str, &'static str> {
     static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     MAP.get_or_init(|| {
         CORE_RUNTIME_PRELUDE

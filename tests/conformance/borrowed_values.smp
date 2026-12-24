@@ -1,0 +1,18 @@
+//! reject OWN007 x9
+mod borrowed_values;
+
+struct S { n: u32, v: Vec[u32] }
+enum E { Many(Vec[u32]), None_ }
+
+pub fn returned(s: str) str { ret s; }
+pub fn into_a_struct(v: Vec[u32]) S { ret S { n: 0, v: v }; }
+pub fn a_field(s: S) Vec[u32] { ret s.v; }
+pub fn an_element(v: Vec[Vec[u32]]) usize { let w = v[0]; ret w.len; }
+pub fn a_mut_parameter(mut s: S) S { let t = s; ret t; }
+pub fn into_a_list(s: str) Vec[str] { let mut all: Vec[str] = vec_new(); all.push(s); ret all; }
+pub fn from_a_match(e: E) Vec[u32] { ret match e { E::Many(v) => v, E::None_ => vec_new() }; }
+pub fn one_of_two(c: bool, s: S) Vec[u32] { ret if c { s.v } else { vec_new() }; }
+pub fn a_generic_element[T](xs: []T) T { ret xs[0]; }
+
+// `copy` gives a value of its own; another name for a parameter takes nothing.
+pub fn fine(s: S, t: str) usize { let u = s; let v = copy(s.v); let w: Vec[str] = [copy(t)]; ret u.v.len + v.len + w.len; }

@@ -680,7 +680,8 @@ impl Interval {
     /// Sound interval for truncating division `self / o` when `0` is not in `o`.
     pub fn div_trunc(&self, o: &Self) -> Self {
         let Some(bl) = &o.lo else { return Self::top(); };
-        if bl.is_pos() {
+        // Facts that contradict each other can leave no divisor at all.
+        if bl.is_pos() && o.hi.as_ref().is_none_or(|bh| bh.is_pos()) {
             // Divisor strictly positive
             let lo = match (&self.lo, &o.hi) {
                 (Some(al), Some(bh)) if !al.is_neg() => Some(al.div_rem_trunc(bh).0),

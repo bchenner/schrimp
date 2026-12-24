@@ -538,6 +538,11 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
     pub fn get_or(&self, k: K, default: V) -> V { self.inner.get(&k).cloned().unwrap_or(default) }
     pub fn remove(&mut self, k: K) -> Option<V> { self.inner.remove(&k) }
+    // The same for a key that does not copy by itself.
+    pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
+    pub fn __smp_get_or(&self, k: &K, default: V) -> V { self.inner.get(k).cloned().unwrap_or(default) }
+    pub fn __smp_remove(&mut self, k: &K) -> Option<V> { self.inner.remove(k) }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
     pub fn is_empty(&self) -> bool { self.inner.is_empty() }
@@ -561,7 +566,7 @@ impl std::hash::BuildHasher for SmpFxBuildHasher {
     type Hasher = SmpFxHasher;
     fn build_hasher(&self) -> SmpFxHasher { SmpFxHasher { hash: self.seed } }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FastDetMap<K: Eq + std::hash::Hash, V> { inner: std::collections::HashMap<K, V, SmpFxBuildHasher> }
 impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn new() -> Self {
@@ -571,6 +576,9 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn insert(&mut self, k: K, v: V) -> Option<V> { self.inner.insert(k, v) }
     pub fn get(&self, k: K) -> Option<V> { self.inner.get(&k).cloned() }
     pub fn get_or(&self, k: K, def: V) -> V { self.inner.get(&k).cloned().unwrap_or(def) }
+    pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
+    pub fn __smp_get_or(&self, k: &K, def: V) -> V { self.inner.get(k).cloned().unwrap_or(def) }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
 }
@@ -585,8 +593,8 @@ impl<T> PartialEq for Id<T> { fn eq(&self, o: &Self) -> bool { self.idx == o.idx
 impl<T> Eq for Id<T> {}
 impl<T> std::fmt::Debug for Id<T> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Id({}:{})", self.idx, self.generation.get()) } }
 
-#[derive(Clone, Debug)] struct ArenaSlot<T> { generation: std::num::NonZeroU32, value: Option<T> }
-#[derive(Clone, Debug)] pub struct Arena<T> { slots: Vec<ArenaSlot<T>>, free: Vec<u32>, live: usize, epoch: u32 }
+#[derive(Clone, Debug, PartialEq)] struct ArenaSlot<T> { generation: std::num::NonZeroU32, value: Option<T> }
+#[derive(Clone, Debug, PartialEq)] pub struct Arena<T> { slots: Vec<ArenaSlot<T>>, free: Vec<u32>, live: usize, epoch: u32 }
 impl<T: Clone> Arena<T> {
     pub fn new() -> Self { Self { slots: Vec::new(), free: Vec::new(), live: 0, epoch: 1 } }
     pub fn insert(&mut self, value: T) -> Id<T> {
@@ -641,9 +649,9 @@ impl<T: Clone> Arena<T> {
 }
 fn arena_new<T: Clone>() -> Arena<T> { Arena::new() }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct DenseSlot { dense_idx: u32, generation: std::num::NonZeroU32 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DenseArena<T> {
     values: Vec<T>,
     dense_to_sparse: Vec<u32>,
@@ -743,6 +751,9 @@ impl<T: Clone> DenseArena<T> {
     }
 }
 fn dense_arena_new<T: Clone>() -> DenseArena<T> { DenseArena::new() }
+
+// `a + b` of two texts
+fn __smp_join(a: &str, b: &str) -> String { [a, b].concat() }
 
 // Zero-copy multidimensional StridedView + Broadcasting
 fn __smp_norm_idx(x: isize, len: isize) -> isize { if x < 0 { len + x } else { x } }
@@ -979,7 +990,9 @@ impl SmpInspect for bool { fn smp_inspect(&self) -> String { if *self { "true" }
 impl SmpInspect for f32 { fn smp_inspect(&self) -> String { if self.is_nan() { "NaN".to_string() } else { format!("{}", self) } } }
 impl SmpInspect for f64 { fn smp_inspect(&self) -> String { if self.is_nan() { "NaN".to_string() } else { format!("{}", self) } } }
 impl SmpInspect for String { fn smp_inspect(&self) -> String { self.clone() } }
-impl SmpInspect for &str { fn smp_inspect(&self) -> String { (*self).to_string() } }
+impl SmpInspect for str { fn smp_inspect(&self) -> String { self.to_string() } }
+impl<T: SmpInspect + ?Sized> SmpInspect for &T { fn smp_inspect(&self) -> String { (**self).smp_inspect() } }
+impl<T: SmpInspect + ?Sized> SmpInspect for &mut T { fn smp_inspect(&self) -> String { (**self).smp_inspect() } }
 impl SmpInspect for Vec2 { fn smp_inspect(&self) -> String { format!("Vec2({}, {})", self.x.smp_inspect(), self.y.smp_inspect()) } }
 impl SmpInspect for Vec3 { fn smp_inspect(&self) -> String { format!("Vec3({}, {}, {})", self.x.smp_inspect(), self.y.smp_inspect(), self.z.smp_inspect()) } }
 impl SmpInspect for Vec4 { fn smp_inspect(&self) -> String { format!("Vec4({}, {}, {}, {})", self.x.smp_inspect(), self.y.smp_inspect(), self.z.smp_inspect(), self.w.smp_inspect()) } }
@@ -990,7 +1003,7 @@ impl<T: SmpInspect> SmpInspect for Vec<T> {
         format!("[{}]", parts.join(", "))
     }
 }
-impl<T: SmpInspect> SmpInspect for &[T] {
+impl<T: SmpInspect> SmpInspect for [T] {
     fn smp_inspect(&self) -> String {
         let parts: Vec<String> = self.iter().map(|x| x.smp_inspect()).collect();
         format!("[{}]", parts.join(", "))
@@ -1008,6 +1021,26 @@ impl<K: Ord + SmpInspect, V: SmpInspect> SmpInspect for DetMap<K, V> {
         format!("{{{}}}", parts.join(", "))
     }
 }
+impl<K: Eq + std::hash::Hash + SmpInspect, V: SmpInspect> SmpInspect for FastDetMap<K, V> {
+    fn smp_inspect(&self) -> String {
+        let mut parts: Vec<String> = self.inner.iter().map(|(k, v)| format!("{}: {}", k.smp_inspect(), v.smp_inspect())).collect();
+        parts.sort();
+        format!("{{{}}}", parts.join(", "))
+    }
+}
+impl<T: SmpInspect> SmpInspect for Signal<T> { fn smp_inspect(&self) -> String { format!("Signal({})", self.val.smp_inspect()) } }
+impl<T: std::fmt::Debug> SmpInspect for Arena<T> { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl<T: std::fmt::Debug> SmpInspect for DenseArena<T> { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for () { fn smp_inspect(&self) -> String { "()".to_string() } }
+impl SmpInspect for Vec2u { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Vec3u { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Sampler { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Tex2D { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Tex3D { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for StorageTex2D { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for PlaneSim { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for DevBuf { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for GpuGraphNode { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for JsonVal { fn smp_inspect(&self) -> String { self.to_json() } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView1<'a, T> { fn smp_inspect(&self) -> String { self.to_vec().smp_inspect() } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView2<'a, T> { fn smp_inspect(&self) -> String { format!("View2({}x{}, {})", self.rows, self.cols, self.to_vec().smp_inspect()) } }
@@ -1052,13 +1085,13 @@ fn view_mut<T>(s: &mut [T]) -> ViewMut<'_, T> { ViewMut { slice: s } }
 fn vec2u(x: u32, y: u32) -> Vec2u { Vec2u { x, y } }
 fn vec3u(x: u32, y: u32, z: u32) -> Vec3u { Vec3u { x, y, z } }
 
-#[derive(Clone, Copy, Debug, Default)] pub struct Sampler { pub linear: bool }
+#[derive(Clone, Copy, Debug, Default, PartialEq)] pub struct Sampler { pub linear: bool }
 impl Sampler {
     pub fn linear() -> Self { Self { linear: true } }
     pub fn nearest() -> Self { Self { linear: false } }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tex2D { pub width: u32, pub height: u32, pub data: Vec<Vec4> }
 impl Tex2D {
     pub fn new(width: u32, height: u32) -> Self {
@@ -1099,7 +1132,7 @@ impl Tex2D {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tex3D { pub width: u32, pub height: u32, pub depth: u32, pub data: Vec<Vec4> }
 impl Tex3D {
     pub fn new(width: u32, height: u32, depth: u32) -> Self {
@@ -1124,7 +1157,7 @@ impl Tex3D {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StorageTex2D { pub width: u32, pub height: u32, pub data: Vec<Vec4> }
 impl StorageTex2D {
     pub fn new(width: u32, height: u32) -> Self {
@@ -1148,7 +1181,7 @@ fn tex_dims_2d(t: &Tex2D) -> Vec2u { Vec2u { x: t.width, y: t.height } }
 fn tex_dims_3d(t: &Tex3D) -> Vec3u { Vec3u { x: t.width, y: t.height, z: t.depth } }
 
 // Deterministic Tier-2 Warp/Subgroup Lockstep Simulator (swept across PLANE_SIZE = 8, 16, 32, 64)
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlaneSim { pub width: usize, pub active_mask: u128 }
 impl PlaneSim {
     pub fn new(width: usize) -> Self {
@@ -1208,7 +1241,7 @@ fn tile_mma(_a: &[f32], _b: &[f32], _c: &mut [f32], _n: u32) {}
 // Host-Device GpuGraph DAG Capture & Zero-Alloc Replay (lowers to batched wgpu ComputePasses)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevBuf { pub id: usize, pub len: usize }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GpuGraphNode { pub kernel: String, pub inputs: Vec<usize>, pub output: usize, pub count: usize }
 pub struct GpuGraphBuilder {
     buffers: Vec<Vec<f32>>,

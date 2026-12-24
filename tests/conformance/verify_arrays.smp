@@ -1,0 +1,30 @@
+mod verify_arrays;
+// The verifier knows the length of `[T; N]`: nothing can change it.
+
+@verify(bounds, arith)
+//= written_in_a_loop(3) -> 9
+pub fn written_in_a_loop(i: usize) u32 req i < 4 { let mut t: [u32; 4] = [0; 4]; for k in 0..4 { t[k] = (k as u32) * 3; } ret t[i]; }
+fn fills(mut t: [u32; 5], x: u32) void { t[4] = x; }
+@verify(bounds)
+//= after_a_call(7) -> 7
+pub fn after_a_call(x: u32) u32 { let mut t: [u32; 5] = [0; 5]; fills(mut t, x); ret t[4]; }
+@verify(bounds)
+//= another_one(true) -> 6
+pub fn another_one(c: bool) u32 { let mut t: [u32; 3] = [1, 2, 3]; if c { t = [4, 5, 6]; } ret t[2]; }
+@verify(bounds)
+//= its_len(2) -> 0
+pub fn its_len(i: usize) u32 { let t: [u32; 3] = [0; 3]; if i < t.len { ret t[i]; } ret 9; }
+struct Bone { m: [f32; 12] }
+@verify(bounds)
+//= in_a_struct(2) -> 0.5
+pub fn in_a_struct(r: usize) f32 req r < 3 { let b = Bone { m: [0.5; 12] }; ret b.m[4 * r + 3]; }
+@verify(bounds)
+fn corner(rows: [][f32; 3], i: usize) f32 req i < rows.len { ret rows[i][2]; }
+//= rows() -> 6
+pub fn rows() f32 { let v: Vec[[f32; 3]] = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]; ret corner(v, 1); }
+@verify(bounds)
+//= rows_of_rows(1, 2) -> 0
+pub fn rows_of_rows(r: usize, c: usize) u32 req r < 2 req c < 3 { let mut t: [[u32; 3]; 2] = [[0; 3]; 2]; t[r][c] = 5; t[r][c] = 0; ret t[r][c]; }
+@verify(bounds)
+//= copied() -> 2
+pub fn copied() u32 { let t: [u32; 2] = [1, 2]; let mut u = copy(t); for i in 0..2 { u[i] = t[i]; } ret u[1]; }

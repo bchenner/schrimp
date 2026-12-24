@@ -1,0 +1,21 @@
+//! reject OWN004 x14
+mod cannot_store;
+
+struct Slice { xs: []u32 }
+struct Inside { xs: Vec[[]u32] }
+struct Maybe { xs: Option[[]u32] }
+struct OrNot { xs: Result[[]u32, str] }
+struct InAMap { xs: DetMap[str, []u32] }
+struct View { v: StridedView1[f32] }
+struct Mutable { v: ViewMut[f32] }
+enum Payload { No, Of([]u32) }
+enum Deeper { No, Of(Vec[[]str]) }
+struct Capability { c: Clock }
+struct Capabilities { c: Vec[Rng] }
+struct Job { t: Task[i64] }
+struct Pair[T] { a: T, b: T }
+struct InAnother { p: Pair[[]u32] }
+@open struct Open { a: u32, ..rest: Net }
+
+struct Task2 { id: Id[u32], v: Vec[u32], m: DetMap[str, Vec[f32]?] }
+pub fn first(p: Pair[[]u32]) u32 { ret p.a[0]; }

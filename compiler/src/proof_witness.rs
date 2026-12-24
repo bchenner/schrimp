@@ -214,8 +214,10 @@ pub fn audit_emitted_rust(rs_src: &str) -> TcbAuditReport {
             continue;
         }
 
-        // Count every `unsafe {` occurrence on the line — every single one must have its own `@smp-witness`!
-        let unsafe_count = stripped_attr.matches("unsafe {").count() + stripped_attr.matches("unsafe{").count();
+        // Count every `unsafe {` and every fast call on the line — every single one must have its own `@smp-witness`!
+        let unsafe_count = stripped_attr.matches("unsafe {").count()
+            + stripped_attr.matches("unsafe{").count()
+            + stripped_attr.matches("__smp_unchecked_").count();
         let tag_count = stripped_attr.matches("@smp-witness").count();
 
         if tag_count == 0 || (unsafe_count > 0 && tag_count < unsafe_count) {
