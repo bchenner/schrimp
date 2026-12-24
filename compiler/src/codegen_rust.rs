@@ -2027,9 +2027,10 @@ impl RustGen {
         if self.names.mut_params.contains(v) { format!("(*{})", v) } else { v.to_string() }
     }
 
-    /// Kind and bounds of a value. The type checker knows more floats and vectors than `nums`.
+    /// Kind and bounds of a value. The type checker knows the type of more values than `nums`.
     fn num(&self, e: &Expr) -> Num {
         match (self.nums.num(e), self.ty(e)) {
+            (Num::Unknown, Ty::Int(t)) => IntTy::named(t).map_or(Num::Unknown, |t| Num::Int { ty: Some(t), range: t.values() }),
             (Num::Unknown, Ty::Float(_) | Ty::AnyFloat) => Num::NotInt,
             (Num::Unknown, Ty::Named(n, _)) if builtins::OPERATORS.iter().any(|o| o.on == n) => Num::NotInt,
             (num, _) => num,
@@ -2558,7 +2559,7 @@ impl RustGen {
                     format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
-                } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.nums.num(receiver), self.plain_arith || self.fits_proved.contains(&(expr.span.start, expr.span.end))) {
+                } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.num(receiver), self.plain_arith || self.fits_proved.contains(&(expr.span.start, expr.span.end))) {
                     // These wrap in Rust when the crate around them is built without overflow checks.
                     format!("{}.checked_{}({}).unwrap_or_else(|| __smp_overflow(\"{}\"))", r, method, a.join(", "), what)
                 } else {

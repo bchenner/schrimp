@@ -8,7 +8,7 @@
 
 ## 1. Core Syntax, Lexer, Parser & Compact Wire Mode (Tracks 4, 6, 10)
 - [x] **LL(1) brace-delimited grammar** with zero whitespace sensitivity and zero turbofish (`::<T>`)
-- [x] **Dual lossless views (`schrimp fmt --compact` / `--human`)** saving ~25–36% LLM tokens
+- [x] **Dual lossless views (`schrimp fmt --compact` / `--human`)** saving ~25–36% LLM tokens *(every program in tests/conformance, examples, benchmarks and stdlib/verified is the same after `fmt`, with its comments in the human form: a unit test in compiler/src/parser.rs)*
 - [x] **BPE wire-token estimator (`schrimp query tokens`)** for empirical compactness tracking
 - [x] **Strict ≤35 hard-keyword budget with contextual keywords** (`out`, `cap`, `req`, `ens`, `inv`, `spec`, `sealed`, `plugin`, `interface`, `supervise`, `type`, `trait`, `impl`, `extern`, `comptime`, `loop`)
 - [x] **Dual CLI binary names (`schrimp` + 3-letter alias `smp`)** sharing one `lib.rs` crate (zero warnings)

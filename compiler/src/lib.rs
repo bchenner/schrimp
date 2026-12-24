@@ -73,7 +73,7 @@ use crate::codegen_wheel::emit_python_wheel_package;
 use crate::codegen_wit::emit_wit;
 use crate::comptime_eval::evaluate_program;
 use crate::db::run_incremental_benchmark;
-use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program};
+use crate::fmt::{FmtMode, estimate_bpe_tokens, format_program, format_source};
 use crate::grammar::{GrammarFormat, emit_grammar};
 use crate::lexer::lex;
 use crate::lockfile::{
@@ -391,7 +391,11 @@ fn cmd_fmt(args: &[String]) {
         eprintln!("cannot format `{}` due to syntax errors", file);
         exit(1);
     }
-    let formatted = format_program(&prog, mode);
+    let formatted = format_source(&prog, &src, mode);
+    let left_out = if mode == FmtMode::Compact { lexer::lex_all(&src).comments.len() } else { 0 };
+    if write_in_place && left_out > 0 {
+        eprintln!("the compact form has no comments: {} left out (`--human` keeps them)", left_out);
+    }
     if write_in_place {
         fs::write(file, &formatted).unwrap_or_else(|e| {
             eprintln!("failed to write `{}`: {}", file, e);

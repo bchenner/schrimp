@@ -1,0 +1,15 @@
+//! reject SPEC004 x3
+mod spec_brackets;
+// A contract with other brackets is another contract.
+
+sealed spec Sums {
+  pub fn less(a: i64, b: i64) i64 ens result == -(a + b);
+  pub fn short(a: i64, b: i64) i64 ens result == (a + b) as u8 as i64;
+  pub fn either(a: bool, b: bool) bool req !(a && b);
+  pub fn same(a: i64, b: i64) i64 ens result == -(a + b);
+}
+
+pub fn less(a: i64, b: i64) i64 ens result == -a + b { ret b - a; }
+pub fn short(a: i64, b: i64) i64 ens result == a + b as u8 as i64 { ret a + (b as u8) as i64; }
+pub fn either(a: bool, b: bool) bool req !a && b { ret a; }
+pub fn same(a: i64, b: i64) i64 ens result == (-((a + b))) { ret -(a + b); }

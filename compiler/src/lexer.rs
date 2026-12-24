@@ -175,12 +175,24 @@ fn float_literal(text: &str, span: Span, diags: &mut Vec<Diagnostic>) -> f64 {
     }
 }
 
+pub struct Lexed {
+    pub tokens: Vec<Token>,
+    pub diags: Vec<Diagnostic>,
+    pub comments: Vec<Span>,
+}
+
 pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let all = lex_all(src);
+    (all.tokens, all.diags)
+}
+
+pub fn lex_all(src: &str) -> Lexed {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
     let mut tokens = Vec::new();
     let mut diags = Vec::new();
+    let mut comments = Vec::new();
 
     while i < len {
         let b = bytes[i];
@@ -191,10 +203,12 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         }
         // Line comment
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            let start = i;
             i += 2;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
+            comments.push(Span::new(start, i));
             continue;
         }
         // Block comment (nestable)
@@ -222,6 +236,7 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 ));
                 break;
             }
+            comments.push(Span::new(start, i));
             continue;
         }
 
@@ -465,5 +480,5 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         kind: TokenKind::Eof,
         span: Span::new(len, len),
     });
-    (tokens, diags)
+    Lexed { tokens, diags, comments }
 }

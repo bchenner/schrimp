@@ -244,3 +244,15 @@ pub fn midpoint(lo: usize, hi: usize) usize
 {
   ret lo + (hi - lo) / 2;
 }
+
+// ---- numbers that come out of an option, a generic call or a closure ----
+fn same[T](x: T) T { ret x; }
+//= of_an_option(-5) -> 5
+//= of_an_option(-2147483648) -> trap
+pub fn of_an_option(x: i32) i32 { let o: i32? = if x > 100 { None } else { some(x) }; ret match o { Some(v) => v.abs(), None => 0 }; }
+//= of_a_generic_call(-7) -> 8
+//= of_a_generic_call(-2147483648) -> trap
+pub fn of_a_generic_call(x: i32) i32 { ret same(x).abs() + 1; }
+//= of_a_closure(3) -> 2187
+//= of_a_closure(100) -> trap
+pub fn of_a_closure(x: i32) i32 { let f = |v| v.pow(7); ret f(x); }

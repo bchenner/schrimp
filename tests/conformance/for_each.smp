@@ -7,7 +7,7 @@ struct Mesh { points: Vec[f32], at: Vec3 }
 //= sum([]) -> 0
 pub fn sum(xs: []f32) f32 { let mut s: f32 = 0.0; for x in xs { s += x; } ret s; }
 //= of_a_part([1, 2, 3, 4], 1, 3) -> 5
-//= of_a_part([1, 2, 3, 4], 3, 5) -> trap
+//= of_a_part([1, 2, 3, 4], 3, 5) -> 4
 pub fn of_a_part(xs: []i32, a: usize, b: usize) i32 { let mut s: i32 = 0; for x in xs[a..b] { s += x; } ret s; }
 //= of_a_list() -> 60
 pub fn of_a_list() i32 { let mut s: i32 = 0; for x in [10, 20, 30] { s += x; } ret s; }

@@ -325,7 +325,7 @@ impl Parser {
             TokenKind::Float(f) => f.to_string(),
             TokenKind::True => "true".to_string(),
             TokenKind::False => "false".to_string(),
-            other => format!("{:?}", other),
+            other => other.shown().trim_matches('`').to_string(),
         }
     }
 
@@ -1861,15 +1861,17 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fmt::{FmtMode, format_program};
-    use crate::lexer::lex;
+    use crate::fmt::{FmtMode, format_source};
+    use crate::lexer::{lex, lex_all};
 
-    fn sources() -> Vec<(String, Vec<Token>)> {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/conformance");
-        let files = std::fs::read_dir(dir).expect("the conformance tests are there");
-        let mut paths: Vec<_> = files.map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "smp")).collect();
+    fn sources() -> Vec<(String, String)> {
+        let mut paths = Vec::new();
+        for dir in ["tests/conformance", "examples", "benchmarks", "stdlib/verified"] {
+            let files = std::fs::read_dir(format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), dir)).expect("the folder is there");
+            paths.extend(files.map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "smp")));
+        }
         paths.sort();
-        paths.into_iter().map(|p| (p.display().to_string(), lex(&std::fs::read_to_string(&p).unwrap()).0)).collect()
+        paths.into_iter().map(|p| (p.display().to_string(), std::fs::read_to_string(&p).unwrap())).collect()
     }
 
     fn parse(tokens: Vec<Token>) -> (Program, Vec<Diagnostic>) {
@@ -1885,7 +1887,8 @@ mod tests {
         let now = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let place = now.clone();
         std::thread::spawn(move || {
-            for (n, (file, tokens)) in sources().into_iter().enumerate() {
+            for (n, (file, src)) in sources().into_iter().enumerate() {
+                let tokens = lex(&src).0;
                 let items = parse(tokens.clone()).0.items.len();
                 for i in (n % 23..tokens.len() - 1).step_by(23) {
                     *place.lock().unwrap() = format!("{} at token {} of {}", file, i, tokens.len());
@@ -1906,21 +1909,50 @@ mod tests {
         assert!(result.is_ok(), "does not end or panicked: {}", now.lock().map(|s| s.clone()).unwrap_or_else(|e| e.into_inner().clone()));
     }
 
+    /// The program without its places in the text.
+    fn tree(prog: &Program) -> String {
+        let all = format!("{:#?}", prog);
+        all.lines().filter(|l| !["start: ", "end: "].iter().any(|p| l.trim_start().strip_prefix(p).is_some_and(|n| n.trim_end_matches(',').parse::<usize>().is_ok()))).collect::<Vec<_>>().join("\n")
+    }
+
     #[test]
     fn what_the_formatter_writes_is_read_as_the_same() {
-        for (file, tokens) in sources() {
-            let (prog, errors) = parse(tokens);
+        let mut wrong = Vec::new();
+        for (file, src) in sources() {
+            let (prog, errors) = parse(lex(&src).0);
             if !errors.is_empty() {
                 continue;
             }
             for mode in [FmtMode::Compact, FmtMode::Human] {
-                let text = format_program(&prog, mode);
+                let text = format_source(&prog, &src, mode);
                 let (again, errors) = parse(lex(&text).0);
-                assert!(errors.is_empty(), "{} ({:?}): {}\n{}", file, mode, errors[0].message, &text[..errors[0].span.start.min(text.len())]);
-                assert_eq!(text, format_program(&again, mode), "{}", file);
+                let (before, after) = (tree(&prog), tree(&again));
+                if let Some(e) = errors.first() {
+                    wrong.push(format!("{} ({:?}): {}\n{}", file, mode, e.message, text[..e.span.end].lines().next_back().unwrap_or("")));
+                } else if let Some((n, (a, b))) = before.lines().zip(after.lines()).enumerate().find(|(_, (a, b))| a != b) {
+                    let near = before.lines().take(n).skip(n.saturating_sub(12)).collect::<Vec<_>>().join("\n");
+                    wrong.push(format!("{} ({:?}): `{}` is read back as `{}` after\n{}", file, mode, a.trim(), b.trim(), near));
+                } else if text != format_source(&again, &text, mode) {
+                    wrong.push(format!("{} ({:?}): the second time gives another text", file, mode));
+                }
+                let kept = lex_all(&text).comments.len();
+                if mode == FmtMode::Human && kept != lex_all(&src).comments.len() {
+                    wrong.push(format!("{}: {} of {} comments", file, kept, lex_all(&src).comments.len()));
+                }
                 assert!(!text.contains(EACH_AT) && !text.contains(EACH_IN), "{}: {}", file, text);
             }
         }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(12)].join("\n\n"));
+    }
+
+    #[test]
+    fn the_human_form_keeps_comments_and_empty_lines() {
+        let src = "// what it is\nmod a; // name\n\n// first\n// second\n\n@total\nfn f(x: u32) u32 { // why\n  let y = (x + 1) as u8; // small\n\n\n  // then\n  if y > 3 { ret -(x - 1).max(2); /* early */ }\n  g(x);\n  ret match x { 0 => 1, /* odd */ 1 => 2, _ => 3 };\n  // last\n}\n// end\n";
+        let want = "// what it is\nmod a; // name\n\n// first\n// second\n\n@total\nfn f(x: u32) u32 { // why\n  let y = (x + 1) as u8; // small\n\n  // then\n  if y > 3 {\n    ret -(x - 1).max(2); /* early */\n  }\n  g(x);\n  ret match x {\n    0 => 1, /* odd */\n    1 => 2,\n    _ => 3,\n  };\n  // last\n}\n// end\n";
+        let (prog, errors) = parse(lex(src).0);
+        assert!(errors.is_empty());
+        assert_eq!(format_source(&prog, src, FmtMode::Human), want);
+        assert_eq!(format_source(&prog, src, FmtMode::Compact), "mod a;@total fn f(x:u32)u32{let y=(x+1) as u8;if y>3{ret -(x-1).max(2)}g(x);ret match x{0=>1,1=>2,_=>3}}");
     }
 
     #[test]
