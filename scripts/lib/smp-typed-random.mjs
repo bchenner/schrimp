@@ -26,6 +26,9 @@ const map = (key, val, fast = false) => type(`${fast ? 'Fast' : ''}DetMap[${key.
 /// A list of structs with one list for each field, and such a list: its length cannot change alone.
 const SOA = type('SoaVec[Dot]', 'soa');
 const column = (of) => type(`column of ${of.s}`, 'column', { of });
+/// Values with handles for them. Only `arenaStmt` makes these.
+const arena = (of, name) => type(`${name}[${of.s}]`, 'arena', { of });
+const handle = (of) => type(`Id[${of.s}]`, 'id', { of });
 const isList = (t) => ['vec', 'slice', 'array', 'column'].includes(t.k);
 /// Lists that fit where a `[]of` is asked for.
 const listOf = (of) => (t) => isList(t) && t.of === of;
@@ -185,7 +188,7 @@ class Program {
 
   copies(t) {
     switch (t.k) {
-      case 'str': case 'vec': case 'map': case 'soa': return false;
+      case 'str': case 'vec': case 'map': case 'soa': case 'arena': return false;
       case 'opt': case 'array': return this.copies(t.of);
       case 'res': return this.copies(t.of) && this.copies(t.err);
       case 'struct': case 'enum': return t.args ? t.copy && t.args.every((a) => this.copies(a)) : t.s === 'Spot' || t.s === 'Way';
@@ -480,6 +483,7 @@ class Fn {
         return `(if ${a} { ${b} } else if ${c} { ${e(t)} } else { ${e(t)} })`;
       },
       () => this.tried(t, d),
+      () => this.inArena(t, (id) => `get_or(${id}, ${e(t)})`),
       () => this.callFor(t, d),
       () => this.callFor(t, d),
       () => this.matchExpr(t, d),
@@ -618,6 +622,7 @@ class Fn {
           () => `${this.chain(t)}.${R.pick(['min', 'max'])}().unwrap_or(${e(t)})`,
           () => `${this.chain(t)}.${R.pick(['sum', 'product'])}()`,
           () => `(${e(t)} >> ${R.int(8)})`,
+          () => `comptime { (${this.small()} + ${this.small()}) * ${this.small()} }`,
           () => `(${this.value(t)}).${R.pick(['checked_add', 'checked_mul', 'checked_div'])}(${e(t)}).unwrap_or(${this.leaf(t)})`,
           ...this.constant(t),
         ];
@@ -708,6 +713,7 @@ class Fn {
           () => { const of = this.p.copyType(1); return `${this.readable1(opt(of))}.map(${this.closure([of], () => this.given(t.of))})`; },
           () => `${this.readable1(t)}.${R.pick(['or', 'xor'])}(${e(t)})`,
           () => { const { t: from } = this.placeToRead((x) => x.k === 'opt'); return `${this.readable1(from)}.and_then(${this.closure([from.of], () => this.given(t))})`; },
+          () => this.inArena(t.of, (id) => `get(${id})`),
           () => `${this.result((x) => x.of === t.of)[0]}.ok()`,
           () => `${this.result((x) => x.err === t.of)[0]}.err()`,
           () => { if (t.of !== STR) throw new Stuck(); return `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['strip_prefix', 'strip_suffix'])}(${this.text()})`; },
@@ -778,6 +784,7 @@ class Fn {
         const p = this.placeToRead((x) => x.k === 'map');
         return `${this.use(p, 'read')}.contains_key(${this.keyFor(p.t.key)})`;
       },
+      () => this.inArena(null, (id) => `contains(${id})`),
     ], () => this.leaf(BOOL));
   }
 
@@ -962,6 +969,7 @@ class Fn {
       const make = [
         () => this.letStmt(d), () => this.letStmt(d), () => this.letStmt(d), () => this.letPart(), () => this.letClosure(),
         () => this.assign(), () => this.assign(), () => this.assign(), () => this.change(), () => this.change(), () => this.callStmt(), () => this.partStmt(),
+        () => this.arenaStmt(),
         ...(d > 0 ? [() => this.ifStmt(d), () => this.loop(d), () => this.loop(d), () => this.matchStmt(d), () => this.blockStmt(d)] : []),
       ];
       try {
@@ -1108,6 +1116,31 @@ class Fn {
       },
       () => line(`assert(${this.cond(1)}, "no");`),
     ]);
+  }
+
+  arenaStmt() {
+    const { R } = this;
+    if (R.chance(0.6)) {
+      const p = this.placeToChange((x) => x.k === 'arena');
+      const { of } = p.t;
+      const id = this.placeToRead((x) => x === handle(of));
+      const text = R.pick([() => `set(${this.use(id, 'read')}, ${this.expr(of, 1)})`, () => `insert(${this.expr(of, 1)})`, () => `remove(${this.use(id, 'read')})`])();
+      return line(`${this.use(p, 'change')}.${text};`);
+    }
+    if (R.chance(0.7)) throw new Stuck();
+    const of = this.p.type(1, false);
+    const t = arena(of, R.pick(['Arena', 'DenseArena']));
+    const first = this.expr(of, 1);
+    const all = this.bind({ name: this.fresh(), t, mut: true });
+    const one = this.bind({ name: this.fresh(), t: handle(of) });
+    if (all.name === one.name) throw new Stuck();
+    return { parts: [], end: `let mut ${all.name}: ${t.s} = ${base(t)}::new(); let ${one.name}${R.chance(0.3) ? `: ${one.t.s}` : ''} = ${all.name}.insert(${first});` };
+  }
+
+  /// `arena.get(id)` and the like, for values of type `t`.
+  inArena(t, make) {
+    const p = this.placeToRead((x) => x.k === 'arena' && (!t || x.of === t));
+    return `${this.use(p, 'read')}.${make(this.use(this.placeToRead((x) => x === handle(p.t.of)), 'read'))}`;
   }
 
   callStmt() {
@@ -1286,9 +1319,11 @@ class Fn {
     if (ret !== VOID) body.push(line(R.chance(0.15) ? last.slice(4, -1) : last));
     const list = params.map((x) => `${x.mode === 'read' ? '' : `${x.mode} `}${x.name}: ${shown(x.t, R)}`).join(', ');
     const generic = this.param ? `[${this.param.s}: ${this.param.bounds.join(' + ')}]` : '';
+    const tested = R.chance(0.15) ? params.find((x) => x.mode === 'read' && (x.t.k === 'int' || isList(x.t))) : null;
+    const req = tested ? ` req ${tested.name}${tested.t.k === 'int' ? ' < 99' : '.len > 0'}` : '';
     // On a line of its own: those who read the text look for `pub fn` at the start of a line.
     const target = /[147]$/.test(this.name) ? '@target(avx2)\n' : '';
-    return { name: this.name, head: `${target}pub fn ${this.name}${generic}(${list})${ret === VOID ? '' : ` ${ret.s}`}`, params, ret, param: this.param, body, calls: this.calls, careful: this.reckless === 0 };
+    return { name: this.name, head: `${target}pub fn ${this.name}${generic}(${list})${ret === VOID ? '' : ` ${ret.s}`}${req}`, params, ret, param: this.param, body, calls: this.calls, careful: this.reckless === 0 };
   }
 
   /// One statement that breaks one rule, whatever the rest of the function does.
