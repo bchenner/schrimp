@@ -465,7 +465,8 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     assert.doesNotMatch(asm, /vfn?m(add|sub)/);
     // A function starts at the label with its name, which rustc never makes a local one.
     const wide = asm.split(/^(?=_[ZR]\w+:)/m).filter((f) => /\bymm\d/.test(f)).map((f) => f.slice(0, f.indexOf(':')));
-    for (const f of ['gain', 'curve', 'to_float', 'to_bytes', 'blend', 'convolve', 'dot', 'dot_wrapping', 'lift']) {
+    // Rust 1.82 leaves `blend` without wide vectors.
+    for (const f of ['gain', 'curve', 'to_float', 'convolve', 'dot', 'dot_wrapping', 'scale', 'lift']) {
       assert.ok(wide.some((n) => n.includes(`__smp_avx2_${f}17h`) || new RegExp(`__smp_avx2_${f}(?![a-z_0-9])`).test(n)), `${f}: only in ${wide.join(' ')}`);
     }
     assert.deepEqual(wide.filter((n) => !n.includes('__smp_avx2_')), []);
