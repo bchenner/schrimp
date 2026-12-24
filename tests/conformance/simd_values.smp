@@ -1,0 +1,74 @@
+mod simd_values;
+// Vectors are ordinary values: parameters, results, struct fields, generics, optionals, elements of a
+// `Vec` and of a slice.
+
+struct Bounds { lo: F32x4, hi: F32x4, n: u32 }
+fn grow(b: Bounds, p: F32x4) Bounds { ret Bounds { lo: b.lo.min(p), hi: b.hi.max(p), n: b.n + 1 }; }
+//= bounds([1, 5, 0, 2, 3, 4, 0, 1, -1, 9, 0, 7], [0, 0, 0, 0, 0, 0, 0, 0]) -> 3; out=[-1, 4, 0, 1, 3, 9, 0, 7]
+pub fn bounds(points: []f32, mut out: []f32) u32 {
+  let first = F32x4::load(points, 0);
+  let mut b = Bounds { lo: first, hi: first, n: 0 };
+  for i in 0..(points.len / 4) { b = grow(b, F32x4::load(points, i * 4)); }
+  b.lo.store(mut out, 0);
+  b.hi.store(mut out, 4);
+  ret b.n;
+}
+
+fn scale_all(mut vs: []F32x4, k: F32x4) { for i in 0..vs.len { vs[i] = vs[i].mul(k); } }
+fn total(vs: []F32x4) F32x4 {
+  let mut acc = F32x4::splat(0.0);
+  for i in 0..vs.len { acc = acc.add(vs[i]); }
+  ret acc;
+}
+//= through_vec([1, 2, 3, 4, 10, 20, 30, 40]) -> 220
+pub fn through_vec(xs: []f32) f32 {
+  let mut vs: Vec[F32x4] = vec_new();
+  for i in 0..(xs.len / 4) { vs.push(F32x4::load(xs, i * 4)); }
+  scale_all(mut vs, F32x4::splat(2.0));
+  ret total(vs).hsum();
+}
+//= vec_index(1) -> 7
+//= vec_index(2) -> trap
+pub fn vec_index(i: usize) i32 {
+  let mut vs: Vec[I32x4] = vec_filled(I32x4::splat(3), 2);
+  vs[1] = vs[1].add(I32x4::new(4, 0, 0, 0));
+  ret vs[i].lane(0);
+}
+//= vec_as_memory() -> 6
+pub fn vec_as_memory() f32 {
+  let mut buf: Vec[f32] = vec_filled(1.0, 6);
+  F32x4::splat(2.0).store(mut buf, 2);
+  ret F32x4::load(buf, 0).hsum();
+}
+//= store_last([1, 2, 3, 4, 5, 6]) -> 28; xs=[1, 2, 6, 8, 10, 12]
+//= store_last([1, 2, 3]) -> trap; xs=[1, 2, 3]
+pub fn store_last(mut xs: []f32) f32 {
+  let mut v: Vec[f32] = vec_new();
+  for i in 0..xs.len { v.push(xs[i]); }
+  F32x4::load(xs, xs.len.wrapping_sub(4)).mul(F32x4::splat(2.0)).store(mut xs, xs.len.wrapping_sub(4));
+  F32x4::load(v, v.len - 4).add(F32x4::load(v, 0)).store(mut v, v.len - 4);
+  ret v[v.len - 1] + v[2] + v[3] + v[4];
+}
+//= vec_too_short() -> trap
+pub fn vec_too_short() f32 {
+  let mut buf: Vec[f32] = vec_filled(1.0, 6);
+  F32x4::splat(2.0).store(mut buf, 3);
+  ret buf[0];
+}
+
+fn same[T: Copy](x: T) T { ret x; }
+fn positive(v: F32x4) F32x4? { if v.gt(F32x4::splat(0.0)).all() { ret some(v); } ret None; }
+//= generic_and_optional(3) -> 12
+//= generic_and_optional(-3) -> -1
+pub fn generic_and_optional(x: f32) f32 {
+  ret match positive(same(F32x4::splat(x))) { Some(v) => v.hsum(), None => -1.0 };
+}
+fn halves(x: U8x16, m: M16x8) I16x8 { ret m.select(x.widen_lo(), x.widen_hi()); }
+//= masks_as_values(true) -> 8
+//= masks_as_values(false) -> 72
+pub fn masks_as_values(lo: bool) i32 {
+  let bytes = U8x16::new(1, 1, 1, 1, 1, 1, 1, 1, 9, 9, 9, 9, 9, 9, 9, 9);
+  ret halves(bytes, M16x8::splat(lo)).hsum();
+}
+//= lower_case_names([1, 2, 3, 4]) -> 10
+pub fn lower_case_names(xs: []f32) f32 { let v: f32x4 = F32x4::load(xs, 0); ret v.hsum(); }

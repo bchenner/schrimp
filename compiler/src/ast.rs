@@ -137,6 +137,37 @@ pub struct VariantDecl {
     pub span: Span,
 }
 
+/// The 128-bit vector types and their masks. A type may also be written in lower case (`f32x4`).
+pub const SIMD_TYPES: [&str; 10] = ["F32x4", "F64x2", "I32x4", "U32x4", "I16x8", "U8x16", "M32x4", "M64x2", "M16x8", "M8x16"];
+
+pub fn simd_type(name: &str) -> Option<&'static str> {
+    SIMD_TYPES.into_iter().find(|t| *t == name || t.to_ascii_lowercase() == name)
+}
+
+/// The lane numbers of `v.swizzle(..)` and `v.shuffle(w, ..)`: they become constants of the generated
+/// code. `shuffle` with fewer than two lanes is a method of another type.
+pub fn simd_lanes<'a>(method: &str, args: &'a [CallArg]) -> Option<&'a [CallArg]> {
+    match method {
+        "swizzle" => Some(args),
+        "shuffle" if args.len() >= 3 => Some(&args[1..]),
+        _ => None,
+    }
+}
+
+/// `shl_u32`, `shr_i64`, ...: the width in bits, and whether it shifts right. The amount is a `u32`
+/// and must be below the width: the call traps otherwise, in every build.
+pub fn shift_builtin(name: &str) -> Option<(u32, bool)> {
+    let (right, ty) = match name.strip_prefix("shr_") {
+        Some(ty) => (true, ty),
+        None => (false, name.strip_prefix("shl_")?),
+    };
+    match ty {
+        "u32" | "i32" => Some((32, right)),
+        "u64" | "i64" => Some((64, right)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamMode {
     Read,
@@ -416,7 +447,8 @@ pub enum SliceArg {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
-    Int(i64),
+    /// Wide enough for every `i64` and `u64` value; the lexer rejects anything larger.
+    Int(i128),
     Float(f64),
     Bool(bool),
     Str(String),
@@ -478,7 +510,7 @@ pub struct MatchArm {
 #[derive(Debug, Clone)]
 pub enum Pattern {
     Wildcard,
-    Int(i64),
+    Int(i128),
     Bool(bool),
     Str(String),
     EnumVariant {

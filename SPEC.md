@@ -18,6 +18,8 @@
   - Contextual keywords (usable as normal variable/param names outside keyword position): `out` `cap` `req` `ens` `inv` `decreases` `ghost` `spec` `sealed` `plugin` `interface` `supervise` `type` `trait` `impl` `extern` `comptime` `loop`
 - **Automated API migration:** `@fix_inline("new_fn")` emits deterministic `MachineApplicable` edits applied by `schrimp fix --apply-safe`.
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
+- **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
+- **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
 
 ### Minimal EBNF Core
 
@@ -34,7 +36,7 @@ Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { 
 Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
-Type       := Prim | "[]" Type | "[" Type ";" Expr "]" | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
+Type       := Prim | "[]" Type | Path [ TypeArgs ] | Type "?" | Type "!" Type ;
 Block      := "{" { Stmt } [ Expr ] "}" ;
 ```
 
@@ -43,16 +45,16 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 ## 2. Type System (Strict Local Reasoning)
 
 - **Primitives:**
-  - Integers (checked overflow by default; wrapping via `.wrap_add` etc.): `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`
+  - Integers: `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`. `+ - *`, unary `-` and their compound forms stop the program when the result does not fit the type, in every build and in every crate a `rust-module` is included in. Ask for wrapping with `a.wrapping_add(b)`, `.wrapping_sub`, `.wrapping_mul`, for clamping with `.saturating_add` and so on (see *Bit Operations*). `as` between integers truncates. Constants are checked at compile time. Arithmetic in `gpu fn` is not checked: it wraps on the device.
   - Floats: `f8e4` (FP8 E4M3), `f8e5` (FP8 E5M2), `f16`, `bf16`, `f32`, `f64`
   - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`floor`/`ceil`/`round`/`trunc`/`fract`/`sqrt`/`abs`/`min`/`max`/`clamp` for `f32`/`f64`, plus `sin_f32`, `cos_f32`, `tan_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `smoothstep_f32`)
   - Other: `bool`, `str` (UTF-8 view), `void`
 - **Composites:**
   - `struct S{a:u32,b:f32}` (value type; `@repr(c)` for C ABI layout)
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
-  - `[]T` (borrowed slice), `[T;N]` (stack fixed array), `Vec[T]` (owned flat buffer)
+  - `[]T` (borrowed slice), `[a, b, c]` (array literal; an array has no type name to write), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
-  - `T?` (optional; `some(v)` / `none`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`)
+  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` guarantees `0 <= i < N` statically (zero bounds check in release).
   - `View[T, [M, K], RowMajor]` / `Buf[T, Space, Shape]` carry compile-time dimensions and strides.
@@ -63,6 +65,31 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
+
+### Bit Operations (CPU)
+
+The grammar has no `<<` and `>>`. The binary operators `&`, `|` and `^` work on every integer type.
+
+- **Shifts:** `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64`; `k` is a `u32`. `shr_i32` and `shr_i64` copy the sign bit. A `k` that is not below the width traps in a debug and in a `--release` build, and is `CMP005` in `comptime`. A constant `k` leaves no test behind. GPU kernels have the 32-bit ones only, and `k` is not checked there.
+- **Methods of every integer type:** `rotate_left(k)`, `rotate_right(k)` (modulo the width, never trap), `leading_zeros()`, `trailing_zeros()`, `count_ones()` (result `u32`; both zero counts of `0` are the width), `swap_bytes()`, `wrapping_add(y)`, `wrapping_sub(y)`, `wrapping_mul(y)`, `wrapping_neg()`, `saturating_add(y)`, `saturating_sub(y)`.
+- **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
+- A method needs a receiver of a known type: write `let h: u32 = 5;`, not `let h = 5;`, before `h.wrapping_mul(3)`.
+- `@verify` knows the result of a shift by a constant amount and the range of the other results. A shift amount that may reach the width is `OVF001` under `@verify(arith)`.
+
+### SIMD Vectors (CPU)
+
+`F32x4 F64x2 I32x4 U32x4 I16x8 U8x16` hold 128 bits. They are plain values: usable as parameters, results, struct fields and elements of `Vec`, `[]T` and array literals. A `pub fn` with a vector in its signature has no C or wasm export, so a kernel takes and returns numbers and slices. A `--release` wasm build uses SIMD128 instructions, an x86-64 build SSE2 (SSE4.1 and FMA if the build allows them, e.g. with `--native-cpu`), and every other build plain arrays. **All of them give the same bits.**
+
+- **All vectors** (`V` with lanes of type `T`): `V::new(a, b, ..)`, `V::splat(x)`, `V::load(xs, at)`, `v.store(mut xs, at)`, `v.lane(i)`, `v.with_lane(i, x)`, `v.swizzle(3, 2, 1, 0)`, `v.shuffle(w, 0, 4, 1, 5)` (lanes of `w` follow those of `v`), `min max`, `hsum hmin hmax`, and `eq ne lt le gt ge`, which give a mask. `load` and `store` trap when a lane is outside the slice, `lane` and `with_lane` when `i` is not a lane. The lanes of `swizzle` and `shuffle` are integer literals (`SIMD001`).
+- **Masks** `M32x4` (for `F32x4 I32x4 U32x4`), `M64x2`, `M16x8`, `M8x16`: `m.select(a, b)` (lanes of `a` where the mask is set), `any() all() bitmask() lane(i) and or xor not`, `M32x4::splat(true)`.
+- **Floats:** `add sub mul div neg abs sqrt floor ceil trunc round_even clamp(lo, hi)`. `F32x4` also `fma(b, c)`, `to_i32()`, `to_bits()`, `F32x4::from_bits(u)`, `widen_lo() widen_hi()` to `F64x2` and `F32x4::narrow(lo, hi)`.
+- **`I32x4` and `U32x4`:** `add sub mul` (wrapping), `shl(k) shr(k)`, `and or xor not`, `to_i32()`/`to_u32()` (same bits). `I32x4` also `neg abs to_f32()`; `U32x4` also `rotate_left(k) to_bytes()` and `U32x4::from_bytes(b)` (little-endian).
+- **`I16x8`:** `add sub mul neg abs` (wrapping), `sat_add sat_sub`, `shl shr ushr`, `and or xor not`, `dot(w)` (pairs of products summed to `I32x4`), `widen_lo() widen_hi()` to `I32x4`, `I16x8::narrow(lo, hi)` (saturating). `hsum()` is an `i32`.
+- **`U8x16`:** `add sub` (wrapping), `sat_add sat_sub`, `avg` (`(a+b+1)/2`), `and or xor not`, `widen_lo() widen_hi()` to `I16x8`, `U8x16::narrow(lo, hi)` (saturating). `hsum()` is a `u32`.
+- A shift amount that is not below the lane width traps. The integer `add sub mul neg abs` wrap by definition: they never trap.
+- **NaN:** a NaN read out of a vector (`lane store to_bits hsum hmin hmax`) always has all bits set (`0xffffffff`), whatever NaN went in, because CPUs do not agree on the bits of a NaN. `min` and `max` give the second operand when one is a NaN, like `min_f32(a, b)`; `clamp` leaves a NaN a NaN. `to_i32` rounds toward zero, saturates, and gives `0` for a NaN.
+- **`fma` is `a*b + c` with one rounding, on every target.** Wasm and SSE2 have no such instruction, and the relaxed one of wasm may round once or twice, so there it is computed in software and is slow. In a kernel write `a.mul(b).add(c)`; use `fma` for its precision.
+- `hsum` of an `F32x4` is `(l0+l1)+(l2+l3)`.
 
 ---
 
@@ -79,7 +106,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 **Three hard rules (why there are zero `'a` lifetimes and zero `Pin`):**
 1. **Second-class borrows:** Borrowed views (`[]T`, `View[...]`, read/`mut` params) **cannot** be stored inside heap structs or returned past their lexical scope. Subscript projections (`a[i]`) mutably borrow in place.
-2. **Explicit deep copy:** Plain scalars/small PODs (`@copy`) copy implicitly; heap buffers (`Vec`, `Buf`, `Arena`) require explicit `copy(x)` so agents never hide accidental O(N) clones.
+2. **Explicit deep copy:** Numbers, `Vec2..4` and SIMD vectors copy when used. A struct or enum does so if it is marked `@copy`, which needs every field to be such a value (`OWN005`). Everything else needs `copy(x)`, so agents never hide accidental O(N) clones; `copy` of a slice or of `xs[a..b]` gives a `Vec`.
 3. **Opt-in `@linear` resources:** Standard values drop deterministically at scope end (RAII). Types marked `@linear` (e.g., `Fence`, `GpuGraph`, `Scope`, `Cap`) **must** be explicitly consumed—forbidding silent leaks and unlocking sound non-`'static` stack-borrowing concurrency.
 
 ---
@@ -123,7 +150,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - Parallel declaration verification (`std::thread::scope`) + Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`, tracking transitive callee signatures, `struct inv`, `const`, and solver fingerprint).
 - **Witness-Gated Lowering (`TCB001`), Mid-IR Translation Validation (`TV001`) & Proof-Carrying Bundles (`.smp.cert.json`):**
   - Every `--release` `unsafe` / `get_unchecked` site and verified internal fast-path call (`__smp_unchecked_<fn>`) requires a sealed `SiteWitness` referencing a real non-vacuous `.smt2` VC hash, audited after emission across `rust`/`native`/`cdylib`/`py`/`wheel`/`wasm` targets (`TCB001`); external callers always hit sound entry `req` asserts.
-  - Alive2-style Mid-IR Translation Validation (`--tv`, `TV001`) proves `pre_opt_ir ⊑ post_opt_ir` (trap-preserving, zero new UB).
+  - Mid-IR Translation Validation (`--tv`, `TV001`) proves `pre_opt_ir ⊑ post_opt_ir` for the Mid-IR optimizer. A function Mid-IR cannot express (`while`, `&&`, methods, …) is reported as `"covered":false` and gets no certificate. It says nothing about the Rust that `smp build` writes.
   - `smp verify --tv --emit-bundle=DIR` emits cryptographic `.smp.cert.json` bundles (SHA-256 chain over source, witnessed Rust, non-vacuous CPU/GPU/TV `.smt2`, and zero-Mathlib Lean 4 `Int`+`omega` `.lean` files), independently checkable by zero-Schrimp `scripts/verify-cert.py` with Microsoft Z3 and Lean 4.
 - **Sealed specs:** `sealed spec S { ... }` locks interfaces, contracts, and capability ceilings in a human-owned file; CI/compiler reject agent edits that weaken a `sealed` spec (`SPEC001–006`).
 - **GPU Differential & Precision Oracle:** Attach `@ref(cpu_fn)` and `@prec(acc=f32, sqnr>=24.0, ulp<=4, ftz=true)` to any `gpu fn`. `smp test --gpu` and `smp verify --gpu --fuzz` discharge pairwise DRF/bounds/barrier-uniformity VCs (`PRF001–003`) in SMT-LIB2 + Lean 4 and sweep adversarial shapes/edge floats.
@@ -143,19 +170,22 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
   - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (`comptime fn` / `comptime { ... }`, `sizeof`/`alignof`, zero I/O, `CMP001–005`).
-  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`).
+  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`). An end past the slice is cut off and a negative end counts from the back. Without a step, `xs[a..b]` is a slice itself: pass it as `[]T`, also as `f(mut xs[a..b])`. Two parts of one slice in one call are `OWN001` if one is `mut`.
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
-  - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–004`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).
-  - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), `f32x4`, `u8x16`, and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
+  - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).
+  - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), 128-bit SIMD vectors (see *SIMD Vectors*), and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
   - **Bundled C99/C11 FFI & Zero-Copy PyTorch/DLPack:** `extern "c" "header.h"` + `smp import-c` (zero `libclang`, `FFI001–004`); `@py_export`/`@torch_op` → `--target=wheel` (`DLManagedTensor` v0.8/v1.0 zero-copy + PEP 427 `cp39-abi3`).
   - `smp check <file.smp> [--json] [--outline] [--locked]` — ~1–3 ms incremental Salsa-backed NDJSON diagnostics + `MachineApplicable` spans.
-  - `smp dev <file.smp> --hot` — `<10 ms` Typed Mid-IR Register VM hot-reload preserving `@state`.
+  - `smp dev <file.smp> --hot` — `<10 ms` hot-reload preserving `@state`, for `init` and `tick` functions over 64-bit integers and `bool`; anything else is refused.
   - `smp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003`, `@fix_inline`).
   - `smp query layout|graph|tokens|grammar|goals <file.smp> [--fn=f] [--solver=builtin|z3|both] [--ebnf --tag-dispatch --cursor=N]` — Compiler-as-oracle layout, capability graph, BPE token count, XGrammar 2 / `llguidance` grammar, and per-obligation SMT proof goals + counterexamples.
   - `smp test <file.smp> [--gpu] [--dst --seed=N --runs=K] [--update]` — Native test runner, multi-seed DST swarm, snapshot updater, and live GPU oracle (`schrimp-gpu`).
   - `smp verify <file.smp> [--gpu|--cpu] [--solver=builtin|z3|both] [--tv] [--no-cache] [--emit-dir=DIR] [--emit-bundle=DIR] [--fuzz]` — Parallel CPU `@verify(bounds, arith)`/`@total` + GPU `@verify(drf, uniform, bounds)` proof-gate + Mid-IR TV + Read-Trace Proof Cache v2 + `.smp.cert.json` bundles.
   - `smp lock <file.smp>` & `smp cache status|clean` — Cryptographic FIPS 180-4 SHA-256 `Schrimp.lock` (`LOCK001–004`) + hermetic `.schrimp-cache/v1/` CAS build & proof cache.
-  - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|llvm|mlir|wit|rust> [-o <dir>] [--release] [--native-cpu] [--verify-export]` — Full multi-target compiler from one `.smp` source.
+  - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c]` — Full multi-target compiler from one `.smp` source. An unknown option is an error. `llvm` and `mlir` are unfinished: they need `--experimental`, and their output does not do what the program says.
+  - **Library targets** (`wasm`, `cdylib`, `py`, `wheel`) export every `pub fn` whose parameters are numbers, `bool` and slices of them, with such a result or none. Any other `pub fn` is named in a warning. A slice is passed as pointer and length. The export traps when a pointer is null or misaligned, or when a `mut` slice overlaps another argument.
+  - **`rust-module`** writes one Rust module to include in another crate with `mod` or `include!`: `[]T` becomes `&[T]`, `mut []T` becomes `&mut [T]`. It has no crate-level attributes, no allocator and no `main`, and holds only the runtime items the program uses. It compiles in edition 2021 and 2024 (Rust 1.82 or later). `--extern-c` adds an `extern "C"` export under the same name for each function a library target would export.
+  - **`--release` keeps the meaning of a debug build** for slice accesses and integer overflow: the same result, and a trap in the same cases. After a trap, a `mut` slice may miss writes that came before it. A loop over a slice is emitted twice, unchecked behind one test that covers every index and every running total whose step has known bounds (`count += 1`, `sum += xs[i] as i64`), and checked otherwise. That covers slices and local `Vec`s, indexed by the loop variable or by immutable `let`s made from it. No overflow check is emitted where the types rule an overflow out (`(px as u32) * 77`) or `@verify(arith)` proved there is none.
   - `smp run <file.smp> [--release]` & `smp fmt <file.smp> [--compact|--human] [-w]`.
 
 ---

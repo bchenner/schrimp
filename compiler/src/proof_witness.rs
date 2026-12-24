@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::hoist::HoistCheck;
 use crate::mid_tv::TvFuncReport;
 use crate::sha256::sha256_hex;
 use crate::span::json_str;
@@ -77,13 +78,25 @@ impl SiteWitness {
         }
     }
 
-    /// Mints a witness for a verified loop-hoisted check (`assert!(end <= slice.len())` emitted above loop).
-    pub fn mint_hoisted(fn_name: String, slice_name: String, span: (usize, usize)) -> Self {
+    /// Mints a witness for an access in the unchecked copy of a versioned loop (see `hoist.rs`).
+    /// The VC: if the index at the last iteration is in bounds, the index at every iteration is.
+    pub fn mint_hoisted(fn_name: String, check: &HoistCheck, span: (usize, usize)) -> Self {
+        let loop_var = check.loop_var.as_str();
+        let mut names: Vec<&str> = check.index.terms.iter().flat_map(|t| t.vars.iter().map(|v| v.as_str())).collect();
+        names.retain(|v| *v != loop_var);
+        names.sort();
+        names.dedup();
+        let decls: String = names
+            .iter()
+            .map(|v| format!("(declare-const {v} Int)(assert (>= {v} 0))"))
+            .collect();
         let vc_text = format!(
-            "(set-logic QF_LIA)(declare-const i Int)(declare-const end Int)(declare-const len Int)(assert (and (>= i 0) (< i end) (<= end len)))(assert (not (and (>= i 0) (< i len))))(check-sat)"
+            "(set-logic QF_NIA)(declare-const smp_i Int)(declare-const smp_last Int)(declare-const smp_len Int){decls}(assert (and (<= 0 smp_i) (<= smp_i smp_last)))(assert (< {last} smp_len))(assert (not (and (<= 0 {at}) (< {at} smp_len))))(check-sat)",
+            last = check.index.smt(loop_var, "smp_last"),
+            at = check.index.smt(loop_var, "smp_i"),
         );
         Self {
-            witness_id: format!("{}#hoist_{}", fn_name, slice_name),
+            witness_id: format!("{}#hoist_{}", fn_name, check.slice),
             kind: UnsafeSiteKind::HoistedLoopElision,
             fn_name,
             span_start: span.0,
@@ -357,7 +370,7 @@ pub fn write_cert_bundle(
     }
 
     let mut tv_entries = Vec::new();
-    for tv in tv_reports {
+    for tv in tv_reports.iter().filter(|t| t.covered()) {
         let tv_rel = format!("proofs/tv/{}__opt_tv.smt2", tv.fn_name);
         fs::write(dir.join(&tv_rel), &tv.smt2).map_err(|e| e.to_string())?;
         let tv_sha = sha256_hex(tv.smt2.as_bytes());

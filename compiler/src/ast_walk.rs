@@ -1,0 +1,282 @@
+//! Exhaustive AST traversal. Every match here lists every variant on purpose: a pass that asks
+//! "does this body ever do X?" is unsound the moment it skips an expression kind, so adding a new
+//! `Stmt` or `ExprKind` must fail to compile until it is handled here.
+
+use std::collections::HashSet;
+
+use crate::ast::*;
+
+pub trait Visit {
+    /// Return `false` to skip the children of `st`.
+    fn stmt(&mut self, _st: &Stmt) -> bool {
+        true
+    }
+    /// Return `false` to skip the children of `e`.
+    fn expr(&mut self, _e: &Expr) -> bool {
+        true
+    }
+}
+
+/// Walks runtime code only: `ghost` code and `inv`/`decreases` clauses are erased, so they are skipped.
+pub fn walk_block(v: &mut dyn Visit, blk: &Block) {
+    for st in &blk.stmts {
+        walk_stmt(v, st);
+    }
+    if let Some(t) = &blk.tail {
+        walk_expr(v, t);
+    }
+}
+
+pub fn walk_stmt(v: &mut dyn Visit, st: &Stmt) {
+    if !v.stmt(st) {
+        return;
+    }
+    match st {
+        Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
+        Stmt::Let { value, .. } => walk_expr(v, value),
+        Stmt::Assign { target, value, .. } => {
+            walk_expr(v, target);
+            walk_expr(v, value);
+        }
+        Stmt::If { cond, then_blk, else_blk, .. } => {
+            walk_expr(v, cond);
+            walk_block(v, then_blk);
+            if let Some(eb) = else_blk {
+                walk_block(v, eb);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            walk_expr(v, cond);
+            walk_block(v, body);
+        }
+        Stmt::ForRange { start, end, body, .. } => {
+            walk_expr(v, start);
+            walk_expr(v, end);
+            walk_block(v, body);
+        }
+        Stmt::Ret { value, .. } => {
+            if let Some(e) = value {
+                walk_expr(v, e);
+            }
+        }
+        Stmt::Break(_) | Stmt::Cont(_) => {}
+        Stmt::Expr(e) => walk_expr(v, e),
+    }
+}
+
+pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
+    if !v.expr(e) {
+        return;
+    }
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Ident(_)
+        | ExprKind::Path(_) => {}
+        ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Try(x) => walk_expr(v, x),
+        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+            walk_expr(v, l);
+            walk_expr(v, r);
+        }
+        ExprKind::Call { callee, args } => {
+            walk_expr(v, callee);
+            for a in args {
+                walk_expr(v, &a.expr);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            walk_expr(v, receiver);
+            for a in args {
+                walk_expr(v, &a.expr);
+            }
+        }
+        ExprKind::SliceIndex { base, args } => {
+            walk_expr(v, base);
+            for a in args {
+                match a {
+                    SliceArg::Index(x) => walk_expr(v, x),
+                    SliceArg::Range { start, end, step, .. } => {
+                        for x in [start, end, step].into_iter().flatten() {
+                            walk_expr(v, x);
+                        }
+                    }
+                }
+            }
+        }
+        ExprKind::StructLit { fields, rest, .. } => {
+            for (_, x) in fields {
+                walk_expr(v, x);
+            }
+            if let Some(r) = rest {
+                walk_expr(v, r);
+            }
+        }
+        ExprKind::ArrayLit(xs) => {
+            for x in xs {
+                walk_expr(v, x);
+            }
+        }
+        ExprKind::IfExpr { cond, then_blk, else_blk } => {
+            walk_expr(v, cond);
+            walk_block(v, then_blk);
+            walk_block(v, else_blk);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            walk_expr(v, scrutinee);
+            for a in arms {
+                walk_expr(v, &a.body);
+            }
+        }
+        ExprKind::Supervise { body, on_err } => {
+            walk_block(v, body);
+            if let Some(b) = on_err {
+                walk_block(v, b);
+            }
+        }
+        ExprKind::Comptime(b) | ExprKind::Block(b) => walk_block(v, b),
+        ExprKind::Closure { body, .. } => walk_expr(v, body),
+    }
+}
+
+/// The variable at the root of a place expression (`a.b[i].c` -> `a`).
+pub fn place_root(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Ident(n) => Some(n),
+        ExprKind::Field(b, _) | ExprKind::Index(b, _) => place_root(b),
+        ExprKind::SliceIndex { base, .. } => place_root(base),
+        _ => None,
+    }
+}
+
+/// The start, the end and "end included" of `xs[a..b]`: one range without a step, so its elements are
+/// next to each other and the result is a slice like `xs`.
+pub fn plain_range(args: &[SliceArg]) -> Option<(Option<&Expr>, Option<&Expr>, bool)> {
+    match args {
+        [SliceArg::Range { start, end, step: None, inclusive, .. }] => Some((start.as_deref(), end.as_deref(), *inclusive)),
+        _ => None,
+    }
+}
+
+/// What a function does with an argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamUse {
+    Read,
+    /// `mut []T`: may write the elements but not change the length.
+    WriteElements,
+    /// `mut T`, `out T`.
+    Write,
+    /// `move T`.
+    Take,
+}
+
+/// `(callee, i)` to the use of argument `i`; `None` for a function that is not in the program.
+pub type ParamUses<'a> = &'a dyn Fn(&str, usize) -> Option<ParamUse>;
+
+/// What a call does with argument `i`. The callee's word counts even when the call site leaves out
+/// `mut`: codegen passes `&mut` there all the same.
+pub fn use_of_arg(callee: &str, i: usize, arg: &CallArg, uses: ParamUses) -> ParamUse {
+    uses(callee, i).unwrap_or(match arg.mode {
+        ParamMode::Mut | ParamMode::Out => ParamUse::Write,
+        ParamMode::Move => ParamUse::Take,
+        ParamMode::Read | ParamMode::Cap => ParamUse::Read,
+    })
+}
+
+/// The name of a called function, or `""` for anything else.
+pub fn callee_name(callee: &Expr) -> &str {
+    match &callee.kind {
+        ExprKind::Ident(n) => n,
+        _ => "",
+    }
+}
+
+/// Names that `blk` introduces, and names it may write to.
+#[derive(Debug, Default, Clone)]
+pub struct NameEffects {
+    /// Bound by `let`, `for`, a closure parameter or a match pattern anywhere inside.
+    pub bound: HashSet<String>,
+    /// Root of an assignment, or of an argument a callee may write through.
+    pub written: HashSet<String>,
+    /// Slices and `Vec`s that may be another one, or have another length, afterwards.
+    pub resized: HashSet<String>,
+}
+
+/// Methods that leave the length of a `Vec` alone.
+fn keeps_length(method: &str) -> bool {
+    matches!(method, "len" | "is_empty" | "sort" | "sort_f64" | "as_slice" | "as_mut_slice")
+}
+
+pub fn name_effects(blk: &Block, uses: ParamUses) -> NameEffects {
+    struct V<'a> {
+        fx: NameEffects,
+        uses: ParamUses<'a>,
+    }
+    impl V<'_> {
+        fn args(&mut self, callee: &str, args: &[CallArg]) {
+            for (i, a) in args.iter().enumerate() {
+                let Some(r) = place_root(&a.expr) else { continue };
+                let u = use_of_arg(callee, i, a, self.uses);
+                if matches!(u, ParamUse::Write | ParamUse::WriteElements) {
+                    self.fx.written.insert(r.to_string());
+                }
+                if matches!(u, ParamUse::Write | ParamUse::Take) {
+                    self.fx.resized.insert(r.to_string());
+                }
+            }
+        }
+    }
+    impl Visit for V<'_> {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            match st {
+                Stmt::Let { name, .. } => {
+                    self.fx.bound.insert(name.clone());
+                }
+                Stmt::ForRange { var, .. } => {
+                    self.fx.bound.insert(var.clone());
+                }
+                Stmt::Assign { target, .. } => {
+                    if let Some(r) = place_root(target) {
+                        self.fx.written.insert(r.to_string());
+                    }
+                    if let ExprKind::Ident(n) = &target.kind {
+                        self.fx.resized.insert(n.clone());
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
+                ExprKind::MethodCall { receiver, method, args } => {
+                    if let (ExprKind::Ident(n), false) = (&receiver.kind, keeps_length(method)) {
+                        self.fx.resized.insert(n.clone());
+                    }
+                    self.args("", args);
+                }
+                ExprKind::Closure { params, .. } => self.fx.bound.extend(params.iter().cloned()),
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        match &a.pattern {
+                            Pattern::Ident(n) => {
+                                self.fx.bound.insert(n.clone());
+                            }
+                            Pattern::EnumVariant { bind: Some(b), .. } => {
+                                self.fx.bound.insert(b.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+    let mut v = V { fx: NameEffects::default(), uses };
+    walk_block(&mut v, blk);
+    v.fx
+}

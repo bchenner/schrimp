@@ -1,0 +1,44 @@
+// Every integer literal keeps its value, up to the whole u64 range.
+mod literals;
+
+pub fn golden() u64 { ret 11400714819323198485; }
+//= golden() -> 11400714819323198485n
+pub fn golden_hex() u64 { ret 0x9E3779B97F4A7C15; }
+//= golden_hex() -> 11400714819323198485n
+pub fn max_u64() u64 { ret 18_446_744_073_709_551_615; }
+//= max_u64() -> 18446744073709551615n
+pub fn max_hex() u64 { ret 0xFFFF_FFFF_FFFF_FFFF; }
+//= max_hex() -> 18446744073709551615n
+pub fn lowest_i64() i64 { ret -9223372036854775808; }
+//= lowest_i64() -> -9223372036854775808n
+pub fn highest_i64() i64 { ret 9223372036854775807; }
+//= highest_i64() -> 9223372036854775807n
+
+const FNV: u64 = 0xcbf29ce484222325;
+pub fn from_const() u64 { ret FNV; }
+//= from_const() -> 14695981039346656037n
+
+pub fn in_expr(x: u64) u64 { ret x ^ 11400714819323198485; }
+//= in_expr(1n) -> 11400714819323198484n
+
+pub fn in_match(x: u64) u32 {
+  ret match x { 18446744073709551615 => 1, 0 => 2, _ => 3 };
+}
+//= in_match(18446744073709551615n) -> 1
+//= in_match(0n) -> 2
+//= in_match(5n) -> 3
+
+// comptime arithmetic uses the same range
+comptime fn mix(a: u64) u64 { ret a / 3 + 1; }
+pub fn at_comptime() u64 { ret comptime { mix(18446744073709551615) }; }
+//= at_comptime() -> 6148914691236517206n
+
+// `as` means the same at compile time and at run time
+pub fn cast_comptime() u32 { let x: u8 = comptime { 300 as u8 }; ret x as u32; }
+//= cast_comptime() -> 44
+pub fn cast_runtime(v: i64) u32 { ret (v as u8) as u32; }
+//= cast_runtime(300n) -> 44
+pub fn cast_neg() u32 { ret comptime { (0 - 1) as u32 }; }
+//= cast_neg() -> 4294967295
+pub fn cast_float() u8 { ret comptime { 1000.0 as u8 }; }
+//= cast_float() -> 255

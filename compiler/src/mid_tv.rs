@@ -24,13 +24,32 @@ pub struct TvFuncReport {
     pub detail: String,
 }
 
-/// Runs Alive2-style Translation Validation across every function in `prog`,
-/// verifying `pre_opt_ir ⊑ post_opt_ir` for every optimization pass (`TV001`).
+impl TvFuncReport {
+    /// False for a function Mid-IR has no full form for: nothing is proved about it, and it gets no certificate.
+    pub fn covered(&self) -> bool {
+        !self.smt2.is_empty()
+    }
+}
+
+/// Checks that the Mid-IR optimizer keeps the meaning of each function it can express (`TV001`):
+/// `pre_opt_ir ⊑ post_opt_ir`. It says nothing about the Rust that `smp build` writes.
 pub fn validate_mid_ir_module(prog: &Program, backend: SolverBackend) -> Vec<TvFuncReport> {
     let pre_mod: MidModule = lower_to_mid_ir_unopt(prog);
     let mut reports = Vec::new();
 
     for pre_fn in &pre_mod.funcs {
+        if !pre_fn.unsupported.is_empty() {
+            reports.push(TvFuncReport {
+                fn_name: pre_fn.name.clone(),
+                ok: true,
+                pre_insts: 0,
+                post_insts: 0,
+                bounds_elided: 0,
+                smt2: String::new(),
+                detail: format!("not covered: uses {}", pre_fn.unsupported.join(", ")),
+            });
+            continue;
+        }
         let mut post_fn = pre_fn.clone();
         optimize_mid_func(&mut post_fn);
         reports.push(validate_mid_func(pre_fn, &post_fn, backend));
@@ -59,7 +78,7 @@ fn encode_mid_func_semantics(
     for inst in &mf.insts {
         let vname = format!("{}_v{}", prefix, inst.id);
         let term = match &inst.op {
-            MidOp::ConstInt(n) => Term::Const(ExactInt::from_i64(*n)),
+            MidOp::ConstInt(n) => Term::Const(ExactInt::from_i128(*n)),
             MidOp::ConstBool(b) => Term::int(if *b { 1 } else { 0 }),
             MidOp::ConstFloat(_) => Term::Var(format!("flt_{}", inst.id)),
             MidOp::Param(i) => {

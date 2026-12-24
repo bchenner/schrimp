@@ -1,0 +1,102 @@
+mod hoist_guards;
+// Release bounds-check hoisting must never change what a program does. Each function reads a
+// slice that a guard protects, so the guarded access may be out of range without being reached.
+
+//= if_expr([1, 2, 3], []) -> 6
+//= if_expr([1, 2, 3], [2, 2, 2]) -> 12
+//= if_expr([1, 2, 3], [2, 2]) -> trap
+pub fn if_expr(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    let k: u32 = if w.len > 0 { w[i] } else { 1 };
+    s += xs[i] * k;
+  }
+  ret s;
+}
+
+//= if_stmt([1, 2, 3], [10]) -> 16
+pub fn if_stmt(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    if i < w.len { s += w[i]; }
+    s += xs[i];
+  }
+  ret s;
+}
+
+//= and_guard([1, 2, 3], [10]) -> 7
+pub fn and_guard(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    if i < w.len && w[i] > 5 { s += 1; }
+    s += xs[i];
+  }
+  ret s;
+}
+
+//= or_guard([1, 2, 3], [0]) -> 9
+pub fn or_guard(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    if i >= w.len || w[i] == 0 { s += 1; }
+    s += xs[i];
+  }
+  ret s;
+}
+
+//= match_arm([0, 1, 0], [5, 6]) -> 6
+pub fn match_arm(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    s += match xs[i] { 1 => w[i], _ => 0 };
+  }
+  ret s;
+}
+
+//= after_cont([1, 2, 3], [10]) -> 11
+pub fn after_cont(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    if i >= w.len { cont; }
+    s += xs[i] + w[i];
+  }
+  ret s;
+}
+
+//= after_break([1, 2, 3], [10, 20]) -> 33
+pub fn after_break(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    if i == w.len { break; }
+    s += xs[i] + w[i];
+  }
+  ret s;
+}
+
+//= after_ret([1, 2, 3], [10, 20]) -> 33
+pub fn after_ret(xs: []u32, w: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len {
+    if i == w.len { ret s; }
+    s += xs[i] + w[i];
+  }
+  ret s;
+}
+
+//= inner_break(2, 4, [1, 2, 3]) -> 12
+pub fn inner_break(n: usize, m: usize, xs: []u32) u32 {
+  let mut s: u32 = 0;
+  for a in 0..n {
+    for i in 0..m {
+      if i == 3 { break; }
+      s += xs[i];
+    }
+  }
+  ret s;
+}
+
+//= writes_before_trap([1, 2, 3], [0, 0]) -> trap; out_x=[1, 2]
+pub fn writes_before_trap(xs: []u32, mut out_x: []u32) u32 {
+  for i in 0..xs.len { out_x[i] = xs[i]; }
+  ret 0;
+}

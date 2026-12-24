@@ -89,6 +89,17 @@ jobs:
           "$SCHRIMP" fix out/ci/fix_ci.smp --apply-safe --json
           "$SCHRIMP" check out/ci/fix_ci.smp --json
 
+      - name: Conformance in debug, --release and as a Rust module; every library target used by its host
+        run: |
+          node scripts/test-conformance.mjs
+          node scripts/test-targets.mjs
+
+      - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
+        run: node scripts/test-simd.mjs
+
+      - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
+        run: node scripts/fuzz-release-diff.mjs --seed=1 --programs=40 --seconds=240
+
       - name: Compile & execute Wasm (Node.js) + Native Lib (Python) + WGSL
         shell: bash
         run: |
@@ -148,8 +159,8 @@ jobs:
           "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp
           "$SCHRIMP" test examples/v07_wave4_interop_simd_fp.smp --dst --seed=7
           "$SCHRIMP" import-c examples/sample_codec.h --json
-          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=llvm -o out/ci_v05
-          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=mlir -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=llvm --experimental -o out/ci_v05
+          "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=mlir --experimental -o out/ci_v05
           "$SCHRIMP" build examples/v07_wave4_interop_simd_fp.smp --target=wheel -o out/ci_v05
           test -s out/ci_v05/v07_wave4_interop_simd_fp.ll
           test -s out/ci_v05/v07_wave4_interop_simd_fp.mlir

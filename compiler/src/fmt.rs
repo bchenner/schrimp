@@ -803,8 +803,16 @@ impl Formatter {
                 self.write_block(then_blk);
                 self.sp();
                 self.out.push_str("else");
-                self.sp();
-                self.write_block(else_blk);
+                match &else_blk.tail {
+                    Some(t) if else_blk.stmts.is_empty() && matches!(t.kind, ExprKind::IfExpr { .. }) => {
+                        self.out.push(' ');
+                        self.write_expr(t);
+                    }
+                    _ => {
+                        self.sp();
+                        self.write_block(else_blk);
+                    }
+                }
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.out.push_str("match ");

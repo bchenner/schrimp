@@ -9,19 +9,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { findSmp } from '../../scripts/lib/smp-wasm.mjs';
 import { estimateBpeTokens } from './alpha_controls.mjs';
 
 const ROOT = process.cwd();
-const SMP = [
-  'compiler/target/release/smp.exe',
-  'compiler/target/release/smp',
-  'compiler/target/debug/smp.exe',
-  'compiler/target/debug/smp',
-]
-  .map((p) => path.join(ROOT, p))
-  .find((p) => fs.existsSync(p));
-
-if (!SMP) throw new Error('Missing smp binary — run cargo build --release first');
+const SMP = findSmp();
 
 function findPython() {
   for (const cmd of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {

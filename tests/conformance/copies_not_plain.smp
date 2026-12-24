@@ -1,0 +1,14 @@
+//! reject OWN005 x4
+mod copies_not_plain;
+@copy
+struct Holds { xs: Vec[f32], n: u32 }
+@copy
+struct Inner { a: Plain }
+struct Plain { x: u32 }
+@copy
+struct Named { name: str }
+@copy
+enum Either { One(u32), Many(Vec[u32]) }
+@copy
+struct Fine[T] { a: T, b: f32?, c: Id[Plain] }
+pub fn f() u32 { ret 1; }

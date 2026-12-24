@@ -1,0 +1,18 @@
+// Names in a program are the program's own: they may match a runtime helper, a parameter of the
+// generated C export, or each other in ways that only matter in the generated code.
+mod names;
+
+pub fn min_i64(a: i64, b: i64) i64 { ret a * 100 + b; }
+//= min_i64(1n, 2n) -> 102n
+fn copy(x: i32) i32 { ret x + 1; }
+pub fn shr_u32(x: u32) u32 { ret x + 7; }
+//= shr_u32(1) -> 8
+pub fn uses_copy(x: i32) i32 { ret copy(x); }
+//= uses_copy(4) -> 5
+pub fn lens(xs: []i32, xs_len: usize, xs_ptr: usize) usize { ret xs.len * 100 + xs_len * 10 + xs_ptr; }
+//= lens([5, 6], 3, 4) -> 234
+struct Vec3 { a: i32 }
+pub fn own_struct(x: i32) i32 { let v = Vec3 { a: x }; ret v.a; }
+//= own_struct(9) -> 9
+pub fn builtin_still_there(x: i64) i64 { ret max_i64(x, 3); }
+//= builtin_still_there(2n) -> 3n

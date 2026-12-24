@@ -951,6 +951,23 @@ impl Parser {
         }
     }
 
+    /// `if a { x } else if b { y } else { z }` as a value: every branch gives one, so `else` is required.
+    fn parse_if_expr(&mut self) -> Expr {
+        let start = self.expect(&TokenKind::If, "`if`");
+        let cond = self.parse_expr(false);
+        let then_blk = self.parse_block();
+        self.expect(&TokenKind::Else, "`else` in if-expression");
+        let else_blk = if self.at(&TokenKind::If) {
+            let nested = self.parse_if_expr();
+            let span = nested.span;
+            Block { stmts: Vec::new(), tail: Some(Box::new(nested)), span }
+        } else {
+            self.parse_block()
+        };
+        let span = start.merge(else_blk.span);
+        Expr { kind: ExprKind::IfExpr { cond: Box::new(cond), then_blk, else_blk }, span }
+    }
+
     fn parse_while(&mut self) -> Stmt {
         let start = self.expect(&TokenKind::While, "`while`");
         let cond = self.parse_expr(false);
@@ -1281,22 +1298,7 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
-            TokenKind::If => {
-                self.advance();
-                let cond = self.parse_expr(false);
-                let then_blk = self.parse_block();
-                self.expect(&TokenKind::Else, "`else` in if-expression");
-                let else_blk = self.parse_block();
-                let span = tok.span.merge(else_blk.span);
-                Expr {
-                    kind: ExprKind::IfExpr {
-                        cond: Box::new(cond),
-                        then_blk,
-                        else_blk,
-                    },
-                    span,
-                }
-            }
+            TokenKind::If => self.parse_if_expr(),
             TokenKind::Match => self.parse_match(),
             TokenKind::Comptime if matches!(self.peek_at(1).kind, TokenKind::LBrace) => {
                 self.advance();

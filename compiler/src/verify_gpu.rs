@@ -698,7 +698,7 @@ fn is_strided_lane_index(e: &Expr) -> bool {
     }
 }
 
-fn extract_const_stride(e: &Expr) -> Option<i64> {
+fn extract_const_stride(e: &Expr) -> Option<i128> {
     match &e.kind {
         ExprKind::Binary(BinOp::Mul, l, r) => match (&l.kind, &r.kind) {
             (ExprKind::Ident(s), ExprKind::Int(k)) if s == "tid" && *k > 0 => Some(*k),

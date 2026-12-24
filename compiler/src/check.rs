@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::check_autodiff;
+use crate::codegen_rust::is_copy_value_type;
+use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
 use crate::verify_gpu::verify_gpu_program;
@@ -60,6 +62,9 @@ pub fn check_program_with_options(
             ));
         }
     }
+
+    check_copy_types(prog, &mut diags);
+    check_gpu_constants(prog, &mut diags);
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -790,6 +795,29 @@ fn check_fn(
         }
     }
 
+    // `@workgroup(64)`, `@shared(name, T, 256)`, `@shared_tile(name, T, 16, 16)`: the sizes are plain numbers.
+    for attr in &f.sig.attrs {
+        let (sizes_from, needed) = match attr.name.as_str() {
+            "workgroup" => (0, 1),
+            "shared" => (2, 3),
+            "shared_tile" => (2, 4),
+            _ => continue,
+        };
+        let sizes = attr.args.get(sizes_from..).unwrap_or(&[]);
+        let wrong = sizes.iter().find(|a| !a.value.parse::<u32>().is_ok_and(|n| n > 0));
+        let what = match wrong {
+            Some(a) => format!("the size `{}`", a.value),
+            None if attr.args.len() < needed => "a missing size".to_string(),
+            None => continue,
+        };
+        diags.push(Diagnostic::error(
+            "GPU010",
+            format!("`@{}` of `{}` has {}; it needs whole numbers above 0", attr.name, f.sig.name, what),
+            attr.span,
+            "write the number itself; a constant or an expression is not looked up here",
+        ));
+    }
+
     // GPU Tier 1 signature checks
     if f.sig.is_gpu {
         for p in &f.sig.params {
@@ -988,7 +1016,7 @@ fn check_fn(
 fn root_ident(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(name) => Some(name.clone()),
-        ExprKind::Field(base, _) | ExprKind::Index(base, _) => root_ident(base),
+        ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::SliceIndex { base, .. } => root_ident(base),
         _ => None,
     }
 }
@@ -1575,8 +1603,15 @@ fn check_expr_with_ghost(
             // Law of Exclusivity (MVS): no simultaneous `mut` + read/mut alias on the same root binding!
             let mut read_roots: HashMap<String, Span> = HashMap::new();
             let mut mut_roots: HashMap<String, Span> = HashMap::new();
-            for arg in args {
-                if let Some(root) = root_ident(&arg.expr) {
+            let params = match &callee.kind {
+                ExprKind::Ident(n) => fns.get(n).map_or(&[][..], |f| &f.sig.params),
+                _ => &[],
+            };
+            for (i, arg) in args.iter().enumerate() {
+                // `f(mut xs, xs.len)` and `f(mut xs, xs[0])` pass a number, not a view.
+                let is_value = matches!(&arg.expr.kind, ExprKind::Field(_, f) if f == "len")
+                    || params.get(i).is_some_and(|p| matches!(p.mode, ParamMode::Read | ParamMode::Move) && is_copy_value_type(&p.ty));
+                if let Some(root) = root_ident(&arg.expr).filter(|_| !is_value) {
                     if matches!(arg.mode, ParamMode::Mut | ParamMode::Out) {
                         if let Some(&prev) = mut_roots.get(&root) {
                             diags.push(
@@ -1767,6 +1802,24 @@ fn check_expr_with_ghost(
         }
         ExprKind::MethodCall { receiver, method, args } => {
             check_expr_with_ghost(receiver, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            // SIMD001: the lanes of a swizzle are part of the instruction, not values
+            if let Some(lanes) = simd_lanes(method, args) {
+                let n = lanes.len();
+                let limit = if method == "shuffle" { 2 * n } else { n };
+                let bad = lanes.iter().find(|l| !matches!(l.expr.kind, ExprKind::Int(k) if (0..limit as i128).contains(&k)));
+                if !matches!(n, 2 | 4 | 8 | 16) || bad.is_some() {
+                    diags.push(Diagnostic::error(
+                        "SIMD001",
+                        format!("`.{}()` needs one lane number per lane of the result, each an integer literal", method),
+                        bad.map_or(expr.span, |l| l.expr.span),
+                        if n == 0 {
+                            "lane numbers missing".to_string()
+                        } else {
+                            format!("with {} lanes, write literals from 0 to {}", n, limit - 1)
+                        },
+                    ));
+                }
+            }
             // SOA001: forbid mutating a single SoaVec column's length independently (`ps.life.push(...)`)
             if matches!(method.as_str(), "push" | "pop" | "clear" | "swap_remove") {
                 if let ExprKind::Field(base, col) = &receiver.kind {
@@ -2022,6 +2075,7 @@ pub fn type_size_align_by_name(name: &str) -> (usize, usize) {
         "u64" | "i64" | "f64" | "usize" | "isize" | "Vec2" => (8, 8),
         "Vec3" => (12, 4),
         "Vec4" => (16, 16),
+        _ if simd_type(name).is_some() => (16, 16),
         "str" => (16, 8),
         "Vec" | "Buf" => (24, 8),
         "Arena" | "DenseArena" => (64, 8),
@@ -2182,5 +2236,85 @@ fn check_unsafe_gpu_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>
         }
         ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_unsafe_gpu_expr(inner, fn_name, diags),
         _ => {}
+    }
+}
+
+/// A constant that a shader cannot hold would be missing from the generated WGSL.
+fn check_gpu_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if !f.sig.is_gpu && !f.sig.attrs.iter().any(|a| a.name == "gpu_helper") {
+            continue;
+        }
+        for c in constants_in(prog, f) {
+            if wgsl_const(c).is_none() {
+                diags.push(
+                    Diagnostic::error(
+                        "GPU011",
+                        format!("`{}` uses the constant `{}`, which a shader cannot hold", f.sig.name, c.name),
+                        c.span,
+                        "a constant for the GPU is a finite number that fits 32 bits, or a bool",
+                    )
+                    .with_secondary(f.sig.span, "used in this function"),
+                );
+            }
+        }
+    }
+}
+
+/// `@copy` promises that a plain use copies the value, so every part must be a plain value itself.
+fn check_copy_types(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    let is_copy = |attrs: &[Attr]| attrs.iter().any(|a| a.name == "copy");
+    let marked: HashSet<&str> = prog
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) if is_copy(&s.attrs) => Some(s.name.as_str()),
+            Item::Enum(e) if is_copy(&e.attrs) => Some(e.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut not_plain = |owner: &str, params: &[TypeParam], part: &str, ty: &TypeExpr, span: Span| {
+        if !copies_implicitly(ty, params, &marked) {
+            diags.push(Diagnostic::error(
+                "OWN005",
+                format!("`@copy` type `{}` has `{}: {}`, which does not copy by itself", owner, part, ty.format()),
+                span,
+                "remove `@copy` and write `copy(x)` where a second value is needed, or mark the inner type `@copy`",
+            ));
+        }
+    };
+    for item in &prog.items {
+        match item {
+            Item::Struct(s) if is_copy(&s.attrs) => {
+                for f in &s.fields {
+                    not_plain(&s.name, &s.type_params, &f.name, &f.ty, f.span);
+                }
+                if let Some(rest) = &s.open_rest {
+                    let map = TypeExpr::Named("DetMap".to_string(), Vec::new());
+                    not_plain(&s.name, &s.type_params, &rest.name, &map, rest.span);
+                }
+            }
+            Item::Enum(e) if is_copy(&e.attrs) => {
+                for v in &e.variants {
+                    if let Some(p) = &v.payload {
+                        not_plain(&e.name, &e.type_params, &v.name, p, e.span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
+    match ty {
+        TypeExpr::Option(t) => copies_implicitly(t, params, marked),
+        TypeExpr::Named(n, args) => {
+            is_copy_value_type(ty)
+                || params.iter().any(|p| &p.name == n)
+                || (marked.contains(n.as_str()) || n == "Option") && args.iter().all(|a| copies_implicitly(a, params, marked))
+        }
+        _ => false,
     }
 }

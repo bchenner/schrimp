@@ -1,0 +1,6 @@
+//! reject OWN001 x2
+mod parts_overlap;
+fn copy_to(a: []u32, mut b: []u32) { for i in 0..a.len { b[i] = a[i]; } }
+fn swap_all(mut a: []u32, mut b: []u32) { b[0] = a[0]; }
+pub fn f(mut xs: []u32) { copy_to(xs[0..2], mut xs[2..4]); }
+pub fn g(mut xs: []u32) { swap_all(mut xs[0..2], mut xs[2..4]); }

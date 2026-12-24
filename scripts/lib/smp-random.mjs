@@ -1,0 +1,531 @@
+// Random Schrimp programs for scripts/fuzz-release-diff.mjs: a generator, a printer, and an
+// interpreter that follows SPEC.md and shares no code with the compiler.
+//
+// Expressions and statements are plain objects with a kind `k`; every expression has its type `ty`.
+
+const INT = { u8: [0, 8], i8: [1, 8], u16: [0, 16], i16: [1, 16], u32: [0, 32], i32: [1, 32], u64: [0, 64], i64: [1, 64], usize: [0, 32] };
+const isInt = (t) => t in INT;
+const isFloat = (t) => t === 'f32' || t === 'f64';
+const lo = (t) => (INT[t][0] ? -(1n << BigInt(INT[t][1] - 1)) : 0n);
+const hi = (t) => (1n << BigInt(INT[t][1] - INT[t][0])) - 1n;
+const wrap = (t, v) => (INT[t][0] ? BigInt.asIntN(INT[t][1], v) : BigInt.asUintN(INT[t][1], v));
+
+export function rng(seed) {
+  let s = Math.imul(seed + 1, 2654435761) >>> 0 || 1;
+  const next = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; };
+  for (let i = 0; i < 8; i++) next();
+  return {
+    int: (n) => next() % n,
+    range: (a, b) => a + (next() % (b - a + 1)),
+    chance: (p) => next() / 4294967296 < p,
+    pick: (xs) => xs[next() % xs.length],
+  };
+}
+
+function intValue(R, t, edge) {
+  if (R.chance(edge)) {
+    const k = BigInt(R.int(4));
+    return R.pick([hi(t) - k, lo(t) + k, hi(t) / 2n + k, wrap(t, 1n << BigInt(R.int(INT[t][1])))]);
+  }
+  const v = BigInt(R.pick([R.int(4), R.int(10), R.int(100), R.int(1000)]));
+  const w = v > hi(t) ? v % 100n : v;
+  return INT[t][0] && R.chance(0.3) ? -w : w;
+}
+function floatValue(R, t) {
+  const v = R.pick([0, 1, -1, 0.5, R.int(100) - 50, (R.int(2000) - 1000) / 16, 1e6, -3e9, 255.9]);
+  return t === 'f32' ? Math.fround(v) : v;
+}
+
+// ---- generator --------------------------------------------------------------------------------
+
+// Each program leaves out a random part of the language (swarm testing): some bugs only show when
+// other features do not get in the way.
+function swarm(R) {
+  const on = (p) => R.chance(p);
+  return {
+    ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
+    floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4),
+    edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
+  };
+}
+
+/// `nFns` public functions over slices and numbers, and a few private helpers they call.
+export function genProgram(R, nFns) {
+  const cfg = swarm(R);
+  const helpers = [];
+  if (cfg.calls) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true));
+  const fns = [];
+  for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false));
+  return { cfg, helpers, fns };
+}
+
+function genFn(R, cfg, name, helpers, isHelper) {
+  let uid = 0;
+  const fresh = (p) => `${p}${uid++}`;
+  const anyInt = () => R.pick(cfg.ints);
+  const anyTy = () => (cfg.floats && R.chance(0.3) ? R.pick(['f32', 'f64']) : anyInt());
+  const params = [];
+  const add = (p, slice, mut, ty) => params.push({ name: fresh(p), slice, mut, ty });
+  if (isHelper) {
+    add('p', false, R.chance(0.5), anyInt());
+    if (R.chance(0.5)) add('p', false, false, anyTy());
+  } else {
+    for (let i = R.range(1, 2); i > 0; i--) add('xs', true, false, anyTy());
+    if (R.chance(0.6)) add('out', true, true, anyTy());
+    add('n', false, false, 'usize');
+    if (R.chance(0.7)) add('a', false, false, anyTy());
+    if (R.chance(0.4)) add('off', false, false, 'usize');
+  }
+  const ret = anyTy();
+
+  // Names in scope, innermost last: kind is val, mut, loop, slice, mutslice or vec.
+  const top = params.map((p) => ({ name: p.name, ty: p.ty, kind: p.slice ? (p.mut ? 'mutslice' : 'slice') : p.mut ? 'mut' : 'val' }));
+  const isArray = (x) => ['slice', 'mutslice', 'vec'].includes(x.kind);
+  const vars = (sc, f) => [...new Map(sc.map((x) => [x.name, x])).values()].filter(f);
+  const scalars = (sc, ty) => vars(sc, (x) => !isArray(x) && x.ty === ty);
+  // `loose`: a loop variable between two literals. Only its use gives it a type, so rustc cannot find its methods.
+  const v = (x) => ({ k: 'var', name: x.name, ty: x.ty, loose: x.loose });
+  const lit = (ty, x) => ({ k: 'lit', ty, v: x });
+  const num = (ty, n) => lit(ty, BigInt(n));
+  const literal = (ty, edge) => lit(ty, isInt(ty) ? intValue(R, ty, edge) : floatValue(R, ty));
+  const bin = (op, l, r) => ({ k: 'bin', op, l, r, ty: l.ty });
+  const len = (a) => ({ k: 'len', arr: a.name, ty: 'usize' });
+  // Its type follows from its parts, without a hint from the place it stands in.
+  const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
+
+  // Usually in bounds: affine in the loop variables, or taken from data.
+  function index(sc, arr) {
+    const loops = vars(sc, (x) => x.kind === 'loop');
+    const us = scalars(sc, 'usize');
+    if (R.chance(0.1)) return num('usize', R.int(4));
+    const base = loops.length && R.chance(0.85) ? v(R.pick(loops)) : us.length ? v(R.pick(us)) : num('usize', R.int(4));
+    const same = base.ty === 'usize' ? us : [];
+    const k = R.int(100);
+    let e = base;
+    if (k < 45) e = base;
+    else if (k < 58) e = bin('+', base, num(base.ty, R.range(1, 3)));
+    else if (k < 68) e = bin('+', bin('*', num(base.ty, R.range(2, 4)), base), num(base.ty, R.int(4)));
+    else if (k < 78 && same.length) e = bin('+', bin('*', base, v(R.pick(same))), v(R.pick(same)));
+    else if (k < 84 && same.length) e = R.chance(0.5) ? bin('+', v(R.pick(same)), base) : bin('+', base, v(R.pick(same)));
+    else if (k < 90 && base.ty === 'usize') e = bin('-', bin('-', len(arr), num('usize', 1)), base);
+    else if (k < 95 && base.ty === 'usize') e = bin('%', base, bin('+', len(arr), num('usize', 1)));
+    else if (k >= 95) e = cast(anyExpr(sc, 1), R.chance(0.7) ? 'usize' : anyInt());
+    return R.chance(cfg.offByOne) ? bin(R.pick(['+', '-']), e, num(e.ty, 1)) : e;
+  }
+  // An integer of 64 bits goes to f32 through f64: the interpreter rounds in two steps as well.
+  const cast = (x, ty) => ({ k: 'cast', x: ty === 'f32' && isInt(x.ty) && INT[x.ty][1] === 64 ? { k: 'cast', x, ty: 'f64' } : x, ty });
+  const anyExpr = (sc, d) => {
+    const x = R.pick(vars(sc, (y) => !isArray(y)));
+    const e = d > 0 ? expr(sc, x.ty, d) : v(x);
+    return typed(e) ? e : v(x);
+  };
+  const notZero = (ty) => (isInt(ty) ? num(ty, R.range(1, 9)) : literal(ty, 0));
+
+  function expr(sc, ty, d) {
+    const vs = scalars(sc, ty);
+    const arrs = vars(sc, (x) => isArray(x) && x.ty === ty);
+    const leaf = () => {
+      if (arrs.length && R.chance(0.4)) { const a = R.pick(arrs); return { k: 'idx', arr: a.name, i: index(sc, a), ty }; }
+      return vs.length && R.chance(0.75) ? v(R.pick(vs)) : literal(ty, cfg.edge);
+    };
+    const c = d <= 0 ? 0 : R.int(100);
+    if (c < 30) return leaf();
+    if (c < 62) {
+      const op = R.pick(isInt(ty) ? ['+', '+', '+', '*', ...(cfg.minus ? ['-', '-'] : []), '/', '%', '&', '|', '^'] : ['+', '-', '*', '/']);
+      const l = expr(sc, ty, d - 1);
+      let r = expr(sc, ty, d - 1);
+      // Small factors keep most programs away from an early trap.
+      if ((op === '/' || op === '%') && (r.k === 'lit' || R.chance(0.8))) r = notZero(ty);
+      if (op === '*' && isInt(ty) && R.chance(0.7)) r = num(ty, R.int(4));
+      return bin(op, l.k === 'lit' && r.k === 'lit' && vs.length ? v(R.pick(vs)) : l, r);
+    }
+    if (c < 74) return cast(anyExpr(sc, d - 1), ty);
+    if (c < 80 && cfg.ifExpr) {
+      const ifx = (b) => ({ k: 'ifx', c: cond(sc, d - 1), a: expr(sc, ty, d - 1), b, ty });
+      const last = ifx(expr(sc, ty, d - 1));
+      return R.chance(0.3) ? ifx(last) : last;
+    }
+    if (c < 84 && cfg.match) {
+      const x = anyExpr(sc, 0);
+      if (isInt(x.ty)) return { k: 'match', x, arms: [0n, 1n, 2n].slice(0, R.range(1, 3)).map((n) => [n, expr(sc, ty, d - 1)]), d: expr(sc, ty, d - 1), ty };
+    }
+    const known = vs.filter((x) => !x.loose);
+    if (c < 88 && isInt(ty) && cfg.wrapping && known.length) return { k: 'wrap', op: R.pick(['+', '-', '*']), l: v(R.pick(known)), r: expr(sc, ty, d - 1), ty };
+    if (c < 92 && vs.length && (isFloat(ty) || INT[ty][0])) return { k: 'neg', x: v(R.pick(vs)), ty };
+    const as = vars(sc, isArray);
+    if (c < 95 && ty === 'usize' && as.length) return len(R.pick(as));
+    const hs = helpers.filter((x) => x.ret === ty && !x.params.some((p) => p.mut));
+    if (!hs.length) return leaf();
+    const h = R.pick(hs);
+    return { k: 'call', fn: h.name, args: h.params.map((p) => expr(sc, p.ty, d - 1)), ty };
+  }
+
+  function cond(sc, d) {
+    if (cfg.logic && d > 0 && R.chance(0.3)) return { k: 'logic', op: R.pick(['&&', '||']), l: cond(sc, d - 1), r: cond(sc, d - 1), ty: 'bool' };
+    if (d > 0 && R.chance(0.05)) return { k: 'not', x: cond(sc, d - 1), ty: 'bool' };
+    const l = anyExpr(sc, d);
+    return { k: 'cmp', op: R.pick(['<', '<=', '>', '>=', '==', '!=']), l, r: expr(sc, l.ty, Math.min(d, 1)), ty: 'bool' };
+  }
+
+  function block(sc, depth, loops, n) {
+    const inner = sc.slice();
+    return Array.from({ length: n }, () => stmt(inner, depth, loops)).flat();
+  }
+  const accOp = (ty) => (cfg.compound && R.chance(0.7) ? R.pick(isInt(ty) ? ['+=', '+=', '+=', cfg.minus ? '-=' : '+=', '*='] : ['+=', '-=', '*=']) : '=');
+
+  function stmt(sc, depth, loops) {
+    const c = R.int(100);
+    const muts = vars(sc, (x) => x.kind === 'mut');
+    const stores = vars(sc, (x) => x.kind === 'mutslice' || x.kind === 'vec');
+    if (c < 16 || !muts.length) {
+      const ty = anyTy();
+      const e = expr(sc, ty, 2);
+      const old = cfg.shadow && R.chance(0.3) ? vars(sc, (x) => ['val', 'mut'].includes(x.kind)) : [];
+      const x = { name: old.length ? R.pick(old).name : fresh('t'), ty, kind: R.chance(0.6) ? 'mut' : 'val' };
+      sc.push(x);
+      return [{ k: 'let', name: x.name, mut: x.kind === 'mut', ty, bare: typed(e) && R.chance(0.4), e }];
+    }
+    if (c < 34) {
+      const x = R.pick(muts);
+      if (isInt(x.ty) && R.chance(0.4)) return [{ k: 'set', name: x.name, op: cfg.minus && R.chance(0.2) ? '-=' : '+=', e: num(x.ty, R.int(3)) }];
+      const op = accOp(x.ty);
+      const e = expr(sc, x.ty, 2);
+      return [{ k: 'set', name: x.name, op, e: op === '=' && R.chance(0.5) ? bin(R.pick(['+', '-', '+']), v(x), e) : e }];
+    }
+    if (c < 52 && stores.length) {
+      const a = R.pick(stores);
+      const s = { k: 'put', arr: a.name, i: index(sc, a), op: accOp(a.ty), e: expr(sc, a.ty, 2) };
+      const guarded = R.chance(cfg.guard) && s.i.ty === 'usize';
+      return guarded ? [{ k: 'if', c: { k: 'cmp', op: '<', l: s.i, r: len(a), ty: 'bool' }, t: [s], e: null }] : [s];
+    }
+    if (c < 66) return [{ k: 'if', c: cond(sc, 1), t: block(sc, depth, loops, R.range(1, 2)), e: R.chance(0.4) ? block(sc, depth, loops, 1) : null }];
+    if (c < 84 && depth > 0 && (loops === 0 || cfg.nested)) return [loop(sc, depth, loops)];
+    if (c < 88 && depth > 0 && cfg.whiles) {
+      const w = { name: fresh('w'), ty: 'usize', kind: 'loop' };
+      const end = R.chance(0.5) ? num('usize', R.range(1, 9)) : bin('%', bound(sc), num('usize', 40));
+      return [{ k: 'let', name: w.name, mut: true, ty: 'usize', e: num('usize', 0) }, {
+        k: 'while', c: { k: 'cmp', op: '<', l: v(w), r: end, ty: 'bool' },
+        body: [{ k: 'set', name: w.name, op: '+=', e: num('usize', 1) }, ...block([...sc, w], depth - 1, loops + 1, R.range(1, 2))],
+      }];
+    }
+    if (c < 91 && loops && cfg.breaks) return [{ k: 'if', c: cond(sc, 1), t: [{ k: R.pick(['brk', 'cnt']) }], e: null }];
+    if (c < 93 && cfg.early) return [{ k: 'if', c: cond(sc, 1), t: [{ k: 'ret', e: expr(sc, ret, 1) }], e: null }];
+    if (c < 95 && cfg.vecs) {
+      const x = { name: fresh('vec'), ty: anyInt(), kind: 'vec' };
+      sc.push(x);
+      return [{ k: 'vec', name: x.name, ty: x.ty, e: literal(x.ty, 0), n: R.range(1, 40) }];
+    }
+    const arrs = vars(sc, isArray);
+    if (c < 98 && cfg.parts && arrs.length) {
+      // A name for a part of a slice, or a `Vec` copied from a part of anything.
+      const from = R.pick(arrs);
+      const copy = from.kind !== 'slice' || R.chance(0.3);
+      const at = () => (R.chance(0.2) ? num('i32', -R.range(1, 5)) : R.chance(0.4) ? num('usize', R.int(6)) : bound(sc));
+      const x = { name: fresh(copy ? 'vec' : 'part'), ty: from.ty, kind: copy ? 'vec' : 'slice' };
+      const part = { k: 'part', name: x.name, ty: x.ty, from: from.name, copy, lo: at(), hi: at(), incl: R.chance(0.2) };
+      sc.push(x);
+      return [part];
+    }
+    const hs = helpers.filter((h) => h.params[0].mut && muts.some((m) => m.ty === h.params[0].ty));
+    if (hs.length) {
+      const h = R.pick(hs);
+      const x = R.pick(muts.filter((m) => m.ty === h.params[0].ty));
+      const args = h.params.slice(1).map((p) => expr(sc, p.ty, 1));
+      return [{ k: 'callmut', fn: h.name, name: x.name, args }];
+    }
+    const x = R.pick(muts);
+    return [{ k: 'set', name: x.name, op: '=', e: expr(sc, x.ty, 2) }];
+  }
+
+  const bound = (sc) => {
+    const as = vars(sc, isArray);
+    const us = scalars(sc, 'usize');
+    if (as.length && R.chance(0.6)) return len(R.pick(as));
+    return us.length && R.chance(0.8) ? v(R.pick(us)) : num('usize', R.range(0, 20));
+  };
+  function loop(sc, depth, loops) {
+    const others = vars(sc, (x) => !isArray(x) && isInt(x.ty) && x.ty !== 'usize');
+    let end = others.length && R.chance(0.2) ? v(R.pick(others)) : bound(sc);
+    const start = end.ty !== 'usize' || R.chance(0.75) ? num(end.ty, R.chance(0.8) ? 0 : R.range(1, 3)) : bound(sc);
+    const t = R.int(10);
+    if (t < 2 && end.k !== 'lit') end = bin('+-'[t], end, num(end.ty, 1));
+    else if (t === 2 && end.k !== 'lit') end = bin('/', end, num(end.ty, R.range(2, 4)));
+    const x = { name: fresh('i'), ty: end.ty, kind: 'loop', loose: !typed(start) && !typed(end) };
+    return { k: 'for', v: x.name, ty: x.ty, lo: start, hi: end, incl: R.chance(0.12), body: block([...sc, x], depth - 1, loops + 1, R.range(1, 3)) };
+  }
+
+  const sc = top.slice();
+  if (isHelper) return { name, params, ret, body: [...stmt(sc, 0, 0), ...stmt(sc, 0, 0), { k: 'ret', e: expr(sc, ret, 2) }] };
+  const acc = { name: fresh('acc'), ty: ret, kind: 'mut' };
+  const body = [{ k: 'let', name: acc.name, mut: true, ty: ret, e: R.chance(0.7) ? literal(ret, 0) : expr(top, ret, 0) }];
+  sc.push(acc);
+  if (R.chance(0.5)) body.push(...stmt(sc, 0, 0));
+  for (let i = R.range(1, 2); i > 0; i--) body.push(loop(sc, 2, 0));
+  body.push({ k: 'ret', e: scalars(sc, ret).some((x) => x.name === acc.name) && R.chance(0.7) ? v(acc) : expr(sc, ret, 1) });
+  return { name, params, ret, body, pub: true };
+}
+
+/// Arguments for one call: slices of related lengths, and numbers near them.
+export function genArgs(R, f, cfg) {
+  const len = R.pick([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 33, 64, 65]);
+  const calm = R.chance(0.6);
+  const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : floatValue(R, ty));
+  return f.params.map((p) => {
+    if (p.slice) return Array.from({ length: R.chance(0.7) ? len : R.pick([len + 1, Math.max(0, len - 1), len * 3, 40]) }, () => val(p.ty));
+    if (p.name.startsWith('n')) return BigInt(R.pick([len, len, len, Math.max(0, len - 1), len + 1, len >> 1, 0, 2]));
+    if (p.name.startsWith('off')) return BigInt(R.pick([0, 0, 1, 2, len, 4294967295]));
+    return val(p.ty);
+  });
+}
+
+// ---- printer ----------------------------------------------------------------------------------
+
+const PREC = { '||': 1, '&&': 3, '|': 5, '^': 7, '&': 9, '==': 11, '!=': 11, '<': 13, '<=': 13, '>': 13, '>=': 13, '+': 15, '-': 15, '*': 17, '/': 17, '%': 17 };
+
+/// Source text. Half of the programs leave out every pair of parentheses the grammar does not need.
+export function printProgram(prog) {
+  const tight = prog.cfg.tightParens;
+  const literal = (e) => {
+    if (isInt(e.ty)) return e.v < 0n ? `(-${-e.v})` : String(e.v);
+    const s = String(Math.abs(e.v));
+    const f = /[.e]/.test(s) ? s : `${s}.0`;
+    return e.v < 0 ? `(-${f})` : f;
+  };
+  const infix = (e, min) => {
+    const p = PREC[e.op];
+    const s = `${ex(e.l, tight ? p : 99)} ${e.op} ${ex(e.r, tight ? p + 1 : 99)}`;
+    return min > p ? `(${s})` : s;
+  };
+  const choice = (e) => `if ${ex(e.c)} { ${ex(e.a)} } else ${e.b.k === 'ifx' && tight ? choice(e.b) : `{ ${ex(e.b)} }`}`;
+  // `min` is how tightly the surroundings bind; 99 asks for parentheses around any operator.
+  function ex(e, min = 0) {
+    switch (e.k) {
+      case 'lit': return literal(e);
+      case 'var': return e.name;
+      case 'bin': case 'cmp': case 'logic': return infix(e, min);
+      case 'neg': return min > 20 ? `(-${ex(e.x, 21)})` : `-${ex(e.x, 21)}`;
+      case 'not': return `!(${ex(e.x)})`;
+      case 'cast': return min > 19 ? `(${ex(e.x, 20)} as ${e.ty})` : `${ex(e.x, 20)} as ${e.ty}`;
+      case 'idx': return `${e.arr}[${ex(e.i)}]`;
+      case 'len': return `${e.arr}.len`;
+      case 'ifx': return `(${choice(e)})`;
+      case 'match': return `(match ${ex(e.x, 21)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
+      case 'wrap': return `${ex(e.l, 21)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
+      case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
+      default: throw new Error(e.k);
+    }
+  }
+  function st(s, ind) {
+    const p = '  '.repeat(ind);
+    const body = (b) => `{\n${b.map((x) => st(x, ind + 1)).join('')}${p}}`;
+    switch (s.k) {
+      case 'let': return `${p}let ${s.mut ? 'mut ' : ''}${s.name}${s.bare ? '' : `: ${s.ty}`} = ${ex(s.e)};\n`;
+      case 'vec': return `${p}let mut ${s.name}: Vec[${s.ty}] = vec_filled(${ex(s.e)}, ${s.n});\n`;
+      case 'part': {
+        const part = `${s.from}[${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)}]`;
+        return `${p}let ${s.copy ? `mut ${s.name}: Vec[${s.ty}] = copy(${part})` : `${s.name} = ${part}`};\n`;
+      }
+      case 'set': return `${p}${s.name} ${s.op} ${ex(s.e)};\n`;
+      case 'put': return `${p}${s.arr}[${ex(s.i)}] ${s.op} ${ex(s.e)};\n`;
+      case 'if': return `${p}if ${ex(s.c)} ${body(s.t)}${s.e ? ` else ${body(s.e)}` : ''}\n`;
+      case 'for': return `${p}for ${s.v} in ${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)} ${body(s.body)}\n`;
+      case 'while': return `${p}while ${ex(s.c)} ${body(s.body)}\n`;
+      case 'brk': return `${p}break;\n`;
+      case 'cnt': return `${p}cont;\n`;
+      case 'ret': return `${p}ret ${ex(s.e)};\n`;
+      case 'callmut': return `${p}${s.fn}(${[`mut ${s.name}`, ...s.args.map((a) => ex(a))].join(', ')});\n`;
+      default: throw new Error(s.k);
+    }
+  }
+  const fn = (f) => {
+    const ps = f.params.map((q) => `${q.mut ? 'mut ' : ''}${q.name}: ${q.slice ? '[]' : ''}${q.ty}`).join(', ');
+    return `${f.pub ? 'pub ' : ''}fn ${f.name}(${ps}) ${f.ret} {\n${f.body.map((s) => st(s, 1)).join('')}}\n`;
+  };
+  return `mod fuzz;\n${[...prog.helpers, ...prog.fns].map(fn).join('\n')}`;
+}
+
+// ---- interpreter ------------------------------------------------------------------------------
+
+class Trap extends Error {}
+class Budget extends Error {}
+/// The program is not well formed: shrinking removed a name that is still used.
+export class Invalid extends Error {}
+class Ret { constructor(v) { this.v = v; } }
+const BRK = Symbol('break');
+const CNT = Symbol('cont');
+const MAX_STEPS = 100000;
+
+/// `(fn, args)` to the outcome in the form `WasmModule.call` reports, or null when it takes too long.
+export function interpreter(prog) {
+  const fns = new Map([...prog.helpers, ...prog.fns].map((f) => [f.name, f]));
+  const callee = (n) => { if (!fns.has(n)) throw new Invalid(n); return fns.get(n); };
+  let steps = 0;
+  const step = () => { if (++steps > MAX_STEPS) throw new Budget(); };
+  const fit = (t, x) => { if (isInt(t) && (x < lo(t) || x > hi(t))) throw new Trap('overflow'); return x; };
+  const round = (t, x) => (t === 'f32' ? Math.fround(x) : x);
+  const arith = (op, a, b, t) => {
+    if (isInt(t) && (op === '/' || op === '%') && b === 0n) throw new Trap('division by zero');
+    switch (op) {
+      case '+': return fit(t, round(t, a + b));
+      case '-': return fit(t, round(t, a - b));
+      case '*': return fit(t, round(t, a * b));
+      case '/': return fit(t, round(t, a / b));
+      case '%': fit(t, a / b); return a % b;
+      case '&': return a & b;
+      case '|': return a | b;
+      case '^': return a ^ b;
+      default: throw new Error(op);
+    }
+  };
+  const compare = { '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b, '==': (a, b) => a === b, '!=': (a, b) => a !== b };
+  const cast = (x, from, to) => {
+    if (isInt(from)) return isInt(to) ? wrap(to, x) : round(to, Number(x));
+    if (isFloat(to)) return round(to, x);
+    if (Number.isNaN(x)) return 0n;
+    if (Math.abs(x) === Infinity) return x > 0 ? hi(to) : lo(to);
+    const t = BigInt(Math.trunc(x));
+    return t > hi(to) ? hi(to) : t < lo(to) ? lo(to) : t;
+  };
+
+  function run(f, args) {
+    const env = f.params.map((p, i) => ({ name: p.name, ty: p.ty, ...(p.slice ? { data: args[i] } : { box: args[i]?.box ?? { v: args[i] } }) }));
+    const find = (n, ty, isData) => {
+      const x = env.findLast((y) => y.name === n);
+      if (!x || !!x.data !== isData || (ty && x.ty !== ty)) throw new Invalid(n);
+      return x;
+    };
+    const at = (a, i) => { if (i < 0n || i >= BigInt(a.data.length)) throw new Trap('out of bounds'); return Number(i); };
+    const ev = (e) => {
+      switch (e.k) {
+        case 'lit': return e.v;
+        case 'var': return find(e.name, e.ty, false).box.v;
+        case 'bin': return arith(e.op, ev(e.l), ev(e.r), e.ty);
+        case 'wrap': { const a = ev(e.l); const b = ev(e.r); return wrap(e.ty, e.op === '+' ? a + b : e.op === '-' ? a - b : a * b); }
+        case 'cmp': return compare[e.op](ev(e.l), ev(e.r));
+        case 'logic': return e.op === '&&' ? ev(e.l) && ev(e.r) : ev(e.l) || ev(e.r);
+        case 'not': return !ev(e.x);
+        case 'neg': return fit(e.ty, -ev(e.x));
+        case 'cast': return cast(ev(e.x), e.x.ty, e.ty);
+        case 'len': return BigInt(find(e.arr, null, true).data.length);
+        case 'idx': { const a = find(e.arr, e.ty, true); return a.data[at(a, ev(e.i))]; }
+        case 'ifx': return ev(e.c) ? ev(e.a) : ev(e.b);
+        case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
+        case 'call': step(); return run(callee(e.fn), e.args.map(ev));
+        default: throw new Error(e.k);
+      }
+    };
+    const store = (op, old, x, t) => (op === '=' ? x : arith(op[0], old, x, t));
+    const block = (b) => {
+      const mark = env.length;
+      let r;
+      for (const s of b) if ((r = st(s)) !== undefined) break;
+      env.length = mark;
+      return r;
+    };
+    // Undefined when the next statement runs; otherwise BRK, CNT or a Ret.
+    const st = (s) => {
+      step();
+      switch (s.k) {
+        case 'let': { const x = ev(s.e); env.push({ name: s.name, ty: s.ty, box: { v: x } }); return undefined; }
+        case 'vec': env.push({ name: s.name, ty: s.ty, data: Array(s.n).fill(s.e.v) }); return undefined;
+        case 'part': {
+          const { data } = find(s.from, s.ty, true);
+          const n = BigInt(data.length);
+          const end = (e, more) => { const x = ev(e); const y = (x < 0n ? x + n : x) + more; return Number(y < 0n ? 0n : y > n ? n : y); };
+          env.push({ name: s.name, ty: s.ty, data: data.slice(end(s.lo, 0n), end(s.hi, s.incl ? 1n : 0n)) });
+          return undefined;
+        }
+        case 'set': { const x = find(s.name, s.e.ty, false); const b = ev(s.e); x.box.v = store(s.op, x.box.v, b, x.ty); return undefined; }
+        case 'put': {
+          const a = find(s.arr, s.e.ty, true);
+          const b = ev(s.e);
+          const i = at(a, ev(s.i));
+          a.data[i] = store(s.op, a.data[i], b, a.ty);
+          return undefined;
+        }
+        case 'if': return ev(s.c) ? block(s.t) : s.e ? block(s.e) : undefined;
+        case 'for': {
+          let i = ev(s.lo);
+          const end = ev(s.hi) + (s.incl ? 1n : 0n);
+          for (; i < end; i++) {
+            step();
+            env.push({ name: s.v, ty: s.ty, box: { v: i } });
+            const r = block(s.body);
+            env.pop();
+            if (r === BRK) break;
+            if (r instanceof Ret) return r;
+          }
+          return undefined;
+        }
+        case 'while':
+          while (ev(s.c)) {
+            const r = block(s.body);
+            if (r === BRK) break;
+            if (r instanceof Ret) return r;
+          }
+          return undefined;
+        case 'brk': return BRK;
+        case 'cnt': return CNT;
+        case 'ret': return new Ret(ev(s.e));
+        case 'callmut': run(callee(s.fn), [find(s.name, callee(s.fn).params[0].ty, false), ...s.args.map(ev)]); return undefined;
+        default: throw new Error(s.k);
+      }
+    };
+    const r = block(f.body);
+    if (!(r instanceof Ret)) throw new Invalid('no return');
+    return r.v;
+  }
+
+  return (f, args) => {
+    steps = 0;
+    const live = args.map((a) => (Array.isArray(a) ? a.slice() : a));
+    const out = (x, ty) => (isInt(ty) && INT[ty][1] < 64 ? Number(x) : x);
+    let trap = null;
+    let ret;
+    try {
+      ret = out(run(f, live), f.ret);
+    } catch (e) {
+      if (e instanceof Budget) return null;
+      if (!(e instanceof Trap)) throw e;
+      trap = e.message;
+    }
+    const slices = f.params.flatMap((p, i) => (p.slice ? [{ name: p.name, mode: p.mut ? 'mut' : 'read', guard: true, data: live[i].map((x) => out(x, p.ty)) }] : []));
+    return { trap, ret, slices };
+  };
+}
+
+// ---- shrinking --------------------------------------------------------------------------------
+
+/// Edits that make a function smaller. Each one applies itself when called and returns its undo.
+export function* smallerFn(f) {
+  const lists = [];
+  const collect = (b) => { lists.push(b); for (const s of b) for (const c of [s.t, s.e, s.body]) if (Array.isArray(c)) collect(c); };
+  collect(f.body);
+  for (const b of lists) {
+    for (let i = b.length - 1; i >= 0; i--) {
+      const s = b[i];
+      yield () => { b.splice(i, 1); return () => b.splice(i, 0, s); };
+      for (const c of [s.t, s.e, s.body]) if (Array.isArray(c)) yield () => { b.splice(i, 1, ...c); return () => b.splice(i, c.length, s); };
+    }
+  }
+  const slots = [];
+  const visit = (o, key) => {
+    const e = o[key];
+    if (!e?.k) return;
+    slots.push([o, key]);
+    for (const n of ['l', 'r', 'x', 'c', 'a', 'b', 'i', 'd']) visit(e, n);
+    e.args?.forEach((_, j) => visit(e.args, j));
+    e.arms?.forEach((a) => visit(a, 1));
+  };
+  for (const s of lists.flat()) {
+    for (const n of ['e', 'c', 'i', 'lo', 'hi']) visit(s, n);
+    s.args?.forEach((_, j) => visit(s.args, j));
+  }
+  for (const [o, key] of slots) {
+    const e = o[key];
+    const parts = [e.l, e.r, e.x, e.a, e.b, e.i, e.d].filter((x) => x?.ty === e.ty);
+    if (e.k !== 'lit' && isInt(e.ty)) parts.push({ k: 'lit', ty: e.ty, v: 1n });
+    for (const s of parts) yield () => { o[key] = s; return () => { o[key] = e; }; };
+  }
+}
