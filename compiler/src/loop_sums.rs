@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{ParamUse, ParamUses, Visit, callee_name, name_effects, use_of_arg, walk_block};
+use crate::ast_walk::{ParamUse, ParamUses, Visit, callee_name, changes_number, name_effects, use_of_arg, walk_block};
 use crate::num_ranges::{ArithOp, Num, NumEnv, Range};
 use crate::span::Span;
 
@@ -91,7 +91,12 @@ fn count_writes(body: &Block, uses: ParamUses) -> Option<Writes> {
             match &e.kind {
                 ExprKind::Closure { .. } | ExprKind::Supervise { .. } => self.repeats = true,
                 ExprKind::Call { callee, args } => self.args(callee_name(callee), args),
-                ExprKind::MethodCall { args, .. } => self.args("", args),
+                ExprKind::MethodCall { receiver, method, args } => {
+                    if let (ExprKind::Ident(n), true) = (&receiver.kind, changes_number(method)) {
+                        self.w.passed.insert(n.clone());
+                    }
+                    self.args("", args);
+                }
                 _ => {}
             }
             !self.repeats

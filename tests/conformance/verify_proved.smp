@@ -147,3 +147,43 @@ pub fn find(xs: []u32, x: u32) usize ens result <= xs.len {
 @verify(bounds, arith)
 //= signed_shift([1, 2, 3, 4, 5], -5) -> 2
 pub fn signed_shift(xs: []u32, k: i32) u32 req xs.len > 4 && k >= -8 && k < 8 { ret xs[((k >> 2) + 3) as usize]; }
+// An index and a value with calls in them.
+@verify(bounds)
+//= called(2) -> 26
+//= called(0) -> 24
+pub fn called(k: usize) u32 {
+  let mut v: Vec[u32] = vec_filled(4, 5);
+  v[k.min(3)] = v[k.min(4)].max(7);
+  v[k.min(1)] += v[k.max(2).min(3)].max(6) - 5 + k.min(1) as u32;
+  ret v[0] + v[1] + v[2] + v[3] + v[4];
+}
+// Methods that stop on some numbers, but not on these.
+@verify(bounds, arith)
+//= distance(-7) -> 7
+//= distance(-128) -> 0
+pub fn distance(x: i8) i8 { if x == -128 { ret 0; } ret x.abs(); }
+@verify(bounds, arith)
+//= squared(15) -> 225
+pub fn squared(x: u8) u8 req x < 16 { ret x.pow(2); }
+@verify(bounds, arith)
+//= cubed(-5) -> -125
+pub fn cubed(x: i8) i8 req x > -6 && x < 6 { ret x.pow(3); }
+@verify(bounds, arith)
+//= digits(9) -> 3
+//= digits(0) -> 0
+pub fn digits(x: u32) u32 { if x == 0 { ret 0; } ret x.ilog2(); }
+@verify(bounds, arith)
+//= rounded(100) -> 128
+//= rounded(128) -> 128
+pub fn rounded(x: u8) u8 req x <= 128 { ret x.next_power_of_two(); }
+@verify(bounds, arith)
+//= multiple(9, 4) -> 12
+pub fn multiple(x: u32, y: u32) u32 req y > 0 && x < 1000 && y < 1000 { ret x.next_multiple_of(y); }
+@verify(bounds, arith)
+//= remainder(-9, 4) -> 3
+pub fn remainder(x: i32, y: i32) i32 req y > 0 { ret x.rem_euclid(y); }
+// A `mut` slice comes back with its length.
+fn clear_first(mut xs: []u32) { if xs.len > 0 { xs[0] = 0; } }
+@verify(bounds)
+//= same_length(3) -> 1
+pub fn same_length(k: usize) u32 req k < 4 { let mut v: Vec[u32] = vec_filled(1, 4); clear_first(mut v); ret v[k]; }

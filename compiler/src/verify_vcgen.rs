@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, place_root, plain_range, walk_block, walk_expr};
+use crate::ast_walk::{Visit, changes_number, place_root, plain_range, walk_block, walk_expr};
 use crate::num_ranges::builtin_rets;
 use crate::sha256::sha256_hex;
 use crate::span::Span;
@@ -142,11 +142,27 @@ struct Frame {
 enum Reach {
     /// The elements, not the length.
     Elements,
-    /// Everything, but a slice keeps its length: only a `Vec` can get another one through a reference.
+    /// Everything, but a slice keeps its length: the few library functions in `written_arg`.
     Through,
-    /// Everything, unless it is a number, which no method changes.
+    /// Everything, unless it is a number.
     Method,
     Whole,
+}
+
+impl Reach {
+    /// What a callee may change in a `mut` argument. Only a parameter `mut []T` keeps the length: `mut x: T`
+    /// and `std::mem::swap` can put another slice there.
+    fn of_param(ty: Option<&TypeExpr>) -> Reach {
+        if matches!(ty, Some(TypeExpr::Slice(_))) { Reach::Elements } else { Reach::Whole }
+    }
+
+    fn of_method(method: &str) -> Reach {
+        match method {
+            m if keeps_length(m) => Reach::Elements,
+            m if changes_number(m) => Reach::Whole,
+            _ => Reach::Method,
+        }
+    }
 }
 
 struct Write {
@@ -481,6 +497,21 @@ fn keeps_int_type(method: &str) -> bool {
     )
 }
 
+/// Integer methods that divide by their argument, also those whose name promises to wrap.
+fn divides(method: &str) -> bool {
+    let bare = ["wrapping_", "saturating_", "overflowing_", "strict_"].iter().find_map(|p| method.strip_prefix(p)).unwrap_or(method);
+    matches!(bare, "div" | "rem" | "div_euclid" | "rem_euclid") || matches!(method, "div_ceil" | "next_multiple_of")
+}
+
+/// Integer methods whose result may not fit, or that have none for some numbers.
+fn may_overflow(method: &str) -> bool {
+    matches!(
+        method,
+        "abs" | "pow" | "div_euclid" | "rem_euclid" | "next_power_of_two" | "next_multiple_of" | "ilog" | "ilog2" | "ilog10" | "isqrt"
+            | "sum" | "product"
+    ) || method.starts_with("strict_")
+}
+
 /// Library functions that write to an argument without `mut` at the call.
 fn written_arg(callee: &str) -> Option<(usize, bool)> {
     match callee {
@@ -512,8 +543,7 @@ impl Writes<'_> {
             let param = params.and_then(|ps| ps.get(i));
             let writes = |m: ParamMode| matches!(m, ParamMode::Mut | ParamMode::Out);
             if writes(a.mode) || param.is_some_and(|p| writes(p.mode)) {
-                let slice = param.is_some_and(|p| matches!(p.ty, TypeExpr::Slice(_)));
-                self.add(&a.expr, if slice { Reach::Elements } else { Reach::Through }, false);
+                self.add(&a.expr, Reach::of_param(param.map(|p| &p.ty)), false);
             }
         }
         if let (None, Some((i, wild))) = (params, written_arg(callee)) {
@@ -552,10 +582,8 @@ impl Visit for Writes<'_> {
                 }
                 if method == "as_mut_slice" {
                     self.add(receiver, Reach::Elements, true);
-                } else if keeps_length(method) {
-                    self.add(receiver, Reach::Elements, false);
                 } else if !only_reads(method) {
-                    self.add(receiver, Reach::Method, false);
+                    self.add(receiver, Reach::of_method(method), false);
                 }
             }
             ExprKind::Closure { body, .. } => {
@@ -1088,6 +1116,18 @@ impl<'a> VcGen<'a> {
         let lo = lo.filter(|_| lower);
         let hi = hi.filter(|_| upper);
         Formula::and_all(lo.into_iter().chain(hi).collect())
+    }
+
+    /// `t` is not the lowest value of its type: `-t`, `t.abs()` and `t / -1` fit.
+    fn above_lowest(t: &Term, w: Option<IntWidth>) -> Formula {
+        match w {
+            None => Formula::Ge(t.clone(), Term::int(-127)),
+            Some(IntWidth::Isize) => Formula::Gt(
+                Term::add(Term::mul(Term::int(2), t.clone()), Term::add(Term::var(WORD_MAX), Term::int(1))),
+                Term::int(0),
+            ),
+            Some(w) => w.bounds().0.map_or(Formula::True, |lo| Formula::Ne(t.clone(), Term::Const(lo))),
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -1918,14 +1958,7 @@ impl<'a> VcGen<'a> {
                 let w = width(&ty);
                 let literal = w.is_none() && matches!(t, Term::Const(_));
                 if m == Mode::Run && self.wants_arith && !literal && !w.is_some_and(IntWidth::is_unsigned) {
-                    let goal = match w {
-                        None => Formula::Ge(t.clone(), Term::int(-127)),
-                        Some(IntWidth::Isize) => Formula::Gt(
-                            Term::add(Term::mul(Term::int(2), t.clone()), Term::add(Term::var(WORD_MAX), Term::int(1))),
-                            Term::int(0),
-                        ),
-                        Some(w) => w.bounds().0.map_or(Formula::True, |lo| Formula::Ne(t.clone(), Term::Const(lo))),
-                    };
+                    let goal = Self::above_lowest(t, w);
                     let hint = "negation of signed MIN overflows; constrain operand `x > T::MIN`";
                     self.oblige(env, ObligationKind::Overflow, "neg_overflow".to_string(), e.span, self.text(e.span), goal, hint, None);
                 }
@@ -2054,15 +2087,7 @@ impl<'a> VcGen<'a> {
             let hint = "prove divisor `!= 0` via `req`, loop invariant, or `if d == 0 { ret ...; }` guard";
             self.oblige(env, ObligationKind::DivZero, l.to_string(), span, text.clone(), Formula::Ne(y.clone(), Term::int(0)), hint, None);
             if self.wants_arith && !unsigned && w != Some(IntWidth::MathInt) {
-                let not_min = match w {
-                    None => Formula::Ge(x.clone(), Term::int(-127)),
-                    Some(IntWidth::Isize) => Formula::Gt(
-                        Term::add(Term::mul(Term::int(2), x.clone()), Term::add(Term::var(WORD_MAX), Term::int(1))),
-                        Term::int(0),
-                    ),
-                    Some(w) => w.bounds().0.map_or(Formula::True, |lo| Formula::Ne(x.clone(), Term::Const(lo))),
-                };
-                let goal = Formula::or_all(vec![not_min, Formula::Ne(y.clone(), Term::int(-1))]);
+                let goal = Formula::or_all(vec![Self::above_lowest(&x, w), Formula::Ne(y.clone(), Term::int(-1))]);
                 let hint = "signed `T::MIN / -1` overflows; exclude `a == T::MIN && b == -1`";
                 self.oblige(env, ObligationKind::Overflow, "div_min_neg1".to_string(), span, text.clone(), goal, hint, None);
             }
@@ -2399,7 +2424,11 @@ impl<'a> VcGen<'a> {
                 return self.simd_load(simd, args, e, env, m);
             }
             let vals = self.args(None, args, env, m);
-            self.forget_written(&vals, env);
+            // `u32::pow(x, k)` is `x.pow(k)`.
+            if let (Some(name), Some(_), Mode::Run) = (p.last(), p.first().and_then(|t| width(&named(t))), m) {
+                self.method_stops(name, None, e, env);
+            }
+            self.forget_written(&vals, Reach::Whole, env);
             let ty = match p.first() {
                 Some(t) if simd_type(t).is_some() || self.idx.enums.contains_key(t) => named(t),
                 _ => self.opaque_type(),
@@ -2409,7 +2438,7 @@ impl<'a> VcGen<'a> {
         // The value of a variable: a closure. What it writes is already wild.
         let _ = self.eval(callee, env, m);
         let vals = self.args(None, args, env, m);
-        self.forget_written(&vals, env);
+        self.forget_written(&vals, Reach::Whole, env);
         let ty = self.opaque_type();
         self.learn_result(e, &ty, m);
         self.unknown("closure_result", &ty, false)
@@ -2442,7 +2471,7 @@ impl<'a> VcGen<'a> {
                 let p = self.place(&args[i].expr, env, m, false);
                 if p.is_none() {
                     // Not a place, but perhaps a way to one.
-                    let ws = self.writes(|w| w.add(&args[i].expr, Reach::Through, true));
+                    let ws = self.writes(|w| w.add(&args[i].expr, Reach::Whole, true));
                     self.havoc(&ws, env);
                 }
                 (V { ty: self.opaque_type(), val: Val::Other }, p)
@@ -2459,13 +2488,13 @@ impl<'a> VcGen<'a> {
     }
 
     /// After code without a model: what it may have written is unknown, and it may decide the types.
-    fn forget_written(&mut self, vals: &[(V, Option<Place>)], env: &mut Env) {
+    fn forget_written(&mut self, vals: &[(V, Option<Place>)], reach: Reach, env: &mut Env) {
         for (v, p) in vals {
             self.taint(&v.ty);
             if let Some(p) = p {
                 let s = env.slots[p.slot].clone();
                 let cur = self.read(p, env);
-                let new = self.forget(cur, &[], Reach::Through, &s.name, s.ghost);
+                let new = self.forget(cur, &[], reach, &s.name, s.ghost);
                 self.write(p, new, env);
             }
         }
@@ -2554,11 +2583,11 @@ impl<'a> VcGen<'a> {
             self.recursion(f, &pre, e, env);
         }
 
-        // Only `mut` and `out` arguments change, and a slice keeps its length.
+        // Only `mut` and `out` arguments change.
         let mut post = pre.clone();
         for (p, s) in f.sig.params.iter().zip(&mut post) {
             if matches!(p.mode, ParamMode::Mut | ParamMode::Out) {
-                s.v = self.forget(s.v.clone(), &[], Reach::Through, &p.name, false);
+                s.v = self.forget(s.v.clone(), &[], Reach::of_param(Some(&p.ty)), &p.name, false);
             }
         }
         let ret_ty = subst(&f.sig.ret, &map);
@@ -2768,7 +2797,7 @@ impl<'a> VcGen<'a> {
             return self.shift(right, &x, &k, e.span, env, m);
         }
 
-        self.forget_written(&vals, env);
+        self.forget_written(&vals, if written_arg(name).is_some() { Reach::Through } else { Reach::Whole }, env);
         let Some(ret) = builtin_rets().get(name) else {
             let ty = self.opaque_type();
             self.learn_result(e, &ty, m);
@@ -2870,6 +2899,7 @@ impl<'a> VcGen<'a> {
         if env.dead {
             return void();
         }
+        self.forget_written(&vals, Reach::Whole, env);
         let v = |i: usize| vals[i].0.clone();
         let ty = self.norm(&recv.ty);
         match &recv.val {
@@ -2941,6 +2971,7 @@ impl<'a> VcGen<'a> {
                     _ => {}
                 }
             }
+            Val::Int(_) | Val::Float(_) if changes_number(method) => {}
             Val::Int(x) => {
                 let w = width(&ty);
                 let int = |t| V { ty: ty.clone(), val: Val::Int(t) };
@@ -2951,6 +2982,9 @@ impl<'a> VcGen<'a> {
                     }
                 }
                 let ys: Vec<Term> = vals.iter().map(|(a, _)| self.as_int(a)).collect();
+                if m == Mode::Run {
+                    self.method_stops(method, Some((x, w, &ys)), e, env);
+                }
                 match (method, &ys[..]) {
                     ("count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros", []) => {
                         let (r, new) = self.known(format!("{method} {} {x:?}", ty.format()), method, Some(IntWidth::U32));
@@ -3002,11 +3036,13 @@ impl<'a> VcGen<'a> {
             }
             _ => {}
         }
-        // A method without a model may change anything in the receiver, and what it gets as `mut`.
-        self.forget_written(&vals, env);
+        if m == Mode::Run && self.is_unknown(&ty) {
+            self.method_stops(method, None, e, env);
+        }
+        // A method without a model may change anything in the receiver.
         if let (Some(p), false) = (&p, only_reads(method)) {
             let s = env.slots[p.slot].clone();
-            let new = self.forget(recv.clone(), &[], if keeps_length(method) { Reach::Elements } else { Reach::Method }, &s.name, s.ghost);
+            let new = self.forget(recv.clone(), &[], Reach::of_method(method), &s.name, s.ghost);
             self.write(p, new, env);
         }
         let out = match (method, &ty) {
@@ -3017,6 +3053,48 @@ impl<'a> VcGen<'a> {
         };
         self.learn_result(e, &out, m);
         self.unknown("method", &out, false)
+    }
+
+    /// What an integer method needs so that it does not stop: a divisor that is not zero and a result that
+    /// fits. `num` is the receiver with its type and the arguments; without it nothing can be proved.
+    fn method_stops(&mut self, method: &str, num: Option<(&Term, Option<IntWidth>, &[Term])>, e: &Expr, env: &Env) {
+        let text = self.text(e.span);
+        if divides(method) && (self.wants_arith || self.wants_bounds) {
+            let goal = match num {
+                Some((_, _, [y])) => Formula::Ne(y.clone(), Term::int(0)),
+                _ => self.no_proof(),
+            };
+            let hint = "prove divisor `!= 0` via `req`, loop invariant, or `if d == 0 { ret ...; }` guard";
+            self.oblige(env, ObligationKind::DivZero, "div_nonzero".to_string(), e.span, text.clone(), goal, hint, None);
+        }
+        if !may_overflow(method) || !self.wants_arith {
+            return;
+        }
+        let unsigned = num.is_some_and(|(_, w, _)| w.is_some_and(IntWidth::is_unsigned));
+        let at_least = |t: &Term, n: i64| Formula::Ge(t.clone(), Term::int(n));
+        let goal = match (method, num) {
+            ("div_euclid" | "rem_euclid" | "isqrt", Some(_)) if unsigned => return,
+            ("div_euclid" | "rem_euclid", Some((x, w, [y]))) => {
+                Formula::or_all(vec![Self::above_lowest(x, w), Formula::Ne(y.clone(), Term::int(-1))])
+            }
+            ("abs", Some((x, w, []))) => Self::above_lowest(x, w),
+            ("isqrt", Some((x, _, []))) => at_least(x, 0),
+            ("ilog2" | "ilog10", Some((x, _, []))) => at_least(x, 1),
+            ("ilog", Some((x, _, [base]))) => Formula::and_all(vec![at_least(x, 1), at_least(base, 2)]),
+            // At most `2 * x - 2`, and at most `x + y - 1`.
+            ("next_power_of_two", Some((x, w, []))) => {
+                self.fits(&fold(Term::sub(Term::mul(Term::int(2), x.clone()), Term::int(2))), w, false, true)
+            }
+            ("next_multiple_of", Some((x, w, [y]))) => self.fits(&fold(Term::sub(Term::add(x.clone(), y.clone()), Term::int(1))), w, false, true),
+            ("pow", Some((x, w, [Term::Const(k)]))) if k.to_i128().is_some_and(|k| (0..=8).contains(&k)) => {
+                let k = k.to_i128().unwrap_or(0);
+                let t = (0..k).fold(Term::int(1), |t, _| fold(Term::mul(t, x.clone())));
+                self.fits(&t, w, !unsigned, true)
+            }
+            _ => self.no_proof(),
+        };
+        let hint = "the method stops on this number; bound it with `req` or a guard, or use the `checked_`, `wrapping_` or `saturating_` form";
+        self.oblige(env, ObligationKind::Overflow, format!("{method}_overflow"), e.span, text, goal, hint, None);
     }
 
     fn simd_store(&mut self, recv: &V, args: &[CallArg], e: &Expr, env: &mut Env, m: Mode) -> V {

@@ -1,0 +1,104 @@
+//! reject BND001 x10
+//! reject DIV001 x7
+//! reject OVF001 x15
+mod verify_false_methods;
+// Methods and library functions that change a variable or stop the program.
+
+struct Letter { at: u8 }
+
+@verify(bounds)
+pub fn lower(xs: []u32) u32 req xs.len == 70 { let mut c: u8 = 65; c.make_ascii_lowercase(); ret xs[c as usize]; }
+@verify(bounds)
+pub fn lower_field(xs: []u32) u32 req xs.len == 70 { let mut p = Letter { at: 65 }; p.at.make_ascii_lowercase(); ret xs[p.at as usize]; }
+@verify(bounds)
+pub fn lower_loop(xs: []u32, n: usize) u32 req xs.len == 70 {
+  let mut c: u8 = 65;
+  let mut s: u32 = 0;
+  for i in 0..n { s = xs[c as usize]; c.make_ascii_lowercase(); }
+  ret s;
+}
+@verify(bounds)
+pub fn cloned_into(xs: []u32, n: usize) u32 req xs.len > 0 { let mut i: usize = 0; n.clone_into(mut i); ret xs[i]; }
+// Another slice in the same variable has another length.
+@verify(bounds)
+pub fn swapped(xs: []u32) u32 req xs.len > 5 {
+  let mut a = xs[0..5];
+  let mut b = xs[0..1];
+  std::mem::swap(mut a, mut b);
+  ret a[4];
+}
+fn exchange[T](mut a: T, mut b: T) { std::mem::swap(mut a, mut b); }
+@verify(bounds)
+pub fn swapped_by_generic(xs: []u32) u32 req xs.len > 5 {
+  let mut a = xs[0..5];
+  let mut b = xs[0..1];
+  exchange(mut a, mut b);
+  ret a[4];
+}
+@verify(bounds)
+pub fn swapped_in_loop(xs: []u32, n: usize) u32 req xs.len > 5 {
+  let mut a = xs[0..5];
+  for i in 0..n { let mut b = xs[0..1]; std::mem::swap(mut a, mut b); }
+  ret a[4];
+}
+@verify(bounds)
+pub fn generic_in_loop(xs: []u32, n: usize) u32 req xs.len > 5 {
+  let mut a = xs[0..5];
+  for i in 0..n { let mut b = xs[0..1]; exchange(mut a, mut b); }
+  ret a[4];
+}
+@verify(bounds)
+pub fn replaced(xs: []u32) u32 req xs.len > 5 {
+  let mut a = xs[0..5];
+  let old = std::mem::replace(mut a, xs[0..1]);
+  ret a[4];
+}
+@verify(bounds)
+pub fn taken(xs: []u32) u32 req xs.len > 5 { let mut a = xs[0..5]; let old = std::mem::take(mut a); ret a[4]; }
+
+// A divisor of zero stops the program, also in a method that wraps.
+@verify(bounds)
+pub fn rem_zero(x: u32, y: u32) u32 { ret x.rem_euclid(y); }
+@verify(bounds)
+pub fn div_zero(x: i32, y: i32) i32 { ret x.div_euclid(y); }
+@verify(bounds)
+pub fn wrapping_zero(x: i32, y: i32) i32 { ret x.wrapping_div(y); }
+@verify(bounds)
+pub fn saturating_zero(x: i32, y: i32) i32 { ret x.saturating_div(y); }
+@verify(bounds)
+pub fn ceil_zero(x: u32, y: u32) u32 { ret x.div_ceil(y); }
+@verify(bounds)
+pub fn multiple_zero(x: u32, y: u32) u32 { ret x.next_multiple_of(y); }
+@verify(bounds)
+pub fn path_zero(x: u32, y: u32) u32 { ret u32::rem_euclid(x, y); }
+
+@verify(bounds, arith)
+pub fn abs_lowest(x: i8) i8 { ret x.abs(); }
+@verify(bounds, arith)
+pub fn abs_isize(x: isize) isize { ret x.abs(); }
+@verify(bounds, arith)
+pub fn power(x: u8, k: u32) u8 { ret x.pow(k); }
+@verify(bounds, arith)
+pub fn square(x: u8) u8 req x < 17 { ret x.pow(2); }
+@verify(bounds, arith)
+pub fn cube(x: i8) i8 req x > -7 && x < 5 { ret x.pow(3); }
+@verify(bounds, arith)
+pub fn path_power(x: u32) u32 { ret u32::pow(x, 5); }
+@verify(bounds, arith)
+pub fn rem_lowest(x: i32) i32 { ret x.rem_euclid(-1); }
+@verify(bounds, arith)
+pub fn div_lowest(x: i64) i64 { ret x.div_euclid(-1); }
+@verify(bounds, arith)
+pub fn next_power(x: u8) u8 req x < 130 { ret x.next_power_of_two(); }
+@verify(bounds, arith)
+pub fn next_multiple(x: u8) u8 { ret x.next_multiple_of(7); }
+@verify(bounds, arith)
+pub fn log_zero(x: u32) u32 { ret x.ilog2(); }
+@verify(bounds, arith)
+pub fn log_base(x: u32, b: u32) u32 req x > 0 && b > 0 { ret x.ilog(b); }
+@verify(bounds, arith)
+pub fn root(x: i32) i32 { ret x.isqrt(); }
+@verify(bounds, arith)
+pub fn strict(x: u32) u32 { ret x.strict_add(1); }
+@verify(bounds, arith)
+pub fn sum_of(xs: Vec[u32]) u32 { let s: u32 = xs.iter().sum(); ret s; }
