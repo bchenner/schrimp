@@ -4,7 +4,7 @@ use crate::ast::*;
 use crate::autodiff::emit_rust_autodiff;
 use crate::ast_walk::{ParamUse, Visit, comptime_fns_called, place_root, plain_range, vector_load, vector_store, walk_expr};
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
-use crate::hoist::{HoistCheck, HoistInput, HoistPlan, Poly, plan_loop};
+use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, OfType, Poly, plan_loop};
 use crate::loop_sums::{SumPlan, plan_sums};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
 use crate::prelude_parts::{idents, prelude_for};
@@ -1498,7 +1498,7 @@ impl RustGen {
                 self.names.hide(var);
                 let plan = self.plan_hoist(var, start, end, *inclusive, body).unwrap_or_default();
                 let sums = self.plan_loop_sums(body);
-                if plan.checks.is_empty() && sums.sums.is_empty() {
+                if plan.tests.is_empty() && sums.sums.is_empty() {
                     self.line(&format!("for {} in ({}){}({}) {{", var, s, dots, e));
                     self.indent += 1;
                     self.emit_block_body(body);
@@ -1520,15 +1520,20 @@ impl RustGen {
                 };
                 self.line(&format!("let __smp_end = ({});", e));
                 let mut tests: Vec<String> = Vec::new();
-                if !plan.checks.is_empty() {
+                if !plan.tests.is_empty() {
                     self.line(&format!(
                         "let __smp_last = {}(__smp_end);",
                         if *inclusive { "__smp_wide" } else { "__smp_wide_before" }
                     ));
-                    if from == "__smp_start" {
+                    let from_name = from == "__smp_start";
+                    if plan.tests.iter().filter_map(LoopTest::poly).any(Poly::subtracts) {
+                        let first = if from_name { "__smp_wide(__smp_start)".to_string() } else { format!("({} as SmpWide)", from) };
+                        self.line(&format!("let __smp_first = {};", first));
+                    }
+                    if from_name {
                         tests.push("__smp_nonneg(__smp_start)".to_string());
                     }
-                    tests.extend(plan.checks.iter().map(|c| self.hoist_test(c)));
+                    tests.extend(plan.tests.iter().map(|t| self.hoist_test(t, var)));
                 }
                 for s in &sums.sums {
                     tests.push(format!(
@@ -1616,6 +1621,7 @@ impl RustGen {
             lemma_fns: &self.lemma_fns,
             param_uses: &|callee, i| self.param_use(callee, i),
             lanes_of: &|name| self.nums.lanes_of(name),
+            int_type_of: &|name| self.nums.int_type_of(name),
         })
     }
 
@@ -1691,31 +1697,49 @@ impl RustGen {
         self.expr_str(e)
     }
 
-    /// Rust test that the largest index `c` reaches is in bounds. `__smp_last` is the last loop index.
-    fn hoist_test(&self, c: &HoistCheck) -> String {
-        let loop_var = c.loop_var.as_str();
-        let read = |v: &str| self.read_name(v);
+    /// The part of `p` that is added (`sign` 1) or taken away (`sign` -1), with the loop variable at `at`.
+    fn hoist_side(&self, p: &Poly, sign: i64, loop_var: &str, at: &str) -> String {
         let wide = |v: &String| {
-            if v == loop_var { "__smp_last".to_string() } else { format!("__smp_wide({})", read(v)) }
+            if v == loop_var { at.to_string() } else { format!("__smp_wide({})", self.read_name(v)) }
         };
         let term = |coef: i64, vars: &[String]| {
-            let mut it = vars.iter().map(wide);
-            let first = it.next().expect("terms have a variable");
-            let prod = it.fold(first, |acc, v| format!("__smp_wmul({}, {})", acc, v));
+            let prod = vars.iter().map(wide).reduce(|acc, v| format!("__smp_wmul({}, {})", acc, v)).expect("terms have a variable");
             if coef == 1 { prod } else { format!("__smp_wmul({}, {})", prod, coef) }
         };
-        let Poly { terms, konst } = &c.index;
-        let sum = terms.iter().map(|t| term(t.coef, &t.vars)).reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t));
-        let (Some(mut sum), Some(v)) = (sum, c.index.any_var()) else {
-            // A constant index, which may not fit a 32-bit `usize`.
-            return format!("{}u64 < {}.len() as u64", konst, c.slice);
+        let terms = p.terms.iter().filter(|t| t.coef.signum() == sign).map(|t| term(t.coef.abs(), &t.vars));
+        let konst = (p.konst.signum() == sign).then(|| p.konst.abs().to_string());
+        terms.chain(konst).reduce(|acc, t| format!("__smp_wadd({}, {})", acc, t)).unwrap_or_else(|| "0".to_string())
+    }
+
+    /// Rust text of a test before a loop. `__smp_first` and `__smp_last` are the ends of the loop variable.
+    fn hoist_test(&self, t: &LoopTest, loop_var: &str) -> String {
+        let largest = |p: &Poly| (self.hoist_side(p, 1, loop_var, "__smp_last"), self.hoist_side(p, -1, loop_var, "__smp_first"));
+        let of_type = |ty: &OfType| match ty {
+            OfType::Var(v) if v == loop_var => "__smp_end".to_string(),
+            OfType::Var(v) => self.read_name(v),
+            OfType::Named(n) => format!("(0 as {})", rust_type(&TypeExpr::Named(n.clone(), Vec::new()), ParamMode::Move)),
         };
-        if *konst > 0 {
-            sum = format!("__smp_wadd({}, {})", sum, konst);
+        match t {
+            LoopTest::Below { index, ty, slice } => {
+                let Some(ty) = ty.as_ref().filter(|_| !index.terms.is_empty()) else {
+                    // A constant index, which may not fit a 32-bit `usize`.
+                    return format!("{}u64 < {}.len() as u64", index.konst, slice);
+                };
+                match (largest(index), of_type(ty)) {
+                    ((plus, _), ty) if !index.subtracts() => format!("__smp_index_fits({}, {}, {}.len())", plus, ty, slice),
+                    ((plus, minus), ty) => format!("__smp_index_within({}, {}, {}, {}.len())", plus, minus, ty, slice),
+                }
+            }
+            LoopTest::Fits { value, ty } => {
+                let (plus, minus) = largest(value);
+                format!("__smp_value_fits({}, {}, {})", plus, minus, of_type(ty))
+            }
+            LoopTest::NotNegative(p) => {
+                let (plus, minus) = (self.hoist_side(p, 1, loop_var, "__smp_first"), self.hoist_side(p, -1, loop_var, "__smp_last"));
+                format!("__smp_not_below({}, {})", plus, minus)
+            }
+            LoopTest::NameNotNegative(v) => format!("__smp_nonneg({})", self.read_name(v)),
         }
-        // The index arithmetic itself must not overflow its own type (`i8` index 100 + 100).
-        let v = if v == loop_var { "__smp_end".to_string() } else { read(v) };
-        format!("__smp_index_fits({}, {}, {}.len())", sum, v, c.slice)
     }
 
     fn expr_str(&self, expr: &Expr) -> String {

@@ -275,6 +275,30 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
   },
 
+  'hoist: loops that look behind, run backwards or count in u32 have a copy without tests'() {
+    const src = path.join(tmp, 'behind.smp');
+    fs.writeFileSync(src, `mod behind;
+pub fn blur(src: []u8, w: usize, h: usize, mut out: []u8) {
+  for y in 1..(h - 1) { for x in 1..(w - 1) {
+    let p: usize = y * w + x;
+    out[p] = (((src[p - 1] as u32) + (src[p + 1] as u32) + (src[p - w] as u32) + (src[p + w] as u32)) / 4) as u8;
+  } }
+}
+pub fn flip(src: []f32, mut out: []f32, n: usize) { for i in 0..n { out[i] = src[n - 1 - i]; } }
+pub fn down(src: []f32, w: u32, h: u32, mut out: []f32) {
+  for y in 1..h { for x in 0..w { out[(y * w + x) as usize] = src[((y - 1) * w + x) as usize]; } }
+}
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'behind')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'behind/behind.rs'), 'utf8').split('mod smp_user')[1];
+    for (const [name, var_, accesses] of [['blur', 'x', 5], ['flip', 'i', 2], ['down', 'x', 2]]) {
+      const loop = text.split(`fn ${name}(`)[1].split(`for ${var_} in `)[1].split('} else {')[0];
+      assert.equal(loop.match(/get_unchecked/g)?.length, accesses, loop);
+      assert.doesNotMatch(loop, /__smp_(add|sub|mul)/);
+    }
+  },
+
   'comptime: what only the compiler calls is not in the output'() {
     const src = path.join(tmp, 'tables.smp');
     fs.writeFileSync(src, `mod tables;

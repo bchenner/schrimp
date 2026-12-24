@@ -1,0 +1,133 @@
+mod hoist_behind;
+// Indexes that subtract, or that are cast: one test before the loop covers them when every step of the
+// index stays in its type. A step that does not must still stop the program, also when the whole
+// index would be in bounds again.
+
+//= behind([1, 2, 4, 8], 1) -> 12
+//= behind([1, 2, 4, 8], 0) -> trap
+//= behind([1], 1) -> 0
+//= behind([], 5) -> 0
+pub fn behind(xs: []i32, from: usize) i32 {
+  let mut s: i32 = 0;
+  for i in from..xs.len { s = s * 2 + xs[i] - xs[i - 1]; }
+  ret s;
+}
+
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 3, 1, 1, 1) -> 36
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 3, 0, 1, 1) -> trap
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 3, 1, 0, 1) -> 68
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 3, 1, 1, 2) -> 76
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 3, 2, 0, 0) -> trap
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 4, 1, 1, 1) -> 36
+//= around([5, 6, 7, 8, 9, 10, 11, 12, 13], 3, 3, 1, 3, 2) -> 0
+pub fn around(src: []i32, w: usize, h: usize, y: usize, x0: usize, x1: usize) i32 {
+  let mut s: i32 = 0;
+  for x in x0..(x1 + 1) {
+    let p: usize = y * w + x;
+    s += src[p - 1] + src[p + 1] + src[p - w] + src[p + w];
+  }
+  ret s + ((h - h) as i32);
+}
+
+//= reversed([1, 2, 3, 4], [0, 0, 0, 0]) -> void; out=[4, 3, 2, 1]
+//= reversed([1, 2, 3], [0, 0, 0, 0]) -> void; out=[3, 2, 1, 0]
+//= reversed([1, 2, 3], [0, 0]) -> trap
+//= reversed([], []) -> void; out=[]
+pub fn reversed(src: []u32, mut out: []u32) { let n: usize = src.len; for i in 0..n { out[i] = src[n - 1 - i]; } }
+
+//= too_far_back([1, 2, 3], 4) -> trap
+//= too_far_back([1, 2, 3], 3) -> 6
+//= too_far_back([1, 2, 3], 2) -> 3
+pub fn too_far_back(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[n - 1 - i]; } ret s; }
+
+// The whole index is in bounds, one step of it is not in its type.
+//= dips([1, 2, 3], 3) -> trap
+//= dips([1, 2, 3], 0) -> 6
+pub fn dips(xs: []u32, k: usize) u32 { let mut s: u32 = 0; for i in 0..xs.len { s += xs[i - k + k]; } ret s; }
+
+//= peaks([1, 2, 3], 4294967294) -> trap
+//= peaks([1, 2, 3], 7) -> 6
+pub fn peaks(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[(i + k - k) as usize]; } ret s; }
+
+//= small_type([1, 2, 3], 200, 100) -> trap
+//= small_type([1, 2, 3], 100, 100) -> 5
+pub fn small_type(xs: []u32, a: u8, b: u8) u32 {
+  let mut s: u32 = 0;
+  for i in 1..3 { s += xs[(((a + b) as usize) - (a as usize) - (b as usize)) + i]; }
+  ret s;
+}
+
+//= negative_name([1, 2, 3], -1) -> 6
+//= negative_name([1, 2, 3], 2) -> 6
+pub fn negative_name(xs: []u32, k: i32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[(i - k + k) as usize]; } ret s; }
+
+//= signed_index([1, 2, 3], 1, 3) -> 3
+//= signed_index([1, 2, 3], 0, 3) -> trap
+//= signed_index([1, 2, 3], -1, 3) -> trap
+pub fn signed_index(xs: []u32, from: i32, to: i32) u32 { let mut s: u32 = 0; for i in from..to { s += xs[(i - 1) as usize]; } ret s; }
+
+//= times_zero([7], -5, 0) -> 7
+//= times_zero([7, 8], 1, 1) -> 8
+//= times_zero([7, 8], 1, 2) -> trap
+//= times_zero([7, 8], -1, 1) -> trap
+pub fn times_zero(xs: []u32, a: i32, b: i32) u32 { let mut s: u32 = 0; for i in 0..1 { s += xs[(a * b + i) as usize]; } ret s; }
+
+// Sizes and loops in `u32`, as image code has them.
+//= shift_down([1, 2, 3, 4, 5, 6], 2, 3, [0, 0, 0, 0, 0, 0]) -> void; out=[0, 0, 1, 2, 3, 4]
+//= shift_down([1, 2, 3, 4, 5, 6], 2, 4, [0, 0, 0, 0, 0, 0]) -> trap
+pub fn shift_down(src: []u32, w: u32, h: u32, mut out: []u32) {
+  for y in 1..h { for x in 0..w { out[(y * w + x) as usize] = src[((y - 1) * w + x) as usize]; } }
+}
+
+//= u32_wraps([1, 2, 3], 65536, 65536) -> trap
+//= u32_wraps([1, 2, 3], 1, 1) -> 5
+pub fn u32_wraps(xs: []u32, a: u32, b: u32) u32 { let mut s: u32 = 0; for i in 0..2 { s += xs[(a * b + i) as usize]; } ret s; }
+
+// The tests run in wasm, where `usize` has 32 bits: the cast drops the others.
+//= u64_cut([1, 2, 3], 4294967296n) -> 3
+//= u64_cut([1, 2, 3], 1n) -> 5
+pub fn u64_cut(xs: []u32, a: u64) u32 { let mut s: u32 = 0; for i in 0..2 { s += xs[(a as usize) + i]; } ret s; }
+
+//= narrow([1, 2, 3], 257) -> 5
+pub fn narrow(xs: []u32, a: u32) u32 { let mut s: u32 = 0; for i in 0..2 { s += xs[((a as u8) as usize) + i]; } ret s; }
+
+//= bits_lost([1, 2, 3, 4, 5], 1073741824) -> 1
+//= bits_lost([1, 2, 3, 4, 5], 1) -> 5
+pub fn bits_lost(xs: []u32, a: u32) u32 { let mut s: u32 = 0; for i in 0..1 { s += xs[((a << 2) + i) as usize]; } ret s; }
+
+//= bits_lost_then_back([1, 2, 3, 4, 5], 1073741824) -> trap
+//= bits_lost_then_back([1, 2, 3, 4, 5], 1) -> 4
+pub fn bits_lost_then_back(xs: []u32, a: u32) u32 { let mut s: u32 = 0; for i in 1..2 { s += xs[((a << 2) - i) as usize]; } ret s; }
+
+// Behind a condition: most of these never run where the index would be too small.
+//= guarded([1, 2, 3, 4], 2) -> 13
+//= guarded([1, 2, 3, 4], 9) -> 10
+pub fn guarded(xs: []u32, k: usize) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len { s += xs[i]; if i >= k { s += xs[i - k]; } }
+  ret s;
+}
+//= first_is_alone([3, 5, 9]) -> 9
+pub fn first_is_alone(xs: []u32) u32 {
+  let mut s: u32 = 0;
+  for i in 0..xs.len { s += xs[i] - (if i > 0 { xs[i - 1] } else { 0 }); }
+  ret s;
+}
+
+//= vectors([1, 2, 3, 4, 5, 6, 7, 8], [0, 0, 0, 0, 0, 0, 0, 0], 2) -> void; out=[5, 6, 7, 8, 1, 2, 3, 4]
+//= vectors([1, 2, 3, 4, 5, 6, 7, 8], [0, 0, 0, 0, 0, 0, 0, 0], 3) -> trap
+pub fn vectors(xs: []f32, mut out: []f32, n: usize) {
+  for b in 0..n { F32x4::load(xs, 4 * (n - 1 - b)).store(mut out, 4 * b); }
+}
+
+//= inclusive([1, 2, 3, 4], 4) -> 10
+//= inclusive([1, 2, 3, 4], 5) -> trap
+pub fn inclusive(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 1..=n { s += xs[i - 1]; } ret s; }
+
+//= leaves([1, 2, 3, 4], 2) -> 3
+//= leaves([1, 2, 3, 4], 9) -> 10
+pub fn leaves(xs: []u32, stop: usize) u32 {
+  let mut s: u32 = 0;
+  for i in 1..9 { if i > stop { break; } if i > xs.len { break; } s += xs[i - 1]; }
+  ret s;
+}

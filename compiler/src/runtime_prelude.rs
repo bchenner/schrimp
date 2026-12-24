@@ -242,6 +242,10 @@ __smp_impl_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] fn __smp_wmul(a: SmpWide, b: SmpWide) -> SmpWide { let p = a * b; if p > SMP_WIDE_MAX { SMP_WIDE_MAX } else { p } }
 #[inline(always)] fn __smp_wadd(a: SmpWide, b: SmpWide) -> SmpWide { let s = a + b; if s > SMP_WIDE_MAX { SMP_WIDE_MAX } else { s } }
 #[inline(always)] fn __smp_index_fits<T: SmpInt>(last: SmpWide, _of_type: T, len: usize) -> bool { last < len as SmpWide && last <= T::MAX_WIDE }
+// The same for an index of `plus - minus`; a side of `SMP_WIDE_MAX` stands for a value that is not known.
+#[inline(always)] fn __smp_index_within<T: SmpInt>(plus: SmpWide, minus: SmpWide, of_type: T, len: usize) -> bool { __smp_value_fits(plus, minus, of_type) && plus < len as SmpWide + minus }
+#[inline(always)] fn __smp_value_fits<T: SmpInt>(plus: SmpWide, minus: SmpWide, _of_type: T) -> bool { plus < SMP_WIDE_MAX && minus < SMP_WIDE_MAX && plus <= T::MAX_WIDE + minus }
+#[inline(always)] fn __smp_not_below(plus: SmpWide, minus: SmpWide) -> bool { plus < SMP_WIDE_MAX && plus >= minus }
 // `x as usize`, with every value a 32-bit `usize` cannot hold sent to one that is out of any bounds.
 #[inline(always)] fn __smp_usize<T: SmpInt>(x: T) -> usize {
     if std::mem::size_of::<T>() > std::mem::size_of::<usize>() { usize::try_from(x.exact()).unwrap_or(usize::MAX) } else { x.exact() as usize }

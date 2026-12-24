@@ -1,14 +1,14 @@
 //! Moves slice bounds checks out of `for` loops in `--release`, by loop versioning.
 //!
-//! For a loop whose indexes are polynomials in the loop variable with non-negative terms
-//! (`xs[i]`, `xs[off + i]`, `pos[3 * i + 1]`, `src[row * w + i]`, or `let o = 12 * t;` and then
-//! `rows[o + 3]`), the largest index is reached at the last iteration. The last lane of
-//! `F32x4::load(xs, 4 * i)` counts as an index too. Codegen computes it once, before the loop, and
-//! picks one of two copies:
+//! For a loop whose indexes are polynomials in the loop variable (`xs[i]`, `pos[3 * i + 1]`,
+//! `src[(y - 1) * w + x]`, `xs[n - 1 - i]`, or `let o = 12 * t;` and then `rows[o + 3]`), every term
+//! is largest at one end of the loop and smallest at the other. The last lane of
+//! `F32x4::load(xs, 4 * i)` counts as an index too. Codegen computes the largest and the smallest
+//! index once, before the loop, and picks one of two copies:
 //!
 //! ```text
-//! if last_index_of_every_hoisted_access_is_in_bounds { loop without those checks }
-//! else                                               { the same loop with every check }
+//! if every_index_of_the_hoisted_accesses_is_in_bounds { loop without those checks }
+//! else                                                { the same loop with every check }
 //! ```
 //!
 //! The second copy is what makes this safe. A failed test before the loop does not mean the program
@@ -17,12 +17,15 @@
 //!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
 //! lose their check, and each was proved from names that nothing in the body can rebind or write.
-//! The same goes for the overflow checks of the index arithmetic (`HoistPlan::fits`).
+//! The same goes for the overflow checks of the index arithmetic (`HoistPlan::fits`): `Scanner::cover`
+//! asks for a test for every step of an index that could leave its type, also where the whole index
+//! would be in bounds again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::ast_walk::{NameEffects, ParamUses, Visit, name_effects, vector_load, vector_store, walk_block, walk_expr, walk_stmt};
+use crate::num_ranges::IntTy;
 use crate::span::Span;
 
 /// Largest literal allowed in a hoisted index, so the emitted arithmetic fits its wide type.
@@ -35,11 +38,39 @@ pub struct Term {
     pub vars: Vec<String>,
 }
 
-/// Sum of terms plus a constant. Every coefficient is positive and the constant is not negative.
+/// Sum of terms plus a constant. No coefficient is zero.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Poly {
     pub terms: Vec<Term>,
     pub konst: i64,
+}
+
+/// An integer type, by something that has it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OfType {
+    Var(String),
+    Named(String),
+}
+
+/// What must hold before the loop. The loop variable runs over all its values in each of them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoopTest {
+    /// The largest `index` is below the length of `slice` and fits its own type.
+    Below { index: Poly, ty: Option<OfType>, slice: String },
+    /// The largest `value` fits the type.
+    Fits { value: Poly, ty: OfType },
+    /// The smallest `value` is not below zero.
+    NotNegative(Poly),
+    NameNotNegative(String),
+}
+
+impl LoopTest {
+    pub fn poly(&self) -> Option<&Poly> {
+        match self {
+            LoopTest::Below { index: p, .. } | LoopTest::Fits { value: p, .. } | LoopTest::NotNegative(p) => Some(p),
+            LoopTest::NameNotNegative(_) => None,
+        }
+    }
 }
 
 impl Poly {
@@ -52,17 +83,27 @@ impl Poly {
     }
 
     fn from_map(m: BTreeMap<Vec<String>, i64>, konst: i64) -> Option<Poly> {
-        let terms: Vec<Term> = m.into_iter().map(|(vars, coef)| Term { coef, vars }).collect();
-        let ok = konst <= MAX_LIT && terms.iter().all(|t| t.coef > 0 && t.coef <= MAX_LIT && t.vars.len() <= 3);
+        let terms: Vec<Term> = m.into_iter().filter(|(_, c)| *c != 0).map(|(vars, coef)| Term { coef, vars }).collect();
+        let ok = konst.abs() <= MAX_LIT && terms.iter().all(|t| t.coef.abs() <= MAX_LIT && t.vars.len() <= 3);
         ok.then_some(Poly { terms, konst })
     }
 
     fn add(&self, o: &Poly) -> Option<Poly> {
+        self.add_times(o, 1)
+    }
+
+    fn sub(&self, o: &Poly) -> Option<Poly> {
+        self.add_times(o, -1)
+    }
+
+    fn add_times(&self, o: &Poly, times: i64) -> Option<Poly> {
         let mut m: BTreeMap<Vec<String>, i64> = BTreeMap::new();
-        for t in self.terms.iter().chain(&o.terms) {
-            *m.entry(t.vars.clone()).or_insert(0) += t.coef;
+        for (p, k) in [(self, 1), (o, times)] {
+            for t in &p.terms {
+                *m.entry(t.vars.clone()).or_insert(0) += k * t.coef;
+            }
         }
-        Poly::from_map(m, self.konst + o.konst)
+        Poly::from_map(m, self.konst + times * o.konst)
     }
 
     fn mul(&self, o: &Poly) -> Option<Poly> {
@@ -75,7 +116,7 @@ impl Poly {
         let mut konst = 0i64;
         let parts = |p: &Poly| -> Vec<(Vec<String>, i64)> {
             let mut v: Vec<(Vec<String>, i64)> = p.terms.iter().map(|t| (t.vars.clone(), t.coef)).collect();
-            if p.konst > 0 {
+            if p.konst != 0 {
                 v.push((Vec::new(), p.konst));
             }
             v
@@ -97,32 +138,29 @@ impl Poly {
         Poly::from_map(m, konst)
     }
 
-    /// `n` is at most `konst`.
     pub fn minus(&self, n: i64) -> Poly {
         Poly { terms: self.terms.clone(), konst: self.konst - n }
     }
 
-    pub fn mentions(&self, name: &str) -> bool {
-        self.terms.iter().any(|t| t.vars.iter().any(|v| v == name))
+    /// Something is taken away, so it can fall below zero although no name in it is negative.
+    pub fn subtracts(&self) -> bool {
+        self.konst < 0 || self.terms.iter().any(|t| t.coef < 0)
     }
 
     fn is_just(&self, name: &str) -> bool {
         self.konst == 0 && self.terms.len() == 1 && self.terms[0].coef == 1 && self.terms[0].vars == [name]
     }
 
-    /// Any variable of the index: all of them share the index's integer type.
-    pub fn any_var(&self) -> Option<&str> {
-        self.terms.first().map(|t| t.vars[0].as_str())
-    }
-
-    /// SMT-LIB2 term, with `loop_var` written as `at`.
-    pub fn smt(&self, loop_var: &str, at: &str) -> String {
+    /// SMT-LIB2 term, with `loop_var` written as `up` where it is added and as `down` where it is taken away.
+    pub fn smt(&self, loop_var: &str, up: &str, down: &str) -> String {
+        let num = |n: i64| if n < 0 { format!("(- {})", -n) } else { n.to_string() };
         let mut parts: Vec<String> = Vec::new();
         for t in &self.terms {
+            let at = if t.coef > 0 { up } else { down };
             let vs: Vec<&str> = t.vars.iter().map(|v| if v == loop_var { at } else { v.as_str() }).collect();
-            parts.push(format!("(* {} {})", t.coef, vs.join(" ")));
+            parts.push(format!("(* {} {})", num(t.coef), vs.join(" ")));
         }
-        parts.push(self.konst.to_string());
+        parts.push(num(self.konst));
         format!("(+ 0 {})", parts.join(" "))
     }
 }
@@ -140,10 +178,10 @@ pub struct HoistCheck {
 #[derive(Debug, Default)]
 pub struct HoistPlan {
     /// Tests to make once before the loop. All must hold for the unchecked copy to run.
-    pub checks: Vec<HoistCheck>,
+    pub tests: Vec<LoopTest>,
     /// The accesses those tests cover, and the index each one uses.
     pub spans: HashMap<(usize, usize), HoistCheck>,
-    /// Arithmetic in those indexes that is no larger than an index that fits its type.
+    /// Arithmetic in those indexes that cannot leave its type then.
     pub fits: HashSet<(usize, usize)>,
 }
 
@@ -161,17 +199,69 @@ pub struct HoistInput<'a> {
     pub param_uses: ParamUses<'a>,
     /// How many elements of a slice make a 128-bit vector, if the type of its elements is known.
     pub lanes_of: &'a dyn Fn(&str) -> Option<i64>,
+    /// The integer type of a name from outside the body, if it is known to have one.
+    pub int_type_of: &'a dyn Fn(&str) -> Option<IntTy>,
 }
 
 struct Access {
     slice: String,
     span: (usize, usize),
     index: Poly,
+    /// The type of the index, unless it is a constant.
+    ty: Option<OfType>,
     lanes: i64,
-    /// Arithmetic that fits its type if the index does.
-    fits: Vec<(usize, usize)>,
+    cover: Cover,
     /// May be skipped in an iteration that starts.
     conditional: bool,
+}
+
+/// What `Scanner::cover` finds out about the steps of an index.
+#[derive(Default)]
+struct Cover {
+    /// Operators that need no overflow check once the tests passed.
+    fits: Vec<(usize, usize)>,
+    tests: Vec<LoopTest>,
+    /// The names from outside the body.
+    names: BTreeSet<String>,
+    subtracts: bool,
+}
+
+/// The loop's tests, with one constant for each group of indexes that differ in nothing else.
+#[derive(Default)]
+struct Tests {
+    below: BTreeMap<(String, Vec<Term>, Option<OfType>), i64>,
+    fits: BTreeMap<(Vec<Term>, OfType), i64>,
+    smallest: BTreeMap<Vec<Term>, i64>,
+    names: BTreeSet<String>,
+}
+
+impl Tests {
+    fn add(&mut self, t: LoopTest) {
+        match t {
+            LoopTest::Below { index, ty, slice } => {
+                let k = self.below.entry((slice, index.terms, ty)).or_insert(index.konst);
+                *k = (*k).max(index.konst);
+            }
+            LoopTest::Fits { value, ty } => {
+                let k = self.fits.entry((value.terms, ty)).or_insert(value.konst);
+                *k = (*k).max(value.konst);
+            }
+            LoopTest::NotNegative(p) => {
+                let k = self.smallest.entry(p.terms).or_insert(p.konst);
+                *k = (*k).min(p.konst);
+            }
+            LoopTest::NameNotNegative(n) => drop(self.names.insert(n)),
+        }
+    }
+
+    fn list(self) -> Vec<LoopTest> {
+        let names = self.names.into_iter().map(LoopTest::NameNotNegative);
+        let smallest = self.smallest.into_iter().map(|(terms, konst)| LoopTest::NotNegative(Poly { terms, konst }));
+        let fits = self.fits.into_iter().map(|((terms, ty), konst)| LoopTest::Fits { value: Poly { terms, konst }, ty });
+        let below = self.below.into_iter();
+        let below = below.map(|((slice, terms, ty), konst)| LoopTest::Below { index: Poly { terms, konst }, ty, slice });
+        names.chain(smallest).chain(fits).chain(below).collect()
+    }
 }
 
 pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
@@ -192,7 +282,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let len_guards = slices_compared_by_len(inp.body, inp.loop_var, &fx);
 
     let mut plan = HoistPlan::default();
-    let mut tests: BTreeMap<(String, Vec<Term>), i64> = BTreeMap::new();
+    let mut tests = Tests::default();
     for a in accesses {
         if dup.contains(&a.span) || (inp.done)(&a.span) {
             continue;
@@ -207,23 +297,31 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
             let guarded_by_len = len_guards.contains(&a.slice);
             // `if i + 1 < n { xs[i + 1] }` fails the test, `xs[3 * i + 1]` belongs to step `i` like `xs[3 * i]`.
             let step = a.index.terms.iter().find(|t| t.vars.iter().any(|v| v == inp.loop_var));
-            let step = step.map_or(0, |t| if t.vars.len() == 1 { t.coef } else { i64::MAX });
+            let step = step.map_or(0, |t| if t.vars.len() == 1 { t.coef } else { i64::MAX * t.coef.signum() });
             let offset = a.index.konst - (a.lanes - 1);
             let offset_under_guard = a.conditional && offset > 0 && offset >= step;
-            if has_loop || guarded_by_len || offset_under_guard {
+            // `if i > 0 { xs[i - 1] }` fails it too. `xs[n - 1 - i]` only runs the other way.
+            let behind_guard = a.conditional && step >= 0 && a.index.minus(a.lanes - 1).subtracts();
+            if has_loop || guarded_by_len || offset_under_guard || behind_guard {
                 continue;
             }
         }
-        let k = tests.entry((a.slice.clone(), a.index.terms.clone())).or_insert(0);
-        *k = (*k).max(a.index.konst);
-        plan.fits.extend(a.fits);
+        let first = a.index.minus(a.lanes - 1);
+        if first.subtracts() {
+            tests.add(LoopTest::NotNegative(first));
+        }
+        tests.add(LoopTest::Below { index: a.index.clone(), ty: a.ty, slice: a.slice.clone() });
+        if a.cover.subtracts {
+            // A name that cancels out is in no other test.
+            let signed = |n: &String| n != inp.loop_var && (inp.int_type_of)(n).is_none_or(IntTy::is_signed);
+            a.cover.names.into_iter().filter(signed).for_each(|n| tests.add(LoopTest::NameNotNegative(n)));
+        }
+        a.cover.tests.into_iter().for_each(|t| tests.add(t));
+        plan.fits.extend(a.cover.fits);
         plan.spans.insert(a.span, HoistCheck { slice: a.slice, loop_var: inp.loop_var.to_string(), index: a.index, lanes: a.lanes });
     }
-    plan.checks = tests
-        .into_iter()
-        .map(|((slice, terms), konst)| HoistCheck { slice, loop_var: inp.loop_var.to_string(), index: Poly { terms, konst }, lanes: 1 })
-        .collect();
-    (!plan.checks.is_empty()).then_some(plan)
+    plan.tests = tests.list();
+    (!plan.spans.is_empty()).then_some(plan)
 }
 
 struct Scanner<'a> {
@@ -274,7 +372,7 @@ impl<'a> Scanner<'a> {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
             Stmt::Let { is_mut, name, value, .. } => {
                 self.expr(value);
-                let index = if *is_mut { None } else { self.index_poly(value) };
+                let index = if *is_mut { None } else { self.index_poly(value, self.lets.len(), false) };
                 self.lets.push(Local { name, index, value: Some(value) });
             }
             Stmt::Assign { target, value, .. } => {
@@ -425,58 +523,123 @@ impl<'a> Scanner<'a> {
         if !self.inp.arrays.contains(s) || self.fx.bound.contains(s) || self.fx.resized.contains(s) {
             return;
         }
-        if let Some(index) = self.index_poly(at).and_then(|p| p.add(&Poly::lit(lanes - 1)?)) {
-            let mut fits = Vec::new();
-            self.parts_that_fit(at, self.lets.len(), &mut fits);
-            self.accesses.push(Access { slice: s.clone(), span, index, lanes, fits, conditional: self.conditional });
+        let scope = self.lets.len();
+        let Some(index) = self.index_poly(at, scope, false).and_then(|p| p.add(&Poly::lit(lanes - 1)?)) else { return };
+        if index.terms.is_empty() && index.konst < lanes - 1 {
+            return;
+        }
+        let mut cover = Cover::default();
+        let ty = self.type_of(at, scope);
+        if (index.terms.is_empty() || ty.is_some()) && self.cover(at, scope, true, &mut cover).is_some() {
+            self.accesses.push(Access { slice: s.clone(), span, index, ty, lanes, cover, conditional: self.conditional });
         }
     }
 
-    /// The index as a polynomial over the loop variable and names the body leaves alone.
-    fn index_poly(&self, e: &Expr) -> Option<Poly> {
+    /// The value of `e` as a polynomial over the loop variable and names the body leaves alone, as long as
+    /// no step of it leaves its type; `cover` lists the tests for that. `scope` is how many of `lets` the
+    /// expression sees. Under a cast (`cast`) every name must be known to be an integer.
+    fn index_poly(&self, e: &Expr, scope: usize, cast: bool) -> Option<Poly> {
         match &e.kind {
             ExprKind::Int(n) => Poly::lit(i64::try_from(*n).ok()?),
             ExprKind::Ident(n) => {
-                if let Some(l) = self.lets.iter().rev().find(|l| l.name == n) {
-                    return l.index.clone();
+                if let Some(at) = self.let_at(n, scope) {
+                    // Its own value says whether it is an integer.
+                    return if cast { self.index_poly(self.lets[at].value?, at, true).and(self.lets[at].index.clone()) } else { self.lets[at].index.clone() };
                 }
-                let fixed = n == self.inp.loop_var || !(self.fx.bound.contains(n) || self.fx.written.contains(n));
-                fixed.then(|| Poly::var(n))
+                if n == self.inp.loop_var {
+                    return Some(Poly::var(n));
+                }
+                let fixed = !(self.fx.bound.contains(n) || self.fx.written.contains(n));
+                (fixed && (!cast || (self.inp.int_type_of)(n).is_some())).then(|| Poly::var(n))
             }
-            ExprKind::Binary(BinOp::Add, l, r) => self.index_poly(l)?.add(&self.index_poly(r)?),
-            ExprKind::Binary(BinOp::Mul, l, r) => self.index_poly(l)?.mul(&self.index_poly(r)?),
-            // Only while no bit is lost, which `__smp_index_fits` tests for the largest index.
+            ExprKind::Binary(BinOp::Add, l, r) => self.index_poly(l, scope, cast)?.add(&self.index_poly(r, scope, cast)?),
+            ExprKind::Binary(BinOp::Sub, l, r) => self.index_poly(l, scope, cast)?.sub(&self.index_poly(r, scope, cast)?),
+            ExprKind::Binary(BinOp::Mul, l, r) => self.index_poly(l, scope, cast)?.mul(&self.index_poly(r, scope, cast)?),
             ExprKind::Binary(BinOp::Shl, l, r) => match r.kind {
-                ExprKind::Int(k @ 0..=30) => self.index_poly(l)?.mul(&Poly::lit(1 << k)?),
+                ExprKind::Int(k @ 0..=30) => {
+                    let l = self.index_poly(l, scope, cast)?;
+                    // The type of a literal is not known here, so neither are the bits it loses.
+                    if l.terms.is_empty() { None } else { l.mul(&Poly::lit(1 << k)?) }
+                }
                 _ => None,
             },
+            ExprKind::Cast(x, TypeExpr::Named(t, args)) if args.is_empty() && IntTy::named(t).is_some() => {
+                self.index_poly(x, scope, true).filter(|p| !p.terms.is_empty())
+            }
             _ => None,
         }
     }
 
-    /// The operators in `e` whose result is no larger than `e`: every name in an index is non-negative
-    /// once the test before the loop passed. `scope` is how many of `lets` the expression sees.
-    fn parts_that_fit(&self, e: &Expr, scope: usize, out: &mut Vec<(usize, usize)>) {
+    fn let_at(&self, name: &str, scope: usize) -> Option<usize> {
+        self.lets[..scope].iter().rposition(|l| l.name == name)
+    }
+
+    /// Something with the type of `e`; nothing for literals.
+    fn type_of(&self, e: &Expr, scope: usize) -> Option<OfType> {
         match &e.kind {
-            ExprKind::Binary(op @ (BinOp::Add | BinOp::Mul), l, r) => {
-                out.push((e.span.start, e.span.end));
-                for (part, other) in [(l, r), (r, l)] {
-                    // `(a + b) * c` is smaller than `a + b` when `c` is zero.
-                    if *op == BinOp::Add || matches!(other.kind, ExprKind::Int(n) if n > 0) {
-                        self.parts_that_fit(part, scope, out);
-                    }
-                }
-            }
-            ExprKind::Binary(BinOp::Shl, l, _) => self.parts_that_fit(l, scope, out),
-            ExprKind::Ident(n) => {
-                if let Some(at) = self.lets[..scope].iter().rposition(|l| l.name == n) {
-                    if let Some(value) = self.lets[at].value {
-                        self.parts_that_fit(value, at, out);
-                    }
-                }
-            }
-            _ => {}
+            ExprKind::Ident(n) => match self.let_at(n, scope) {
+                Some(at) => self.type_of(self.lets[at].value?, at),
+                None => Some(OfType::Var(n.clone())),
+            },
+            ExprKind::Binary(BinOp::Shl, l, _) => self.type_of(l, scope),
+            ExprKind::Binary(_, l, r) => self.type_of(l, scope).or_else(|| self.type_of(r, scope)),
+            ExprKind::Cast(_, TypeExpr::Named(t, _)) => Some(OfType::Named(t.clone())),
+            _ => None,
         }
+    }
+
+    /// Collects what makes every step of `e` keep its value: the result of each operator and each cast is
+    /// at least zero and fits its type. `bounded` says that `e` is no larger than something that has been
+    /// tested to fit the same type; no part of a sum is larger than the sum when none is below zero.
+    fn cover(&self, e: &Expr, scope: usize, bounded: bool, out: &mut Cover) -> Option<()> {
+        let span = (e.span.start, e.span.end);
+        let ExprKind::Binary(op, l, r) = &e.kind else {
+            return match &e.kind {
+                ExprKind::Ident(n) => match self.let_at(n, scope) {
+                    Some(at) => self.cover(self.lets[at].value?, at, bounded, out),
+                    None => {
+                        out.names.insert(n.clone());
+                        Some(())
+                    }
+                },
+                ExprKind::Cast(x, _) => {
+                    if !bounded {
+                        out.tests.push(self.fits(e, scope)?);
+                    }
+                    self.cover(x, scope, false, out)
+                }
+                _ => Some(()),
+            };
+        };
+        if self.index_poly(e, scope, false)?.terms.is_empty() && self.type_of(e, scope).is_none() {
+            // Literals only: rustc works them out.
+            return Some(());
+        }
+        if *op == BinOp::Sub {
+            // No larger than its left side.
+            out.tests.push(LoopTest::NotNegative(self.index_poly(e, scope, false)?));
+            out.subtracts = true;
+            out.fits.push(span);
+            self.cover(l, scope, false, out)?;
+            return self.cover(r, scope, true, out);
+        }
+        if !bounded {
+            out.tests.push(self.fits(e, scope)?);
+        }
+        if *op == BinOp::Shl {
+            return self.cover(l, scope, true, out);
+        }
+        out.fits.push(span);
+        for (part, other) in [(l, r), (r, l)] {
+            // `(a + b) * c` is smaller than `a + b` when `c` is zero.
+            let part_is_less = *op == BinOp::Add || matches!(other.kind, ExprKind::Int(n) if n > 0);
+            self.cover(part, scope, part_is_less, out)?;
+        }
+        Some(())
+    }
+
+    fn fits(&self, e: &Expr, scope: usize) -> Option<LoopTest> {
+        Some(LoopTest::Fits { value: self.index_poly(e, scope, false)?, ty: self.type_of(e, scope)? })
     }
 }
 

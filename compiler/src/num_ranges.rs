@@ -281,9 +281,13 @@ impl NumEnv {
         self.vars.iter().rev().find(|v| v.name == name)
     }
 
-    /// The declared or inferred integer type of a variable.
+    /// The declared or inferred integer type of a variable or a constant.
     pub fn int_type_of(&self, name: &str) -> Option<IntTy> {
-        match self.num_of(&self.var(name)?.ty) {
+        let num = match self.var(name) {
+            Some(v) => self.num_of(&v.ty),
+            None => self.num_of(&Ty::Known(self.sigs.consts.get(name)?.clone())),
+        };
+        match num {
             Num::Int { ty, .. } => ty,
             _ => None,
         }
