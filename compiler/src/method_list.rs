@@ -10,8 +10,11 @@ fn groups() -> impl Iterator<Item = &'static Methods> {
 /// One line per type: the names with the same signature stand together before it.
 pub fn method_list() -> String {
     let mut out = String::new();
-    for m in groups() {
+    for m in groups().filter(|m| m.rows.len() + m.statics.len() > 0) {
+        let vectors: Vec<&str> =
+            VECTORS.iter().filter(|v| v.groups.iter().any(|g| m.on.split('[').next() == Some(g))).map(|v| v.name).collect();
         let on = match m.on {
+            _ if !vectors.is_empty() => format!("`{}`", vectors.join(" ")),
             "*" => "every type but slices".to_string(),
             "sized" => "`int` and `float` but `usize` and `isize`".to_string(),
             "Self" => "a struct with `..rest`".to_string(),

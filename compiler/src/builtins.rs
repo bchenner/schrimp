@@ -3,16 +3,19 @@
 //!
 //! Every row is a Schrimp signature, so adding a builtin is one line:
 //! - two rows with the same name and another number of parameters are two ways to call it;
-//! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver;
+//! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver. The comment on
+//!   `METHODS` has the other names that only stand here;
 //! - `[T: Clone]` says what a type argument must be able to do, also one of the receiver: `fn sort[T: Sort]()`.
-//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect` and `Places`, see `abilities.rs`;
-//! - `Any` is a value the type checker does not look at (closures, borrowed Rust types, values that
-//!   codegen casts to the right type).
+//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect`, `Places`, `Key` and `Item`, see
+//!   `abilities.rs`;
+//! - `Any` is a value the type checker does not look at (closures of the functions for threads and the GPU,
+//!   values that codegen casts to the right type).
 //!
 //! Everything reachable from user code in `runtime_prelude.rs` must have a row: a method that is
 //! missing here is reported as undefined. The tests in `typeck.rs` check that, and that rustc
 //! accepts a call of every row. A row with a parameter that only takes a closure, a `mut` slice or a
-//! Rust string needs a call written by hand there.
+//! Rust string needs a call written by hand there. `scripts/fuzz-check-rustc.mjs --methods` calls every
+//! method on every kind of receiver, and `smp query methods` prints the list that SPEC.md has.
 
 /// Where a function may be called.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

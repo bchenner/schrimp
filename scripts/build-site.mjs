@@ -596,7 +596,7 @@ ${renderTopbar('home', false)}
         <p class="hero-lead"><strong>Schrimp</strong> is a programming language engineered for <strong>off-the-shelf AI models</strong> — skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, formal SMT and Lean 4 proofs, and built-in capability security.</p>
         <div class="hero-ctas">
           <a class="btn btn-primary btn-lg" href="/docs/">Read the Docs <span class="arrow" aria-hidden="true">→</span></a>
-          <a class="btn btn-secondary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.7 AI Spec <span class="btn-meta">(~7.5k tokens)</span></a>
+          <a class="btn btn-secondary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.7 AI Spec <span class="btn-meta">(~17k tokens)</span></a>
         </div>
         <div class="hero-links">
           <a href="/agents.md">/agents.md</a>
@@ -833,7 +833,7 @@ function buildDocsSite(researchTracks) {
       title: 'Schrimp v0.7 Language Specification (.smp)',
       navLabel: 'v0.7 Language Spec',
       section: 'spec',
-      description: 'Compact ~7.5k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
+      description: 'Compact ~17k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
     },
@@ -1018,7 +1018,7 @@ ${SEARCH_MODAL}
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, embedded SMT/Z3/Lean 4 formal verification, and built-in capability security.
 
 ## Primary AI Agent Endpoints
-- [Schrimp v0.7 Spec (Raw Markdown, ~7.5k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+- [Schrimp v0.7 Spec (Raw Markdown, ~17k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
 - [Universal Agent Operating Manual (AGENTS.md)](https://schrimp.pages.dev/agents.md): Turnkey inner loop, anti-reward-hacking guardrails, and CLI checklist for Claude, Codex, Gemini, and OpenCode.
 - [Core Schrimp Authoring Skill (SKILL.md)](https://schrimp.pages.dev/skill.md): On-demand MVS ownership, @verify(bounds, arith)/@total, while inv/decreases, ghost/@lemma, PCC bundles, DST, FFI, and diagnostic repair guide.
 - [3-Tier GPU Kernel Skill (skill-gpu.md)](https://schrimp.pages.dev/skill-gpu.md): @shared_tile, Tex2D, @soa, @diff AD, plane_* subgroups, gpu_graph, and PTX/MSL/WGSL guide.
