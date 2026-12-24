@@ -237,8 +237,8 @@ pub const OPAQUE_TYPES: &[&str] = &[
     "Tile", "SharedTile", "Shared", "Cap", "Scope", "Fence", "atomic", "AtomicU32", "AtomicI32",
 ];
 
-/// Binary operators of runtime types, both sides and the result of the same type. Types that are not
-/// listed here are not checked.
+/// Binary operators of runtime types, both sides and the result of the same type. Types of `TYPES` that
+/// are not listed here have none, and no runtime type has `-x`, `!x`, `&`, `|` or `^`.
 pub const OPERATORS: &[(&str, &str)] = &[
     ("Vec2", "+-*"), ("Vec3", "+-*"), ("Vec4", "+-*"), ("Vec2u", ""), ("Vec3u", ""),
     ("F32x4", ""), ("F64x2", ""), ("I32x4", ""), ("U32x4", ""), ("I16x8", ""), ("U8x16", ""),

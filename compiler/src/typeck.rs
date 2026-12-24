@@ -37,7 +37,7 @@ pub const LITERAL_RANGE: &str = "TYP006";
 pub const MISSING_FIELD: &str = "TYP007";
 pub const MISSING_ARM: &str = "TYP008";
 pub const NO_TYPE: &str = "TYP009";
-pub const NO_ABILITY: &str = "TYP010";
+pub const NO_ABILITY: &str = "TYP013";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -2111,12 +2111,22 @@ impl<'w> Checker<'w> {
             }
             UnOp::Not => is_plain(&seen) && seen != Ty::Bool || matches!(seen, Ty::Float(_) | Ty::AnyFloat),
         };
-        if bad || self.is_user_type(&seen) {
+        if bad || self.is_user_type(&seen) || self.operators(&seen).is_some() {
             let sign = if op == UnOp::Neg { "-" } else { "!" };
             self.report(BAD_OPERAND, format!("cannot use `{}` on `{}`", sign, self.deep(&seen)), span, "the type has no such operator");
             return Ty::Unknown;
         }
         t
+    }
+
+    /// The binary operators of a runtime type. In a `gpu fn` WGSL decides.
+    fn operators(&self, t: &Ty) -> Option<&'static str> {
+        match t {
+            Ty::Named(n, _) if !self.gpu && !self.is_user_type(t) && runtime_type_args(n).is_some() => {
+                Some(builtins::OPERATORS.iter().find(|(o, _)| o == n).map_or("", |(_, ops)| *ops))
+            }
+            _ => None,
+        }
     }
 
     fn is_user_type(&self, t: &Ty) -> bool {
@@ -2188,10 +2198,6 @@ impl<'w> Checker<'w> {
     /// `+ - * / %` and their assignment forms. `None` after a report.
     fn arithmetic(&mut self, op: BinOp, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) -> Option<Ty> {
         let (a, b) = (self.seen(l.1), self.seen(r.1));
-        let listed = |t: &Ty| match t {
-            Ty::Named(n, _) => builtins::OPERATORS.iter().find(|(o, _)| o == n).map(|(_, ops)| *ops),
-            _ => None,
-        };
         let ok = match (&a, &b) {
             _ if is_number(&a) && is_number(&b) => {
                 let ok = self.unify(l.1, r.1);
@@ -2209,9 +2215,8 @@ impl<'w> Checker<'w> {
             // The right side can be a borrowed `str`, which `+` takes.
             (Ty::Str, Ty::Str | Ty::Unknown) if op == BinOp::Add => return Some(Ty::Str),
             _ if is_plain(&a) || self.is_user_type(&a) => false,
-            _ if is_number(&a) => !is_plain(&b) && !self.is_user_type(&b) && (self.gpu || listed(&b).is_none()),
-            _ if self.gpu => true,
-            _ => match listed(&a) {
+            _ if is_number(&a) => !is_plain(&b) && !self.is_user_type(&b) && self.operators(&b).is_none(),
+            _ => match self.operators(&a) {
                 Some(ops) if a == b && ops.contains(op.as_str()) => return Some(a),
                 Some(_) => matches!(b, Ty::Unknown | Ty::Never | Ty::Param(_)),
                 None => true,
@@ -2255,7 +2260,7 @@ impl<'w> Checker<'w> {
                 || (is_plain(t) && *t != Ty::Bool)
                 || c.is_user_type(t)
                 || c.is_param(t)
-                || (!c.gpu && matches!(t, Ty::Named(n, _) if builtins::OPERATORS.iter().any(|(o, _)| o == n)))
+                || c.operators(t).is_some()
         };
         let known = |t: &Ty| *t == Ty::Bool || is_number(t);
         let ok = !no_bits(self, &a) && !no_bits(self, &b) && (!known(&a) || !known(&b) || self.unify(l.1, r.1));
@@ -3293,7 +3298,8 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
                 left.iter().for_each(|i| out[*i].1 = Some(found.remove(i).unwrap_or_default()));
                 return out;
             }
-            left.retain(|i| !found.contains_key(i));
+            // A function that has only borrow errors stays: its types are fine.
+            left.retain(|i| found.get(i).is_none_or(|c| c.iter().all(of_borrows)));
         }
         panic!("rustc finds new type errors every time");
     }
@@ -3375,7 +3381,7 @@ pub fn h30(move c: Cell, move d: Cell) i64 {
             (Can::Default, "Default"),
             (Can::Inspect, "SmpInspect"),
         ];
-        let mut code = CORE_RUNTIME_PRELUDE.to_string();
+        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
         for (i, (_, bound)) in traits.iter().enumerate() {
             code.push_str(&format!("\nfn __can{}<T: {}>() {{}}", i, bound));
         }

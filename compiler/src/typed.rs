@@ -156,7 +156,7 @@ impl Types<'_> {
             Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Bool => true,
             Ty::Vec(t) | Ty::Option(t) => self.is_plain(t),
             Ty::Result(t, e) => self.is_plain(t) && self.is_plain(e),
-            Ty::Named(n, args) if args.is_empty() => simd_type(n).is_some(),
+            Ty::Named(n, args) if args.is_empty() && simd_type(n).is_some() => true,
             // Other types of the runtime may borrow.
             Ty::Named(n, args) => (self.own.contains(n) || n == "DetMap" || n == "FastDetMap") && args.iter().all(|t| self.is_plain(t)),
             _ => false,
@@ -181,6 +181,11 @@ impl Types<'_> {
             return None;
         }
         ty.written(self.complete)
+    }
+
+    /// A number that nothing fixes. rustc must know its type before a method is called on it.
+    fn is_open(&self, e: &Expr) -> bool {
+        matches!(self.of.get(&(e.span.start, e.span.end)), Some(Ty::AnyInt | Ty::AnyFloat))
     }
 
     fn cast(&self, e: &mut Expr) {
@@ -254,7 +259,7 @@ impl Types<'_> {
                     // The program may leave `mut` out.
                     args[0].mode = ParamMode::Mut;
                 }
-                if is_bare(receiver) {
+                if is_bare(receiver) || self.is_open(receiver) && !matches!(receiver.kind, ExprKind::Ident(_)) {
                     self.cast(receiver);
                 }
                 args.iter_mut().for_each(|a| self.expr(&mut a.expr));
@@ -282,6 +287,10 @@ impl Types<'_> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
+                // An arm may give it a name and call a method on that.
+                if self.is_open(scrutinee) && arms.iter().any(|a| matches!(a.pattern, Pattern::Ident(_))) {
+                    self.cast(scrutinee);
+                }
                 arms.iter_mut().for_each(|a| self.expr(&mut a.body));
             }
             ExprKind::Supervise { body, on_err } => {

@@ -13,7 +13,7 @@
 - [x] **Strict ≤35 hard-keyword budget with contextual keywords** (`out`, `cap`, `req`, `ens`, `inv`, `spec`, `sealed`, `plugin`, `interface`, `supervise`, `type`, `trait`, `impl`, `extern`, `comptime`, `loop`)
 - [x] **Dual CLI binary names (`schrimp` + 3-letter alias `smp`)** sharing one `lib.rs` crate (zero warnings)
 - [x] **Multi-file module resolution (`use mod::{sym1, sym2};`)** with cycle detection (`MOD001`) and `pub` visibility enforcement (`IMP002`, `IMP003`) *(verified in v0.3)*
-- [x] **Generics & trait-bounded polymorphism** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T`) without C++ template errors or turbofish *(verified in v0.4)*
+- [x] **Generics & trait-bounded polymorphism** (`struct Pair[A, B]`, `fn clamp_val[T: Ord + Copy](x: T, lo: T, hi: T) T`) without C++ template errors or turbofish *(verified in v0.4)*, and a call, key or operator that asks more than the type or its bounds give is an error in the `.smp` file (`TYP002`, `TYP013`) *(tests/conformance/type_abilities.smp, type_parameters.smp, cannot_do.smp)*
 - [x] **Outline-first `declare` spec skeletons** for multi-agent planning (`--outline` mode + `DEC001–008`) *(verified in v0.5 Wave 1)*
 - [x] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** with reverse byte-order surgical patching, FNV-1a staleness guard & `TST001–002` *(verified in v0.5 Wave 1)*
 - [x] **Pure sandboxed `comptime`** (fuel-bounded interpreter, zero I/O, `CMP001–006`, `sizeof`/`alignof`): integers and `f32` behave as at run time, and constants can be tables (`const T: []u32 = table();`) *(tests/conformance/comptime_tables.smp, comptime_numbers.smp, comptime_rejected.smp; random calls in scripts/fuzz-release-diff.mjs)*
@@ -28,7 +28,7 @@
 - [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`) *(tests/conformance/moved_values.smp, not_mut.smp)*
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
 - [x] **What `smp check` accepts, rustc accepts:** random typed programs in CI, and programs with one mistake made on purpose *(scripts/fuzz-check-rustc.mjs)*
-- [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T` inside structs
+- [x] **Second-class lexical borrows (`OWN004`)** — forbid storing raw borrowed slices `[]T`, views, capabilities and running jobs inside structs and enums *(tests/conformance/cannot_store.smp)*
 - [x] **Explicit `copy(x)`** for heap values (forbids silent O(N) `.clone()` spam), and `@copy` structs and enums that copy when used (`OWN005` if a field cannot) *(tests/conformance/copies.smp, copies_not_plain.smp)*
 - [x] **Built-in reactive `Signal[T]` primitive** (`.get()`, `.set()`, `.version()`) for borrow-free UI/graph state (Track 9)
 - [x] **Crash-isolated fault boundary (`supervise { ... } on_err { ... }`)** inspired by Erlang/Elixir (Track 9)

@@ -1,4 +1,4 @@
-//! reject TYP010 x24
+//! reject TYP013 x24
 mod cannot_do;
 
 struct K { a: u32, b: str }

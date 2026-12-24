@@ -1945,8 +1945,22 @@ fn check_expr_with_ghost(
         }
         ExprKind::Match { scrutinee, arms } => {
             check_expr_with_ghost(scrutinee, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            // One arm runs, so each starts with what is there before the `match`.
+            let before = env.clone();
             for a in arms {
-                check_expr_with_ghost(&a.body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+                let mut a_env = before.clone();
+                let bound = match &a.pattern {
+                    Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => Some(n),
+                    _ => None,
+                };
+                if let Some(n) = bound {
+                    a_env.remove(n);
+                }
+                check_expr_with_ghost(&a.body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, &mut a_env, active_caps, fns, linear_structs, diags);
+                // `ownership.rs` follows the other values.
+                for (name, b) in env.iter_mut().filter(|(name, b)| b.is_linear && Some(*name) != bound) {
+                    b.moved_at = b.moved_at.or(a_env.get(name).and_then(|x| x.moved_at));
+                }
             }
         }
         ExprKind::Supervise { body, on_err } => {
