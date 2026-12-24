@@ -43,7 +43,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 ## 2. Type System (Strict Local Reasoning)
 
 - **Primitives:**
-  - Integers (checked overflow by default; wrapping via `.wrap_add` etc.): `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`
+  - Integers (checked overflow by default; wrapping via `.wrapping_add(x)` etc.): `u8 u16 u32 u64 usize i8 i16 i32 i64 isize`
   - Floats: `f8e4` (FP8 E4M3), `f8e5` (FP8 E5M2), `f16`, `bf16`, `f32`, `f64`
   - Built-in CPU + GPU Vectors: `Vec2`, `Vec3`, `Vec4` (`vec2`/`vec3`/`vec4`, `.x/.y/.z/.w`, `dot2`/`dot3`/`dot4`, `len2`/`len3`, `norm2`/`norm3`, `cross3`, `mix_v3`, `clamp_v3`, `scale_v3`) + math stdlib (`floor`/`ceil`/`round`/`trunc`/`fract`/`sqrt`/`abs`/`min`/`max`/`clamp` for `f32`/`f64`, plus `sin_f32`, `cos_f32`, `tan_f32`, `pow_f32`, `exp_f32`, `log_f32`, `atan2_f32`, `smoothstep_f32`)
   - Other: `bool`, `str` (UTF-8 view), `void`
@@ -52,7 +52,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
   - `[]T` (borrowed slice), `[T;N]` (stack fixed array), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
-  - `T?` (optional; `some(v)` / `none`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`)
+  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`)
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` guarantees `0 <= i < N` statically (zero bounds check in release).
   - `View[T, [M, K], RowMajor]` / `Buf[T, Space, Shape]` carry compile-time dimensions and strides.
@@ -63,6 +63,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
 
 ---
 
