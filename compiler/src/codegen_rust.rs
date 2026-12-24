@@ -2540,7 +2540,10 @@ impl RustGen {
                 if lent_key {
                     return format!("{}.__smp_{}({})", r, method, a.join(", "));
                 }
-                if method == "len" && a.is_empty() {
+                if matches!(method.as_str(), "sum" | "product") && a.is_empty() {
+                    // Those of Rust wrap where its own overflow checks are off.
+                    format!("__smp_{}({})", method, r)
+                } else if method == "len" && a.is_empty() {
                     format!("{}.len()", r)
                 } else if method == "push" {
                     format!("{}.push({})", r, a.join(", "))

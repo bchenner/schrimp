@@ -308,6 +308,8 @@ __smp_neg_float!(f32 f64);
 #[inline(always)] fn __smp_add<T: SmpNum + std::ops::Add<Output = T>>(a: T, b: T) -> T { __smp_add_ok(&a, &b); a + b }
 #[inline(always)] fn __smp_sub<T: SmpNum + std::ops::Sub<Output = T>>(a: T, b: T) -> T { __smp_sub_ok(&a, &b); a - b }
 #[inline(always)] fn __smp_mul<T: SmpNum + std::ops::Mul<Output = T>>(a: T, b: T) -> T { __smp_mul_ok(&a, &b); a * b }
+#[inline(always)] fn __smp_sum<T: SmpNum + std::ops::Add<Output = T> + std::iter::Sum + Copy, B: std::borrow::Borrow<T>>(it: impl Iterator<Item = B>) -> T { it.fold(std::iter::empty::<T>().sum(), |a, b| __smp_add(a, *b.borrow())) }
+#[inline(always)] fn __smp_product<T: SmpNum + std::ops::Mul<Output = T> + std::iter::Product + Copy, B: std::borrow::Borrow<T>>(it: impl Iterator<Item = B>) -> T { it.fold(std::iter::empty::<T>().product(), |a, b| __smp_mul(a, *b.borrow())) }
 #[inline(always)] fn __smp_neg<T: SmpNeg + std::ops::Neg<Output = T>>(a: T) -> T { __smp_neg_ok(&a); -a }
 
 // A look at the numbers of a loop before it runs (`measured_loops.rs`): between which bounds they stay, as

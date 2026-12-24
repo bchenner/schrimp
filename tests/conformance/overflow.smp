@@ -256,3 +256,16 @@ pub fn of_a_generic_call(x: i32) i32 { ret same(x).abs() + 1; }
 //= of_a_closure(3) -> 2187
 //= of_a_closure(100) -> trap
 pub fn of_a_closure(x: i32) i32 { let f = |v| v.pow(7); ret f(x); }
+
+// ---- what an iterator adds up ----
+//= total([1, 2, 3]) -> 6
+//= total([]) -> 0
+//= total([4294967295, 1]) -> trap
+pub fn total(xs: []u32) u32 { let s: u32 = xs.iter().sum(); ret s; }
+//= product_of_squares([2, 3]) -> 36
+//= product_of_squares([]) -> 1
+//= product_of_squares([200, 200]) -> 1600000000
+//= product_of_squares([200, 300]) -> trap
+pub fn product_of_squares(xs: []i32) i32 { ret xs.iter().map(|x| x * x).product(); }
+//= total_f32([0.5, 0.25]) -> 0.75
+pub fn total_f32(xs: []f32) f32 { ret xs.iter().sum(); }

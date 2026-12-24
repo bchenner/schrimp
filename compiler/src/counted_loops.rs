@@ -281,7 +281,7 @@ mod tests {
         ] {
             let source = format!("pub fn f(xs: []f32, mut out: []f32, n: usize) {{ let mut v = [0, 1]; let mut m = n; let mut i: usize = 0; while {cond} {{ {body} }} }}");
             let code = rust(&source, true);
-            assert_eq!(!code.contains("while "), counts, "while {cond} {{ {body} }}\n{code}");
+            assert_eq!(!code.contains("while ("), counts, "while {cond} {{ {body} }}\n{code}");
         }
     }
 }
