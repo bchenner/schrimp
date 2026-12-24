@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::autodiff::check_autodiff;
 use crate::codegen_rust::is_copy_value_type;
+use crate::ast_walk::{Visit, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
@@ -66,6 +67,7 @@ pub fn check_program_with_options(
 
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
+    check_gpu_numbers(prog, &mut diags);
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -2241,6 +2243,61 @@ fn check_unsafe_gpu_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>
         }
         ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => check_unsafe_gpu_expr(inner, fn_name, diags),
         _ => {}
+    }
+}
+
+/// The part of a type that shader code has no number for. It would become a 32-bit one without a word, and
+/// a `[]u8` a buffer of `u32`.
+fn not_on_gpu(ty: &TypeExpr) -> Option<&str> {
+    match ty {
+        TypeExpr::Named(n, args) if args.is_empty() => {
+            let others = ["i8", "u8", "i16", "u16", "i64", "u64", "isize", "f64", "f16", "bf16", "f8e4", "f8e5"];
+            others.contains(&n.as_str()).then_some(n.as_str())
+        }
+        TypeExpr::Named(_, args) => args.iter().find_map(not_on_gpu),
+        TypeExpr::Slice(t) | TypeExpr::Option(t) => not_on_gpu(t),
+        TypeExpr::Result(t, e) => not_on_gpu(t).or_else(|| not_on_gpu(e)),
+        TypeExpr::Void => None,
+    }
+}
+
+fn check_gpu_numbers(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    struct Written(Vec<(TypeExpr, Span)>);
+    impl Visit for Written {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            if let Stmt::Let { ty: Some(ty), span, .. } = st {
+                self.0.push((ty.clone(), *span));
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Cast(_, ty) = &e.kind {
+                self.0.push((ty.clone(), e.span));
+            }
+            true
+        }
+    }
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if !f.sig.is_gpu && !f.sig.attrs.iter().any(|a| a.name == "gpu_helper") {
+            continue;
+        }
+        let mut types = Written(f.sig.params.iter().map(|p| (p.ty.clone(), p.span)).collect());
+        types.0.push((f.sig.ret.clone(), f.sig.span));
+        for a in f.sig.attrs.iter().filter(|a| a.name == "shared" || a.name == "shared_tile") {
+            types.0.extend(a.args.get(1).map(|t| (TypeExpr::Named(t.value.clone(), vec![]), a.span)));
+        }
+        walk_block(&mut types, &f.body);
+        for (ty, span) in &types.0 {
+            if let Some(n) = not_on_gpu(ty) {
+                diags.push(Diagnostic::error(
+                    "GPU012",
+                    format!("`{}` uses `{}`, which GPU code has no number for", f.sig.name, n),
+                    *span,
+                    "use `f32`, `i32`, `u32` or `usize`; pack smaller numbers into a `u32`",
+                ));
+            }
+        }
     }
 }
 
