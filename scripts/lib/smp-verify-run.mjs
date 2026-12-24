@@ -89,6 +89,7 @@ export function verifier(prog, word) {
       if (spec) throw new NoValue();
       return broken(`\`${name}[${x}]\` with length ${data.length} in \`${f.name}\``);
     };
+    const kept = (m, t, x) => (spec || inside(t, x) ? x : overflow(`${x} out of \`${m}\` as ${t}`));
     const method = (m, t, x, [y]) => {
       switch (m) {
         case 'min': return x < y ? x : y;
@@ -99,6 +100,16 @@ export function verifier(prog, word) {
         case 'saturating_add': case 'saturating_sub': {
           const s = m === 'saturating_add' ? x + y : x - y;
           return s < lowest(t) ? lowest(t) : s > highest(t, word) ? highest(t, word) : s;
+        }
+        case 'abs': return kept(m, t, x < 0n ? -x : x);
+        case 'pow': return kept(m, t, x ** y);
+        case 'next_power_of_two': { let n = 1n; while (n < x) n *= 2n; return kept(m, t, n); }
+        case 'rem_euclid': case 'div_euclid': case 'next_multiple_of': case 'div_ceil': {
+          const r = arith('%', x, y, t);
+          const rem = r < 0n ? r + (y < 0n ? -y : y) : r;
+          if (m === 'rem_euclid') return rem;
+          if (m === 'div_euclid') return (x - rem) / y;
+          return m === 'div_ceil' ? x / y + (r ? 1n : 0n) : kept(m, t, r ? x + y - r : x);
         }
         default: throw new Error(m);
       }
@@ -206,6 +217,20 @@ export function verifier(prog, word) {
         case 'cut': {
           const x = part(s.e);
           env.push({ name: s.name, ty: s.ty, arr: { data: x.data.slice(x.from, x.from + x.len) } });
+          return undefined;
+        }
+        case 'swap': {
+          if (s.a.k === 'arr') { const [a, b] = [s.a, s.b].map((x) => array(x.name, s.ty, true)); [a.data, b.data] = [b.data, a.data]; return undefined; }
+          const [a, b] = [s.a, s.b].map((x) => place(x.name, s.ty));
+          const x = a.get();
+          a.set(b.get());
+          b.set(x);
+          return undefined;
+        }
+        case 'letter': {
+          const p = place(s.name, 'u8');
+          const [x, from] = [p.get(), s.up ? 97n : 65n];
+          if (x >= from && x < from + 26n) p.set(x ^ 32n);
           return undefined;
         }
         case 'set': { const t = s.ty ?? s.e.ty; const p = place(s.name, t); const x = ev(s.e); p.set(store(s.op, p.get, x, t)); return undefined; }

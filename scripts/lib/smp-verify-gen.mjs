@@ -17,7 +17,7 @@ const SHIFTS = ['u32', 'i32', 'u64', 'i64'];
 /// `At` says nothing about its fields; `Span` promises something.
 export const STRUCTS = { At: { i: 'usize', k: 'i32' }, Span: { from: 'usize', to: 'usize' } };
 export const STRUCT_INV = { Span: (s) => s.from <= s.to };
-const PRELUDE = 'struct At { i: usize, k: i32 }\nstruct Span { from: usize, to: usize } inv from <= to\n';
+const PRELUDE = 'struct At { i: usize, k: i32 }\nstruct Span { from: usize, to: usize } inv from <= to\nfn exchange[T](mut a: T, mut b: T) { std::mem::swap(mut a, mut b); }\n';
 
 // ---- expressions ------------------------------------------------------------------------------
 
@@ -41,6 +41,15 @@ const meth = (m, x, ...args) => {
   const [y] = args;
   const min = (a, b) => (a < b ? a : b);
   const max = (a, b) => (a > b ? a : b);
+  const known = {
+    abs: () => ({ lo: 0n, hi: max(x.hi, -x.lo) }),
+    pow: () => ({ lo: x.lo < 0n ? -(max(-x.lo, x.hi) ** y.v) : x.lo ** y.v, hi: max(-x.lo, x.hi) ** y.v }),
+    rem_euclid: () => ({ lo: 0n, hi: max(-y.lo, y.hi) - 1n }),
+    next_power_of_two: () => ({ lo: 1n, hi: 2n * x.hi + 1n }),
+    next_multiple_of: () => ({ lo: x.lo, hi: x.hi + y.hi }),
+    div_ceil: () => ({ lo: 0n, hi: x.hi }),
+  }[m]?.();
+  if (known) return { k: 'meth', m, x, args, ty: x.ty, exact: [known.lo, known.hi], ...clip(x.ty, known.lo, known.hi) };
   const r = m === 'min' ? { lo: min(x.lo, y.lo), hi: min(x.hi, y.hi) } : m === 'max' ? { lo: max(x.lo, y.lo), hi: max(x.hi, y.hi) } : m === 'saturating_sub' ? { lo: 0n, hi: x.hi } : full(x.ty);
   return { k: 'meth', m, x, args, ty: x.ty, ...r };
 };
@@ -167,7 +176,7 @@ function genFn(R, cfg, name, helpers) {
     const [root, field] = x.name.split('.');
     const outer = sc.findLast((z) => z.name === root);
     const y = field ? outer?.fields?.[field] : outer;
-    return !!y && !y.struct && !!y.array === !!x.array && y.ty === x.ty && (y.kind === x.kind || ['val', 'loop', 'slice'].includes(x.kind));
+    return !!y && !y.struct && !!y.array === !!x.array && y.ty === x.ty && !!y.view === !!x.view && (y.kind === x.kind || ['val', 'loop', 'slice'].includes(x.kind));
   };
   const pickOf = (xs) => { const ys = xs.filter(meansSame); return ys.length ? R.pick(ys) : null; };
   const v = (x) => ({ k: 'var', name: x.name, ty: x.ty, lo: x.lo, hi: x.hi, lt: x.lt, le: x.le });
@@ -300,6 +309,20 @@ function genFn(R, cfg, name, helpers) {
     if (R.chance(0.4) && l.lo >= 0n && r.lo >= 0n && op !== '-') return bin(op, bin('%', l, lit(l.ty, 10)), bin('&', r, lit(l.ty, 7)));
     return meth(wraps[op], l, r);
   }
+  // A method that stops on some numbers. One that overflows does so in debug builds only, so it is written
+  // where `arith` promises that it does not.
+  function stops(ty, d) {
+    const signed = INT[ty][0];
+    const m = R.pick(!strict ? ['rem_euclid', 'div_euclid'] : signed ? ['abs', 'pow', 'rem_euclid', 'div_euclid'] : ['pow', 'rem_euclid', 'next_power_of_two', 'next_multiple_of', 'div_ceil']);
+    let x = expr(ty, d - 1);
+    const y = m === 'pow' ? lit('u32', R.int(4)) : near() ? expr(ty, 0) : R.chance(0.6) ? lit(ty, R.range(1, 9)) : meth('max', expr(ty, 0), lit(ty, 1));
+    const make = () => meth(m, x, ...(['abs', 'next_power_of_two'].includes(m) ? [] : [y]));
+    const e = make();
+    const fits = e.exact ? e.exact[0] >= lowest(ty) && e.exact[1] <= highest(ty, 32) : x.lo > lowest(ty) || y.lo > 0n;
+    if (fits || !strict || near()) return e;
+    x = signed ? bin('%', x, lit(ty, 5)) : bin('&', x, lit(ty, 3));
+    return make();
+  }
   // `l << k` or `l >> k`. The amount has a type of its own.
   function shift(right, l) {
     const width = INT[l.ty][1] || 32;
@@ -342,6 +365,7 @@ function genFn(R, cfg, name, helpers) {
     if (k < 64) return bin(R.pick(['&', '|', '^']), expr(ty, d - 1), expr(ty, d - 1));
     if (k < 74) return to(anyE(d - 1), ty);
     if (k < 80) return guarded(ty, d);
+    if (k < 84 && R.chance(0.3)) return stops(ty, d);
     if (k < 84) return meth(R.pick(['min', 'max', 'wrapping_add', 'wrapping_sub', 'wrapping_mul', 'saturating_add']), expr(ty, d - 1), expr(ty, d - 1));
     if (k < 87 && ty === 'usize') return meth('saturating_sub', expr(ty, d - 1), expr(ty, d - 1));
     if (k < 90) return shift(R.chance(0.6), expr(ty, d - 1));
@@ -506,7 +530,33 @@ function genFn(R, cfg, name, helpers) {
       t.yes();
       return { k: 'must', c: t.c };
     }
-    return k < 98 ? claim() : letStmt();
+    return k < 98 ? claim() : change() ?? letStmt();
+  }
+
+  // Something other than an assignment that puts another value into a variable.
+  function change() {
+    const trade = (x, y) => ({ k: 'swap', fn: R.pick(['std::mem::swap', 'exchange']), ty: x.ty, a: { k: x.array ? 'arr' : 'var', name: x.name, ty: x.ty }, b: { k: x.array ? 'arr' : 'var', name: y.name, ty: x.ty } });
+    const free = (x) => (x.kind === 'vec' || x.view) && !frozen.has(x.id);
+    const a = R.chance(0.5) && pickOf(arrays(free));
+    const b = a && pickOf(arrays((x) => free(x) && x.name !== a.name && x.ty === a.ty && x.kind === a.kind));
+    if (b) {
+      const [p, q] = [a, b].map(({ min, max }) => ({ min, max }));
+      const old = near();
+      for (const x of [a, b]) { written.add(x.id); if (!old) forget(x); }
+      if (!old) { Object.assign(a, q); Object.assign(b, p); }
+      return trade(a, b);
+    }
+    const plain = (f) => pickOf(mutables().filter((x) => !x.name.includes('.') && f(x)));
+    const x = plain((y) => y.ty === 'u8');
+    if (x && R.chance(0.5)) { wrote(x); return { k: 'letter', name: x.name, up: R.chance(0.4) }; }
+    const y = plain(() => true);
+    if (!y) return null;
+    const z = R.chance(0.5) && plain((u) => u.name !== y.name && u.ty === y.ty);
+    if (z) { wrote(y); wrote(z); return trade(y, z); }
+    const e = expr(y.ty, 1);
+    if (reads(e, y.name)) return null;
+    store(y, e);
+    return { k: 'set', name: y.name, op: '=', into: true, e };
   }
 
   function letStmt() {
@@ -532,6 +582,7 @@ function genFn(R, cfg, name, helpers) {
       const { e, min } = part(from, false);
       const view = from.kind === 'slice' && R.chance(0.6);
       const x = array(R.pick(ARRAYS), from.ty, view ? 'slice' : 'vec', min);
+      x.view = view;
       declare(x);
       return { k: 'cut', name: x.name, ty: x.ty, view, e };
     }
@@ -620,7 +671,7 @@ function genFn(R, cfg, name, helpers) {
   // The body of a loop may write only some variables; those are unknown when a round begins.
   function loopBody(before, n, loop, depth) {
     const wasFrozen = frozen;
-    const free = sc.flatMap(fields).filter((x) => ['mut', 'vec'].includes(x.kind) && !frozen.has(x.id));
+    const free = sc.flatMap(fields).filter((x) => (['mut', 'vec'].includes(x.kind) || x.view) && !frozen.has(x.id));
     const may = free.filter(() => R.chance(0.6));
     frozen = new Set([...frozen, ...free.filter((x) => !may.includes(x)).map((x) => x.id)]);
     const body = nested(() => block(n, loop, depth - 1), () => {
@@ -796,9 +847,11 @@ export function printVerified(prog, marks = []) {
     switch (s.k) {
       case 'let': out += `let ${s.mut ? 'mut ' : ''}${s.name}${s.bare ? '' : `: ${s.ty}`} = ${ex(s.e)};`; break;
       case 'vec': out += `let mut ${s.name}: Vec[${s.ty}] = vec_filled(${ex(s.e)}, ${ex(s.n)});`; break;
-      case 'cut': out += s.view ? `let ${s.name} = ${ex(s.e)};` : `let mut ${s.name}: Vec[${s.ty}] = copy(${ex(s.e)});`; break;
+      case 'cut': out += s.view ? `let mut ${s.name} = ${ex(s.e)};` : `let mut ${s.name}: Vec[${s.ty}] = copy(${ex(s.e)});`; break;
       case 'slet': out += `let mut ${s.name}: ${s.struct} = ${s.struct} { ${Object.keys(STRUCTS[s.struct]).map((f, i) => `${f}: ${ex(s.args[i])}`).join(', ')} };`; break;
-      case 'set': out += `${s.name} ${s.op} ${ex(s.e)};`; break;
+      case 'swap': out += `${s.fn}(mut ${s.a.name}, mut ${s.b.name});`; break;
+      case 'letter': out += `${s.name}.make_ascii_${s.up ? 'upper' : 'lower'}case();`; break;
+      case 'set': out += s.into ? `${typed(s.e)}.clone_into(mut ${s.name});` : `${s.name} ${s.op} ${ex(s.e)};`; break;
       case 'put': out += `${ex({ k: 'idx', arr: s.arr, i: s.i })} ${s.op} ${ex(s.e)};`; break;
       case 'push': out += `${s.arr}.push(${ex(s.e)});`; break;
       case 'pop': case 'clear': out += `${s.arr}.${s.k}();`; break;

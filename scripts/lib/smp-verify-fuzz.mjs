@@ -55,13 +55,19 @@ export function wellFormed(f, helpers) {
       if (s.e?.k) ex(sc, s.e);
       if (s.k === 'do') args(sc, s);
       if (s.k === 'set' && look(sc, s.name, true) !== (s.ty ?? s.e.ty)) ok = false;
+      if (s.k === 'set' && s.into && reads(s.e, s.name)) ok = false;
+      if (s.k === 'letter' && look(sc, s.name, true) !== 'u8') ok = false;
+      if (s.k === 'swap') {
+        const [a, b] = [s.a, s.b].map((x) => sc.findLast((y) => y.name === x.name));
+        if (!a || !b || a === b || a.kind !== b.kind || a.kind !== (s.a.k === 'arr' ? `[]${s.ty}` : s.ty) || !!a.view !== !!b.view || ![a, b].every((x) => x.view || x.mut)) ok = false;
+      }
       if ((s.k === 'put' || s.k === 'push') && look(sc, s.arr, true) !== `[]${s.ty ?? s.e.ty}`) ok = false;
       if ((s.k === 'pop' || s.k === 'clear') && !look(sc, s.arr, true)?.startsWith('[]')) ok = false;
       for (const [inner, last] of [[s.t, s.a], [Array.isArray(s.e) ? s.e : null], [s.body, s.b]]) if (inner) block(inside, inner, last);
       if (s.k === 'ilet') sc.push({ name: s.name, kind: s.ty });
       if (s.k === 'let') sc.push({ name: s.name, kind: s.ty, mut: s.mut });
       if (s.k === 'vec') sc.push({ name: s.name, kind: `[]${s.ty}`, mut: true });
-      if (s.k === 'cut') sc.push({ name: s.name, kind: `[]${s.ty}`, mut: !s.view });
+      if (s.k === 'cut') sc.push({ name: s.name, kind: `[]${s.ty}`, mut: !s.view, view: s.view });
       if (s.k === 'slet') sc.push({ name: s.name, kind: `struct ${s.struct}`, mut: true });
     }
     if (value) ex(sc, value);
