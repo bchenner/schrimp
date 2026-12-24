@@ -198,3 +198,24 @@ pub fn float_sum(xs: []f32) f32 { let s: f32 = xs.iter().sum(); ret s; }
 @verify(bounds, arith)
 //= negated_twice() -> 128
 pub fn negated_twice() i16 { ret -(-128); }
+// The type of a method's result.
+@verify(bounds, arith)
+//= wrapped_twice([1, 2, 3], 12) -> 3
+pub fn wrapped_twice(xs: []u32, m: usize) u32 req xs.len == 3 { ret xs[m.rem_euclid(7).rem_euclid(3)]; }
+@verify(bounds, arith)
+//= half_up(10) -> 3
+pub fn half_up(m: u64) u64 { ret m.div_ceil(3) / 2 + 1; }
+@verify(bounds, arith)
+//= half_distance(-3, 4) -> 4
+pub fn half_distance(a: i32, b: i32) u32 { ret a.abs_diff(b) / 2 + 1; }
+@verify(bounds, arith)
+//= sizes(-8) -> 33
+pub fn sizes(a: i32) u32 { ret a.unsigned_abs() / 2 + a.clone().leading_ones(); }
+@verify(bounds, arith)
+//= half_root(81) -> 5
+pub fn half_root(x: u32) u32 { ret x.isqrt() / 2 + 1; }
+@verify(bounds, arith)
+//= sign(-9) -> 0
+//= sign(0) -> 1
+//= sign(9) -> 2
+pub fn sign(x: i32) i32 { ret x.signum() + 1; }

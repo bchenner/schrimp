@@ -1,6 +1,6 @@
 //! reject BND001 x11
 //! reject DIV001 x7
-//! reject OVF001 x15
+//! reject OVF001 x17
 mod verify_false_methods;
 // Methods and library functions that change a variable or stop the program.
 
@@ -104,3 +104,8 @@ pub fn root(x: i32) i32 { ret x.isqrt(); }
 pub fn strict(x: u32) u32 { ret x.strict_add(1); }
 @verify(bounds, arith)
 pub fn sum_of(xs: Vec[u32]) u32 { let s: u32 = xs.iter().sum(); ret s; }
+// The result is a `u32`.
+@verify(bounds, arith)
+pub fn distance(a: i32, b: i32) i32 { ret a.abs_diff(b) as i32; }
+@verify(bounds, arith)
+pub fn size(a: i32) i32 { ret a.unsigned_abs() as i32; }

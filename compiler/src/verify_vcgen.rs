@@ -497,6 +497,9 @@ fn keeps_int_type(method: &str) -> bool {
         method,
         "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" | "wrapping_shl" | "wrapping_shr" | "saturating_add"
             | "saturating_sub" | "saturating_mul" | "rotate_left" | "rotate_right" | "swap_bytes" | "reverse_bits" | "abs" | "pow"
+            | "wrapping_div" | "wrapping_rem" | "wrapping_pow" | "wrapping_abs" | "saturating_div" | "saturating_pow"
+            | "saturating_abs" | "saturating_neg" | "div_euclid" | "rem_euclid" | "div_ceil" | "isqrt" | "next_power_of_two"
+            | "next_multiple_of"
     )
 }
 
@@ -2986,8 +2989,9 @@ impl<'a> VcGen<'a> {
                 let w = width(&ty);
                 let int = |t| V { ty: ty.clone(), val: Val::Int(t) };
                 let y = vals.first().map(|(a, _)| a.clone());
-                if keeps_int_type(method) || matches!(method, "min" | "max" | "clamp") {
-                    for (a, _) in vals.iter().filter(|_| !method.starts_with("rotate") && method != "pow" && !method.starts_with("wrapping_sh")) {
+                if keeps_int_type(method) || matches!(method, "min" | "max" | "clamp" | "abs_diff") {
+                    let counts = method.starts_with("rotate") || method.ends_with("pow") || method.starts_with("wrapping_sh");
+                    for (a, _) in vals.iter().filter(|_| !counts) {
                         self.unify(&a.ty, &ty);
                     }
                 }
@@ -2996,7 +3000,19 @@ impl<'a> VcGen<'a> {
                     self.method_stops(method, Some((x, w, &ys)), e, env);
                 }
                 match (method, &ys[..]) {
-                    ("count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros", []) => {
+                    ("clone", []) => return int(x.clone()),
+                    ("rem_euclid", [y]) if w.is_some_and(IntWidth::is_unsigned) => return int(fold(Term::rem(x.clone(), y.clone()))),
+                    ("div_euclid", [y]) if w.is_some_and(IntWidth::is_unsigned) => return int(fold(Term::div(x.clone(), y.clone()))),
+                    ("signum", []) => {
+                        let zero = || Term::int(0);
+                        let rest = ite(Formula::Lt(x.clone(), zero()), Term::int(-1), zero());
+                        return int(ite(Formula::Gt(x.clone(), zero()), Term::int(1), rest));
+                    }
+                    (
+                        "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" | "leading_ones" | "trailing_ones" | "ilog2"
+                        | "ilog10",
+                        [],
+                    ) => {
                         let (r, new) = self.known(format!("{method} {} {x:?}", ty.format()), method, Some(IntWidth::U32));
                         if let (Term::Var(v), true) = (&r, new) {
                             self.define(v, "bit_count", Formula::Le(r.clone(), Term::int(64)));
@@ -3011,6 +3027,12 @@ impl<'a> VcGen<'a> {
                     ("clamp", [lo, hi]) => {
                         let inner = ite(Formula::Gt(x.clone(), hi.clone()), hi.clone(), x.clone());
                         return int(ite(Formula::Lt(x.clone(), lo.clone()), lo.clone(), inner));
+                    }
+                    // The unsigned type of the same size: `i32` gives a `u32`.
+                    ("abs_diff" | "unsigned_abs", _) if w.is_some_and(|w| w != IntWidth::MathInt) => {
+                        let to = if w.is_some_and(IntWidth::is_unsigned) { ty.clone() } else { named(&ty.format().replacen('i', "u", 1)) };
+                        let (r, _) = self.known(format!("{method} {} {x:?} {ys:?}", ty.format()), method, width(&to));
+                        return V { ty: to, val: Val::Int(r) };
                     }
                     (name, _) if keeps_int_type(name) => {
                         let (r, _) = self.known(format!("{name} {} {x:?} {ys:?}", ty.format()), name, w);
