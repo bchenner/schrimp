@@ -616,8 +616,11 @@ impl<'a> Scanner<'a> {
             return Some(());
         }
         if *op == BinOp::Sub {
-            // No larger than its left side.
-            out.tests.push(LoopTest::NotNegative(self.index_poly(e, scope, false)?));
+            // No larger than its left side. What is left of `i + k - k` cannot be below zero.
+            let value = self.index_poly(e, scope, false)?;
+            if value.subtracts() {
+                out.tests.push(LoopTest::NotNegative(value));
+            }
             out.subtracts = true;
             out.fits.push(span);
             self.cover(l, scope, false, out)?;

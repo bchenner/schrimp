@@ -430,6 +430,16 @@ fn may_have_effects(e: &Expr) -> bool {
     v.0
 }
 
+/// Integer methods whose result may not fit the type, and what they were trying to do.
+fn overflowing_method(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "abs" => "negate",
+        "pow" => "multiply",
+        "next_power_of_two" | "next_multiple_of" => "add",
+        _ => return None,
+    })
+}
+
 /// What the names in scope stand for in the emitted Rust.
 #[derive(Clone, Default)]
 struct Names {
@@ -1048,6 +1058,7 @@ impl RustGen {
             let cond = self.expr_str(&c.expr);
             self.line(&format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, f.sig.name));
         }
+        self.nums.assume_reqs(f);
         if has_fast_internal {
             let fwd_args: Vec<String> = f.sig.params.iter().map(|p| p.name.clone()).collect();
             self.line(&format!(
@@ -1327,8 +1338,9 @@ impl RustGen {
     fn emit_block_body(&mut self, blk: &Block) {
         let scope = self.nums.mark();
         let names = self.names.clone();
-        for st in &blk.stmts {
+        for (i, st) in blk.stmts.iter().enumerate() {
             self.emit_stmt(st);
+            self.nums.assume_after(st, &blk.stmts[i + 1..], blk.tail.as_deref());
         }
         if let Some(tail) = &blk.tail {
             let s = self.expr_str(tail);
@@ -1460,14 +1472,19 @@ impl RustGen {
                 ..
             } => {
                 let c = self.expr_str(cond);
+                let scope = self.nums.mark();
                 self.line(&format!("if {} {{", c));
                 self.indent += 1;
+                self.nums.assume(cond, true, then_blk);
                 self.emit_block_body(then_blk);
+                self.nums.leave(scope);
                 self.indent -= 1;
                 if let Some(eb) = else_blk {
                     self.line("} else {");
                     self.indent += 1;
+                    self.nums.assume(cond, false, eb);
                     self.emit_block_body(eb);
+                    self.nums.leave(scope);
                     self.indent -= 1;
                 }
                 self.line("}");
@@ -1597,13 +1614,7 @@ impl RustGen {
     }
 
     fn param_use(&self, callee: &str, idx: usize) -> Option<ParamUse> {
-        let p = self.fn_params.get(callee)?.get(idx)?;
-        Some(match p.mode {
-            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_)) => ParamUse::WriteElements,
-            ParamMode::Mut | ParamMode::Out => ParamUse::Write,
-            ParamMode::Move => ParamUse::Take,
-            ParamMode::Read | ParamMode::Cap => ParamUse::Read,
-        })
+        self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
     }
 
     fn plan_hoist(&self, var: &str, start: &Expr, end: &Expr, inclusive: bool, body: &Block) -> Option<HoistPlan> {
@@ -2007,6 +2018,9 @@ impl RustGen {
                     format!("{{ let __v = {}; let __at = {}; {} }}", r, a[1], store)
                 } else if method == "shuffle" && a.len() == 2 {
                     format!("{}.shuffle(&{}, {})", r, a[0], a[1])
+                } else if let (Some(what), Num::Int { .. }, false) = (overflowing_method(method), self.nums.num(receiver), self.plain_arith) {
+                    // These wrap in Rust when the crate around them is built without overflow checks.
+                    format!("{}.checked_{}({}).unwrap_or_else(|| __smp_overflow(\"{}\"))", r, method, a.join(", "), what)
                 } else {
                     format!("{}.{}({})", r, method, a.join(", "))
                 }
@@ -2122,8 +2136,10 @@ impl RustGen {
                 else_blk,
             } => {
                 let mut g1 = self.sub_gen();
+                g1.nums.assume(cond, true, then_blk);
                 g1.emit_block_body(then_blk);
                 let mut g2 = self.sub_gen();
+                g2.nums.assume(cond, false, else_blk);
                 g2.emit_block_body(else_blk);
                 format!("(if {} {{ {} }} else {{ {} }})", self.expr_str(cond), g1.out.trim(), g2.out.trim())
             }

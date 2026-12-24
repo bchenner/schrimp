@@ -127,15 +127,19 @@ struct Walk {
 impl Walk {
     fn block(&mut self, b: &Block) {
         let mark = self.env.mark();
-        for st in &b.stmts {
+        for (i, st) in b.stmts.iter().enumerate() {
             match st {
                 Stmt::Let { is_ghost: true, .. } => {}
                 Stmt::Let { is_mut, name, ty, value, .. } => self.env.bind_let(name, *is_mut, ty.as_ref(), value),
-                Stmt::If { then_blk, else_blk, .. } => {
-                    self.block(then_blk);
-                    if let Some(e) = else_blk {
-                        self.block(e);
+                Stmt::If { cond, then_blk, else_blk, .. } => {
+                    for (holds, blk) in [(true, Some(then_blk)), (false, else_blk.as_ref())] {
+                        let Some(blk) = blk else { continue };
+                        let mark = self.env.mark();
+                        self.env.assume(cond, holds, blk);
+                        self.block(blk);
+                        self.env.leave(mark);
                     }
+                    self.env.assume_after(st, &b.stmts[i + 1..], b.tail.as_deref());
                 }
                 Stmt::Assign { target, op, value, span } => {
                     if let ExprKind::Ident(n) = &target.kind {

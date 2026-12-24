@@ -207,6 +207,17 @@ pub enum ParamUse {
     Take,
 }
 
+impl ParamUse {
+    pub fn of(p: &Param) -> ParamUse {
+        match p.mode {
+            ParamMode::Mut | ParamMode::Out if matches!(p.ty, TypeExpr::Slice(_)) => ParamUse::WriteElements,
+            ParamMode::Mut | ParamMode::Out => ParamUse::Write,
+            ParamMode::Move => ParamUse::Take,
+            ParamMode::Read | ParamMode::Cap => ParamUse::Read,
+        }
+    }
+}
+
 /// `(callee, i)` to the use of argument `i`; `None` for a function that is not in the program.
 pub type ParamUses<'a> = &'a dyn Fn(&str, usize) -> Option<ParamUse>;
 
