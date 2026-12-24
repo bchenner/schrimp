@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::autodiff::check_autodiff;
-use crate::codegen_rust::is_copy_value_type;
-use crate::ast_walk::{Visit, walk_block};
+use crate::codegen_rust::{is_copy_value_type, returned_slice_has_owner};
+use crate::ast_walk::{Visit, comptime_fns_called, walk_block};
 use crate::codegen_wgsl::{constants_in, wgsl_const};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Span, json_str};
@@ -69,6 +69,8 @@ pub fn check_program_with_options(
     check_gpu_constants(prog, &mut diags);
     check_gpu_numbers(prog, &mut diags);
     check_reserved_names(prog, &mut diags);
+    check_constants(prog, &mut diags);
+    check_returned_slices(prog, &mut diags);
 
     // 1. Explicit import check (ban wildcards)
     for u in &prog.uses {
@@ -2255,23 +2257,30 @@ const RUST_WORDS: &[&str] = &[
 ];
 
 fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
-    struct Names(Vec<(String, Span)>);
+    #[derive(Default)]
+    struct Names {
+        locals: Vec<(String, Span)>,
+        others: Vec<(String, Span)>,
+    }
     impl Visit for Names {
         fn stmt(&mut self, st: &Stmt) -> bool {
             match st {
-                Stmt::Let { name, name_span, .. } => self.0.push((name.clone(), *name_span)),
-                Stmt::ForRange { var, span, .. } => self.0.push((var.clone(), *span)),
+                Stmt::Let { name, name_span, .. } => self.locals.push((name.clone(), *name_span)),
+                Stmt::ForRange { var, span, .. } => self.locals.push((var.clone(), *span)),
                 _ => {}
             }
             true
         }
         fn expr(&mut self, e: &Expr) -> bool {
             match &e.kind {
-                ExprKind::Closure { params, .. } => self.0.extend(params.iter().map(|p| (p.clone(), e.span))),
+                ExprKind::Closure { params, .. } => self.locals.extend(params.iter().map(|p| (p.clone(), e.span))),
                 ExprKind::Match { arms, .. } => {
                     for a in arms {
-                        if let Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } = &a.pattern {
-                            self.0.push((n.clone(), a.span));
+                        match &a.pattern {
+                            // The name of a constant is compared with it.
+                            Pattern::Ident(n) => self.others.push((n.clone(), a.span)),
+                            Pattern::EnumVariant { bind: Some(n), .. } => self.locals.push((n.clone(), a.span)),
+                            _ => {}
                         }
                     }
                 }
@@ -2280,28 +2289,38 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
             true
         }
     }
-    let mut names = Names(Vec::new());
+    let mut names = Names::default();
+    let mut consts: HashMap<&str, Span> = HashMap::new();
     for item in &prog.items {
         match item {
             Item::Fn(f) => {
-                names.0.push((f.sig.name.clone(), f.sig.span));
-                names.0.extend(f.sig.params.iter().map(|p| (p.name.clone(), p.span)));
+                names.others.push((f.sig.name.clone(), f.sig.span));
+                names.locals.extend(f.sig.params.iter().map(|p| (p.name.clone(), p.span)));
                 walk_block(&mut names, &f.body);
             }
             Item::Struct(s) => {
-                names.0.push((s.name.clone(), s.span));
-                names.0.extend(s.fields.iter().map(|f| (f.name.clone(), f.span)));
+                names.others.push((s.name.clone(), s.span));
+                names.others.extend(s.fields.iter().map(|f| (f.name.clone(), f.span)));
             }
             Item::Enum(e) => {
-                names.0.push((e.name.clone(), e.span));
-                names.0.extend(e.variants.iter().map(|v| (v.name.clone(), v.span)));
+                names.others.push((e.name.clone(), e.span));
+                names.others.extend(e.variants.iter().map(|v| (v.name.clone(), v.span)));
             }
-            Item::Const(c) => names.0.push((c.name.clone(), c.span)),
+            Item::Const(c) => {
+                names.others.push((c.name.clone(), c.span));
+                consts.insert(&c.name, c.span);
+            }
             Item::Test(t) => walk_block(&mut names, &t.body),
             Item::Declare(_) | Item::Spec(_) | Item::PluginInterface(_) | Item::ExternC { .. } => {}
         }
     }
-    for (name, span) in names.0 {
+    for (name, span) in &names.locals {
+        if let Some(at) = consts.get(name.as_str()) {
+            let msg = format!("`{}` is the name of a constant, so nothing else can have it", name);
+            diags.push(Diagnostic::error("NAM008", msg, *span, "use another name").with_secondary(*at, "the constant"));
+        }
+    }
+    for (name, span) in names.locals.into_iter().chain(names.others) {
         if RUST_WORDS.contains(&name.as_str()) {
             diags.push(Diagnostic::error(
                 "NAM007",
@@ -2310,6 +2329,92 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
                 format!("write `{}_`, for example", name),
             ));
         }
+    }
+}
+
+/// A constant is part of the program: it owns no memory, and nothing changes it.
+fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    /// The part of the type that would need memory of its own.
+    fn owned<'a>(ty: &'a TypeExpr, structs: &HashMap<&str, &'a StructDecl>, depth: usize) -> Option<&'a TypeExpr> {
+        match ty {
+            TypeExpr::Slice(t) => owned(t, structs, depth + 1),
+            TypeExpr::Named(n, _) => match n.as_str() {
+                "str" if depth == 0 => None,
+                "str" | "Vec" | "DetMap" | "FastDetMap" | "Arena" | "DenseArena" | "Signal" | "SoaVec" => Some(ty),
+                // A struct in a struct in a struct is deep enough to stop at a type that contains itself.
+                _ if depth > 8 => None,
+                _ => structs.get(n.as_str())?.fields.iter().find_map(|f| owned(&f.ty, structs, depth + 1)),
+            },
+            _ => None,
+        }
+    }
+    struct Writes<'a> {
+        consts: HashSet<&'a str>,
+        found: Vec<(String, Span)>,
+    }
+    impl Writes<'_> {
+        fn to(&mut self, e: &Expr) {
+            if let Some(n) = root_ident(e).filter(|n| self.consts.contains(n.as_str())) {
+                self.found.push((n, e.span));
+            }
+        }
+    }
+    impl Visit for Writes<'_> {
+        fn stmt(&mut self, st: &Stmt) -> bool {
+            if let Stmt::Assign { target, .. } = st {
+                self.to(target);
+            }
+            true
+        }
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &e.kind {
+                args.iter().filter(|a| a.mode == ParamMode::Mut).for_each(|a| self.to(&a.expr));
+            }
+            true
+        }
+    }
+    let mut structs = HashMap::new();
+    let mut writes = Writes { consts: HashSet::new(), found: Vec::new() };
+    for item in &prog.items {
+        match item {
+            Item::Struct(s) => drop(structs.insert(s.name.as_str(), s)),
+            Item::Const(c) => drop(writes.consts.insert(&c.name)),
+            _ => {}
+        }
+    }
+    for item in &prog.items {
+        match item {
+            Item::Const(c) => {
+                if let Some(part) = owned(&c.ty, &structs, 0) {
+                    let msg = format!("constant `{}` cannot hold a `{}`, which owns memory", c.name, part.format());
+                    diags.push(Diagnostic::error("CMP006", msg, c.span, "a table is a slice: `const T: []f32 = [1.0, 2.0];`"));
+                }
+            }
+            Item::Fn(f) => walk_block(&mut writes, &f.body),
+            Item::Test(t) => walk_block(&mut writes, &t.body),
+            _ => {}
+        }
+    }
+    for (name, span) in writes.found {
+        diags.push(Diagnostic::error("OWN003", format!("cannot change constant `{}`", name), span, "copy it first: `let mut own = copy(..);`"));
+    }
+}
+
+/// A slice is a part of something the caller has: which parameter that is must be clear from the signature.
+fn check_returned_slices(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    let called = comptime_fns_called(prog);
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if returned_slice_has_owner(&f.sig) || f.sig.is_comptime && !called.contains(&f.sig.name) {
+            continue;
+        }
+        let msg = format!("`{}` returns a `{}`, and not exactly one parameter can own it", f.sig.name, f.sig.ret.format());
+        let hint = if f.sig.is_comptime {
+            "call it in a `comptime` block or a constant, where the result becomes part of the program"
+        } else {
+            "return a `Vec[T]`, or take one slice or struct by reference only"
+        };
+        diags.push(Diagnostic::error("OWN006", msg, f.sig.span, hint));
     }
 }
 

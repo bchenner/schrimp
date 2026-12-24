@@ -257,6 +257,40 @@ pub fn total(n: usize) f32 { let v = weights(n); let mut s: f32 = 0.0; for b in 
     assert.deepEqual([uses('load_unchecked'), uses('store_unchecked')], [2, 1]);
   },
 
+  'hoist: a pixel of three or four bytes, with the size known at run time only'() {
+    const src = path.join(tmp, 'pixels.smp');
+    fs.writeFileSync(src, `mod pixels;
+pub fn gray(rgb: []u8, step: usize, mut out: []u8) req step >= 3 {
+  for i in 0..rgb.len / step {
+    if i < out.len { out[i] = (((rgb[i * step] as u32) + (rgb[i * step + 1] as u32) * 2 + (rgb[i * step + 2] as u32)) >> 2) as u8; }
+  }
+}
+pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n { out[i] = xs[i + 1]; } } }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'pixels')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'pixels/pixels.rs'), 'utf8');
+    const reads = (name) => text.match(new RegExp(`${name}\\.get_unchecked\\(`, 'g'))?.length ?? 0;
+    // The test for `xs[i + 1]` fails in every call, so a loop without it would never run.
+    assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
+  },
+
+  'comptime: what only the compiler calls is not in the output'() {
+    const src = path.join(tmp, 'tables.smp');
+    fs.writeFileSync(src, `mod tables;
+comptime fn squares(n: usize) Vec[u32] { let mut t: Vec[u32] = vec_new(); for i in 0..n { t.push((i * i) as u32); } ret t; }
+comptime fn twice(x: u32) u32 { ret x * 2; }
+const SQUARES: []u32 = squares(5);
+pub fn at(i: usize) u32 { ret twice(SQUARES[i]); }
+`);
+    const r = runSmp(['build', src, '--target=rust-module', '-o', path.join(tmp, 'tables')]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const text = fs.readFileSync(path.join(tmp, 'tables/tables.rs'), 'utf8');
+    assert.match(text, /const SQUARES: &\[u32\] = &\[0, 1, 4, 9, 16\];/);
+    assert.match(text, /fn twice\(/);
+    assert.doesNotMatch(text, /fn squares\(/);
+  },
+
   'wgsl: shifts and compound assignments, with an amount of any integer type'() {
     const src = path.join(tmp, 'gbits.smp');
     fs.writeFileSync(src, `mod gbits;

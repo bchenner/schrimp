@@ -65,7 +65,15 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **Local trait coherence:** `impl Trait for Type` must live in the module defining either `Trait` or `Type`.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded (`[T: Num]`); `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant) and `TYP001–007` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field). Only certain errors are reported: closure parameters, number types in a `gpu fn`, and types in proof code are not checked here.
+
+### Constants, Tables and `comptime`
+
+- `const N: usize = 16;`, `const NAME: str = "x";`, and tables as slices: `const PRIMES: []u32 = [2, 3, 5];`, also of slices and of structs. A table is part of the program: using it costs no allocation. Constants may use each other in any order. They own no memory (`CMP006`: no `Vec`, and `str` only as the whole constant), and nothing changes them (`OWN003`).
+- `comptime { ... }` and `const` values run in the compiler, and can call `comptime fn`s: `const CRC: []u32 = crc_table();`. They use numbers, bools, strings, structs, arrays and `Vec`s (`vec_new`, `vec_filled`, `push`, `len`, `swap`, `clear`), `if`, `match`, loops, shifts, `wrapping_add/sub/mul`, and `min max clamp abs sqrt floor ceil round trunc fract`. Without I/O, and without functions whose result differs between platforms, such as `sin`, `pow` and `exp` (`CMP001`).
+- The value is the one the same code gives at run time: integers overflow at the end of their type (`CMP005`, where run time would trap), `f32` rounds like `f32`. `usize` counts as 64 bits.
+- A run may take 100,000 steps (`CMP002`). `@comptime_fuel(N)` on the function around it, or on a `comptime fn` it calls, allows more, up to 10,000,000.
+- A `comptime fn` can be called at run time as well, unless it returns a slice of its own (`OWN006`).
 
 ### Bit Operations (CPU)
 
@@ -145,7 +153,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 ## 6. Contracts, Formal Verification Engine, Proof-Carrying Bundles & Oracles
 
 - **Pure Contracts, Loop/Struct Invariants, `decreases` & Ghost Specs (v0.7):**
-  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions).
+  - Named or unnamed `req`, `ens` (with `result` and `old(x)`), `inv` (on `while`, `for`, and `struct` definitions), and well-founded `decreases` (scalar or lexicographic tuple on `while` loops and recursive `@total` functions). Every build tests `req` at the entry of a function, and a call from a verified function that proved it goes past the test. `ens` is tested in debug builds only.
   - Zero-cost proof layer: `ghost let x = ...;`, `ghost { ... }` (`GHO001` strictly prevents ghost-to-runtime dataflow), `proof_assert(cond)` (`PAS001`), and pure `@total` `@lemma` functions (`LEM001`), all completely erased from runtime codegen.
 - **Embedded Zero-Dep `QF_UFLIA` + Interval + McCormick SMT Engine & `--solver=builtin|z3|both`:**
   - Pure-Rust Dutertre–de Moura sparse Simplex (`ExactInt` `i128` + `BigInt` overflow promotion, Farkas unsat cores, GCD/branch-and-bound) + Nieuwenhuis–Oliveras EUF + bidirectional Nelson-Oppen EUF↔LIA + McCormick bilinear cuts + MVS Passive SSA VCGen (`BND001`, `OVF001`, `DIV001`, `REQ001`, `ENS001`, `INV001–002`, `DEC001–002`, `PAS001`, `VAC001`, `TOT001`).
@@ -171,7 +179,7 @@ Memory residency is part of the type: `Host`, `Dev`, `Uni`, `Shared`, `Sym` (mul
 - **Working v0.7 CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary, embedded `QF_UFLIA` SMT solver, Salsa incremental DB + Typed Mid-IR + Register VM):**
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
-  - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (`comptime fn` / `comptime { ... }`, `sizeof`/`alignof`, zero I/O, `CMP001–005`).
+  - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (see *Constants, Tables and `comptime`*; `sizeof`/`alignof`, zero I/O, `CMP001–006`).
   - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`). An end past the slice is cut off and a negative end counts from the back. Without a step, `xs[a..b]` is a slice itself: pass it as `[]T`, also as `f(mut xs[a..b])`. Two parts of one slice in one call are `OWN001` if one is `mut`.
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
   - **Complete 3-Tier GPU Stack + Proof-Gate:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), Tier-2 `plane_*` subgroups (`GPU007`), Tier-3 `unsafe gpu` (`GPU008`), `gpu_graph` DAG (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003` + `.smt2` & zero-Mathlib `.lean` export).

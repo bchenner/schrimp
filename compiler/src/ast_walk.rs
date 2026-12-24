@@ -2,7 +2,7 @@
 //! "does this body ever do X?" is unsound the moment it skips an expression kind, so adding a new
 //! `Stmt` or `ExprKind` must fail to compile until it is handled here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 
@@ -25,6 +25,42 @@ pub fn walk_block(v: &mut dyn Visit, blk: &Block) {
     if let Some(t) = &blk.tail {
         walk_expr(v, t);
     }
+}
+
+/// The `comptime fn`s that code which runs still calls, once compile-time code is evaluated.
+pub fn comptime_fns_called(prog: &Program) -> HashSet<String> {
+    struct Called<'a> {
+        comptime: HashMap<&'a str, &'a FnDecl>,
+        found: Vec<&'a FnDecl>,
+        names: HashSet<String>,
+    }
+    impl Visit for Called<'_> {
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Ident(n) = &e.kind {
+                if let Some(f) = self.comptime.get(n.as_str()).filter(|_| !self.names.contains(n)) {
+                    self.names.insert(n.clone());
+                    self.found.push(f);
+                }
+            }
+            true
+        }
+    }
+    let mut v = Called { comptime: HashMap::new(), found: Vec::new(), names: HashSet::new() };
+    let mut blocks = Vec::new();
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) if f.sig.is_comptime => drop(v.comptime.insert(&f.sig.name, f)),
+            Item::Fn(f) => blocks.push((&f.body, &f.sig.contracts[..])),
+            Item::Test(t) => blocks.push((&t.body, &[])),
+            _ => {}
+        }
+    }
+    while let Some((body, contracts)) = blocks.pop() {
+        walk_block(&mut v, body);
+        contracts.iter().for_each(|c| walk_expr(&mut v, &c.expr));
+        blocks.extend(std::mem::take(&mut v.found).into_iter().map(|f| (&f.body, &f.sig.contracts[..])));
+    }
+    v.names
 }
 
 pub fn walk_stmt(v: &mut dyn Visit, st: &Stmt) {

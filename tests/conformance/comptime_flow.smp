@@ -28,3 +28,29 @@ comptime fn both(k: i64) i64 { if k == 0 || 10 / k > 4 { 1 } else { 2 } }
 const EARLY: i64 = early(5) * 1000 + early(1) * 100 + both(0) * 10 + both(5);
 //= early_result() -> 7212
 pub fn early_result() i64 { ret EARLY; }
+
+// A place inside a value: elements of elements, and fields.
+struct Pair { x: i64, at: Vec[i64] }
+comptime fn places() i64 {
+  let mut rows = [[1, 2], [3, 4]];
+  rows[1][0] = 7;
+  rows[0][1] *= rows[1][0];
+  let mut p = Pair { x: 2, at: rows[0] };
+  p.x += 3;
+  ret p.x * 1000 + rows[0][1] * 10 + p.at[0];
+}
+const PLACES: i64 = places();
+//= places_result() -> 5141
+pub fn places_result() i64 { ret PLACES; }
+
+comptime fn named(k: i64) i64 { ret match k { 0 => 10, 1 => 20, other => other * 100 }; }
+const NAMED: i64 = named(0) + named(1) + named(3);
+//= named_result() -> 330
+pub fn named_result() i64 { ret NAMED; }
+
+// Constants may use each other in any order.
+const LAST: i64 = FIRST + 1;
+const FIRST: i64 = comptime { MIDDLE * 2 };
+const MIDDLE: i64 = 20;
+//= any_order() -> 41
+pub fn any_order() i64 { ret LAST; }

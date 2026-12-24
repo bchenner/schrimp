@@ -205,7 +205,11 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
             // The test can fail in a correct program, which then takes the checked copy.
             // Skip accesses where that is likely, and never risk it around a nested loop.
             let guarded_by_len = len_guards.contains(&a.slice);
-            let offset_under_guard = a.conditional && a.index.konst >= a.lanes;
+            // `if i + 1 < n { xs[i + 1] }` fails the test, `xs[3 * i + 1]` belongs to step `i` like `xs[3 * i]`.
+            let step = a.index.terms.iter().find(|t| t.vars.iter().any(|v| v == inp.loop_var));
+            let step = step.map_or(0, |t| if t.vars.len() == 1 { t.coef } else { i64::MAX });
+            let offset = a.index.konst - (a.lanes - 1);
+            let offset_under_guard = a.conditional && offset > 0 && offset >= step;
             if has_loop || guarded_by_len || offset_under_guard {
                 continue;
             }

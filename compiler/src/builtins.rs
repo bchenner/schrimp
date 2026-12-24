@@ -135,7 +135,7 @@ pub const FUNCTIONS: &[FnGroup] = &[
         place: Place::Comptime,
         rows: &[
             "fn comptime_assert(cond: Any)", "fn comptime_assert(cond: Any, msg: Any)",
-            "fn size_of(t: Any) usize", "fn sizeof(t: Any) usize", "fn align_of(t: Any) usize", "fn alignof(t: Any) usize",
+            "fn size_of(t: Any) Any", "fn sizeof(t: Any) Any", "fn align_of(t: Any) Any", "fn alignof(t: Any) Any",
         ],
     },
 ];

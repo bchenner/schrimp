@@ -98,6 +98,8 @@ pub struct TypeInfo {
     /// Per function (or `test <name>`): byte range of an expression to its type. Spans of imported
     /// functions are offsets in their own file, so they only mean something together with the name.
     pub types: HashMap<String, HashMap<(usize, usize), Ty>>,
+    /// The functions, tests and constants with a report in `diags`, by the same names.
+    pub with_errors: HashSet<String>,
 }
 
 impl TypeInfo {
@@ -455,7 +457,7 @@ impl World {
     }
 }
 
-/// Checks a program whose imports are merged in and whose `comptime` code is evaluated.
+/// Checks a program whose imports are merged in.
 pub fn check_types(prog: &Program) -> TypeInfo {
     let world = World::new(prog);
     let mut info = TypeInfo::default();
@@ -463,7 +465,11 @@ pub fn check_types(prog: &Program) -> TypeInfo {
         let mut c = Checker::new(&world);
         let owner = c.item(item);
         if let Some(name) = owner {
-            info.types.insert(name, c.finish());
+            let types = c.finish();
+            if !c.diags.is_empty() {
+                info.with_errors.insert(name.clone());
+            }
+            info.types.insert(name, types);
         }
         c.diags.sort_by_key(|d| d.span.start);
         if i >= prog.imported {
@@ -701,7 +707,7 @@ impl<'w> Checker<'w> {
         }
         for (span, k, ty) in std::mem::take(&mut self.shifts) {
             if let Ty::Int(n) = self.shallow(&ty) {
-                let bits = int_type_range(&TypeExpr::Named(n.to_string(), vec![])).map_or(0, |(lo, hi)| (hi - lo).count_ones());
+                let bits = int_type_range(n).map_or(0, |(lo, hi)| (hi - lo).count_ones());
                 if !(0..i128::from(bits)).contains(&k) {
                     let msg = format!("shift amount {} is not below the width of `{}`", k, n);
                     self.report(LITERAL_RANGE, msg, span, format!("`{}` has {} bits: write 0 to {}", n, bits, bits - 1));
@@ -718,7 +724,7 @@ impl<'w> Checker<'w> {
         }
         match (&lit.value, self.shallow(&lit.ty)) {
             (LitValue::Int(v), Ty::Int(n)) => {
-                let (lo, hi) = int_type_range(&TypeExpr::Named(n.to_string(), vec![])).expect("INTS have a range");
+                let (lo, hi) = int_type_range(n).expect("INTS have a range");
                 if *v < lo || *v > hi {
                     let msg = format!("literal `{}` does not fit in `{}`", v, n);
                     self.report(LITERAL_RANGE, msg, lit.span, format!("`{}` holds {} to {}", n, lo, hi));
@@ -1300,6 +1306,7 @@ impl<'w> Checker<'w> {
             ExprKind::Block(b) => self.block(b, Some((want, site))),
             ExprKind::IfExpr { cond, then_blk, else_blk } => self.if_value(cond, then_blk, else_blk, Some((want, site))),
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, Some((want, site))),
+            ExprKind::Comptime(b) => self.comptime(b, want, site),
             _ => {
                 let t = self.infer(e);
                 if !self.fits(want, &t) {
@@ -1360,10 +1367,9 @@ impl<'w> Checker<'w> {
             ExprKind::Match { scrutinee, arms } => self.match_value(scrutinee, arms, None),
             ExprKind::Block(b) => self.block(b, None),
             ExprKind::Supervise { body, on_err } => self.supervise(body, on_err.as_ref()),
-            // Left over because its evaluation failed, or not evaluated yet.
             ExprKind::Comptime(b) => {
-                self.proof_block(b);
-                Ty::Unknown
+                let t = self.fresh(Kind::Any);
+                self.comptime(b, &t, Site::Branch)
             }
             ExprKind::Closure { params, body } => {
                 self.scopes.push(params.iter().map(|p| (p.clone(), Ty::Unknown)).collect());
@@ -1402,6 +1408,15 @@ impl<'w> Checker<'w> {
         self.ret = ret;
         self.diverged = diverged;
         r
+    }
+
+    /// Not evaluated yet. `ret` gives the value of the block.
+    fn comptime(&mut self, b: &Block, want: &Ty, site: Site) -> Ty {
+        self.in_closure(|c| {
+            c.ret = Some(want.clone());
+            c.block(b, Some((want, site)));
+        });
+        want.clone()
     }
 
     fn supervise(&mut self, body: &Block, on_err: Option<&Block>) -> Ty {

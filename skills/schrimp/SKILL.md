@@ -25,12 +25,17 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | :--- | :--- | :--- |
 | `NAM001–006` | Undefined variable / function / method / field / type / enum variant | Use the suggested name, declare it, or import it with `use mod::{name};` |
 | `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
+| `NAM008` | A parameter or local with the name of a constant | Use another name |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
 | `OWN001` | Mut aliasing (`noalias`) | Split disjoint slices or pass a single `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut` |
 | `OWN004` | Borrowed slice stored in struct | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
+| `OWN006` | A returned slice that not exactly one parameter can own | Return `Vec[T]`; call a `comptime fn` that makes a table in a `const` or `comptime` block |
+| `CMP001` | Code that cannot run in the compiler (I/O, `sin`/`pow`/`exp`, a function that is not `comptime fn`) | Mark the callee `comptime fn`, or write the values out |
+| `CMP005` | Overflow, division by zero, bad index or shift in compile-time code | The same code would trap at run time: use a wider type or `wrapping_mul` |
+| `CMP006` | A constant that owns memory (`Vec`, a struct with a `str`) | A table is a slice: `const T: []f32 = [1.0, 2.0];`, or `= make_table();` with a `comptime fn` |
 | `OWN005` | `@copy` type with a field that cannot copy (`Vec`, `str`, a struct without `@copy`) | Drop `@copy` and use `copy(x)`, or mark the inner struct `@copy` |
 | `LIN001–004` | `@linear` leak / branch / `?` | Call `consume(move x)` on every exit path before returning or using `?` |
 | `CAP001–003` | Ambient I/O or manifest cap ceiling | Pass explicit `cap io: Io` / `cap c: Clock` / `cap r: Rng` within `Schrimp.toml` |

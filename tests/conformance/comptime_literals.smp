@@ -1,0 +1,8 @@
+//! reject TYP006 x4
+mod comptime_literals;
+// Literals of compile-time code are held to their types like all others.
+const A: u8 = 256;
+comptime fn small(x: u8) u8 { ret x; }
+pub fn d() u8 { ret comptime { small(300) }; }
+pub fn e() i32 { ret comptime { shl_i32(2147483648, 1) }; }
+const TOO_FAR: u32 = comptime { let x: u32 = 1; x << 32 };

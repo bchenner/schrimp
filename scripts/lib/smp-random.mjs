@@ -45,7 +45,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -57,7 +57,29 @@ export function genProgram(R, nFns) {
   if (cfg.calls) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true));
   const fns = [];
   for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false));
-  return { cfg, helpers, fns };
+  const prog = { cfg, helpers, fns, traps: [] };
+  if (cfg.comptime) for (const h of helpers) if (runsInCompiler(h)) addCompileTimeCalls(R, prog, h);
+  return prog;
+}
+
+// The compiler gives `usize` 64 bits, because it does not know the target, and wasm gives it 32.
+function runsInCompiler(h) {
+  let usize = false;
+  JSON.stringify(h, (_, v) => { usize ||= v === 'usize' || v?.k === 'part'; return typeof v === 'bigint' ? null : v; });
+  return !usize && !h.params.some((p) => p.mut);
+}
+
+// `ret comptime { h0(3, 4) };` for calls that return. The ones that trap do not compile: see `printTraps`.
+function addCompileTimeCalls(R, prog, h) {
+  h.comptime = true;
+  const run = interpreter(prog);
+  for (let i = 0; i < 6; i++) {
+    const args = genArgs(R, h, prog.cfg);
+    const x = { k: 'call', fn: h.name, args: args.map((v, j) => ({ k: 'lit', ty: h.params[j].ty, v })), ty: h.ret };
+    const r = run(h, args);
+    if (r?.trap) prog.traps.push(x);
+    else if (r) prog.fns.push({ name: `${h.name}_folded${i}`, params: [], ret: h.ret, body: [{ k: 'ret', e: { k: 'comptime', x, ty: h.ret } }], pub: true });
+  }
 }
 
 function genFn(R, cfg, name, helpers, isHelper) {
@@ -297,6 +319,11 @@ export function genArgs(R, f, cfg) {
 
 const PREC = { '||': 1, '&&': 3, '|': 5, '^': 7, '&': 9, '==': 11, '!=': 11, '<': 13, '<=': 13, '>': 13, '>=': 13, '<<': 15, '>>': 15, '+': 17, '-': 17, '*': 19, '/': 19, '%': 19 };
 
+/// The calls that trap as constants, each of which must be the error `CMP005`.
+export function printTraps(prog) {
+  return printProgram({ ...prog, fns: [], traps: prog.traps.map((e, i) => [`TRAP${i}`, e]) });
+}
+
 /// Source text. Half of the programs leave out every pair of parentheses the grammar does not need.
 export function printProgram(prog) {
   const tight = prog.cfg.tightParens;
@@ -327,6 +354,7 @@ export function printProgram(prog) {
       case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
+      case 'comptime': return `comptime { ${ex(e.x)} }`;
       default: throw new Error(e.k);
     }
   }
@@ -354,9 +382,10 @@ export function printProgram(prog) {
   }
   const fn = (f) => {
     const ps = f.params.map((q) => `${q.mut ? 'mut ' : ''}${q.name}: ${q.slice ? '[]' : ''}${q.ty}`).join(', ');
-    return `${f.pub ? 'pub ' : ''}fn ${f.name}(${ps}) ${f.ret} {\n${f.body.map((s) => st(s, 1)).join('')}}\n`;
+    return `${f.pub ? 'pub ' : ''}${f.comptime ? 'comptime ' : ''}fn ${f.name}(${ps}) ${f.ret} {\n${f.body.map((s) => st(s, 1)).join('')}}\n`;
   };
-  return `mod fuzz;\n${[...prog.helpers, ...prog.fns].map(fn).join('\n')}`;
+  const consts = prog.traps.filter(Array.isArray).map(([name, e]) => `const ${name}: ${e.ty} = ${ex(e)};\n`);
+  return `mod fuzz;\n${[...prog.helpers, ...prog.fns].map(fn).join('\n')}${consts.join('')}`;
 }
 
 // ---- interpreter ------------------------------------------------------------------------------
@@ -431,6 +460,7 @@ export function interpreter(prog) {
         case 'ifx': return ev(e.c) ? ev(e.a) : ev(e.b);
         case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
         case 'call': step(); return run(callee(e.fn), e.args.map(ev));
+        case 'comptime': return ev(e.x);
         default: throw new Error(e.k);
       }
     };
