@@ -415,23 +415,3 @@ jobs:
           done
           echo "Independent Lean 4 kernel verified $count zero-Mathlib certificate files (0 sorry, 0 axiom)!"
           test "$count" -ge 30
-
-  # Only for one run: every f32 there is.
-  all-f32:
-    name: All f32 (${{ matrix.fns }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        fns: [f32_sin f32_cos, f32_tan f32_exp, f32_ln f32_log2, f32_asin f32_acos f32_atan2 f32_pow]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: cargo build --release --manifest-path compiler/Cargo.toml
-      - shell: bash
-        run: for f in ${{ matrix.fns }}; do SMP="$PWD/compiler/target/release/schrimp" node scripts/test-math.mjs --step=1 --only=$f || true; done
