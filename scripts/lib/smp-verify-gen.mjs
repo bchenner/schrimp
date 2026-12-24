@@ -559,7 +559,19 @@ function genFn(R, cfg, name, helpers) {
     if (!hs.length) return null;
     const h = R.pick(hs);
     const p = h.params[0];
-    const s = (name, ...args) => ({ k: 'do', fn: h.name, args: [{ k: 'arr', name, mut: true }, ...args] });
+    // While `f` may write to a variable, its other arguments cannot read it. They are made before.
+    const s = (name, ...args) => {
+      const out = [];
+      const own = args.map((e) => {
+        if (!reads(e, name)) return e;
+        const x = scalar(R.pick(SCALARS), e.ty, 'val', e);
+        if (x.name === name || args.some((y) => reads(y, x.name))) return lit(e.ty, 0);
+        declare(x);
+        out.push({ k: 'let', name: x.name, ty: x.ty, mut: false, e });
+        return v(x);
+      });
+      return [...out, { k: 'do', fn: h.name, args: [{ k: 'arr', name, mut: true }, ...own] }];
+    };
     if (p.vec) {
       const a = pickOf(arrays((x) => x.kind === 'vec' && x.ty === p.ty && !frozen.has(x.id)));
       if (!a) return null;
@@ -573,7 +585,8 @@ function genFn(R, cfg, name, helpers) {
       const a = pickOf(arrays((x) => x.kind !== 'slice' && x.ty === p.ty));
       if (a && a.min > 0 && R.chance(0.4)) {
         const { e, min } = part(a, true);
-        return min > 0 || near() ? { k: 'do', fn: h.name, args: [e, lit('usize', R.int(min + 1)), expr(p.ty, 0)] } : null;
+        const x = expr(p.ty, 0);
+        return min > 0 || near() ? { k: 'do', fn: h.name, args: [e, lit('usize', R.int(min + 1)), reads(x, a.name) ? lit(p.ty, 1) : x] } : null;
       }
       const i = a && index(a);
       return i ? s(a.name, i, expr(p.ty, 0)) : null;
@@ -743,6 +756,7 @@ export function printVerified(prog, marks = []) {
     if (!bare(e)) return ex(e);
     if (e.k === 'lit') return `(${ex(e)} as ${e.ty})`;
     const own = { k: 'typed', e };
+    if (e.k === 'match') return ex({ ...e, arms: e.arms.map(([n, a], i) => [n, i ? a : { ...own, e: a }]) });
     return ex(e.k === 'bin' ? { ...e, l: { ...own, e: e.l } } : e.k === 'neg' ? { ...e, x: { ...own, e: e.x } } : { ...e, a: { ...own, e: e.a } });
   };
   const ex = (e) => {
@@ -830,7 +844,9 @@ export function printVerified(prog, marks = []) {
   return out;
 }
 /// Only numbers without a type.
-const bare = (e) => e.k === 'lit' || (e.k === 'bin' && bare(e.l) && bare(e.r)) || (e.k === 'neg' && bare(e.x)) || (e.k === 'ifx' && bare(e.a) && bare(e.b));
+const bare = (e) => e.k === 'lit' || (e.k === 'bin' && bare(e.l) && bare(e.r)) || (e.k === 'neg' && bare(e.x)) || (e.k === 'ifx' && bare(e.a) && bare(e.b)) || (e.k === 'match' && [e.d, ...e.arms.map(([, a]) => a)].every(bare));
+/// Whether `e` reads the array or the variable `name`.
+export const reads = (e, name) => !!e && typeof e === 'object' && !(e instanceof Set) && (e.arr === name || ((e.k === 'var' || e.k === 'arr') && e.name.split('.')[0] === name) || Object.values(e).some((x) => reads(x, name)));
 const balanced = (s) => {
   let d = 0;
   for (const c of s) { if (c === '(') d++; if (c === ')' && --d < 0) return false; }

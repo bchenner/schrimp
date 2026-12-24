@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { STRUCTS, genVerified, printVerified } from './smp-verify-gen.mjs';
+import { STRUCTS, genVerified, printVerified, reads } from './smp-verify-gen.mjs';
 import { Invalid, Wrong, verifiedArgs, verifier } from './smp-verify-run.mjs';
 import { rng, smallerFn } from './smp-random.mjs';
 import { WasmModule, buildWasm, parseExports, runSmp, sameOutcome, show, showOutcome } from './smp-wasm.mjs';
@@ -43,6 +43,7 @@ export function wellFormed(f, helpers) {
   const args = (sc, e) => {
     const h = known.get(e.fn);
     if (!h || h.params.length !== e.args.length) { ok = false; return; }
+    for (const a of e.args) if (a.mut && e.args.some((b) => b !== a && reads(b, a.arr ?? a.name))) ok = false;
     e.args.forEach((a, i) => { if ((a.k === 'arr' ? look(sc, a.name, a.mut) : a.ty) !== kindOf(h.params[i]) || (h.params[i].mode === 'move' && a.k === 'var')) ok = false; ex(sc, a); });
   };
   const block = (outer, b, value) => {
