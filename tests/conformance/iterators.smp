@@ -1,0 +1,101 @@
+mod iterators;
+// Chains of iterators. `Iter[T]` gives one value at a time and `Pairs[K, V]` two.
+
+//= largest([3, 9, 2]) -> 9
+//= largest([]) -> -1
+pub fn largest(xs: []i32) i32 { ret xs.iter().max().unwrap_or(-1); }
+// A NaN is no number to compare with.
+//= smallest([3.5, NaN, 2.5]) -> 2.5
+//= smallest([NaN, 2.5, 3.5]) -> 2.5
+//= smallest([NaN]) -> NaN
+//= smallest([]) -> 0
+pub fn smallest(xs: []f32) f32 { ret xs.iter().min().unwrap_or(0.0); }
+//= greatest([3.5, NaN, 2.5]) -> 3.5
+//= greatest([-1.5, -2.5]) -> -1.5
+pub fn greatest(xs: []f64) f64 { ret xs.iter().max().unwrap_or(0.0); }
+
+//= weighted([10, 20, 30]) -> 80
+//= weighted([0, 4294967295, 1]) -> trap
+pub fn weighted(xs: []u32) u32 { ret xs.iter().enumerate().map(|i, x| (i as u32) * x).sum(); }
+//= small_total([200, 55]) -> 255
+//= small_total([200, 56]) -> trap
+pub fn small_total(xs: []u8) u8 { ret xs.iter().filter(|x| x > 0).sum(); }
+//= power_of_all([3, 4, 5]) -> 60
+//= power_of_all([100000, 100000]) -> trap
+pub fn power_of_all(xs: []i32) i32 { ret xs.iter().product(); }
+//= half_sum([1.5, 2.5]) -> 2
+pub fn half_sum(xs: []f32) f32 { ret xs.iter().map(|x| x * 0.5).sum(); }
+//= dot([1, 2, 3], [4, 5, 6]) -> 32
+//= dot([1, 2], [4, 5, 6]) -> 14
+pub fn dot(xs: []i32, ys: []i32) i32 { ret xs.iter().zip(ys.iter()).map(|x, y| x * y).sum(); }
+
+//= evens([1, 2, 3, 4]) -> 2
+pub fn evens(xs: []u32) usize { ret xs.iter().filter(|x| x % 2 == 0).count(); }
+//= digits([1, 2, 3]) -> 123
+pub fn digits(xs: []i32) i32 { ret xs.iter().fold(0, |all, x| all * 10 + x); }
+//= backwards([1, 2, 3]) -> 321
+pub fn backwards(xs: []i32) i32 { ret xs.iter().rev().fold(0, |all, x| all * 10 + x); }
+//= places_back([5, 6, 7]) -> 210
+pub fn places_back(xs: []i32) usize { ret xs.iter().enumerate().rev().fold(0, |all, i, x| all * 10 + i); }
+//= every([1, 2, 3, 4, 5], 2) -> 135
+//= every([1, 2, 3, 4, 5], 9) -> 1
+//= every([1, 2, 3, 4, 5], 0) -> trap
+pub fn every(xs: []i32, n: usize) i32 { ret xs.iter().step_by(n).fold(0, |all, x| all * 10 + x); }
+//= part([1, 2, 3, 4, 5], 1, 3) -> 234
+//= part([1, 2, 3, 4, 5], 4, 3) -> 5
+pub fn part(xs: []i32, from: usize, n: usize) i32 { ret xs.iter().skip(from).take(n).fold(0, |all, x| all * 10 + x); }
+
+//= above([4, 8, 15], 7) -> 8
+//= above([4, 8, 15], 20) -> -1
+pub fn above(xs: []i32, limit: i32) i32 { ret xs.iter().find(|x| x > limit).unwrap_or(-1); }
+//= place([4, 8, 15], 15) -> 2
+//= place([4, 8, 15], 16) -> 99
+pub fn place(xs: []i32, y: i32) usize { ret xs.iter().position(|x| x == y).unwrap_or(99); }
+//= second([4, 8]) -> 8
+//= second([4]) -> -1
+pub fn second(xs: []i32) i32 { ret xs.iter().nth(1).unwrap_or(-1); }
+//= last_one([4, 8]) -> 8
+pub fn last_one(xs: []i32) i32 { ret xs.iter().rev().nth(0).unwrap_or(-1); }
+//= any_negative([1, -2]) -> true
+//= any_negative([1, 2]) -> false
+pub fn any_negative(xs: []i32) bool { ret xs.iter().any(|x| x < 0); }
+//= all_in_place([0, 1, 2]) -> true
+//= all_in_place([0, 2, 1]) -> false
+pub fn all_in_place(xs: []usize) bool { ret xs.iter().enumerate().all(|i, x| i == x); }
+
+// A list from a chain, for a variable and for a loop.
+//= collected([1, 2, 3]) -> 642
+pub fn collected(xs: []i32) i32 { let ys: Vec[i32] = xs.iter().map(|x| x * 2).collect(); ys.iter().rev().fold(0, |all, x| all * 10 + x) }
+//= looped([1, 2, 3]) -> 5
+pub fn looped(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter().filter(|x| x > 1).collect() { s += x; } ret s; }
+//= pushed([3, 1, 2]) -> 4
+pub fn pushed(xs: []i32) i32 { let mut seen: Vec[i32] = vec_new(); for x in xs { if !seen.iter().any(|y| y < x) { seen.push(x); } } ret seen.iter().sum(); }
+//= changed([1, 2, 3]) -> void; xs=[3, 4, 5]
+pub fn changed(mut xs: []i32) { let all: i32 = xs.iter().sum(); let ys = xs.iter().map(|x| all - x).rev().collect(); for i in 0..xs.len { xs[i] = ys[i]; } }
+
+// A part of a list can be the value of a chain too.
+//= largest_step([1, 5, 2, 9]) -> 7
+//= largest_step([1]) -> 0
+pub fn largest_step(xs: []i32) i32 { ret xs.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0); }
+//= best_pair([1, 2, 3, 4, 5]) -> 7
+pub fn best_pair(xs: []i32) i32 { ret xs.chunks(2).map(|c| c.iter().sum()).max().unwrap_or(0); }
+//= rows([1, 2, 3, 4, 5], 2) -> 3
+//= rows([1, 2, 3, 4, 5], 0) -> trap
+pub fn rows(xs: []i32, n: usize) usize { ret xs.chunks(n).count(); }
+//= whole_rows([1, 2, 3, 4, 5], 2) -> 2
+pub fn whole_rows(xs: []i32, n: usize) usize { ret xs.chunks_exact(n).count(); }
+//= in_order([1, 2, 2]) -> true
+//= in_order([1, 3, 2]) -> false
+pub fn in_order(xs: []i32) bool { ret xs.windows(2).all(|w| w[0] <= w[1]); }
+
+//= over_a_map() -> 1122
+pub fn over_a_map() i64 { let mut m: DetMap[i64, i64] = det_map_new(); m.insert(2, 20); m.insert(1, 10); ret m.iter().fold(0, |s, k, v| s * 100 + k + v); }
+//= over_structs() -> 7
+pub fn over_structs() i32 { let ps = [vec2(3.0, 1.0), vec2(4.0, 1.0)]; ret ps.iter().map(|p| p.x as i32).sum(); }
+//= over_text() -> 6
+pub fn over_text() usize { let names: Vec[str] = ["ab", "cdef"]; ret names.iter().map(|n| n.len).sum(); }
+//= names_of_a_map() -> 3
+pub fn names_of_a_map() usize { let mut m: DetMap[str, i64] = det_map_new(); m.insert("abc", 2); let names: Vec[str] = m.iter().map(|k, v| k).collect(); ret names[0].len; }
+
+//= lower([72, 105]) -> 209
+pub fn lower(b: []u8) u32 { let l: Vec[u8] = b.iter().map(|b| b.to_ascii_lowercase()).collect(); ret l.iter().map(|x| x as u32).sum(); }

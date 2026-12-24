@@ -1,0 +1,38 @@
+mod iterators_errors;
+// Every line with a mistake ends with the error it has.
+
+struct P { a: i32 }
+fn double(x: i32) i32 { ret x * 2; }
+
+pub fn no_number(xs: []i32) i32 { ret xs.iter().max(); } //! TYP001 `unwrap_or(x)` takes the value out
+pub fn with_arguments(xs: []i32) i32 { ret xs.iter(1).sum(2); } //! TYP003 `iter` takes 0 arguments, 1 given
+pub fn a_name(xs: []i32) i32 { ret xs.iter().map(double).sum(); } //! TYP001 write one in its place: `|a| double(a)`
+pub fn a_variable(xs: []i32) i32 { let f = |x| x * 2; ret xs.iter().map(f).sum(); } //! TYP001 write one in its place: `|a| f(a)`
+pub fn two_names(xs: []i32) i32 { ret xs.iter().map(|x, y| x).sum(); } //! TYP003 the closure needs 1 parameter, 2 given
+pub fn one_name(xs: []i32) usize { ret xs.iter().enumerate().map(|i| i).sum(); } //! TYP003 it gets values of these types: `usize`, `i32`
+pub fn no_test(xs: []i32) usize { ret xs.iter().filter(|x| x + 1).count(); } //! TYP001 the closure of `filter` must give this type
+pub fn other_total(xs: []i32) f32 { ret xs.iter().sum(); } //! TYP001 expected `f32`, found `i32`
+pub fn other_element(xs: []i32) Vec[f32] { ret xs.iter().map(|x| x + 1).collect(); } //! TYP001 found `Vec[i32]`
+pub fn other_zip(xs: []i32) usize { ret xs.iter().zip(xs).count(); } //! TYP001 found `[]i32`
+pub fn sum_of_text(xs: []str) str { ret xs.iter().sum(); } //! TYP013 is not a number
+pub fn min_of_vectors(xs: []Vec3) Vec3? { ret xs.iter().min(); } //! TYP013 has no largest and smallest value
+pub fn list_elements(xs: []Vec[i32]) usize { ret xs.iter().count(); } //! TYP013 go over the indexes
+pub fn struct_elements(xs: []P) usize { ret xs.iter().count(); } //! TYP013 go over the indexes
+
+pub fn kept(xs: []i32) i32 { let it = xs.iter(); ret 0; } //! TYP014 leave `.iter()` out
+pub fn looped(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter() { s += x; } ret s; } //! TYP014 as in `for x in xs { .. }`
+pub fn loops_a_step(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter().rev() { s += x; } ret s; } //! TYP014 end the chain with `collect()`
+pub fn loops_pairs(xs: []i32) usize { let e = xs.iter().enumerate(); ret 0; } //! TYP014 make one value of the two with `map(|a, b| ..)`
+pub fn returned(xs: []i32) Vec[i32] { ret xs.iter().map(|x| x * 2); } //! TYP014 end the chain with `collect()`
+pub fn a_field(s: str) usize { ret s.split(",").len; } //! TYP014 end the chain with
+pub fn back_from_split(s: str) usize { ret s.split(",").rev().count(); } //! TYP014 `rev()` cannot find the end
+pub fn back_after_filter(xs: []i32) usize { ret xs.iter().filter(|x| x > 1).enumerate().rev().count(); } //! TYP014 before the steps that count
+
+pub fn pairs_collected(xs: []i32) i32 { let v = xs.iter().enumerate().collect(); ret 0; } //! NAM003 make one of them with `map(|a, b| ..)`
+pub fn each(xs: []i32) i32 { xs.iter().for_each(|x| println(x)); ret 0; } //! NAM003 write a loop `for x in xs { .. }`
+pub fn iter_again(xs: []i32) usize { ret xs.iter().into_iter().count(); } //! NAM003 it is an iterator already
+pub fn last_of(xs: []i32) i32 { ret xs.iter().last().unwrap_or(0); } //! NAM003 write `rev().nth(0)`
+pub fn misspelled(xs: []i32) usize { ret xs.iter().cuont(); } //! NAM003 did you mean `count`?
+pub fn on_the_list(xs: []i32) i32 { ret xs.max().unwrap_or(0); } //! NAM003 write `xs.iter().min()` or `xs.iter().max()`
+pub fn mapped_list(xs: []i32) Vec[i32] { ret xs.into_iter().map(|x| x).collect(); } //! NAM003 use `iter()`
+pub fn references(xs: []i32) Vec[i32] { ret xs.iter().copied().collect(); } //! NAM003 the value is no reference: leave the call out

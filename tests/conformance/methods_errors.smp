@@ -1,0 +1,83 @@
+mod methods_errors;
+// Every line with a mistake ends with the error it has. All of these are right in Rust, or were let through.
+
+struct P { a: i32, len: u32 }
+fn double(x: i32) i32 { ret x * 2; }
+
+// Lists.
+pub fn search(xs: []i32) i32 { ret xs.binary_search(3); } //! TYP001 found `usize!usize`
+pub fn search_for(xs: []i32) bool { ret xs.binary_search("a").is_ok(); } //! TYP001 expected `i32`, found `str`
+pub fn search_floats(xs: []f32) bool { ret xs.binary_search(1.0).is_ok(); } //! TYP013 has no total order
+pub fn concat(v: Vec[i32]) Vec[i32] { ret v.concat(1); } //! NAM003 use `extend_from_slice(ys)`
+pub fn extend(mut v: Vec[i32]) { v.extend(); } //! NAM003 use `extend_from_slice(ys)`
+pub fn append(mut v: Vec[i32], mut w: Vec[i32]) { v.append(mut w); } //! NAM003 write `a.extend_from_slice(b); b.clear();`
+pub fn drained(mut v: Vec[i32]) { v.drain(); } //! NAM003 copy the part `copy(xs[a..b])`
+pub fn sort_with(mut v: Vec[f32]) { v.sort_by(|a, b| a.total_cmp(b)); } //! NAM003 use `sort()`, `sort_f32()`
+pub fn sort_wrong(mut v: Vec[i32]) { v.sort_f32(); } //! NAM003 it is for a list of that type: use `sort()`
+pub fn sort_by_vector(mut v: Vec[Vec3]) { v.sort_by_key(|p| p); } //! TYP013 take a field that is one of them
+pub fn halves(xs: []i32) usize { ret xs.split_at(1).len; } //! NAM003 write the parts as `xs[..i]` and `xs[i..]`
+pub fn changed_parts(mut xs: []i32) { xs.chunks_mut(2); } //! NAM003 pass a part as `f(mut xs[a..b])`
+pub fn get_a_reference(xs: []i32) i32 { ret xs.get(0).copied().unwrap_or(0); } //! NAM003 the value is no reference
+pub fn join_numbers(xs: []i32) str { ret xs.join(", "); } //! NAM003 only a list of `str` has `join(sep)`
+pub fn copy_too_many(mut xs: []i32) { xs.copy_within(0..2, 1); } //! TYP003 `copy_within` takes 3 arguments
+pub fn length_field(xs: []i32) usize { ret xs.lenn(); } //! NAM003 did you mean `len`?
+
+// Pointers, and what is behind them.
+pub fn pointer(mut v: Vec[i32]) { v.as_mut_ptr(); } //! NAM003 a program has no pointers
+pub fn read_pointer(xs: []i32) { xs.as_ptr(); } //! NAM003 a program has no pointers
+pub fn leaked(move v: Vec[i32]) { v.leak(); } //! NAM003 a program has no pointers
+pub fn raw_parts(move v: Vec[i32]) { v.into_raw_parts(); } //! NAM003 a program has no pointers
+pub fn not_set(mut v: Vec[i32]) { v.set_len(5); } //! NAM003 a program has no pointers
+pub fn of_text(s: str) { s.as_ptr(); } //! NAM003 a program has no pointers
+
+// Text.
+pub fn parsed(s: str) i32 { ret s.parse(); } //! TYP001 `unwrap_or(x)` takes the value out
+pub fn parsed_text(s: str) str? { ret s.parse(); } //! TYP013 only the integer and float types are
+pub fn pushed(mut s: str) { s.push("a"); } //! NAM003 `push_str("a")` adds text
+pub fn found(s: str) usize { ret s.find("a"); } //! TYP001 found `usize?`
+pub fn found_number(s: str) usize? { ret s.find(3); } //! TYP001 argument
+pub fn split_once(s: str) usize { ret s.split_once("=").len; } //! NAM003 take a text apart
+pub fn characters(s: str) str { ret s.chars().nth(0).unwrap_or("a"); } //! TYP001 found `str`
+
+// Numbers.
+pub fn bytes_of(x: usize) usize { ret x.to_le_bytes().len; } //! NAM003 write `(x as u64).to_le_bytes()`
+pub fn from_text(s: str) u32 { ret u32::from_le_bytes(s); } //! TYP001 expected `[]u8`, found `str`
+pub fn from_numbers(xs: []u32) u32 { ret u32::from_le_bytes(xs[0..4]); } //! TYP001 found `[]u32`
+pub fn size_from_bytes(xs: []u8) usize { ret usize::from_le_bytes(xs); } //! NAM002 not every number has the same size on every system
+pub fn as_function(x: u32) u32 { ret u32::pow(x, 5); } //! NAM002 `pow` is a method: write `x.pow(..)`
+pub fn signed_apart(a: i32, b: i32) i32 { ret a.abs_diff(b); } //! TYP001 convert with `as i32`
+pub fn overflowing(x: u32) u32 { ret x.overflowing_add(1); } //! NAM003 `checked_add` and its like give `None`
+pub fn strictly(x: u32) u32 { ret x.strict_add(1); } //! NAM003 stop the program on overflow themselves
+pub fn make_lower(mut c: u8) { c.make_ascii_lowercase(); } //! NAM003 give the new value
+pub fn into_wide(x: u32) u64 { ret x.into(); } //! NAM003 `x as i64` converts a number
+pub fn then(b: bool) i32? { ret b.then_some(1); } //! NAM003 write `if b { some(x) } else { None }`
+pub fn ordered(a: f32, b: f32) bool { ret a.lt(b); } //! NAM003 write `a == b` or `a < b`
+pub fn literal() u8 { let x: u8 = 5.signum(); ret x; } //! NAM003 method `signum` on `u8`
+
+// Options and results.
+pub fn mapped_or(o: i32?) i32 { ret o.map_or(0, |x| x); } //! NAM003 write `o.map(|x| ..).unwrap_or(y)`
+pub fn mapped(o: i32?) i32? { ret o.map(double); } //! TYP001 write one in its place: `|a| double(a)`
+pub fn some_other(o: i32?) bool { ret o.is_some_and(|x| x); } //! TYP001 the closure of `is_some_and` must give this type
+pub fn inside(move o: str?) usize { ret o.as_ref().unwrap_or("").len; } //! NAM003 leave the call out
+
+// Vectors and other types.
+pub fn vector_number(v: Vec3) u32 { ret v as u32; } //! TYP002 convert the parts: `v.x as u32`
+pub fn vector_part(v: Vec3) f32 { ret v[0]; } //! TYP002 its parts are `v.x`, `v.y` and so on
+pub fn lanes_number(v: F32x4) u32 { ret v as u32; } //! TYP002 one lane: `v.lane(0)`
+pub fn lane_part(v: F32x4) f32 { ret v[0]; } //! TYP002 write `v.lane(i)`
+pub fn map_part(m: DetMap[str, i32]) i32 { ret m["a"]; } //! TYP002 write `m.get(k)`
+pub fn half_float(x: F16) f32 { ret x as f32; } //! TYP002 use `x.to_f32()`
+pub fn method_of_struct(p: P) u32 { ret p.len(); } //! NAM003 `len` is a field
+pub fn text_as_type(s: str) str { ret str::from("a"); } //! NAM002 written with `String`
+pub fn no_new(p: P) P { ret P::new(); } //! NAM002 a struct has no functions of its own
+pub fn no_default(p: P) P { ret P::default(); } //! TYP013 no default value
+
+// `?` where the function has no room for what is missing.
+fn maybe(x: u32) u32? { ret some(x); }
+fn tried(x: u32) u32!str { ret ok(x); }
+pub fn number(x: u32) u32 { ret maybe(x)? + 1; } //! TYP002 give the function a result `T?`
+pub fn nothing(x: u32) { let y = tried(x)?; } //! TYP002 give the function a result `T!E`
+pub fn an_error(x: u32) u32!str { ret ok(maybe(x)?); } //! TYP002 say which error it is: `x.ok_or(e)?`
+pub fn an_option(x: u32) u32? { ret some(tried(x)?); } //! TYP002 drop the error: `x.ok()?`
+pub fn other_error(x: u32) u32!i32 { ret ok(tried(x)?); } //! TYP002 make the same error of it: `x.map_err(|e| ..)?`
+pub fn in_a_closure(xs: []u32) u32? { ret some(xs.iter().map(|x| maybe(x)?).sum()); } //! TYP002 leaves a function that returns
