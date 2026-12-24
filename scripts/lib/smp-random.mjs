@@ -833,7 +833,7 @@ export function* smallerFn(f) {
   }
   for (const [o, key] of slots) {
     const e = o[key];
-    const parts = [e.l, e.r, e.x, e.a, e.b, e.i, e.d].filter((x) => x?.ty === e.ty);
+    const parts = [e.l, e.r, e.x, e.a, e.b, e.i, e.d].filter((x) => x && x.ty === e.ty);
     if (e.k !== 'lit' && isInt(e.ty)) parts.push({ k: 'lit', ty: e.ty, v: 1n });
     for (const s of parts) yield () => { o[key] = s; return () => { o[key] = e; }; };
   }
