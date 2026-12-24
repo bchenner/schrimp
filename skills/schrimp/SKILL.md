@@ -81,7 +81,14 @@ pub fn binary_search(xs: []i64, target: i64) i64
 }
 ```
 
-- **Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`):** Tracks every transitive callee `sig_sha256`, `struct inv`, `const`, and solver fingerprint so cache hits never go stale and persist exact `SiteWitness` spans.
+What the verifier takes into account, so that you write the right guard the first time:
+- `as` to a narrower or differently signed type may change the value. `if (big as u8) < 4 { xs[big] }` proves nothing about `big`: guard the value you index with.
+- `usize` may have 32 bits (wasm32). `n as usize` keeps a `u64` or `i64` only when it is known to be below 2^32.
+- `hist[i] += 1` and `p.count += 1` can overflow like `x += 1`. Guard with `if hist[i] < 4294967295`, or use `.wrapping_add` / `.saturating_add`.
+- Of the variables a loop writes, only its `inv` is known after it, plus the negated condition, or what held at the `break`. The result of a closure or of a call without `ens` is unknown.
+- A `req` protects only the proof of the callee. A caller without `@verify` is stopped at the entry when it breaks it.
+
+- **Read-Trace Proof Cache v2 (`.schrimp-cache/v2/proofs/`):** Tracks every transitive callee `sig_sha256`, `struct inv`, `const`, and solver fingerprint. Only `smp verify` reads it; `smp check` and `smp build` prove anew. Positions are not part of the key: after a change of layout a cached report may name old lines.
 - **Zero-Trust Proof-Carrying Bundles (`.smp.cert.json`):** `smp verify --tv --emit-bundle=out/cert` exports non-vacuous `.smt2`, zero-Mathlib Lean 4 (`Int` + `omega`), Mid-IR TV `.smt2`, witnessed `--release` Rust, and a SHA-256 chain verifiable by zero-Schrimp `scripts/verify-cert.py`.
 
 ## 4. Bits & SIMD (full list: `SPEC.md` section 2)
