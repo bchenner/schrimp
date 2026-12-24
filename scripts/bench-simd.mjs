@@ -41,6 +41,7 @@ const KERNELS = [
   ['gamma', '4096 f32', [f32(4096, 0, 1), 2.2, new Float32Array(4096)], 1e-6],
   ['angle', '4096 f32', [f32(4096), f32(4096), new Float32Array(4096)], 1e-6],
   ['table', '4096 f32', [f32(4096), u32(4096, 4096), new Float32Array(4096)]],
+  ['wave', '4096 f32', [f32(1025), f32(4096, 0, 1023), new Float32Array(4096)]],
   ['keep', '4096 f32', [f32(4096), new Float32Array(4096)]],
 ];
 

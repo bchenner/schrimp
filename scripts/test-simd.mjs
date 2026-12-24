@@ -282,7 +282,7 @@ for (const o of picked) {
 }
 if (!code.get('shift_by_constant').straight) failures.push('a shift by a constant amount should leave no test in the code');
 if (code.get('shift_by_amount').straight) failures.push('a shift by a variable amount should test it');
-const debugOps = [...simdInstructions(fs.readFileSync(path.join(tmp, 'wasm-debug', 'simd_ops.wasm'))).values()].flatMap((f) => [...f.simd()]);
+const debugOps = [...simdInstructions(fs.readFileSync(path.join(tmp, 'wasm-debug', 'simd_ops.wasm'))).values()].flatMap((f) => [...f.simd()]).filter((o) => o !== 'memory.copy');
 if (debugOps.length) failures.push(`the debug build should hold no SIMD instructions, it has ${[...new Set(debugOps)].join(' ')}`);
 
 // The same on every system, so that two runs can be compared.

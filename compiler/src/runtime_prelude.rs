@@ -1906,7 +1906,7 @@ mod __smp_simd {
 
     // `v.pack(m)`: the lanes where the mask is set move to the front in their order, and the others are 0.
     // For each of the 16 masks: the bytes that end up in each place, 0x80 for none.
-    const PACK_BYTES: [[u8; 16]; 16] = {
+    static PACK_BYTES: [[u8; 16]; 16] = {
         let mut t = [[0x80; 16]; 16];
         let mut k: usize = 0;
         while k < 256 {
@@ -1917,7 +1917,7 @@ mod __smp_simd {
         t
     };
     // SSE2 has no such instruction: there the lanes that move by one or three places move by one, then by two.
-    const PACK_STEPS: [[[u32; 4]; 2]; 16] = {
+    static PACK_STEPS: [[[u32; 4]; 2]; 16] = {
         let mut t = [[[0; 4]; 2]; 16];
         let mut k: usize = 0;
         while k < 64 {
@@ -2050,7 +2050,7 @@ macro_rules! __smp_poly {
 #[cold] #[inline(never)]
 fn __smp_quarter_far(x: f64) -> (f64, f64, i32) {
     // 2/pi after the point, with 64 zeros in front.
-    const TWO_BY_PI: [u64; 20] = [
+    static TWO_BY_PI: [u64; 20] = [
         0, 0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041, 0xfe5163abdebbc561, 0xb7246e3a424dd2e0, 0x06492eea09d1921c,
         0xfe1deb1cb129a73e, 0xe88235f52ebb4484, 0xe99c7026b45f7e41, 0x3991d639835339f4, 0x9c845f8bbdf9283b, 0x1ff897ffde05980f,
         0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7, 0x4f463f669e5fea2d, 0x7527bac7ebe5f17b, 0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08,

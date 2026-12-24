@@ -262,6 +262,26 @@ pub fn angle_simd(y: []f32, x: []f32, mut out: []f32) u32 { for i in 0..(x.len /
 pub fn table_scalar(xs: []f32, at: []u32, mut out: []f32) u32 { for i in 0..at.len { out[i] = xs[at[i] as usize]; } ret 0; }
 pub fn table_simd(xs: []f32, at: []u32, mut out: []f32) u32 { for i in 0..(at.len / 4) { F32x4::gather(xs, U32x4::load(at, i * 4)).store(mut out, i * 4); } ret 0; }
 
+// --- a wave kept in a table, with the numbers between two places ---
+pub fn wave_scalar(xs: []f32, phase: []f32, mut out: []f32) u32 {
+  for i in 0..phase.len {
+    let k = floor_f32(phase[i]);
+    let a = xs[k as usize];
+    out[i] = a + (xs[k as usize + 1] - a) * (phase[i] - k);
+  }
+  ret 0;
+}
+pub fn wave_simd(xs: []f32, phase: []f32, mut out: []f32) u32 {
+  for i in 0..(phase.len / 4) {
+    let p = F32x4::load(phase, i * 4);
+    let k = p.floor();
+    let a = F32x4::gather(xs, k.to_u32());
+    let b = F32x4::gather(xs, k.to_u32().add(U32x4::splat(1)));
+    a.add(b.sub(a).mul(p.sub(k))).store(mut out, i * 4);
+  }
+  ret 0;
+}
+
 // --- the numbers above 0, moved together; returns how many ---
 pub fn keep_scalar(x: []f32, mut out: []f32) u32 {
   let mut n: usize = 0;
