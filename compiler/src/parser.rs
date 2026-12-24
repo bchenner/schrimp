@@ -552,6 +552,9 @@ impl Parser {
                 }
                 continue;
             }
+            if self.at(&TokenKind::Pub) {
+                self.needless_word("a field has no `pub`: who sees the struct sees its fields");
+            }
             let (fname, fstart) = self.expect_ident();
             self.expect(&TokenKind::Colon, "`:`");
             let ty = self.parse_type();
@@ -672,6 +675,17 @@ impl Parser {
 
     fn parse_test(&mut self, attrs: Vec<Attr>) -> TestDecl {
         let start = self.expect(&TokenKind::Test, "`test`");
+        if let TokenKind::Str(text) = &self.peek().kind {
+            let words: Vec<_> = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let (name, sp) = (format!("t_{}", words.join("_")), self.peek().span);
+            self.diags.push(
+                Diagnostic::error("SYN004", "the name of a test is a name, not a text", sp, format!("write `{}`", name))
+                    .with_suggestion(format!("write `{}`", name), Applicability::MachineApplicable, sp, name),
+            );
+            self.advance();
+            let body = self.parse_block();
+            return TestDecl { attrs, name: "<err>".to_string(), span: start.merge(body.span), body };
+        }
         let (name, _) = self.expect_ident();
         let body = self.parse_block();
         let end = body.span;
@@ -1188,6 +1202,16 @@ impl Parser {
         self.diags.push(
             Diagnostic::error("SYN004", format!("`{}` is written `{}`", word, right), sp, format!("write `{}`", right))
                 .with_suggestion(format!("write `{}`", right), Applicability::MachineApplicable, sp, right),
+        );
+    }
+
+    /// A word that says nothing here. What is meant is clear without it.
+    fn needless_word(&mut self, message: &str) {
+        let word = self.advance().span;
+        let sp = Span { end: self.peek().span.start, ..word };
+        self.diags.push(
+            Diagnostic::error("SYN004", message, word, "leave it out")
+                .with_suggestion("leave it out", Applicability::MachineApplicable, sp, ""),
         );
     }
 
@@ -1972,6 +1996,8 @@ mod tests {
             ("fn f(n: u32) u32 { ret (n; }", "SYN001", "expected `)`, found `;`", "expected `)`"),
             ("fn f() { let x: f32 = 1.0; ", "SYN001", "expected `}`, found the end of the file", "expected `}`"),
             ("fn f(x: u32) u32 { return x; }", "SYN004", "`return` is written `ret`", "write `ret`"),
+            ("struct S { pub a: u32, b: u32 }", "SYN004", "a field has no `pub`: who sees the struct sees its fields", "leave it out"),
+            ("test \"adds up\" { assert(true, \"\"); }", "SYN004", "the name of a test is a name, not a text", "write `t_adds_up`"),
             ("module a;", "SYN003", "expected a function or another item, found `module`", "the first line of a file is `mod name;`"),
         ] {
             let (_, errors) = parse(lex(src).0);

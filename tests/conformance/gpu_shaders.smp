@@ -16,7 +16,7 @@ gpu fn blur(xs: []i32, mut out: []i32) {
 }
 gpu fn counted(xs: []u32, mut out: []f32) {
   let mut n: u32 = 0;
-  for k in 0..4 { n += k * 2 + (xs[tid + k] & 255); }
+  for k in 0..4 { n += (k as u32) * 2 + (xs[tid + k] & 255); }
   let mut m = 5;
   while m > 0 { m -= 1; n = min_u32(n, 1000) + (m as u32); }
   out[tid] = (n as f32) * GAIN * sign_of(0.5 - n as f32);
@@ -26,10 +26,20 @@ gpu fn picked(xs: []f32, limit: i32, mut out: []f32) {
   let far: i32 = if i > limit { limit } else { i - 1 };
   out[tid] = if far < 0 { 0.0 } else { xs[far as u32] };
 }
-@workgroup(8, 8) gpu fn grid(xs: []f32, width: u32, mut out: []f32) {
+@workgroup(8, 8) gpu fn grid(xs: []f32, width: u32, height: u32, mut out: []f32) {
   let at = gid_y * width + gid_x;
   let left = max_i32(gid_x as i32 - 1, 0) as u32;
   out[at] = xs[at] * 0.5 + xs[gid_y * width + left] * 0.5;
 }
-//= on_the_cpu(3) -> 4
-pub fn on_the_cpu(x: i32) i32 { ret wrapped(x + 1, 9); }
+//= on_the_cpu([10, 20, 30, 40], 2) -> 45
+pub fn on_the_cpu(xs: []f32, width: u32) f32 {
+  let mut out = vec_filled(0.0, xs.len);
+  grid(xs, width, 2, mut out);
+  ret out[0] + out[3];
+}
+//= counted_on_the_cpu([1, 2, 3, 4]) -> -64
+pub fn counted_on_the_cpu(xs: []u32) f32 {
+  let mut out = vec_filled(0.0, 1);
+  counted(xs, mut out);
+  ret out[0];
+}
