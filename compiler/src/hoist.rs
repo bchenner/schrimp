@@ -17,7 +17,7 @@
 //!
 //! There is no second copy for an access that every iteration makes (`HoistPlan::must`): if its largest
 //! index is out of bounds, the last iteration is sure to trap, so the program stops before the loop. See
-//! `Scanner::is_certain` for what "sure" takes.
+//! `Scanner::is_certain` for what "sure" takes. Loops of a few rounds (`FEW_ROUNDS`) keep both copies.
 //!
 //! The rule that keeps the first copy sound: only the exact accesses listed in `HoistPlan::spans`
 //! lose their check, and each was proved from names that nothing in the body can rebind or write.
@@ -34,6 +34,11 @@ use crate::span::Span;
 
 /// Largest literal allowed in a hoisted index, so the emitted arithmetic fits its wide type.
 const MAX_LIT: i64 = i32::MAX as i64;
+
+/// A loop with this many rounds, known in advance, gets two copies also when it needs no second one. LLVM
+/// writes out the rounds of a single copy before it looks for vectors, and then finds none: a loop that
+/// adds rows of a matrix took 1.5 times as long.
+const FEW_ROUNDS: i128 = 64;
 
 /// `coef * vars[0] * vars[1] * ...`
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -295,6 +300,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
     let has_loop = body_has_loop(inp.body);
     let leaves_early = body_leaves_loop(inp.body);
     let len_guards = slices_compared_by_len(inp.body, inp.loop_var, &fx);
+    let few_rounds = matches!((&inp.start.kind, &inp.end.kind), (ExprKind::Int(a), ExprKind::Int(b)) if b - a <= FEW_ROUNDS);
 
     let mut plan = HoistPlan::default();
     let mut tests = Tests::default();
@@ -322,7 +328,7 @@ pub fn plan_loop(inp: &HoistInput) -> Option<HoistPlan> {
                 continue;
             }
         }
-        let tests = if a.certain && inp.harmless && !leaves_early { &mut must } else { &mut tests };
+        let tests = if a.certain && inp.harmless && !leaves_early && !few_rounds { &mut must } else { &mut tests };
         let first = a.index.minus(a.lanes - 1);
         if first.subtracts() {
             tests.add(LoopTest::NotNegative(first));

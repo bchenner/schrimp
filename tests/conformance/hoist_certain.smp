@@ -43,28 +43,28 @@ fn pick(xs: []u32, i: usize) u32 { if i < xs.len { ret xs[i]; } ret 100; }
 pub fn through_a_function(xs: []u32, ys: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s += pick(xs, i) + ys[i]; } ret s; }
 
 // The test before the loop is about whole numbers, and the program computes with types.
-//= times_zero([1, 2, 3], 4000000000, 0) -> 6
-//= times_zero([1, 2, 3], 1, 1) -> trap
-//= times_zero([1, 2, 3, 4, 5], 1, 1) -> 12
-pub fn times_zero(xs: []u32, y: u32, w: u32) u32 { let mut s: u32 = 0; for x in 0..3 { s += xs[((y + 1) * w + x) as usize]; } ret s; }
-//= let_times_zero([1, 2, 3], 4000000000, 0) -> 6
-//= let_times_zero([1, 2, 3], 4294967295, 0) -> trap
-pub fn let_times_zero(xs: []u32, y: u32, w: u32) u32 { let mut s: u32 = 0; for x in 0..3 { let o = y + 1; s += xs[(o * w + x) as usize]; } ret s; }
-//= cut_by_a_cast([1, 2, 3], 256) -> 6
-//= cut_by_a_cast([1, 2, 3], 255) -> trap
-pub fn cut_by_a_cast(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[((i + k) as u8) as usize]; } ret s; }
-//= cut_by_usize([1, 2, 3], 4294967296n) -> 6
-//= cut_by_usize([1, 2, 3], 4294967297n) -> trap
-pub fn cut_by_usize(xs: []u32, k: u64) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[(i + k) as usize]; } ret s; }
-//= negative_twice([1, 2, 3, 4], -1, -1) -> 9
-//= negative_twice([1, 2, 3, 4], -1, 1) -> trap
-pub fn negative_twice(xs: []u32, a: i32, b: i32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[(a * b + i) as usize]; } ret s; }
-//= bits_that_drop([1, 2, 3], 268435456) -> 6
-//= bits_that_drop([1, 2, 3], 1) -> trap
-pub fn bits_that_drop(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[((k << 4) + i) as usize]; } ret s; }
-//= there_and_back([1, 2, 3], 4294967290) -> 6
-//= there_and_back([1, 2, 3], 4294967294) -> trap
-pub fn there_and_back(xs: []u32, k: u32) u32 { let mut s: u32 = 0; for i in 0..3 { s += xs[((i + k) - k) as usize]; } ret s; }
+//= times_zero([1, 2, 3], 4000000000, 0, 3) -> 6
+//= times_zero([1, 2, 3], 1, 1, 3) -> trap
+//= times_zero([1, 2, 3, 4, 5], 1, 1, 3) -> 12
+pub fn times_zero(xs: []u32, y: u32, w: u32, n: u32) u32 { let mut s: u32 = 0; for x in 0..n { s += xs[((y + 1) * w + x) as usize]; } ret s; }
+//= let_times_zero([1, 2, 3], 4000000000, 0, 3) -> 6
+//= let_times_zero([1, 2, 3], 4294967295, 0, 3) -> trap
+pub fn let_times_zero(xs: []u32, y: u32, w: u32, n: u32) u32 { let mut s: u32 = 0; for x in 0..n { let o = y + 1; s += xs[(o * w + x) as usize]; } ret s; }
+//= cut_by_a_cast([1, 2, 3], 256, 3) -> 6
+//= cut_by_a_cast([1, 2, 3], 255, 3) -> trap
+pub fn cut_by_a_cast(xs: []u32, k: u32, n: u32) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[((i + k) as u8) as usize]; } ret s; }
+//= cut_by_usize([1, 2, 3], 4294967296n, 3n) -> 6
+//= cut_by_usize([1, 2, 3], 4294967297n, 3n) -> trap
+pub fn cut_by_usize(xs: []u32, k: u64, n: u64) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[(i + k) as usize]; } ret s; }
+//= negative_twice([1, 2, 3, 4], -1, -1, 3) -> 9
+//= negative_twice([1, 2, 3, 4], -1, 1, 3) -> trap
+pub fn negative_twice(xs: []u32, a: i32, b: i32, n: i32) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[(a * b + i) as usize]; } ret s; }
+//= bits_that_drop([1, 2, 3], 268435456, 3) -> 6
+//= bits_that_drop([1, 2, 3], 1, 3) -> trap
+pub fn bits_that_drop(xs: []u32, k: u32, n: u32) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[((k << 4) + i) as usize]; } ret s; }
+//= there_and_back([1, 2, 3], 4294967290, 3) -> 6
+//= there_and_back([1, 2, 3], 4294967294, 3) -> trap
+pub fn there_and_back(xs: []u32, k: u32, n: u32) u32 { let mut s: u32 = 0; for i in 0..n { s += xs[((i + k) - k) as usize]; } ret s; }
 //= mirrored([1, 2, 3], 3) -> 321
 //= mirrored([1, 2, 3], 4) -> trap
 pub fn mirrored(xs: []u32, n: usize) u32 { let mut s: u32 = 0; for i in 0..n { s = s * 10 + xs[n - 1 - i]; } ret s; }
