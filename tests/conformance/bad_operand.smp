@@ -1,0 +1,19 @@
+//! reject TYP002 x12
+mod bad_operand;
+
+struct Point { x: f32 }
+
+pub fn mixed_ints(x: i32, y: i64) i32 { ret x + y; }
+pub fn mixed_compare(xs: []i32, n: i32) bool { ret n < xs.len; }
+pub fn int_and_float(x: f64) f64 { ret x * 2; }
+pub fn from_literal(xs: []i32, k: i32) usize { let mut n = 0; n = xs.len; ret n + k; }
+pub fn compound(x: u8) i32 { let mut n: i32 = 0; n += x; ret n; }
+pub fn logic(x: i32, b: bool) bool { ret b && x; }
+pub fn negated(x: u32) u32 { ret -x; }
+pub fn structs(a: Point, b: Point) bool { ret a < b; }
+pub fn text(s: str) str { ret s + 1; }
+pub fn ends(n: usize, k: i32) usize { let mut s = 0; for i in k..n { s += 1; } ret s; }
+pub fn cast(x: i32) bool { ret x as bool; }
+pub fn index(x: i32) i32 { ret x[0]; }
+
+pub fn fine(x: i32, y: i64, n: usize, v: Vec3) f32 { ret ((x as i64 + y) as usize % n) as f32 + (v * v).x; }

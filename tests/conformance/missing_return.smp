@@ -1,0 +1,13 @@
+//! reject TYP005 x6
+mod missing_return;
+
+pub fn empty() i32 { }
+pub fn statement(x: i32) i32 { let y = x + 1; }
+pub fn one_path(x: i32) i32 { if x > 0 { ret 1; } }
+pub fn after_loop(xs: []i32) i32 { for i in 0..xs.len { if xs[i] > 0 { ret xs[i]; } } }
+pub fn no_value(x: i32) i32 { if x > 0 { ret; } ret x; }
+pub fn else_path(x: i32) i32 { if x > 0 { ret 1; } else if x < 0 { ret 2; } else { let y = 3; } }
+
+pub fn every_path(x: i32) i32 { if x > 0 { ret 1; } else if x < 0 { ret 2; } else { ret 3; } }
+pub fn by_match(x: i32) i32 { match x { 0 => { ret 5; }, _ => { ret 6; } } }
+pub fn by_value(x: i32) i32 { if x > 0 { 1 } else { ret 2; } }

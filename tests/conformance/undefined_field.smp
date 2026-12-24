@@ -1,0 +1,12 @@
+//! reject NAM004 x5
+mod undefined_field;
+
+struct Point { x: i32, y: i32 }
+
+pub fn read(p: Point) i32 { ret p.z; }
+pub fn write() i32 { let mut p = Point { x: 1, y: 2 }; p.zz = 3; ret p.x; }
+pub fn in_literal() i32 { let p = Point { x: 1, y: 2, w: 3 }; ret p.x; }
+pub fn lane(v: Vec2) f32 { ret v.z; }
+pub fn on_number(x: i32) usize { ret x.len; }
+
+pub fn fine(p: Point, v: Vec4, xs: []i32) f32 { ret v.xyz.z + (p.x as f32) + (xs.len as f32); }

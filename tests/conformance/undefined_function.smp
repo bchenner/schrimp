@@ -1,0 +1,15 @@
+//! reject NAM002 x5
+mod undefined_function;
+
+struct Point { x: i32 }
+enum Shape { Dot, Circle(f32) }
+
+pub fn plain() i32 { ret nope(1); }
+pub fn typo(x: u32) u32 { ret shr_u23(x, 1); }
+pub fn method_as_function(xs: []i32) usize { ret len(xs); }
+pub fn variant_without_enum() i32 { let c = Circle(1.0); ret 0; }
+pub fn struct_function() i32 { let p = Point::new(1); ret 0; }
+
+// A program can define the name of a builtin or of a method itself.
+fn push(x: u32) u32 { ret x + 1; }
+pub fn own(x: u32) u32 { let twice = |v| v * 2; ret push(twice(x)); }
