@@ -1127,8 +1127,8 @@ fn canon_block(blk: &Block, out: &mut String) {
                 out.push(')');
                 canon_block(body, out);
             }
-            Stmt::ForRange { var, start, end, inclusive, invariants, body, .. } => {
-                out.push_str("for(");
+            Stmt::ForRange { lanes, var, start, end, inclusive, invariants, body, .. } => {
+                out.push_str(if lanes.is_some() { "lanes-for(" } else { "for(" });
                 out.push_str(var);
                 out.push(':');
                 canon_expr(start, out);
@@ -1163,6 +1163,16 @@ fn canon_block(blk: &Block, out: &mut String) {
         canon_expr(t, out);
     }
     out.push('}');
+}
+
+/// Do both mean the same, if all their names do? Where they stand does not matter.
+pub fn same_code(a: &Expr, b: &Expr) -> bool {
+    let text = |e| {
+        let mut s = String::new();
+        canon_expr(e, &mut s);
+        s
+    };
+    text(a) == text(b)
 }
 
 /// Two expressions with the same text here have the same meaning: no kind may be left out.

@@ -37,6 +37,7 @@ const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return s
 const f32 = (n) => Float32Array.from({ length: n }, () => rnd() - 0.5);
 const i32 = (n, below) => Int32Array.from({ length: n }, () => (rnd() - 0.5) * 2 * below);
 const u32 = (n, below) => Uint32Array.from({ length: n }, () => rnd() * below);
+const u16 = (n, below) => Uint16Array.from({ length: n }, () => rnd() * below);
 const u8 = (n) => Uint8Array.from({ length: n }, () => rnd() * 256);
 const N = 1 << 16;
 
@@ -175,6 +176,45 @@ const FILES = {
     ['error', u8(N), u8(N)],
     ['loud', f32(N), 0.4],
     ['short_rows', u8(N), 12],
+  ],
+  pixel_math: [
+    ['mix', u8(N), u8(N), u8(N), 77],
+    ['mix_any', u8(N), u8(N), u8(N), 77],
+    ['fade_to', u8(N), 200, 77],
+    ['through_mask', u8(N), u8(N), u8(N)],
+    ['through_mask_255', u8(N), u8(N), u8(N)],
+    ['contrast', u8(N), 90, 5],
+    ['gain', u8(N), 90],
+    ['sharpen', u8(N), u8(N + 600), 256],
+    ['changed', u8(N), u8(N), u8(N), 40],
+    ['between_rows', u8(N), u8(N + 300), 256, 3, 5],
+    ['dark_curve', u8(N)],
+    ['percent', u8(N), u8(N), u8(N), 40],
+    ['average', u8(N), u8(N + 600), 256],
+    ['levels', u16(N, 65536), 60, 20],
+    ['gray', u8(N), u8(N), u8(N), u8(N)],
+    ['rgba_mix', u8(N), u8(N), u8(N), 77],
+    ['blocks_of_16', u8(N), u8(N), u8(N), 17],
+    ['rows', u8(N), u8(N), u8(N), 5, 17],
+    ['rows_of_9', u8(N), u8(N), u8(N), 9, 17],
+    ['rows_of_40', u8(N), u8(N), u8(N), 40, 17],
+  ],
+  float_limits: [
+    ['peak', f32(N)],
+    ['top', f32(N)],
+    ['span', f32(N)],
+    ['far', f32(N), 0.1, 0.2, 0.3],
+    ['bounds', f32(N), new Float32Array(6)],
+    ['rows_of_3', f32(N), 3, new Float32Array(N)],
+    ['rows_of_10', f32(N), 10, new Float32Array(N)],
+    ['rows_of_40', f32(N), 40, new Float32Array(N)],
+  ],
+  lane_sums: [
+    ...['dot', 'dot_in_order', 'angle', 'angle_in_order'].map((name) => [name, f32(N), f32(N)]),
+    ...['energy', 'energy_in_order'].map((name) => [name, f32(N)]),
+    ...['middle', 'middle_in_order'].map((name) => [name, f32(N), new Float32Array(3)]),
+    ...['picked', 'picked_in_order'].map((name) => [name, f32(4096), u32(N, 4096)]),
+    ...[3, 10, 40].flatMap((w) => [`rows_of_${w}`, `rows_of_${w}_in_order`].map((name) => [name, f32(N), w, new Float32Array(N)])),
   ],
   tables: [
     ['histogram', u8(N), new Uint32Array(256)],

@@ -7,14 +7,16 @@
 //!
 //! Bounds come from types (`src[i] as i32` is at most 255 for a slice of `u8`), from conditions
 //! (`if x < 0 { -x }`, or whatever follows `if n > 64 { ret 0; }`) and from the results of functions. A number
-//! in a struct is known by its path (`p.w`).
+//! in a struct is known by its path (`p.w`). `num_forms` adds what the parts of a sum have to do with each other.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use crate::ast::*;
 use crate::ast_walk::{ParamUse, Visit, field_path, is_in, name_effects, plain_range, root_of, walk_block};
+use crate::num_forms::{Atom, Form, fresh, text_of};
 use crate::runtime_prelude::CORE_RUNTIME_PRELUDE;
 
 /// Inclusive bounds. Arithmetic on them saturates, which only makes them wider than needed.
@@ -40,7 +42,7 @@ impl Range {
     }
 
     /// The part inside `o`, or `o` itself when nothing is (that code never runs).
-    fn clip(self, o: Range) -> Range {
+    pub fn clip(self, o: Range) -> Range {
         let r = Range { lo: self.lo.max(o.lo), hi: self.hi.min(o.hi) };
         if r.lo <= r.hi { r } else { o }
     }
@@ -196,6 +198,7 @@ pub struct NumSigs {
     pub fn_uses: HashMap<String, Vec<ParamUse>>,
     pub structs: HashMap<String, Vec<(String, TypeExpr)>>,
     pub consts: HashMap<String, TypeExpr>,
+    pub const_ranges: HashMap<String, Range>,
 }
 
 impl NumSigs {
@@ -256,6 +259,9 @@ struct Var {
     ty: Ty,
     /// Bounds tighter than the type's, for names that are never written.
     range: Option<Range>,
+    /// For names that are never written: a number that no other value has, and what a number was made of.
+    id: Option<u64>,
+    form: Option<Rc<Form>>,
 }
 
 /// The names in scope, innermost last.
@@ -263,11 +269,20 @@ struct Var {
 pub struct NumEnv {
     sigs: Rc<NumSigs>,
     vars: Vec<Var>,
+    /// The last number given to a value. Every copy of the names counts on from it.
+    ids: Rc<Cell<u64>>,
 }
 
 impl NumEnv {
     pub fn new(prog: &Program) -> NumEnv {
-        let mut env = NumEnv { sigs: Rc::new(NumSigs::collect(prog)), vars: Vec::new() };
+        let mut env = NumEnv { sigs: Rc::new(NumSigs::collect(prog)), ..NumEnv::default() };
+        for item in &prog.items {
+            if let Item::Const(c) = item
+                && let Some(r) = env.range(&c.value)
+            {
+                env.sigs_mut().const_ranges.insert(c.name.clone(), r);
+            }
+        }
         // Each round is right on its own. The second one sees the results of the first in the calls.
         for _ in 0..2 {
             let ranges = prog.items.iter().filter_map(|item| match item {
@@ -275,9 +290,13 @@ impl NumEnv {
                 _ => None,
             });
             let fn_ranges = ranges.collect();
-            Rc::get_mut(&mut env.sigs).expect("no other user yet").fn_ranges = fn_ranges;
+            env.sigs_mut().fn_ranges = fn_ranges;
         }
         env
+    }
+
+    fn sigs_mut(&mut self) -> &mut NumSigs {
+        Rc::get_mut(&mut self.sigs).expect("no other user yet")
     }
 
     /// The bounds of everything `f` returns.
@@ -308,23 +327,36 @@ impl NumEnv {
         self.vars.truncate(mark);
     }
 
+    fn bind(&mut self, name: &str, ty: Ty, range: Option<Range>, never_written: bool, form: Option<Rc<Form>>) {
+        let id = never_written.then(|| fresh(&self.ids));
+        self.vars.push(Var { name: name.to_string(), ty, range, id, form });
+    }
+
     pub fn bind_unknown(&mut self, name: &str) {
-        self.vars.push(Var { name: name.to_string(), ty: Ty::Unknown, range: None });
+        self.bind(name, Ty::Unknown, None, false, None);
     }
 
     pub fn bind_param(&mut self, p: &Param, type_params: &[TypeParam]) {
         let generic = matches!(&p.ty, TypeExpr::Named(n, _) if type_params.iter().any(|t| t.name == *n));
         let ty = if generic { Ty::Unknown } else { Ty::Known(p.ty.clone()) };
-        self.vars.push(Var { name: p.name.clone(), ty, range: None });
+        self.bind(&p.name, ty, None, p.mode == ParamMode::Read, None);
     }
 
     pub fn bind_let(&mut self, name: &str, is_mut: bool, ty: Option<&TypeExpr>, value: &Expr) {
-        let range = match self.num(value) {
-            Num::Int { range, .. } if !is_mut => Some(range),
-            _ => None,
-        };
+        let made = self.int(value);
+        // `let w = 256 - t;` has stopped the program if `t` was more than 256.
+        for (atom, r) in made.iter().flat_map(|(_, f)| f.ranges()) {
+            let Atom::Fixed(id, field) = atom else { continue };
+            let Some(v) = self.vars.iter().rev().find(|v| v.id == Some(*id)) else { continue };
+            // Another variable can have taken the name.
+            if self.var(&v.name).is_some_and(|w| w.id == v.id) {
+                self.learn(format!("{}{}", v.name, field), *r);
+            }
+        }
+        let (range, form) = made.filter(|_| !is_mut).unzip();
+        let form = form.map(|f| Rc::new(f.settled(&self.ids)));
         let ty = ty.map(|t| Ty::Known(t.clone())).unwrap_or_else(|| self.ty(value));
-        self.vars.push(Var { name: name.to_string(), ty, range });
+        self.bind(name, ty, range, !is_mut, form);
     }
 
     pub fn bind_for(&mut self, var: &str, start: &Expr, end: &Expr, inclusive: bool) {
@@ -340,7 +372,7 @@ impl NumEnv {
             }
             _ => (Ty::Unknown, None),
         };
-        self.vars.push(Var { name: var.to_string(), ty, range });
+        self.bind(var, ty, range, true, None);
     }
 
     /// The variable of `place` is in scope.
@@ -405,10 +437,21 @@ impl NumEnv {
             if writes(&name) {
                 continue;
             }
-            let Some((ty, known)) = self.place(&name) else { continue };
-            let Num::Int { range: all, .. } = self.num_of(&ty) else { continue };
-            let range = Some(known.map_or(all, |x| x.clip(all)).clip(r));
-            self.vars.push(Var { name, ty, range });
+            self.learn(name, r);
+        }
+    }
+
+    /// The number at `place` is in `r` too, until the next `leave`.
+    fn learn(&mut self, place: String, r: Range) {
+        let Some((ty, known)) = self.place(&place) else { return };
+        let Num::Int { range: all, .. } = self.num_of(&ty) else { return };
+        let known = known.map_or(all, |x| x.clip(all));
+        if !known.within(r) {
+            let range = known.clip(r);
+            let (id, form) = self.var(&place).map_or((None, None), |v| (v.id, v.form.clone()));
+            // What it was made of does not help where that says less about it.
+            let form = form.map(|f| (*f).clone().within(range)).filter(|f| f.bounds() == Some(range)).map(Rc::new);
+            self.vars.push(Var { name: place, ty, range: Some(range), id, form });
         }
     }
 
@@ -577,10 +620,7 @@ impl NumEnv {
             ExprKind::MethodCall { receiver, method, .. } => match method.as_str() {
                 "len" => named("usize"),
                 "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" => named("u32"),
-                m if keeps_type(m) => match self.num(receiver) {
-                    Num::Int { .. } => self.ty(receiver),
-                    _ => Ty::Unknown,
-                },
+                m if keeps_type(m) => Some(self.ty(receiver)).filter(|t| matches!(self.num_of(t), Num::Int { .. })).unwrap_or(Ty::Unknown),
                 _ => Ty::Unknown,
             },
             ExprKind::Field(base, f) => match self.ty(base) {
@@ -618,49 +658,99 @@ impl NumEnv {
 
     /// Kind and bounds of an expression's value.
     pub fn num(&self, e: &Expr) -> Num {
-        let base = self.num_of(&self.ty(e));
-        let Num::Int { ty, range: all } = base else { return base };
-        let range = self.tighter(e).map_or(all, |r| r.clip(all));
-        Num::Int { ty, range }
+        self.known(e).0
     }
 
     fn range(&self, e: &Expr) -> Option<Range> {
-        match self.num(e) {
-            Num::Int { range, .. } => Some(range),
+        Some(self.int(e)?.0)
+    }
+
+    /// The bounds of an integer, and what it is made of.
+    fn int(&self, e: &Expr) -> Option<(Range, Form)> {
+        match self.known(e) {
+            (Num::Int { range, .. }, form) => Some((range, form)),
             _ => None,
         }
     }
 
-    /// Bounds that follow from the shape of `e`, before its type is taken into account.
+    fn known(&self, e: &Expr) -> (Num, Form) {
+        let base = self.num_of(&self.ty(e));
+        let Num::Int { ty, range: all } = base else { return (base, Form::default()) };
+        let (range, form) = self.value(e, ty).unzip();
+        let range = range.map_or(all, |r| r.clip(all));
+        let form = form.flatten().map_or_else(|| self.whole(e, ty, range), |f| f.within(range));
+        (Num::Int { ty, range }, form)
+    }
+
+    /// `e` as one number of which only the bounds are known.
+    fn whole(&self, e: &Expr, ty: Option<IntTy>, range: Range) -> Form {
+        let field = |p: String| Some(Atom::Fixed(self.var(root_of(&p))?.id?, p[root_of(&p).len()..].to_string()));
+        match (field_path(e).and_then(field), text_of(e), ty) {
+            (Some(name), ..) => Form::atom(name, range),
+            (None, Some(text), Some(ty)) => Form::atom(Atom::Text(format!("{} {}", ty.name(), text)), range),
+            (None, Some(_), None) => Form::atom(Atom::Fixed(fresh(&self.ids), String::new()), range),
+            (None, None, _) => Form::of_call(&self.ids, range),
+        }
+    }
+
+    /// `l op r` as a number of any size.
+    fn calc(&self, op: ArithOp, (l, f): (Range, Form), (r, g): (Range, Form)) -> (Range, Option<Form>) {
+        let made = Form::of(op, f, g, &self.ids).and_then(|f| Some((f.bounds()?, f)));
+        let all = op.on(l, r);
+        made.map_or((all, None), |(bounds, f)| (bounds.clip(all), Some(f)))
+    }
+
+    /// Bounds that follow from the shape of `e`, before its type `ty` is taken into account, and what it is made of.
+    fn value(&self, e: &Expr, ty: Option<IntTy>) -> Option<(Range, Option<Form>)> {
+        // Where a result that is too large loses bits, only one that fits is known.
+        let exact = |x: (Range, Option<Form>)| Some(x).filter(|(r, _)| r.within(limits(ty)));
+        let number = |n: i128| (Range { lo: n, hi: n }, Form::number(n));
+        let other = || Some((self.tighter(e)?, None));
+        match &e.kind {
+            ExprKind::Int(n) => Some((Range { lo: *n, hi: *n }, Some(Form::number(*n)))),
+            ExprKind::Ident(n) => match self.var(n) {
+                Some(v) => Some((v.range?, v.form.as_deref().cloned())),
+                None => self.sigs.const_ranges.get(n).map(|r| (*r, (r.lo == r.hi).then(|| Form::number(r.lo)))),
+            },
+            ExprKind::Cast(x, _) if self.is_bool(x) => Some((Range { lo: 0, hi: 1 }, None)),
+            ExprKind::Cast(x, _) => {
+                let (r, f) = self.int(x)?;
+                exact((r, Some(f)))
+            }
+            ExprKind::Unary(UnOp::Neg, x) => Some(self.calc(ArithOp::Sub, number(0), self.int(x)?)),
+            // A square is never negative.
+            ExprKind::Binary(BinOp::Mul, l, r) if same_number(l, r) => {
+                let m = self.range(l)?.magnitude();
+                Some((ArithOp::Mul.on(m, m), None))
+            }
+            ExprKind::Binary(op, l, r) => match (ArithOp::of_bin(*op), &r.kind) {
+                (Some(op), _) => Some(self.calc(op, self.int(l)?, self.int(r)?)),
+                (None, ExprKind::Int(n @ 0..64)) if *op == BinOp::Shl => exact(self.calc(ArithOp::Mul, self.int(l)?, number(1 << n))),
+                _ => other(),
+            },
+            ExprKind::MethodCall { receiver, method, args } => match (wrapping_op(method), &args[..]) {
+                (Some(op), [y]) => exact(self.calc(op, self.int(receiver)?, self.int(&y.expr)?)),
+                _ => other(),
+            },
+            _ => other(),
+        }
+    }
+
+    /// The bounds of everything that is not a sum or a product.
     fn tighter(&self, e: &Expr) -> Option<Range> {
         match &e.kind {
-            ExprKind::Int(n) => Some(Range { lo: *n, hi: *n }),
-            ExprKind::Ident(n) => self.var(n).and_then(|v| v.range),
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(n) if self.var(n).is_some() => None,
                 ExprKind::Ident(n) if self.sigs.fn_rets.contains_key(n) => self.sigs.fn_ranges.get(n).copied(),
                 ExprKind::Ident(n) => match (shift_builtin(n), &args[..]) {
                     (Some((_, right)), [x, k]) => shifted(right, self.range(&x.expr)?, self.range(&k.expr)?, IntTy::named(&n[4..])),
-                    _ => self.limited(int_limit(n)?.0, args),
+                    _ => self.limited(self.int_limit_of(callee)?, args),
                 },
                 _ => None,
             },
-            ExprKind::Unary(UnOp::Neg, x) => Some(self.range(x)?.negated()),
-            // A value that does not fit wraps to anywhere in the type.
-            ExprKind::Cast(x, t) => {
-                let TypeExpr::Named(n, _) = t else { return None };
-                let r = if self.is_bool(x) { Range { lo: 0, hi: 1 } } else { self.range(x)? };
-                r.within(IntTy::named(n)?.limits()).then_some(r)
-            }
             ExprKind::Binary(op, l, r) => {
                 let (a, b) = (self.range(l)?, self.range(r)?);
                 match op {
-                    // A square is never negative.
-                    BinOp::Mul if same_number(l, r) => {
-                        let m = a.magnitude();
-                        Some(ArithOp::Mul.on(m, m))
-                    }
-                    BinOp::Add | BinOp::Sub | BinOp::Mul => Some(ArithOp::of_bin(*op)?.on(a, b)),
                     BinOp::Div if b.lo == b.hi && b.lo > 0 => Some(Range::new(a.lo / b.lo, a.hi / b.lo)),
                     BinOp::Mod if b.lo > 0 => {
                         let m = b.hi - 1;
@@ -707,6 +797,13 @@ impl NumEnv {
         }
     }
 
+    /// `min`, `max` or `clamp`, if `callee` is the runtime's function of that name for a type of integers.
+    pub fn int_limit_of<'e>(&self, callee: &'e Expr) -> Option<&'e str> {
+        let ExprKind::Ident(n) = &callee.kind else { return None };
+        let own = self.var(n).is_some() || self.sigs.fn_rets.contains_key(n);
+        int_limit(n).filter(|_| !own).map(|(what, _)| what)
+    }
+
     /// The result of `min_i32`, `max_i32` or `clamp_i32`.
     fn limited(&self, what: &str, args: &[CallArg]) -> Option<Range> {
         let rs = args.iter().map(|a| self.range(&a.expr)).collect::<Option<Vec<_>>>()?;
@@ -745,8 +842,10 @@ impl NumEnv {
 
     /// `l op r` can never leave its type.
     pub fn always_fits(&self, op: ArithOp, l: &Expr, r: &Expr) -> bool {
-        match (self.num(l), self.num(r)) {
-            (Num::Int { ty: a, range: x }, Num::Int { ty: b, range: y }) => op.on(x, y).within(limits(a.or(b))),
+        match (self.known(l), self.known(r)) {
+            ((Num::Int { ty: a, range: x }, f), (Num::Int { ty: b, range: y }, g)) => {
+                self.calc(op, (x, f), (y, g)).0.within(limits(a.or(b)))
+            }
             _ => false,
         }
     }
@@ -873,6 +972,15 @@ impl Results {
 
 fn plain_tail(b: &Block) -> Option<&Expr> {
     if b.stmts.is_empty() { b.tail.as_deref() } else { None }
+}
+
+fn wrapping_op(method: &str) -> Option<ArithOp> {
+    match method {
+        "wrapping_add" => Some(ArithOp::Add),
+        "wrapping_sub" => Some(ArithOp::Sub),
+        "wrapping_mul" => Some(ArithOp::Mul),
+        _ => None,
+    }
 }
 
 /// Integer methods whose result has the type of the receiver.

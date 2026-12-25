@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::ast::*;
 use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_gather, vector_load, vector_store};
 use crate::builtins::{self, SelfUse};
+use crate::check::copies_implicitly;
 use crate::codegen_rust::{is_copy_value_type, parse_swizzle_lanes, returned_slice_has_owner};
 use crate::parser::EACH_AT;
 use crate::span::{Applicability, Diagnostic, Span};
@@ -45,10 +46,12 @@ struct World<'a> {
     lemmas: HashSet<&'a str>,
     /// Structs and enums of the program: whether they are marked `@copy`.
     own_types: HashMap<&'a str, bool>,
+    /// Those that are not marked but could be: all their parts copy by themselves.
+    could_copy: HashSet<&'a str>,
 }
 
 pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
-    let mut w = World { fns: HashMap::new(), lemmas: HashSet::new(), own_types: HashMap::new() };
+    let mut w = World { fns: HashMap::new(), lemmas: HashSet::new(), own_types: HashMap::new(), could_copy: HashSet::new() };
     let has = |attrs: &[Attr], name: &str| attrs.iter().any(|a| a.name == name);
     for item in &prog.items {
         match item {
@@ -61,6 +64,17 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
             Item::Struct(s) => drop(w.own_types.insert(&s.name, has(&s.attrs, "copy"))),
             Item::Enum(e) => drop(w.own_types.insert(&e.name, has(&e.attrs, "copy"))),
             _ => {}
+        }
+    }
+    let marked: HashSet<&str> = w.own_types.iter().filter(|(_, copies)| **copies).map(|(n, _)| *n).collect();
+    for item in &prog.items {
+        let (name, attrs, all_copy) = match item {
+            Item::Struct(s) => (&s.name, &s.attrs, s.open_rest.is_none() && s.fields.iter().all(|f| copies_implicitly(&f.ty, &s.type_params, &marked))),
+            Item::Enum(e) => (&e.name, &e.attrs, e.variants.iter().filter_map(|v| v.payload.as_ref()).all(|p| copies_implicitly(p, &e.type_params, &marked))),
+            _ => continue,
+        };
+        if all_copy && !has(attrs, "copy") && !has(attrs, "linear") {
+            w.could_copy.insert(name);
         }
     }
     let called = comptime_fns_called(prog);
@@ -799,7 +813,7 @@ impl<'a> Body<'a> {
         self.act(Act::Read(p, list.span));
         if self.nodes[self.at].reached {
             let msg = format!("cannot take each `{}` out of its list: a `{}` does not copy by itself", name, ty);
-            let label = format!("go over the indexes: `for i in 0..{}.len {{ .. {}[i] .. }}`, with `copy({}[i])` where you need a value", shown, shown, shown);
+            let label = self.or_mark(ty, format!("go over the indexes: `for i in 0..{}.len {{ .. {}[i] .. }}`, with `copy({}[i])` where you need a value", shown, shown, shown));
             self.report(BORROWED, element.span, msg, label, None);
         }
     }
@@ -924,6 +938,14 @@ impl<'a> Body<'a> {
         self.may_take.contains(&named).then_some(named)
     }
 
+    /// The advice for a value that does not copy, and what else helps if its type could be `@copy`.
+    fn or_mark(&self, ty: &Ty, advice: String) -> String {
+        match ty {
+            Ty::Named(n, _) if self.w.could_copy.contains(n.as_str()) => format!("{}, or mark `{}` with `@copy`: all its parts are plain values", advice, n),
+            _ => advice,
+        }
+    }
+
     /// The value of a place is used up, if it does not copy.
     fn take(&mut self, p: Place, ty: &Ty, span: Span, how: &'static str) {
         let l = &self.locals[p.local];
@@ -961,6 +983,7 @@ impl<'a> Body<'a> {
         let decl = l.decl;
         self.act(Act::Read(p, span));
         if self.nodes[self.at].reached {
+            let label = self.or_mark(ty, label);
             self.report(BORROWED, span, msg, label, Some((decl, "declared here")));
         }
     }

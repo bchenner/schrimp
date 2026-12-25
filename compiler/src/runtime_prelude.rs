@@ -369,19 +369,37 @@ impl SmpSpan {
 // A loop that looks at its elements runs in blocks of this many iterations. A shorter one is not worth a look.
 const SMP_BLOCK: u32 = 512;
 const SMP_WORTH: u32 = 32;
-trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self, most: u64) -> Self; }
+trait SmpWhole: Copy { const LEAST: f64; const MOST: f64; fn whole(self) -> f64; fn long_enough(self, end: Self) -> bool; fn block_end(self, end: Self, most: u64) -> Self; fn rounds(self, end: Self) -> u64; fn steps_end(self, end: Self, of: u64, least: u64) -> Self; }
 // `MOST` is the largest `f64` that is not above the largest number of the type.
 macro_rules! __smp_whole { ($($t:ident $u:ident)*) => { $(impl SmpWhole for $t {
     const LEAST: f64 = $t::MIN as f64; const MOST: f64 = ($t::MAX - (($t::MAX as u128) >> 53) as $t) as f64;
     #[inline(always)] fn whole(self) -> f64 { self as f64 }
     #[inline(always)] fn long_enough(self, end: Self) -> bool { self < end && end.wrapping_sub(self) as $u as u64 >= SMP_WORTH as u64 }
     #[inline(always)] fn block_end(self, end: Self, most: u64) -> Self { if end.wrapping_sub(self) as $u as u64 > most { self.wrapping_add(most as $t) } else { end } }
+    #[inline(always)] fn rounds(self, end: Self) -> u64 { if self < end { end.wrapping_sub(self) as $u as u64 } else { 0 } }
+    #[inline(always)] fn steps_end(self, end: Self, of: u64, least: u64) -> Self {
+        let rounds = self.rounds(end);
+        if rounds >= least { end - (rounds % of) as $t } else { self }
+    }
 })* } }
 __smp_whole! { i8 u8 i16 u16 i32 u32 i64 u64 isize usize u8 u8 u16 u16 u32 u32 u64 u64 usize usize }
 #[inline(always)] fn __smp_long_enough<T: SmpWhole>(from: T, end: T) -> bool { from.long_enough(end) }
 #[inline(always)] fn __smp_block_end<T: SmpWhole>(from: T, end: T) -> T { from.block_end(end, SMP_BLOCK as u64) }
 // The end of a block of at most `most` iterations. `from` is before `end`.
 #[inline(always)] fn __smp_block_of<T: SmpWhole>(from: T, end: T, most: u64) -> T { from.block_end(end, most) }
+// How many iterations a loop has.
+#[inline(always)] fn __smp_rounds<T: SmpWhole>(from: T, end: T) -> u64 { from.rounds(end) }
+// Where the last whole step of `of` iterations ends: at `from` if there are fewer than `least` iterations.
+#[inline(always)] fn __smp_steps_end<T: SmpWhole>(from: T, end: T, of: u64, least: u64) -> T { from.steps_end(end, of, least) }
+// The largest or smallest of the lanes that a loop kept. It is not sure when it is a zero and there are zeros of both
+// signs: which of them came first or last is not known here.
+#[inline(always)] fn __smp_limit<T: Copy + PartialOrd + Into<f64>>(lanes: &[T], largest: bool, sure: &mut bool) -> T {
+    let mut m = lanes[0];
+    for x in lanes { if if largest { *x > m } else { *x < m } { m = *x; } }
+    let zero: f64 = m.into();
+    *sure &= zero != 0.0 || lanes.iter().all(|x| { let x: f64 = (*x).into(); x != 0.0 || x.to_bits() == zero.to_bits() });
+    m
+}
 #[inline(always)] fn __smp_fixed<T: SmpWhole>(x: T) -> SmpSpan { SmpSpan::new(x.whole(), x.whole()) }
 #[inline(always)] fn __smp_loop_span<T: SmpWhole>(from: T, end: T) -> SmpSpan { SmpSpan::new(from.whole(), end.whole() - 1.0) }
 // The elements a block reads. Vectors of 64-bit numbers have no minimum on most targets, so there `most`
@@ -480,6 +498,27 @@ fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 { if x < lo { lo } else if x > hi 
 fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
+// Loops of a few pixels are faster in 16 bits too. With AVX2 and elsewhere 32 bits are better there.
+const SMP_SHORT_TOO: bool = cfg!(all(target_arch = "x86_64", not(target_feature = "avx2")));
+// `v / n` for an `n` above 1. LLVM makes no vectors of that in WebAssembly, so there it is the product and the shifts
+// of Granlund and Montgomery (1994), which are right for every `v` and `n`.
+#[inline(always)] fn __smp_div(v: u16, n: u16) -> u16 {
+    if !cfg!(target_family = "wasm") { return v / n; }
+    let k = 16 - (n - 1).leading_zeros();
+    let m = (((1u64 << (16 + k)) - 1) / n as u64 + 1) as u16;
+    let t = (v as u32 * m as u32 >> 16) as u16;
+    t.wrapping_add(v.wrapping_sub(t) >> 1) >> (k - 1)
+}
+#[inline(always)] fn __smp_div_signed(v: i16, n: i16) -> u16 {
+    if !cfg!(target_family = "wasm") { return (v / n) as u16; }
+    let q = __smp_div(v.unsigned_abs(), n as u16);
+    if v < 0 { q.wrapping_neg() } else { q }
+}
+// `v / (1 << k)` for a `k` from 1 to 14.
+#[inline(always)] fn __smp_div_2k(v: i16, k: u32) -> u16 { (v.wrapping_add(((v >> 15) as u16 >> (16 - k)) as i16) >> k) as u16 }
+// `v / 255` for a `v` up to 65279. x86 has the high half of a product for vectors of 16-bit numbers; elsewhere
+// these steps are faster.
+#[inline(always)] fn __smp_div255(v: u16) -> u16 { if cfg!(any(target_arch = "x86", target_arch = "x86_64")) { v / 255 } else { v.wrapping_add(1).wrapping_add(v >> 8) >> 8 } }
 fn min_usize(a: usize, b: usize) -> usize { if a < b { a } else { b } }
 fn max_usize(a: usize, b: usize) -> usize { if a > b { a } else { b } }
 fn clamp_usize(x: usize, lo: usize, hi: usize) -> usize { if x < lo { lo } else if x > hi { hi } else { x } }
@@ -1652,6 +1691,8 @@ mod __smp_simd {
                 /// # Safety: all lanes must be inside `xs`.
                 #[inline(always)] pub unsafe fn store_unchecked(self, xs: &mut [$t], at: usize) { unsafe { *xs.as_mut_ptr().add(at).cast() = self.out().arr() } }
                 #[inline(always)] pub fn lane(self, i: usize) -> $t { Self::one_nan(self.arr()[i]) }
+                // For generated code that goes on with plain floats, where a NaN may have any bits.
+                #[inline(always)] pub fn __smp_part(self, i: usize) -> $t { self.arr()[i] }
                 #[inline(always)] pub fn with_lane(self, i: usize, x: $t) -> Self { let mut a = self.arr(); a[i] = x; Self::of(a) }
             }
             impl PartialEq for $v { #[inline(always)] fn eq(&self, o: &Self) -> bool { self.arr() == o.arr() } }

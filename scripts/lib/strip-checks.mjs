@@ -14,7 +14,8 @@ function closing(text, open) {
 export function stripChecks(text, what) {
   let count = 0;
   text = text.replace(/\/\* @smp-witness.*?\*\//g, '').replace(/__smp_(add|sub|mul|neg)_ok\(&a(, &b)?\); /g, () => { count++; return ''; });
-  if (!count) throw new Error('no overflow tests in the runtime: have they changed their names?');
+  // A program without whole numbers has no such test.
+  if (!count && /fn __smp_(add|sub|mul|neg)\b/.test(text)) throw new Error('no overflow tests in the runtime: have they changed their names?');
   if (what !== 'all') return text;
   const access = /(?<![\w.#!&\]])((?:&mut )?)([A-Za-z_]\w*(?:\.\w+)*)\[/g;
   const strip = (part) => {

@@ -10,6 +10,7 @@ use crate::ast::*;
 use crate::ast_walk::{Visit, walk_block};
 use crate::builtins::VECTORS;
 use crate::check::type_size_align_by_name;
+use crate::lane_sums::{LANES, lane_sums};
 use crate::span::{Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, check_types};
 
@@ -721,12 +722,16 @@ impl<'a> EvalCtx<'a> {
                     }
                     if matches!(end, Flow::Return(_)) { end } else { Flow::Next }
                 }
-                Stmt::ForRange { var, start, end, inclusive, body, span, .. } => {
+                Stmt::ForRange { lanes, var, start, end, inclusive, body, span, .. } => {
                     let (ComptimeVal::Int(from), ComptimeVal::Int(to)) = (self.eval_expr(start, env)?, self.eval_expr(end, env)?) else {
                         return self.cannot("this loop", *span);
                     };
+                    let range = from..to + i128::from(*inclusive);
                     let before = env.remove(var);
-                    let left = self.eval_for(var, from..to + i128::from(*inclusive), body, *span, env);
+                    let left = match lanes {
+                        Some(_) => self.eval_lanes(var, range, body, *span, env),
+                        None => self.eval_for(var, range, body, *span, env),
+                    };
                     set_or_remove(env, var.clone(), before);
                     left?
                 }
@@ -760,6 +765,37 @@ impl<'a> EvalCtx<'a> {
                 Flow::Break => break,
                 ret => return Some(ret),
             }
+        }
+        Some(Flow::Next)
+    }
+
+    /// The steps of a `for` with `@lanes`: in each of them every sum is the part that the step adds to (`lane_sums`).
+    fn eval_lanes(&mut self, var: &str, range: std::ops::Range<i128>, body: &Block, span: Span, env: &mut Env) -> Option<Flow> {
+        let sums = lane_sums(body, &|e| self.ty(e).and_then(|t| t.float()));
+        let mut parts = vec![[0.0f64; LANES]; sums.len()];
+        let mut before = Vec::new();
+        for s in &sums {
+            match env.get(&s.name) {
+                Some(ComptimeVal::Float(x)) => before.push(*x),
+                _ => return self.cannot("this loop", span),
+            }
+        }
+        for (round, i) in range.enumerate() {
+            for (s, t) in sums.iter().zip(&parts) {
+                env.insert(s.name.clone(), ComptimeVal::Float(t[round % LANES]));
+            }
+            self.eval_for(var, i..i + 1, body, span, env)?;
+            for (s, t) in sums.iter().zip(&mut parts) {
+                if let Some(ComptimeVal::Float(x)) = env.get(&s.name) {
+                    t[round % LANES] = *x;
+                }
+            }
+        }
+        for ((s, t), before) in sums.iter().zip(&parts).zip(before) {
+            let add = |a: f64, b: f64| if s.ty == "f32" { f64::from((a + b) as f32) } else { a + b };
+            let w = |k: usize| add(t[k], t[k + LANES / 2]);
+            let sum = add(before, add(add(w(0), w(2)), add(w(1), w(3))));
+            env.insert(s.name.clone(), ComptimeVal::Float(sum));
         }
         Some(Flow::Next)
     }

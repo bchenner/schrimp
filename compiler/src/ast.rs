@@ -382,6 +382,8 @@ pub enum Stmt {
         span: Span,
     },
     ForRange {
+        /// Where `@lanes` stands: the float sums of the loop are added up in eight parts (`lane_sums`).
+        lanes: Option<Span>,
         var: String,
         start: Expr,
         end: Expr,

@@ -102,3 +102,5 @@ pub fn same_as_run_time(x: u32, k: u32) bool {
   let small = h as u8;
   ret (h ^ ((small << 3) as u32) ^ (k >> 1)) == MIXED;
 }
+//= without_brackets(2882400018, [5, 6, 7]) -> 501
+pub fn without_brackets(p: u32, t: []u32) u32 { ret (p >> 8 & 255 | 1 << 8) + t[(p >> 4 & 1) as usize] + (p & 255 >> 7); }
