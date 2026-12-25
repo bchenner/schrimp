@@ -20,7 +20,7 @@
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 - **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
 - **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
-- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. Elements must copy; go over the indexes of a `Vec[str]`.
+- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. Elements must copy; go over the indexes of a `Vec[str]`. `@lanes` before a `for` loop adds up its floats in eight parts, see *Float Sums in Eight Parts*.
 - **Syntax errors:** `smp check` reports the first one of each function or other item (`SYN001`-`SYN004`) and nothing else until the file can be read. `return` and `continue` are reported each time, with the edit that `smp fix` applies.
 
 ### Minimal EBNF Core
@@ -221,6 +221,32 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - For the same bits in a scalar, take a lane: `F32x4::splat(x).sin().lane(0)`.
 - `node scripts/bench-simd.mjs` times most of them against a loop over the scalar ones. In wasm they are about 2 to 4 times as fast, but `sin` of an `F64x2` gains little or nothing. On native x86-64 Linux `exp_f64` and `pow_f32` of the system are the faster ones, 1.2 to 1.7 times.
 
+### Float Sums in Eight Parts (`@lanes`)
+
+A sum of floats is made in the order of the loop, because another order rounds in another way. So the CPU adds one number at a time. `@lanes` before a `for` loop chooses another order, which is as fixed as the first one:
+
+```schrimp
+pub fn dot(a: []f32, b: []f32) f32 {
+  let mut s: f32 = 0.0;
+  @lanes
+  for i in 0..min_usize(a.len, b.len) { s += a[i] * b[i]; }
+  ret s;
+}
+```
+
+- **Meaning.** Each `f32` or `f64` variable from outside of the loop that the loop changes with `+=` or `-=` is a sum. A sum has eight parts, which start at `0.0`. Round `r` of the loop, counted from 0, adds to part `r % 8`. After the loop `s` becomes `s + (((p0 + p4) + (p2 + p6)) + ((p1 + p5) + (p3 + p7)))`. Debug builds, `--release`, wasm, every CPU and `comptime` do just that, so all of them give the same bits. The bits are mostly others than without `@lanes`: as a rule the error is smaller, because each part has an eighth of the additions.
+- **The rest of the loop** works as without `@lanes`: conditions, stores, whole numbers, loops inside with their own `break`. A round that ends with `cont` counts too. A `+=` in a loop inside adds to the part of the round around it.
+- **Errors.** `LAN001`: the loop has no sum. A field, an element of a list and a whole number are none, so add to a variable and store it after the loop. `LAN002`: the loop looks at a sum, changes it in another way, or adds to it in a closure or in a second `@lanes` loop inside. `LAN003`: `break`, `ret` or `?` would end the loop before its last round. `LAN004`: `@lanes` before a function, or in a `@diff` function. A GPU function cannot have it (`GPU014`).
+- **Speed.** `--release` adds up in vectors if the loop goes over a list or `a..b` (not `a..=b`), has no loop inside, and computes nothing that may overflow. An index such as `i`, `3 * i + 1` or `y * w + x` is tested once before the loop. One that comes from the data is tested in its round, and then only the additions are vectors. In microseconds on two machines of GitHub, best of 60 runs over 65,536 numbers (`node scripts/bench-loops.mjs`, `benchmarks/lane_sums.smp`):
+
+  | Loop | x86-64 wasm, in order | `@lanes` | native, in order | `@lanes` | ARM wasm, in order | `@lanes` | native, in order | `@lanes` |
+  | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | `s += a[i] * b[i]` | 29.0 | 4.2 | 28.9 | 3.6 | 41.3 | 9.0 | 38.6 | 7.7 |
+  | squares of `f32`, added up in an `f64` | 32.8 | 7.3 | 33.1 | 7.2 | 39.4 | 17.0 | 38.6 | 17.3 |
+  | sums of `x`, `y` and `z` of points | 9.7 | 2.3 | 9.7 | 1.8 | 13.0 | 5.0 | 12.9 | 3.7 |
+
+- **When to use what.** Totals of whole numbers and the largest and smallest floats get vectors by themselves: write the plain loop. For a sum of floats write `@lanes`, unless its bits have to be those of the plain loop. A chain (`xs.iter().sum()`) adds in order. `F32x4` is for what is neither: lanes that change places, masks, the functions in *Math on Vectors*.
+
 ### AVX2 Where the CPU Has It (`@target(avx2)`)
 
 Native builds are made for every x86-64 PC, so they use SSE2 and no more. `@target(avx2)` in front of a `fn` compiles its body a second time, with AVX2, and the function picks one of the two each time it is called. Callers and hosts change nothing:
@@ -229,7 +255,7 @@ Native builds are made for every x86-64 PC, so they use SSE2 and no more. `@targ
 @target(avx2) pub fn gain(xs: []f32, k: f32, mut out: []f32) { for i in 0..xs.len { out[i] = xs[i] * k; } }
 ```
 
-- **Nothing changes but speed.** The same bits (only those of a NaN outside of vectors are not fixed, here or in any other build), and the same traps with the same message. `a * b + c` still rounds twice, a sum of floats is still made in order, and `fma` is still computed in software.
+- **Nothing changes but speed.** The same bits (only those of a NaN outside of vectors are not fixed, here or in any other build), and the same traps with the same message. `a * b + c` still rounds twice, a sum of floats is still made in the same order, and `fma` is still computed in software.
 - It works in `native`, `cdylib`, `py`, `wheel`, `rust` and `rust-module`, with and without `--release`, next to `@verify` and other attributes, on generic functions and on functions that call themselves. On wasm, ARM and 32-bit x86 it does nothing. `avx2` is the only feature: another word is `CPU001`. On a `gpu fn`, a `declare fn` or anything else without a body for the CPU it is `CPU002`.
 - **Only the body gets AVX2**, with what LLVM inlines into it: small functions, closures called in place. A larger helper stays as it is until it has the attribute too. The parts of `cpu_parallel_chunks_mut` and `cpu_parallel_for` run as functions of their own: give the work on one part to a `@target(avx2) fn` and call that.
 - **A call costs 1 to 4 ns more**, for the question to the CPU and a call that is not inlined. So write it on the function with the loop, not on a small one that a loop calls, where it also keeps that loop from becoming vectors.
@@ -258,7 +284,7 @@ What to expect, in nanoseconds per call on an AMD EPYC 7763 and an Intel Xeon Pl
 | A sum by halves, which calls itself | 4096 `f32` | 2627 | 3302 | 0.80x | 1887 | 2801 | 0.67x |
 
 - **It pays** for loops that LLVM turns into vectors, over numbers that are in the cache: most of all where `i32` or `u32` are multiplied (SSE2 has no instruction that multiplies four of them), then for `f32` and `f64`. How much depends on the CPU: on the Xeon the loop with a division gained nothing, and the one over 256 `f32` lost. An older Rust may vectorize fewer loops.
-- **It does nothing** for loops that stay scalar, such as a sum of a `[]f32` (the order of the additions is part of the result), and for data that has to come from memory.
+- **It does nothing** for loops that stay scalar, such as a sum of a `[]f32` without `@lanes` (the order of the additions is part of the result), and for data that has to come from memory.
 - **It costs** for a few dozen numbers a call, on some CPUs for a few hundred, and for functions that call themselves. Measure a loop that turns floats into `u8`: this one got a little slower.
 - `F32x4` and the other vectors stay 128 bits wide and gain little. Only a plain loop gets vectors of 256 bits.
 
