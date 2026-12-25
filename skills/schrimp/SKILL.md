@@ -3,7 +3,7 @@ name: schrimp
 description: Author, verify, fix, test, and compile Schrimp (.smp) CPU, Wasm, and polyglot systems code with zero-lifetime MVS, embedded QF_UFLIA SMT proofs, capability security, DST, and proof-carrying bundles.
 ---
 
-# Skill: Schrimp (`.smp`) Core Systems & Formal Verification Loop (v0.7)
+# Skill: Schrimp (`.smp`) Core Systems & Formal Verification Loop (v0.8)
 
 Load this skill whenever writing or modifying `.smp` code, `Schrimp.toml`, or `Schrimp.lock`.
 

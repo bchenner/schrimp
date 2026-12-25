@@ -220,7 +220,7 @@ fn test_matmul() {
         const res = await fetch('/spec.md');
         if (!res.ok) throw new Error('fetch failed');
         await navigator.clipboard.writeText(await res.text());
-        showToast('Copied the Schrimp v0.7 spec — paste it into any AI model');
+        showToast('Copied the Schrimp v0.8 spec — paste it into any AI model');
       } catch (_) {
         window.location.href = '/spec.md';
       }

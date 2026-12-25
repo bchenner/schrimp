@@ -369,7 +369,7 @@ pub fn emit_single_obligation_smt2(fn_name: &str, ob: &CertObligation) -> String
 
     let mut s = String::new();
     s.push_str(&format!(
-        "; Schrimp v0.7 Non-Vacuous SMT-LIB2 VC — fn `{}` obligation `{}` [{}] ({}:{})\n",
+        "; Schrimp Non-Vacuous SMT-LIB2 VC — fn `{}` obligation `{}` [{}] ({}:{})\n",
         fn_name, ob.id, ob.code, ob.line, ob.col
     ));
     s.push_str(&format!("; Expression: {}\n", ob.expr_text.replace('\n', " ")));
@@ -418,7 +418,7 @@ pub fn emit_single_obligation_smt2(fn_name: &str, ob: &CertObligation) -> String
 pub fn emit_fn_smt2(fn_name: &str, obligations: &[CertObligation]) -> String {
     if obligations.is_empty() {
         return format!(
-            "; Schrimp v0.7 SMT-LIB2 Certificate — fn `{}` (0 proof obligations required)\n(set-logic QF_LIA)\n",
+            "; Schrimp SMT-LIB2 Certificate — fn `{}` (0 proof obligations required)\n(set-logic QF_LIA)\n",
             fn_name
         );
     }
@@ -454,7 +454,7 @@ pub fn emit_fn_smt2(fn_name: &str, obligations: &[CertObligation]) -> String {
 
     let mut s = String::new();
     s.push_str(&format!(
-        "; Schrimp v0.7 Non-Vacuous SMT-LIB2 Certificate — fn `{}` ({} obligations)\n",
+        "; Schrimp Non-Vacuous SMT-LIB2 Certificate — fn `{}` ({} obligations)\n",
         fn_name,
         obligations.len()
     ));
@@ -693,7 +693,7 @@ pub fn emit_fn_lean4(fn_name: &str, obligations: &[CertObligation]) -> String {
     let mut s = String::new();
     let ns = sanitize_lean_ident(fn_name);
     s.push_str(&format!(
-        "-- Schrimp v0.7 Zero-Mathlib Lean 4 Formal Certificate — fn `{}`\n",
+        "-- Schrimp Zero-Mathlib Lean 4 Formal Certificate — fn `{}`\n",
         fn_name
     ));
     s.push_str("-- Verify independently with stock Lean 4: `lean <this_file>.lean` (zero Mathlib, zero sorry/axiom)\n");

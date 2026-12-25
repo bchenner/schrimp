@@ -989,7 +989,7 @@ print(json.dumps({
   const results = {
     schema_version: 'evla-verify-1.0',
     generated_at: new Date().toISOString(),
-    compiler: { name: 'schrimp', version: '0.7.0' },
+    compiler: { name: 'schrimp', version: execFileSync(SMP, ['version'], { encoding: 'utf8' }).split(' ')[1] },
     hardware: { os: process.platform, arch: process.arch, cpu: os.cpus()[0]?.model || 'unknown' },
     summary: {
       tasks_total: reports.length,

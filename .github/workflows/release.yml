@@ -33,6 +33,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Started by hand, this workflow builds and packs, and publishes nothing.
+      - name: The tag, the version of the compiler and the notes belong together
+        shell: bash
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' compiler/Cargo.toml | head -1)"
+          test -s "releases/$version.md"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, the compiler is $version"; exit 1
+          fi
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -77,6 +87,22 @@ jobs:
           $h = (Get-FileHash "dist/schrimp-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower()
           "$h  schrimp-${{ matrix.target }}.zip" | Set-Content "dist/schrimp-${{ matrix.target }}.sha256"
 
+      - name: What was packed can check, test and build a program
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          mkdir -p try && cd try
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -y "../dist/schrimp-${{ matrix.target }}.zip" > /dev/null; smp=./smp.exe
+          else
+            tar -xzf "../dist/schrimp-${{ matrix.target }}.tar.gz"; smp="./schrimp-${{ matrix.target }}/smp"
+          fi
+          "$smp" version
+          "$smp" version | grep -F " $(sed -n 's/^version = "\(.*\)"/\1/p' ../compiler/Cargo.toml | head -1) "
+          "$smp" check ../examples/hello_mvs.smp
+          "$smp" test ../examples/hello_mvs.smp
+          "$smp" build ../examples/hello_mvs.smp --target=wasm --release -o out
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -90,6 +116,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -112,5 +140,5 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
               release-assets/*.tar.gz release-assets/*.zip release-assets/SHA256SUMS.txt \
               --title "Schrimp ${GITHUB_REF_NAME}" \
-              --notes "Prebuilt zero-dependency Schrimp (\`schrimp\`, \`smp\`, \`schrimp-gpu\`) binaries for macOS arm64, Linux x64 (Ubuntu 22.04 glibc 2.35+), and Windows x64."
+              --notes-file "releases/${GITHUB_REF_NAME}.md"
           fi

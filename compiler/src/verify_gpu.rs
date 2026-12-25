@@ -413,7 +413,7 @@ fn emit_smt2_certificate(
     uniform_proved: bool,
 ) -> String {
     let mut s = String::new();
-    s.push_str(&format!("; Schrimp v0.7 Non-Vacuous GPU Proof-Gate (@verify) for `{}`\n", kernel));
+    s.push_str(&format!("; Schrimp Non-Vacuous GPU Proof-Gate (@verify) for `{}`\n", kernel));
     s.push_str("; Expected solver result: `unsat` for every check-sat (proves pairwise DRF, bounds & barrier uniformity)\n");
     if is_2d {
         s.push_str("(set-logic QF_NIA)\n");

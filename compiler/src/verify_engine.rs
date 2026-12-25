@@ -14,7 +14,7 @@ use crate::verify_ir::{
 };
 use crate::verify_smt::{SmtStatus, SolverBackend};
 
-pub const PROOF_CACHE_V2_SCHEMA: &str = "schrimp-proof-cache-v2:0.7.0+2";
+pub const PROOF_CACHE_V2_SCHEMA: &str = concat!("schrimp-proof-cache-v2:", env!("CARGO_PKG_VERSION"), "+2");
 
 #[derive(Debug, Clone)]
 pub struct CachedGpuProofV2 {

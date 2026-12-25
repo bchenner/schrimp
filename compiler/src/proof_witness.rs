@@ -503,7 +503,8 @@ pub fn write_cert_bundle(
     let cert_root_sha256 = sha256_hex(root_buf.as_bytes());
 
     let manifest = format!(
-        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"0.7.0\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n{}  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
+        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"{}\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n{}  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
+        crate::VERSION,
         json_str(src_file),
         json_str(&src_sha),
         imported,
