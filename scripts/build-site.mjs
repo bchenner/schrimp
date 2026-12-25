@@ -834,7 +834,7 @@ function buildDocsSite(researchTracks) {
       title: 'Schrimp v0.8 Language Specification (.smp)',
       navLabel: 'v0.8 Language Spec',
       section: 'spec',
-      description: 'Compact ~17k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
+      description: 'Compact ~27k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
       showRawSpec: true
     },
