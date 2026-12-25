@@ -189,6 +189,8 @@ const FILES = {
     ['changed', u8(N), u8(N), u8(N), 40],
     ['between_rows', u8(N), u8(N + 300), 256, 3, 5],
     ['dark_curve', u8(N)],
+    ['percent', u8(N), u8(N), u8(N), 40],
+    ['average', u8(N), u8(N + 600), 256],
     ['levels', u16(N, 65536), 60, 20],
     ['gray', u8(N), u8(N), u8(N), u8(N)],
     ['rgba_mix', u8(N), u8(N), u8(N), 77],

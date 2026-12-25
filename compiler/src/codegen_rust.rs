@@ -104,6 +104,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         fits_proved: HashSet::new(),
         named: RefCell::default(),
         plain_arith: false,
+        for_avx2: false,
         proved_index_spans: HashSet::new(),
         proved_witnesses: BTreeMap::new(),
         proved_fast_calls: BTreeMap::new(),
@@ -556,6 +557,8 @@ struct RustGen {
     named: RefCell<HashMap<(usize, usize), String>>,
     /// Set where overflow is not ours to check: rustc rejects it in constants, and GPU code wraps.
     plain_arith: bool,
+    /// The function has `@target(avx2)`.
+    for_avx2: bool,
     proved_index_spans: HashSet<(usize, usize)>,
     proved_witnesses: BTreeMap<(usize, usize), (String, String, bool)>,
     proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
@@ -1112,6 +1115,7 @@ impl RustGen {
         self.proved_witnesses.clear();
         self.proved_fast_calls.clear();
         self.current_fn_name = f.sig.name.clone();
+        self.for_avx2 = f.sig.attrs.iter().any(|a| a.name == "target");
 
         self.nums.clear();
         self.fits_proved.clear();
@@ -1412,6 +1416,7 @@ impl RustGen {
         for t in &tests {
             self.names = Names::default();
             self.current_fn_name = format!("test {}", t.name);
+            self.for_avx2 = false;
             self.hoisted.clear();
             self.nums.clear();
             self.fits_proved.clear();
@@ -1700,7 +1705,8 @@ impl RustGen {
         if self.rounds(head).is_some_and(|r| r.lo >= MANY) {
             return self.emit_rounds(head, from, to, &narrow);
         }
-        self.line(&format!("if ({to}) / {MANY} > ({from}) / {MANY} {{"));
+        let short_too = if self.for_avx2 { "" } else { "SMP_SHORT_TOO || " };
+        self.line(&format!("if {short_too}({to}) / {MANY} > ({from}) / {MANY} {{"));
         self.indent += 1;
         self.emit_rounds(head, from, to, &narrow);
         self.indent -= 1;
@@ -3337,6 +3343,7 @@ impl RustGen {
             fits_proved: self.fits_proved.clone(),
             named: RefCell::default(),
             plain_arith: self.plain_arith,
+            for_avx2: self.for_avx2,
             proved_index_spans: self.proved_index_spans.clone(),
             proved_witnesses: self.proved_witnesses.clone(),
             proved_fast_calls: self.proved_fast_calls.clone(),

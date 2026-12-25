@@ -160,7 +160,7 @@ const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near:
 const functions = (text) => text.split(/\bpub fn /).slice(1);
 // A narrow total is good for thousands of rounds, more than these lists have elements. In the modules it starts over after 5.
 // Pixels are done in 16 bits from 16 rounds on, and there from the first.
-const shortBlocks = (rust) => rust.replace(/(__smp_block_of\(__smp_from, __smp_end, )\d+/g, (_, call) => `${call}5`).replace(/\) \/ 16 > \((.*)\) \/ 16 \{$/gm, ') > ($1) {');
+const shortBlocks = (rust) => rust.replace(/(__smp_block_of\(__smp_from, __smp_end, )\d+/g, (_, call) => `${call}5`).replace(/if (?:SMP_SHORT_TOO \|\| )?(\(.*\)) \/ 16 > (\(.*\)) \/ 16 \{$/gm, 'if $1 > $2 {');
 // Calls made in a native build with `@target(avx2)` and in one without, and programs that took too long or too much memory there.
 const avx2 = { calls: 0, given_up: 0 };
 let programs = 0;

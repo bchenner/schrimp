@@ -27,8 +27,7 @@ use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 
 const U16: Range = Range { lo: 0, hi: 0xffff };
 const I16: Range = Range { lo: -0x8000, hi: 0x7fff };
-/// `v / 255` is `(v + 1 + (v >> 8)) >> 8`, and that sum fits in 16 bits up to here. WebAssembly has no division
-/// or high half of a product for vectors of 16-bit numbers.
+/// `v / 255` is `(v + 1 + (v >> 8)) >> 8`, and that sum fits in 16 bits up to here.
 const MOST_FOR_DIV255: i128 = 65279;
 /// One vector of bytes. With fewer rounds, vectors of 32-bit numbers are as good, and with fewer than 8 better.
 pub const MANY: i128 = 16;
@@ -390,9 +389,10 @@ impl Narrower {
                     let (_, all) = number(&self.env, l)?;
                     let ty = holds([all, Range { lo: n, hi: n }])?;
                     let left = self.exact(l)?;
-                    if (*op, n, ty) == (BinOp::Div, 255, "u16") && all.hi <= MOST_FOR_DIV255 {
-                        let callee = Box::new(at(ExprKind::Ident("__smp_div255".to_string())));
-                        return Some(at(ExprKind::Call { callee, args: vec![CallArg { mode: ParamMode::Read, expr: left }] }));
+                    if let (BinOp::Div, Some((name, more))) = (op, division(ty, n, all.hi)) {
+                        let args = std::iter::once(left).chain(more.into_iter().map(|(n, ty)| at(constant(n, ty, r))));
+                        let args = args.map(|expr| CallArg { mode: ParamMode::Read, expr }).collect();
+                        return Some(at(ExprKind::Call { callee: Box::new(at(ExprKind::Ident(name.to_string()))), args }));
                     }
                     Some(as_u16(binary(*op, left, at(constant(n, ty, r)))))
                 }
@@ -564,6 +564,26 @@ fn constant(n: i128, ty: &str, at: &Expr) -> ExprKind {
     ExprKind::Cast(Box::new(Expr { kind: ExprKind::Int(n), span: at.span }), named(ty))
 }
 
+/// The runtime's function for `/ n` of a `ty` up to `most`, and what it takes after the number. LLVM makes no vectors
+/// of `/` for WebAssembly, which has no such instruction, unless it is a shift.
+fn division(ty: &str, n: i128, most: i128) -> Option<(&'static str, Vec<(i128, &'static str)>)> {
+    match (ty, n > 1 && n.count_ones() == 1) {
+        ("i16", true) => Some(("__smp_div_2k", vec![(i128::from(n.trailing_zeros()), "u32")])),
+        ("u16", false) if n == 255 && most <= MOST_FOR_DIV255 => Some(("__smp_div255", Vec::new())),
+        ("u16", false) if n > 1 => {
+            let (m, k) = product_for(n as u64, most as u64)?;
+            Some(("__smp_div", vec![(n, "u16"), (m.into(), "u16"), (k.into(), "u32")]))
+        }
+        _ => None,
+    }
+}
+
+/// An `m` of 16 bits and a `k` so that `v / n` is `(v * m) >> 16 >> k` for every `v` up to `most`.
+fn product_for(n: u64, most: u64) -> Option<(u64, u32)> {
+    let right = |(m, k): &(u64, u32)| *m <= 0xffff && (0..=most).all(|v| (v * m) >> 16 >> k == v / n);
+    (0..16).map(|k| ((0x10000u64 << k) / n + 1, k)).find(right)
+}
+
 /// The 16-bit type that has every value of all ranges.
 fn holds(ranges: impl IntoIterator<Item = Range>) -> Option<&'static str> {
     let all = ranges.into_iter().reduce(Range::join)?;
@@ -572,6 +592,7 @@ fn holds(ranges: impl IntoIterator<Item = Range>) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use super::product_for;
     use crate::codegen_rust::{EmitKind, emit_rust};
     use crate::lexer::lex;
     use crate::parser::Parser;
@@ -603,6 +624,7 @@ mod tests {
             "out[i] = ((a[i] as u32 * (256 - s) + 200 * s + 128) >> 8) as u8;",
             "let w = k[i] as u32; let v = a[i] as u32 * (255 - w) + b[i] as u32 * w + 128; out[i] = ((v + v / 256) / 256) as u8;",
             "let w = k[i] as u32; out[i] = ((a[i] as u32 * (255 - w) + b[i] as u32 * w + 127) / 255) as u8;",
+            "out[i] = ((a[i] as u32 * (100 - u) + b[i] as u32 * u + 50) / 100) as u8;",
             // Numbers below zero.
             "let v = (a[i] as i32 - 128) * c / 64 + 128; out[i] = v.clamp(0, 255) as u8;",
             "let v = (a[i] as i32 - 128) * c / 64 + 128; out[i] = (if v < 0 { 0 } else if v > 255 { 255 } else { v }) as u8;",
@@ -626,8 +648,22 @@ mod tests {
         assert!(is_narrow("0..out.len", BLEND));
         assert!(is_narrow("0..65", BLEND));
         // The length of a short loop is only known when it runs.
-        assert!(code("0..n", BLEND, true).contains(" / 16 > (0) / 16 {"));
+        assert!(code("0..n", BLEND, true).contains("if SMP_SHORT_TOO || (__smp_end) / 16 > (0) / 16 {"));
         assert!(!code("0..65", BLEND, true).contains(" / 16 "));
+    }
+
+    #[test]
+    fn divisions_without_a_division() {
+        assert_eq!(product_for(3, 65535), Some((43691, 1)));
+        assert_eq!(product_for(9, 65535), Some((58255, 3)));
+        // Right up to 43,698 only.
+        assert_eq!(product_for(100, 43698), Some((5243, 3)));
+        assert_eq!(product_for(100, 43699), None);
+        let of = |body| code("0..n", body, true);
+        assert!(of("out[i] = ((a[i] as u32 * 100 + b[i] as u32) / 9) as u8;").contains("__smp_div("));
+        assert!(of("out[i] = ((a[i] as i32 * 100 - b[i] as i32) / 64) as u8;").contains("__smp_div_2k("));
+        assert!(!of("out[i] = ((a[i] as u32 * 100 + b[i] as u32) / 64) as u8;").contains("__smp_div"));
+        assert!(!of("out[i] = ((a[i] as i32 * 100 - b[i] as i32) / 9) as u8;").contains("__smp_div"));
     }
 
     #[test]

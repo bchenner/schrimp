@@ -17,9 +17,18 @@ pub fn between_rows(mut out: []u8, a: []u8, w: usize, x: u32, y: u32) void req w
   for i in 0..out.len { out[i] = ((a[i] as u32 * (8 - x) * (8 - y) + a[i + 1] as u32 * x * (8 - y) + a[i + w] as u32 * (8 - x) * y + a[i + w + 1] as u32 * x * y + 32) >> 6) as u8; }
 }
 pub fn dark_curve(mut px: []u8) void { for i in 0..px.len { let v = px[i] as u32; px[i] = ((v * v + 127) / 255) as u8; } }
-pub fn levels(mut px: []u16, low: u32, k: u32) void req low <= 1023 req k <= 32 { for i in 0..px.len { let v = px[i] as u32 & 1023; px[i] = ((if v > low { v - low } else { 0 }) * k >> 4) as u16; } }
+pub fn percent(mut out: []u8, a: []u8, b: []u8, p: u32) void req p <= 100 { for i in 0..out.len { out[i] = ((a[i] as u32 * (100 - p) + b[i] as u32 * p + 50) / 100) as u8; } }
+pub fn average(mut out: []u8, a: []u8, w: usize) void req w <= 65536 req out.len + 2 * w + 2 <= a.len {
+  for i in 0..out.len {
+    let p = i + w; let q = p + w;
+    let s = a[i] as u32 + a[i + 1] as u32 + a[i + 2] as u32 + a[p] as u32 + a[p + 1] as u32 + a[p + 2] as u32 + a[q] as u32 + a[q + 1] as u32 + a[q + 2] as u32;
+    out[i] = ((s + 4) / 9) as u8;
+  }
+}
 
 // These keep their 32 bits.
+// Only `v > low` says that `v - low` is not below zero, and that needs a check.
+pub fn levels(mut px: []u16, low: u32, k: u32) void req low <= 1023 req k <= 32 { for i in 0..px.len { let v = px[i] as u32 & 1023; px[i] = ((if v > low { v - low } else { 0 }) * k >> 4) as u16; } }
 pub fn gray(mut out: []u8, r: []u8, g: []u8, b: []u8) void { for i in 0..out.len { out[i] = ((r[i] as u32 * 77 + g[i] as u32 * 150 + b[i] as u32 * 29 + 128) >> 8) as u8; } }
 pub fn rgba_mix(mut out: []u8, a: []u8, b: []u8, t: u32) void req t <= 256 {
   for i in 0..out.len / 4 { for c in 0..4 { out[4 * i + c] = ((a[4 * i + c] as u32 * (256 - t) + b[4 * i + c] as u32 * t + 128) >> 8) as u8; } }
