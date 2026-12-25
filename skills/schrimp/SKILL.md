@@ -42,6 +42,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TYP013` | A type that cannot do what is asked: a float as map key or in `sort`, `<` or `sort` on structs, a call of `fn f[T: Ord]` with a struct | `sort_f64` for a `Vec[f64]`; an integer or `str` as the key; in a generic function add the bound: `[T: Ord]` for `<`, `Eq` for `==`, `Num` for `+ - * / %`, `Clone` for `copy(x)`, `Debug` for `println` |
 | `TYP014` | `break` or `cont` with no loop around it, also in a closure that is called in a loop | `ret` leaves a function or a closure |
 | `TYP015` | An iterator in a variable, a result or a `for` | End the chain: `collect()` makes a `Vec`. `for x in xs`, not `for x in xs.iter()` |
+| `TYP016` | A change that no variable keeps: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys`, `f(mut v.xy)` | `let mut v = ..;` first; `xs.truncate(n)`; `xs[a..b].copy_from_slice(ys)`; `let mut p = v.xy; f(mut p); v.xy = p;` |
 | `TYP002` on `?` | The function has no room for the `None` or the error | Result `U?` or `U!E` with the same `E`; or `x.ok_or(e)?`, `x.ok()?`, `x.map_err(\|e\| ..)?` |
 | `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |

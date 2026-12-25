@@ -1,0 +1,17 @@
+mod soa_lists;
+
+// `SoaVec::new()` learns from the type of the variable which container it makes, as `Soa_Dot::new()` says itself.
+
+@soa struct Dot { x: f32, n: u32 }
+
+//= made() -> 14
+pub fn made() u32 {
+  let mut a: SoaVec[Dot] = SoaVec::new();
+  let mut b: SoaVec[Dot] = SoaVec::with_capacity(2);
+  let mut c = Soa_Dot::new();
+  a.push(Dot { x: 1.0, n: 2 });
+  b.push(Dot { x: 3.0, n: 4 });
+  c.push(Dot { x: 5.0, n: 6 });
+  a.n[0] += 1;
+  ret a.n[0] + b.n[0] + c.n[0] + a.x[0] as u32;
+}

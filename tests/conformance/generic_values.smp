@@ -1,0 +1,25 @@
+mod generic_values;
+// Parameters of types that are made of a type parameter, and places of such a type.
+
+struct Twin[T] { a: T, b: T }
+fn choose[T: Copy](first: bool, x: T?, y: T?) T? { ret if first { x } else { y }; }
+fn last[T: Copy](xs: [T; 2]) T { let all = xs; ret all[1]; }
+fn turned[T: Copy](p: Twin[T]) Twin[T] { let q = p; ret Twin { a: q.b, b: p.a }; }
+fn or_zero[T: Num](x: T?) T? { let v = x?; ret some(v + v); }
+fn ratios[T: Num](mut xs: []T, i: usize, j: usize) { xs[i] /= xs[j]; xs[j] -= xs[i]; xs[i] *= xs[j] + xs[i]; }
+
+//= chooses(true) -> 7
+//= chooses(false) -> 9
+pub fn chooses(first: bool) u32 { ret choose(first, some(7), some(9)).unwrap_or(0); }
+//= of_an_array(4) -> 5
+pub fn of_an_array(x: i64) i64 { ret last([x, x + 1]); }
+//= of_a_struct(4) -> 54
+pub fn of_a_struct(x: i32) i32 { let t = turned(Twin { a: x, b: x + 1 }); ret t.a * 10 + t.b; }
+//= of_an_option(4) -> 8
+pub fn of_an_option(x: u32) u32 { ret or_zero(some(x)).unwrap_or(1); }
+//= of_a_list([12, 3], 0, 1) -> 11; xs=[12, -1]
+//= of_a_list([12, 0], 0, 1) -> trap
+pub fn of_a_list(mut xs: []i32, i: usize, j: usize) i32 { ratios(mut xs, i, j); ret xs[0] + xs[1]; }
+fn added[T: Num](mut a: T, b: T) T { a += b; ret a; }
+//= reads_what_it_changes(3) -> 6
+pub fn reads_what_it_changes(x: u32) u32 { let mut n = x; ret added(mut n, n); }

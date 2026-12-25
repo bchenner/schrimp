@@ -1,0 +1,31 @@
+mod match_takes;
+
+// What a pattern binds can be taken over by a `let`: it is not just another name for a parameter that reads.
+
+enum E { A, V(Vec[u32]), S(str) }
+
+fn count(move v: Vec[u32]) usize { ret v.len; }
+fn made(n: u32) E { ret if n > 3 { E::V([n, n]) } else { E::S("abc") }; }
+fn moved_on(move e: E) usize {
+  match e {
+    E::V(v) => { let w = v; ret count(move w); }
+    E::S(s) => { let mut t = s; t += "d"; ret t.len; }
+    _ => {}
+  }
+  ret 0;
+}
+fn put_back(move e: E) E { match e { E::V(v) => { let w = v; ret E::V(w); } o => { ret o; } } }
+fn size(e: E) usize { ret match e { E::V(v) => { let w = v; w.len } E::S(s) => { let t = s; t.len } E::A => 9 }; }
+
+//= taken(4) -> 2
+//= taken(1) -> 4
+pub fn taken(n: u32) usize { ret moved_on(made(n)); }
+//= put_back_again(4) -> 2
+//= put_back_again(1) -> 3
+pub fn put_back_again(n: u32) usize { ret size(put_back(made(n))); }
+//= changed(3) -> 4
+//= changed(0) -> 7
+pub fn changed(n: u32) usize {
+  let r: Vec[u32]!str = if n > 0 { Ok(vec_filled(n, n as usize)) } else { Err("nothing") };
+  ret match r { Ok(v) => { let mut w = v; w.push(1); w.len } Err(e) => { let f = e; f.len } };
+}
