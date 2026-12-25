@@ -1,0 +1,84 @@
+mod lane_sums;
+// Sums of floats in eight parts (`@lanes`), each next to the same loop that adds in order.
+
+pub fn dot(a: []f32, b: []f32) f32 {
+  let mut s: f32 = 0.0;
+  @lanes
+  for i in 0..min_usize(a.len, b.len) { s += a[i] * b[i]; }
+  ret s;
+}
+pub fn dot_in_order(a: []f32, b: []f32) f32 {
+  let mut s: f32 = 0.0;
+  for i in 0..min_usize(a.len, b.len) { s += a[i] * b[i]; }
+  ret s;
+}
+// Two sums, one of them negative.
+pub fn angle(a: []f32, b: []f32) f32 {
+  let mut same: f32 = 0.0; let mut left: f32 = 1.0;
+  @lanes
+  for i in 0..min_usize(a.len, b.len) { same += a[i] * b[i]; left -= a[i] * a[i]; }
+  ret same / left;
+}
+pub fn angle_in_order(a: []f32, b: []f32) f32 {
+  let mut same: f32 = 0.0; let mut left: f32 = 1.0;
+  for i in 0..min_usize(a.len, b.len) { same += a[i] * b[i]; left -= a[i] * a[i]; }
+  ret same / left;
+}
+// Numbers of 32 bits, added up in 64.
+pub fn energy(xs: []f32) f32 {
+  let mut s: f64 = 0.0;
+  @lanes
+  for x in xs { s += (x as f64) * (x as f64); }
+  ret s as f32;
+}
+pub fn energy_in_order(xs: []f32) f32 {
+  let mut s: f64 = 0.0;
+  for x in xs { s += (x as f64) * (x as f64); }
+  ret s as f32;
+}
+// The sums of the x, the y and the z of points.
+pub fn middle(ps: []f32, mut out: []f32) {
+  let mut x: f32 = 0.0; let mut y: f32 = 0.0; let mut z: f32 = 0.0;
+  @lanes
+  for i in 0..ps.len / 3 { x += ps[3 * i]; y += ps[3 * i + 1]; z += ps[3 * i + 2]; }
+  out[0] = x; out[1] = y; out[2] = z;
+}
+pub fn middle_in_order(ps: []f32, mut out: []f32) {
+  let mut x: f32 = 0.0; let mut y: f32 = 0.0; let mut z: f32 = 0.0;
+  for i in 0..ps.len / 3 { x += ps[3 * i]; y += ps[3 * i + 1]; z += ps[3 * i + 2]; }
+  out[0] = x; out[1] = y; out[2] = z;
+}
+// Each index comes from the data and is tested in its round, so there are no vectors.
+pub fn picked(xs: []f32, at: []u32) f32 {
+  let mut s: f32 = 0.0;
+  @lanes
+  for i in at { s += xs[i as usize]; }
+  ret s;
+}
+pub fn picked_in_order(xs: []f32, at: []u32) f32 {
+  let mut s: f32 = 0.0;
+  for i in at { s += xs[i as usize]; }
+  ret s;
+}
+// Many short lists.
+fn rows(xs: []f32, w: usize, mut out: []f32) {
+  for y in 0..xs.len / w {
+    let mut s: f32 = 0.0;
+    @lanes
+    for x in 0..w { s += xs[y * w + x] * xs[y * w + x]; }
+    out[y] = s;
+  }
+}
+fn rows_in_order(xs: []f32, w: usize, mut out: []f32) {
+  for y in 0..xs.len / w {
+    let mut s: f32 = 0.0;
+    for x in 0..w { s += xs[y * w + x] * xs[y * w + x]; }
+    out[y] = s;
+  }
+}
+pub fn rows_of_3(xs: []f32, w: usize, mut out: []f32) { rows(xs, w, mut out); }
+pub fn rows_of_3_in_order(xs: []f32, w: usize, mut out: []f32) { rows_in_order(xs, w, mut out); }
+pub fn rows_of_10(xs: []f32, w: usize, mut out: []f32) { rows(xs, w, mut out); }
+pub fn rows_of_10_in_order(xs: []f32, w: usize, mut out: []f32) { rows_in_order(xs, w, mut out); }
+pub fn rows_of_40(xs: []f32, w: usize, mut out: []f32) { rows(xs, w, mut out); }
+pub fn rows_of_40_in_order(xs: []f32, w: usize, mut out: []f32) { rows_in_order(xs, w, mut out); }

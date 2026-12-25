@@ -20,6 +20,7 @@ use crate::ast_walk::place_root;
 use crate::builtins::{self, Operators, Place};
 use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
+use crate::lane_sums::check_lanes;
 use crate::lexer::lex;
 use crate::parser::{EACH_IN, Parser};
 use crate::resolver::IMPORT_BY_NAME;
@@ -97,6 +98,15 @@ impl Ty {
             Ty::Iter(items) if items.len() == 1 => "Iter",
             Ty::Iter(_) => "Pairs",
             _ => "",
+        }
+    }
+
+    /// `f32` or `f64`, which a number is that nothing gives a type.
+    pub fn float(&self) -> Option<&'static str> {
+        match self {
+            Ty::Float(t) => Some(t),
+            Ty::AnyFloat => Some("f64"),
+            _ => None,
         }
     }
 
@@ -598,6 +608,9 @@ pub fn check_types(prog: &Program) -> TypeInfo {
         let owner = c.item(item);
         if let Some(name) = owner {
             let types = c.finish();
+            if c.diags.is_empty() {
+                c.diags = check_lanes(item, &|e| types.get(&(e.span.start, e.span.end)).and_then(Ty::float));
+            }
             if !c.diags.is_empty() {
                 info.with_errors.insert(name.clone());
             }
@@ -3604,7 +3617,7 @@ mod tests {
         for l in simd.split("pub fn ").skip(1) {
             found += 1;
             let n = &l[..l.find(['(', '<']).expect("a parameter list")];
-            if !of_vectors.contains(n) {
+            if !n.starts_with("__smp") && !of_vectors.contains(n) {
                 missing.push(format!("(vector).{}", n));
             }
         }

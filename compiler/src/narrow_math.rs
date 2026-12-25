@@ -376,7 +376,20 @@ impl Narrower {
             ExprKind::Binary(op, l, r) => match op {
                 BinOp::Add => Some(method(self.low(l)?, "wrapping_add", vec![self.low(r)?])),
                 BinOp::Sub => Some(method(self.low(l)?, "wrapping_sub", vec![self.low(r)?])),
-                BinOp::Mul => Some(method(self.low(l)?, "wrapping_mul", vec![self.low(r)?])),
+                BinOp::Mul => {
+                    // Of `x * a * b` with two weights, `a * b` is one weight, and may be a byte.
+                    if let ExprKind::Binary(BinOp::Mul, x, a) = &l.kind
+                        && self.is_fixed(a)
+                        && self.is_fixed(r)
+                    {
+                        let both = binary(BinOp::Mul, (**a).clone(), (**r).clone());
+                        if matches!(number(&self.env, &both), Some((_, all)) if all.within(U8)) {
+                            let both = method(self.low(a)?, "wrapping_mul", vec![self.low(r)?]);
+                            return Some(method(self.low(x)?, "wrapping_mul", vec![cast(cast(both, "u8"), "u16")]));
+                        }
+                    }
+                    Some(method(self.low(l)?, "wrapping_mul", vec![self.low(r)?]))
+                }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => Some(binary(*op, self.low(l)?, self.low(r)?)),
                 // A shift by a number that is not the same for a whole vector is slow or missing.
                 BinOp::Shl | BinOp::Shr if is_wide(&self.env, e) => {
@@ -631,6 +644,7 @@ mod tests {
             "let d = (a[i] as i32 - b[i] as i32).abs(); out[i] = if d > t as i32 { 255 } else { 0 };",
             // The weight is unknown: the tests before the loop find out.
             "out[i] = ((a[i] as u32 * (256 - u) + b[i] as u32 * u + 128) >> 8) as u8;",
+            "out[i] = ((a[i] as u32 * (8 - (t & 7)) * (8 - (s & 7)) + 32) >> 6) as u8;",
             // Two rows, and the other way around.
             "out[i] = ((a[i] as u32 * t + a[i + n] as u32 * (256 - t)) >> 8) as u8;",
             "out[n - 1 - i] = ((a[i] as u32 * t + b[i] as u32 * (256 - t)) >> 8) as u8;",

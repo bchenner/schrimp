@@ -47,7 +47,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
-| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `for s in names` over text) | `copy(x)`, or declare the parameter `move x`; `for i in 0..names.len { .. names[i] .. }` |
+| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `for s in names` over text) | `copy(x)`, or declare the parameter `move x`; `for i in 0..names.len { .. names[i] .. }`. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
 | `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
 | `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name | Return `Vec[T]`; give the value a name first |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
@@ -73,6 +73,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TOT001` | Non-total construct under `@total` | Supply `while ... decreases ...` or recursive `decreases ...` (or bounded `for`) |
 | `TV001` / `TCB001` | Mid-IR optimization refinement or unwitnessed `unsafe` | Compiler-enforced soundness gate; never bypass witness tags |
 | `SIMD001` | A lane of `swizzle`/`shuffle` is not a literal, not a lane, or the count is wrong | Write one integer literal below the lane count (twice that for `shuffle`) per lane |
+| `LAN001–004` | `@lanes` before a loop without a float sum; a sum that the loop reads or sets; a loop that ends early; `@lanes` on a function or in a `@diff` function | Add with `+=` or `-=` to a variable from before the loop and read it after the loop; `cont` instead of `break` |
 | `CPU001–002` | `@target` with another word than `avx2`; on a `gpu fn`, a `declare fn` or something that is no `fn` | `@target(avx2)` on the `fn` with the body |
 | `DST002` | Heap allocation leaked in `--dst` | Ensure every allocation drops cleanly before test exit |
 
@@ -81,6 +82,13 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 - **Hashes, checksums, random numbers:** `h.wrapping_mul(16777619)`, `.wrapping_add`, `.wrapping_sub`.
 - **Pixels and samples that must clamp:** `.saturating_add`, `.saturating_sub`. An index or a value into a range: `xs[clamp_i32(i + k, 0, last) as usize]`, `min_usize(i, xs.len - 1)`, for every integer type.
 - **Fast integer loops:** widen before you compute. `s += (a[i] as i64) * (b[i] as i64)` on `[]i16` needs no check in the loop and vectorizes. Give a total or a count the wide type it needs (`u64`, `usize`): over bytes, 16-bit and 32-bit numbers release code adds up in narrow numbers by itself, so do not cut the loop into blocks by hand and do not use `wrapping_add` for speed there. Blend, fade and filter pixels in `u32` or `i32` and state the limits of the weights (`req t <= 256`): where no value can pass 16 bits, release code computes in 16 bits by itself. Do not cast to `u16` by hand. Arithmetic on full-range values (`s += xs[i]` on `[]i64`, `out[i] = a[i] * 3 + k` on `[]u32`) is checked once per block of 512 iterations and takes 1.4 to 2 times as long as wrapping. To keep it that fast, leave out of the loop: an index that comes from the data, an inner loop, `break`, `ret`, `?`, and a number carried to the next iteration (`h = h * 31 + x`). With any of those every operation is checked, which takes up to 9 times as long. Then use a wrapping method, or prove it with `@verify(bounds, arith)`.
+- **Largest and smallest floats** (a peak, the corners of a box): write the plain loop, `for x in xs { m = max_f32(m, abs_f32(x)); }` or `if x > m { m = x; }`, several limits in one loop too. `--release` makes vectors of it by itself. Give it a loop of its own: with a total, a store, a `break` or a condition around it, it is done one number at a time.
+- **Sums of floats** (dot product, energy, mean): `s += x;` adds in the order of the loop and gets no vectors. Write `@lanes` in the line before the `for`, and all float sums of the loop are made in eight parts, with the same bits in every build and on every CPU. Leave it out only if the bits have to be those of the plain loop. In the loop only `+=` and `-=` may touch the sums (`LAN002`); `cont` skips a round, but `break`, `ret` and `?` cannot end the loop (`LAN003`). It is fast for a loop over a list or `a..b`, with indexes made from the loop variable (`3 * i + 1`), without a loop inside; an index from the data (`xs[at[i]]`) gains less. For 3 or 10 numbers it costs time. `xs.iter().sum()` adds in order.
+
+```rust
+@lanes
+for i in 0..min_usize(a.len, b.len) { dot += a[i] * b[i]; power += a[i] * a[i]; }
+```
 
 ## 3. Writing Verified Zero-Overhead Functions (`@verify(bounds, arith)` & `@total`)
 Schrimp's zero-lifetime MVS (`noalias`) eliminates prophecy variables and heap framing clauses, letting the embedded `QF_UFLIA` + Interval + McCormick SMT solver verify loops, recursion, struct invariants, and modular contracts in milliseconds:
@@ -126,7 +134,7 @@ What the verifier takes into account, so that you write the right guard the firs
 - `let t: Vec[u32] = vec_filled(0, 16);` with a constant length is as good inside a function, as long as nothing changes its length or takes it whole.
 - Shift with `x << k` and `x >> k` (any integer type; `>>` copies the sign of a signed `x`; `h ^= h << 13;` works too). A `k` not below the width traps in every build.
 - Bit methods of integers are in section 5. Floats: `x.to_bits()`, `f32::from_bits(u)`. Give the receiver a type: `let mut h: u32 = 5;`.
-- Vectors `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: real SIMD128/SSE2/NEON instructions, the same bits on every target, no `unsafe`. Write the loop over whole vectors, then a scalar loop for the rest:
+- Vectors `F32x4 F64x2 I32x4 U32x4 I16x8 U8x16`: real SIMD128/SSE2/NEON instructions, the same bits on every target, no `unsafe`. Totals, float sums (`@lanes`), the largest and the smallest number do not need them (*Integer overflow* above). Write the loop over whole vectors, then a scalar loop for the rest:
 
 ```rust
 pub fn peak(xs: []f32) f32 {

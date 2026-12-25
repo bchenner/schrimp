@@ -2599,7 +2599,7 @@ fn check_copy_types(prog: &Program, diags: &mut Vec<Diagnostic>) {
     }
 }
 
-fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
+pub fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
     match ty {
         TypeExpr::Option(t) | TypeExpr::Array(t, _) => copies_implicitly(t, params, marked),
         TypeExpr::Named(n, args) => {

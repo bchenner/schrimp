@@ -1,0 +1,35 @@
+mod float_limits;
+// The largest and smallest floats of a list.
+
+pub fn peak(xs: []f32) f32 { let mut m: f32 = 0.0; for x in xs { m = max_f32(m, abs_f32(x)); } ret m; }
+pub fn top(xs: []f32) f32 { let mut m = xs[0]; for i in 1..xs.len { if xs[i] > m { m = xs[i]; } } ret m; }
+pub fn span(xs: []f32) f32 { let mut lo = xs[0]; let mut hi = xs[0]; for x in xs { lo = min_f32(lo, x); hi = max_f32(hi, x); } ret hi - lo; }
+pub fn far(ps: []f32, cx: f32, cy: f32, cz: f32) f32 {
+  let mut most: f32 = 0.0;
+  for i in 0..ps.len / 3 {
+    let x = ps[3 * i] - cx; let y = ps[3 * i + 1] - cy; let z = ps[3 * i + 2] - cz;
+    most = max_f32(most, x * x + y * y + z * z);
+  }
+  ret most;
+}
+pub fn bounds(ps: []f32, mut out: []f32) {
+  let mut lo = vec3(1e30, 1e30, 1e30);
+  let mut hi = vec3(-1e30, -1e30, -1e30);
+  for i in 0..ps.len / 3 {
+    let x = ps[3 * i]; let y = ps[3 * i + 1]; let z = ps[3 * i + 2];
+    lo.x = min_f32(lo.x, x); lo.y = min_f32(lo.y, y); lo.z = min_f32(lo.z, z);
+    hi.x = max_f32(hi.x, x); hi.y = max_f32(hi.y, y); hi.z = max_f32(hi.z, z);
+  }
+  out[0] = lo.x; out[1] = lo.y; out[2] = lo.z; out[3] = hi.x; out[4] = hi.y; out[5] = hi.z;
+}
+// Many short lists: they are too short for vectors, and must not get slower.
+fn rows(xs: []f32, w: usize, mut out: []f32) {
+  for y in 0..xs.len / w {
+    let mut m: f32 = 0.0;
+    for x in 0..w { m = max_f32(m, abs_f32(xs[y * w + x])); }
+    out[y] = m;
+  }
+}
+pub fn rows_of_3(xs: []f32, w: usize, mut out: []f32) { rows(xs, w, mut out); }
+pub fn rows_of_10(xs: []f32, w: usize, mut out: []f32) { rows(xs, w, mut out); }
+pub fn rows_of_40(xs: []f32, w: usize, mut out: []f32) { rows(xs, w, mut out); }
