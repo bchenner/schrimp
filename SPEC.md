@@ -238,15 +238,20 @@ pub fn dot(a: []f32, b: []f32) f32 {
 - **Meaning.** Each `f32` or `f64` variable from outside of the loop that the loop changes with `+=` or `-=` is a sum. A sum has eight parts, which start at `0.0`. Round `r` of the loop, counted from 0, adds to part `r % 8`. After the loop `s` becomes `s + (((p0 + p4) + (p2 + p6)) + ((p1 + p5) + (p3 + p7)))`. Debug builds, `--release`, wasm, every CPU and `comptime` do just that, so all of them give the same bits. The bits are mostly others than without `@lanes`: as a rule the error is smaller, because each part has an eighth of the additions.
 - **The rest of the loop** works as without `@lanes`: conditions, stores, whole numbers, loops inside with their own `break`. A round that ends with `cont` counts too. A `+=` in a loop inside adds to the part of the round around it.
 - **Errors.** `LAN001`: the loop has no sum. A field, an element of a list and a whole number are none, so add to a variable and store it after the loop. `LAN002`: the loop looks at a sum, changes it in another way, or adds to it in a closure or in a second `@lanes` loop inside. `LAN003`: `break`, `ret` or `?` would end the loop before its last round. `LAN004`: `@lanes` before a function, or in a `@diff` function. A GPU function cannot have it (`GPU014`).
-- **Speed.** `--release` adds up in vectors if the loop goes over a list or `a..b` (not `a..=b`), has no loop inside, and computes nothing that may overflow. An index such as `i`, `3 * i + 1` or `y * w + x` is tested once before the loop. One that comes from the data is tested in its round, and then only the additions are vectors. In microseconds on two machines of GitHub, best of 60 runs over 65,536 numbers (`node scripts/bench-loops.mjs`, `benchmarks/lane_sums.smp`):
+- **Speed.** `--release` adds up in vectors if the loop goes over a list or `a..b` (not `a..=b`), has no loop inside, and computes nothing that may overflow. An index such as `i`, `3 * i + 1` or `y * w + x` is tested once before the loop. One that comes from the data is tested in its round, and then only the additions are vectors. Any other loop gives the same bits, but is no faster than without `@lanes`, and in wasm on ARM slower. In microseconds on two machines of GitHub, best of 60 runs over 65,536 numbers (`node scripts/bench-loops.mjs`, `benchmarks/lane_sums.smp`):
 
   | Loop | x86-64 wasm, in order | `@lanes` | native, in order | `@lanes` | ARM wasm, in order | `@lanes` | native, in order | `@lanes` |
   | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-  | `s += a[i] * b[i]` | 29.0 | 4.2 | 28.9 | 3.6 | 41.3 | 9.0 | 38.6 | 7.7 |
-  | squares of `f32`, added up in an `f64` | 32.8 | 7.3 | 33.1 | 7.2 | 39.4 | 17.0 | 38.6 | 17.3 |
-  | sums of `x`, `y` and `z` of points | 9.7 | 2.3 | 9.7 | 1.8 | 13.0 | 5.0 | 12.9 | 3.7 |
+  | `s += a[i] * b[i]` | 35.2 | 5.1 | 36.4 | 4.5 | 41.2 | 9.1 | 38.6 | 8.1 |
+  | squares of `f32`, added up in an `f64` | 40.6 | 9.1 | 41.1 | 9.0 | 39.7 | 17.1 | 38.6 | 16.9 |
+  | sums of `x`, `y` and `z` of points | 11.9 | 2.9 | 12.1 | 2.3 | 13.0 | 5.0 | 12.9 | 3.7 |
+  | `s += xs[at[i]]` | 35.2 | 18.0 | 36.3 | 12.6 | 38.7 | 29.5 | 38.6 | 19.8 |
+  | squares, 40 at a time | 16.7 | 6.8 | 14.2 | 5.9 | 29.2 | 15.4 | 22.9 | 9.7 |
+  | squares, 10 at a time | 19.6 | 18.0 | 15.3 | 21.6 | 31.2 | 42.2 | 24.0 | 27.7 |
+  | squares, 3 at a time | 31.5 | 47.3 | 30.5 | 36.2 | 51.8 | 72.9 | 52.2 | 66.4 |
 
-- **When to use what.** Totals of whole numbers and the largest and smallest floats get vectors by themselves: write the plain loop. For a sum of floats write `@lanes`, unless its bits have to be those of the plain loop. A chain (`xs.iter().sum()`) adds in order. `F32x4` is for what is neither: lanes that change places, masks, the functions in *Math on Vectors*.
+  So it pays for a few dozen numbers or more, and costs time in a loop over three or ten.
+- **When to use what.** Totals of whole numbers and the largest and smallest floats get vectors by themselves: write the plain loop. For a sum of a few dozen floats or more write `@lanes`, unless its bits have to be those of the plain loop. A chain (`xs.iter().sum()`) adds in order. `F32x4` is for what is neither: lanes that change places, masks, the functions in *Math on Vectors*.
 
 ### AVX2 Where the CPU Has It (`@target(avx2)`)
 
