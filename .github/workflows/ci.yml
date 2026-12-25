@@ -39,7 +39,13 @@ jobs:
       - name: Install Z3 verifier dependencies (z3-solver)
         run: python -m pip install --upgrade pip && python -m pip install -r scripts/requirements-verify.txt
 
+      - name: No path of somebody's computer in the repository
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          ! git grep -nIE '[A-Z]:[\\/]+[U]sers|/[U]sers/[A-Za-z]|/home/[a-z]+/|[f]ile:///[A-Z]:|\b[D]:[\\/]+[A-Za-z]' -- .
+
       - name: Run compiler unit tests
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p out/ci
