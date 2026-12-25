@@ -28,6 +28,8 @@ pub fn wide_lengths(xs: []f64) [f64; 18] {
 //= long(7, Array.from({ length: 1003 }, (_, i) => 1 / (i + 1))) -> 14.488465309143066
 //= long(-0, []) -> 0
 //= long(-0, [-0]) -> 0
+//= long(-0, Array(7).fill(-0)) -> 0
+//= long(-0, Array(8).fill(-0)) -> 0
 //= long(1, [Infinity, 2, -Infinity]) -> NaN
 //= long(1, Array.from({ length: 40 }, (_, i) => i == 21 ? NaN : i)) -> NaN
 //= long(1, Array.from({ length: 40 }, (_, i) => i == 21 ? -Infinity : i)) -> -Infinity
