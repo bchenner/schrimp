@@ -1,0 +1,14 @@
+mod verify_word_size;
+// A `usize` has 32 bits on wasm32, so a limit that only 64 bits can hold keeps nothing from overflowing.
+
+@verify(bounds, arith)
+pub fn limit_of_64_bits(b: []u8, i: usize) u8 req i <= 1099511627776 { ret if i + 1 < b.len { b[i + 1] } else { 0 }; } //! OVF001 on wasm32 that is 4294967295
+@verify(arith)
+pub fn times(w: usize, h: usize) usize { ret w * h; } //! OVF001 on wasm32 that is 4294967295
+@verify(arith)
+pub fn below_zero(n: usize) usize { ret n - 1; } //! OVF001 tighten `req`
+
+@verify(bounds, arith)
+pub fn limit_of_32_bits(b: []u8, i: usize) u8 req i <= 1073741824 { ret if i + 1 < b.len { b[i + 1] } else { 0 }; }
+@verify(bounds, arith)
+pub fn without_adding(b: []u8, i: usize) u8 { ret if i < b.len && b.len - i > 1 { b[i + 1] } else { 0 }; }

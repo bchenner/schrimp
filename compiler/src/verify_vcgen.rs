@@ -2125,9 +2125,12 @@ impl<'a> VcGen<'a> {
             self.untyped.push((env.clone(), ta.clone(), t.clone(), label.to_string(), span));
         } else if let (true, Some(w)) = (can_overflow && run && self.wants_arith && w != Some(IntWidth::MathInt), w) {
             let goal = self.fits(&t, Some(w), !unsigned || op == BinOp::Sub, !unsigned || op != BinOp::Sub);
-            let hint = format!(
-                "arithmetic `{text}` can overflow/underflow `{w:?}`; tighten `req`/`inv` or rewrite without overflow (e.g. `lo + (hi - lo) / 2`)"
-            );
+            let hint = if w == IntWidth::Usize && op != BinOp::Sub {
+                let other = if op == BinOp::Add { ", or compare without adding: `i < n && n - i > 1`" } else { "" };
+                format!("`{text}` can be more than a `usize` holds, and on wasm32 that is 4294967295; a `req` or `inv` has to keep it below that{other}")
+            } else {
+                format!("arithmetic `{text}` can overflow/underflow `{w:?}`; tighten `req`/`inv` or rewrite without overflow (e.g. `lo + (hi - lo) / 2`)")
+            };
             self.oblige(env, ObligationKind::Overflow, label.to_string(), span, text, goal, &hint, None);
         }
         V { ty: ta, val: Val::Int(t) }
