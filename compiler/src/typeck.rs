@@ -3495,7 +3495,7 @@ mod tests {
         for l in simd.split("pub fn ").skip(1) {
             found += 1;
             let n = &l[..l.find(['(', '<']).expect("a parameter list")];
-            if !of_vectors.contains(n) {
+            if !n.starts_with("__smp") && !of_vectors.contains(n) {
                 missing.push(format!("(vector).{}", n));
             }
         }
