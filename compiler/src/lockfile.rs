@@ -103,7 +103,7 @@ pub fn generate_lockfile(entry_file: &str, manifest: &SchrimpManifest, lock_path
 
     let lock = SchrimpLock {
         lock_version: 1,
-        compiler_version: "0.7.0".to_string(),
+        compiler_version: crate::VERSION.to_string(),
         edition: manifest.edition.clone().unwrap_or_else(|| "2027-preview".to_string()),
         manifest_sha256,
         caps_allow,

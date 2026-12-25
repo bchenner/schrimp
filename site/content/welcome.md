@@ -26,10 +26,10 @@ Every programming language built over the last 70 years had to make painful comp
 
 ## Using Schrimp With Off-the-Shelf AI Models
 
-You don't need a custom-trained model to write Schrimp. The entire v0.7 specification is about **6,000 tokens** and is hosted directly at [`/spec.md`](/spec.md) alongside [`/agents.md`](/agents.md), [`/skill.md`](/skill.md), and [`/llms.txt`](/llms.txt):
+You don't need a custom-trained model to write Schrimp. The entire v0.8 specification is about **27,000 tokens** and is hosted directly at [`/spec.md`](/spec.md) alongside [`/agents.md`](/agents.md), [`/skill.md`](/skill.md), and [`/llms.txt`](/llms.txt):
 
 ```bash
-# Fetch the complete machine-compact Schrimp v0.7 spec for any AI context window
+# Fetch the complete machine-compact Schrimp v0.8 spec for any AI context window
 curl -s https://schrimp.pages.dev/spec.md
 ```
 
@@ -44,6 +44,6 @@ Or click **Copy AI Spec** in the top navigation bar to paste the entire language
 | **[70 Years of Coding Languages](/docs/history/)** | Why Assembly, LISP, APL, C, Python, Rust, CUDA, and WebAssembly shaped Schrimp's exact design. |
 | **[Core Concepts (Plain English)](/docs/concepts/)** | How Schrimp gets Rust speed without lifetimes, built-in permissions, GPU safety, and dual wire modes. |
 | **[PatchWork Proving Ground](/docs/patchwork/)** | How we test Schrimp on a real desktop AI video studio instead of toy benchmarks. |
-| **[Schrimp v0.7 Spec (`SPEC.md`)](/docs/spec/)** | The complete compact `.smp` grammar, formal verification & SMT proof engine, capability manifests, GPU model, WIT plugins, and CLI interface. |
+| **[Schrimp v0.8 Spec (`SPEC.md`)](/docs/spec/)** | The complete compact `.smp` grammar, formal verification & SMT proof engine, capability manifests, GPU model, WIT plugins, and CLI interface. |
 | **[EVLA & EVLA-Verify Benchmarks](/docs/evla/)** | 60-task EVLA arena (`180/180` mutants) + 20-task `EVLA-Verify` formal verification arena (`60/60` anti-weakening mutants, real Z3 discharge, and speedup measurements). |
 | **[17-Track Research Library](/docs/research/)** | Deep empirical research backing every architectural decision—including Rust's GUI/plugin limitations, JS/Python/C# superpowers, 30-year PL evolution, and closing the verification gap with Anthropic's Rattle. |

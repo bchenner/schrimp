@@ -29,11 +29,11 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 ## Live Site & Docs
 
 - **Website & Docs:** [https://schrimp.pages.dev](https://schrimp.pages.dev)
-- **AI Agent Endpoints:** [`/spec.md`](https://schrimp.pages.dev/spec.md) (`~17k` tokens) · [`/agents.md`](https://schrimp.pages.dev/agents.md) · [`/skill.md`](https://schrimp.pages.dev/skill.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
+- **AI Agent Endpoints:** [`/spec.md`](https://schrimp.pages.dev/spec.md) (`~27k` tokens) · [`/agents.md`](https://schrimp.pages.dev/agents.md) · [`/skill.md`](https://schrimp.pages.dev/skill.md) · [`/llms.txt`](https://schrimp.pages.dev/llms.txt)
 
 ## Repository Contents
 
-- [`SPEC.md`](SPEC.md) — Compact v0.7 `.SMP` language specification for off-the-shelf AI models
+- [`SPEC.md`](SPEC.md) — Compact v0.8 `.SMP` language specification for off-the-shelf AI models
 - [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) / [`skills/`](skills/) — Turnkey AI agent operating manual & modular skills (`smp init --agent`)
 - [`stdlib/verified/`](stdlib/verified/) — Formally verified standard library modules (`search_sort.smp`, `checked_math.smp`, `ring_buffer.smp`, `gpu_verified.smp`) discharged by Schrimp's embedded SMT solver, Microsoft Z3, and zero-Mathlib Lean 4
 - [`scripts/verify-cert.py`](scripts/verify-cert.py) & [`scripts/verify-oracle.mjs`](scripts/verify-oracle.mjs) — Zero-Schrimp independent Proof-Carrying Bundle verifier (SHA-256 chain + Z3 + `TCB001`) and Native-vs-Wasm32 differential equivalence oracle
@@ -64,7 +64,7 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 
 ## Status
 
-**Schrimp v0.7.0 — Embedded SMT Formal Verification, Witness-Gated Lowering, Mid-IR Translation Validation & Zero-Trust Proof-Carrying Bundles (100% Verified Across 4-Job 3-OS CI with Real Microsoft Z3 & Zero-Mathlib Lean 4).**
+**Schrimp v0.8.0.** What is new, what can break and what does not work yet: [`releases/v0.8.0.md`](releases/v0.8.0.md).
 
 Install prebuilt 3-OS release binaries (`schrimp`, `smp`, `schrimp-gpu` for macOS arm64, Linux x64, Windows x64):
 ```bash

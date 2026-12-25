@@ -106,6 +106,9 @@ use crate::verify_gpu::{
 };
 use crate::verify_smt::SolverBackend;
 
+/// The number in `Cargo.toml`, the only place where it is written.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub fn run_cli() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
@@ -114,7 +117,7 @@ pub fn run_cli() {
     }
 
     match args[0].as_str() {
-        "version" | "--version" | "-V" => println!("schrimp 0.7.0 (.smp)"),
+        "version" | "--version" | "-V" => println!("schrimp {} (.smp)", VERSION),
         "init" => cmd_init(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "fix" => cmd_fix(&args[1..]),
@@ -138,7 +141,7 @@ pub fn run_cli() {
 
 fn print_help() {
     println!(
-        "schrimp 0.7.0 — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
+        "schrimp {} — Machine-compact programming language compiler (.smp) [alias: smp]\n\n\
          USAGE:\n\
          \x20 schrimp init [--agent] [dir]\n\
          \x20 schrimp check <file.smp> [--outline] [--locked] [--lockfile=<path>] [--json]\n\
@@ -153,7 +156,8 @@ fn print_help() {
          \x20 schrimp bench --incremental [--loc=100000]\n\
          \x20 schrimp import-c <header.h> [--json]\n\
          \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c] [--locked]\n\
-         \x20 schrimp run <file.smp> [--release]"
+         \x20 schrimp run <file.smp> [--release]",
+        VERSION
     );
 }
 

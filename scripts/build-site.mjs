@@ -390,7 +390,7 @@ function renderHead({ title, description }) {
 function renderTopbar(activeSection, isDocs = false) {
   const nav = [
     ['docs', '/docs/', 'Docs'],
-    ['spec', '/docs/spec/', 'Spec v0.7'],
+    ['spec', '/docs/spec/', 'Spec v0.8'],
     ['evla', '/docs/evla/', 'EVLA'],
     ['research', '/docs/research/', 'Research'],
     ['checklist', '/docs/checklist/', 'Checklist']
@@ -404,7 +404,7 @@ function renderTopbar(activeSection, isDocs = false) {
         ${logoSvg('brand-mark')}
         <span class="brand-word">Schrimp</span><span class="brand-ext">.smp</span>
       </a>
-      <span class="brand-ver">v0.7.0</span>
+      <span class="brand-ver">v0.8.0</span>
     </div>
     <nav class="nav-links" aria-label="Primary">
       ${nav.map(([key, href, label]) => `<a href="${href}"${activeSection === key ? ' class="active" aria-current="page"' : ''}>${label}</a>`).join('\n      ')}
@@ -425,7 +425,7 @@ const SEARCH_MODAL = `<div class="modal-backdrop" id="search-backdrop" role="dia
   <div class="search-modal">
     <div class="search-input-wrap">
       ${ICON_SEARCH}
-      <input class="search-input" id="search-input" type="search" placeholder="Search the v0.7 spec, docs, and research tracks…" autocomplete="off" spellcheck="false" aria-controls="search-results">
+      <input class="search-input" id="search-input" type="search" placeholder="Search the v0.8 spec, docs, and research tracks…" autocomplete="off" spellcheck="false" aria-controls="search-results">
       <span class="kbd">Esc</span>
     </div>
     <div class="search-results" id="search-results" role="listbox"></div>
@@ -445,7 +445,7 @@ function renderFooter() {
     <div class="footer-col">
       <h4>Docs</h4>
       <a href="/docs/">Introduction</a>
-      <a href="/docs/spec/">v0.7 Spec</a>
+      <a href="/docs/spec/">v0.8 Spec</a>
       <a href="/docs/concepts/">Core Concepts</a>
       <a href="/docs/evla/">EVLA Benchmarks</a>
       <a href="/docs/research/">Research Library</a>
@@ -466,7 +466,7 @@ function renderFooter() {
     </div>
   </div>
   <div class="container"><div class="footer-base">
-    <span>Schrimp v0.7.0 · .smp</span>
+    <span>Schrimp v0.8.0 · .smp</span>
     <span>Built by a zero-dependency Node script</span>
   </div></div>
 </footer>`;
@@ -566,11 +566,12 @@ function buildLandingPage(researchTracks) {
     ['v0.2', 'Capabilities &amp; repair loop', '<code>Schrimp.toml</code> caps, contextual keywords, <code>smp fix</code> + <code>@fix_inline</code>, Wasm <code>+simd128</code>, WIT plugins, supervision.'],
     ['v0.3–v0.4', 'Modules, generics &amp; determinism', 'Multi-file imports, math stdlib, generics, generational <code>Arena[T]</code>, <code>@linear</code> handles, DST, and NV12 4K60 GPU paths.'],
     ['v0.5', '3-tier GPU, Mid-IR &amp; EVLA', '3-tier GPU + proof-gate, Salsa / Mid-IR / VM, DLPack + C99 interop, the 60-task EVLA arena, and the Stage 2 4K shell.'],
-    ['v0.6', 'Proof elision &amp; agent pack', '<code>@verify(bounds)</code> / <code>@total</code> bounds elision, opaque proof cache, and the <code>AGENTS.md</code> / <code>SKILL.md</code> pack.']
+    ['v0.6', 'Proof elision &amp; agent pack', '<code>@verify(bounds)</code> / <code>@total</code> bounds elision, opaque proof cache, and the <code>AGENTS.md</code> / <code>SKILL.md</code> pack.'],
+    ['v0.7', 'Formal verification &amp; witnessed lowering', 'Zero-dep <code>QF_UFLIA</code>+Interval+McCormick SMT engine, MVS passive-SSA VCGen (<code>req</code> / <code>ens</code> / <code>inv</code> / <code>decreases</code> / <code>ghost</code> / <code>@lemma</code>), Alive2-style Mid-IR TV, witness-gated <code>TCB001</code> lowering, and <code>.smp.cert.json</code> bundles re-checked by Z3 and Lean 4 in 3-OS CI.']
   ];
 
   const endpoints = [
-    ['/spec.md', 'v0.7 language spec'],
+    ['/spec.md', 'v0.8 language spec'],
     ['/agents.md', 'agent operating manual'],
     ['/skill.md', 'core authoring skill'],
     ['/skill-gpu.md', 'GPU kernel skill'],
@@ -591,12 +592,12 @@ ${renderTopbar('home', false)}
   <section class="hero">
     <div class="container hero-grid">
       <div class="hero-copy">
-        <a class="eyebrow" href="/docs/checklist/"><span class="live-dot"></span><strong>v0.7.0 shipped</strong><span class="eyebrow-sep"></span><span class="eyebrow-long">Embedded SMT · Z3 &amp; Lean 4 proof bundles</span><span aria-hidden="true">→</span></a>
+        <a class="eyebrow" href="/docs/checklist/"><span class="live-dot"></span><strong>v0.8.0 shipped</strong><span class="eyebrow-sep"></span><span class="eyebrow-long">Kernels for other programs · checked in every build</span><span aria-hidden="true">→</span></a>
         <h1 class="hero-title">Maximum meaning.<br>Minimum tokens.<br><em>Native CPU &amp; GPU speed.</em></h1>
         <p class="hero-lead"><strong>Schrimp</strong> is a programming language engineered for <strong>off-the-shelf AI models</strong> — skipping 70 years of human-readability compromises to deliver Rust-class CPU efficiency, CUDA-class GPU speed, formal SMT and Lean 4 proofs, and built-in capability security.</p>
         <div class="hero-ctas">
           <a class="btn btn-primary btn-lg" href="/docs/">Read the Docs <span class="arrow" aria-hidden="true">→</span></a>
-          <a class="btn btn-secondary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.7 AI Spec <span class="btn-meta">(~17k tokens)</span></a>
+          <a class="btn btn-secondary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.8 AI Spec <span class="btn-meta">(~27k tokens)</span></a>
         </div>
         <div class="hero-links">
           <a href="/agents.md">/agents.md</a>
@@ -704,7 +705,7 @@ ${renderTopbar('home', false)}
       <header class="section-head reveal">
         <div class="section-label"><span class="idx">04</span>Architecture</div>
         <h2 class="section-title">Six orthogonal pillars. <em>Zero kitchen-sink bloat.</em></h2>
-        <p class="section-sub">Small enough that the complete v0.7 specification stays in an agent's context on every turn.</p>
+        <p class="section-sub">Small enough that the complete v0.8 specification stays in an agent's context on every turn.</p>
       </header>
       <div class="grid-3 reveal">
         ${pillars
@@ -747,7 +748,7 @@ ${renderTopbar('home', false)}
       </header>
       <ol class="rail reveal">
         ${releases.map(([ver, title, body]) => `<li class="rail-item"><span class="rail-ver">${ver}</span><div><strong>${title}</strong><p>${body}</p></div><span class="pill pill-muted">Shipped</span></li>`).join('\n        ')}
-        <li class="rail-item current"><span class="rail-ver">v0.7.0</span><div><strong>Formal verification &amp; witnessed lowering</strong><p>Zero-dep <code>QF_UFLIA</code>+Interval+McCormick SMT engine, MVS passive-SSA VCGen (<code>req</code> / <code>ens</code> / <code>inv</code> / <code>decreases</code> / <code>ghost</code> / <code>@lemma</code>), Alive2-style Mid-IR TV, witness-gated <code>TCB001</code> lowering, and <code>.smp.cert.json</code> bundles re-checked by Z3 and Lean 4 in 3-OS CI.</p></div><span class="pill pill-ok">Current</span></li>
+        <li class="rail-item current"><span class="rail-ver">v0.8.0</span><div><strong>Kernels for other programs</strong><p>A release build does what a debug build does, one plain Rust module for another crate, errors found by <code>smp check</code> in place of rustc, SIMD vectors on every system, and fast loops that keep their tests.</p></div><span class="pill pill-ok">Current</span></li>
       </ol>
       <div class="section-actions">
         <a class="btn btn-primary" href="/docs/checklist/">View the 100% checklist <span class="arrow" aria-hidden="true">→</span></a>
@@ -764,7 +765,7 @@ ${renderTopbar('home', false)}
         <h2 class="cta-title">Hand your agent <em>the whole language.</em></h2>
         <p>The spec, agent manual, skills, and benchmark telemetry are served raw and CORS-open. Paste the spec into any model, or point your agent at the endpoints and let it read what it needs.</p>
         <div class="hero-ctas">
-          <a class="btn btn-primary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.7 AI Spec</a>
+          <a class="btn btn-primary btn-lg" href="/spec.md" data-copy-spec>${ICON_COPY}Copy v0.8 AI Spec</a>
           <a class="btn btn-secondary btn-lg" href="/docs/">Read the Docs</a>
         </div>
       </div>
@@ -830,8 +831,8 @@ function buildDocsSite(researchTracks) {
       group: 'Specification & Plan',
       slug: 'spec',
       url: '/docs/spec/',
-      title: 'Schrimp v0.7 Language Specification (.smp)',
-      navLabel: 'v0.7 Language Spec',
+      title: 'Schrimp v0.8 Language Specification (.smp)',
+      navLabel: 'v0.8 Language Spec',
       section: 'spec',
       description: 'Compact ~17k-token formal grammar, type system, ownership, embedded QF_UFLIA SMT & Lean 4 verification, witness-gated lowering, GPU model, and ACI specification.',
       md: fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8'),
@@ -1018,7 +1019,7 @@ ${SEARCH_MODAL}
 > A machine-compact programming language built purely for off-the-shelf AI models with Rust-class CPU speed, CUDA-class GPU speed, embedded SMT/Z3/Lean 4 formal verification, and built-in capability security.
 
 ## Primary AI Agent Endpoints
-- [Schrimp v0.7 Spec (Raw Markdown, ~17k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
+- [Schrimp v0.8 Spec (Raw Markdown, ~27k tokens)](https://schrimp.pages.dev/spec.md): Complete compact grammar, embedded QF_UFLIA+Interval+McCormick SMT engine, MVS Passive SSA VCGen (req/ens/while inv/struct inv/decreases/ghost/@lemma), Mid-IR TV, witness-gated TCB001 lowering, Read-Trace Proof Cache v2, .smp.cert.json bundles, 3-tier GPU + @verify proof-gates, zero-copy DLPack wheels, Salsa incremental DB, and CLI.
 - [Universal Agent Operating Manual (AGENTS.md)](https://schrimp.pages.dev/agents.md): Turnkey inner loop, anti-reward-hacking guardrails, and CLI checklist for Claude, Codex, Gemini, and OpenCode.
 - [Core Schrimp Authoring Skill (SKILL.md)](https://schrimp.pages.dev/skill.md): On-demand MVS ownership, @verify(bounds, arith)/@total, while inv/decreases, ghost/@lemma, PCC bundles, DST, FFI, and diagnostic repair guide.
 - [3-Tier GPU Kernel Skill (skill-gpu.md)](https://schrimp.pages.dev/skill-gpu.md): @shared_tile, Tex2D, @soa, @diff AD, plane_* subgroups, gpu_graph, and PTX/MSL/WGSL guide.
