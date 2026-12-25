@@ -319,6 +319,23 @@ pub fn turned(a: []u8, t: u32) [u32; 3] req t <= 256 {
   for i in 0..a.len { out[i] = ((a[a.len - 1 - i] as u32 * t + a[i] as u32 * (256 - t)) >> 8) as u8; }
   ret [out[0] as u32, out[1] as u32, out[39] as u32];
 }
+// Fewer than 16 pixels keep their 32 bits. The answer is how many pixels were written.
+//= part(Array(40).fill(7), Array(40).fill(200), 0, 40, 128) -> 40
+//= part(Array(40).fill(7), Array(40).fill(200), 0, 15, 128) -> 15
+//= part(Array(40).fill(7), Array(40).fill(200), 0, 16, 128) -> 16
+//= part(Array(40).fill(7), Array(40).fill(200), 15, 16, 128) -> 1
+//= part(Array(40).fill(7), Array(40).fill(200), 3, 20, 128) -> 17
+//= part(Array(40).fill(7), Array(40).fill(200), 39, 40, 128) -> 1
+//= part(Array(40).fill(7), Array(40).fill(200), 20, 3, 128) -> 0
+//= part(Array(40).fill(7), Array(40).fill(200), 4294967295, 0, 128) -> 0
+//= part(Array(40).fill(7), Array(40).fill(200), 0, 41, 128) -> trap
+//= part(Array(40).fill(7), Array(40).fill(200), 40, 41, 128) -> trap
+pub fn part(mut out: []u8, a: []u8, from: usize, to: usize, t: u32) u32 req t <= 256 {
+  for i in from..to { out[i] = ((a[i] as u32 * t + 7 * (256 - t) + 128) >> 8) as u8; }
+  let mut n: u32 = 0;
+  for x in out { if x == 104 { n += 1; } }
+  ret n;
+}
 // Each pixel depends on the one before it.
 //= smear([255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 128) -> void; a=[255, 127, 63, 31, 15, 7, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 pub fn smear(mut a: []u8, t: u32) void req t <= 256 {

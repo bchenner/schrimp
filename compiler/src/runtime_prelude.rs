@@ -480,8 +480,9 @@ fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 { if x < lo { lo } else if x > hi 
 fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
-// `v / 255` for a `v` up to 65279, in steps that every vector unit has.
-#[inline(always)] fn __smp_div255(v: u16) -> u16 { v.wrapping_add(1).wrapping_add(v >> 8) >> 8 }
+// `v / 255` for a `v` up to 65279. x86 has the high half of a product for vectors of 16-bit numbers; elsewhere
+// these steps are faster.
+#[inline(always)] fn __smp_div255(v: u16) -> u16 { if cfg!(any(target_arch = "x86", target_arch = "x86_64")) { v / 255 } else { v.wrapping_add(1).wrapping_add(v >> 8) >> 8 } }
 fn min_usize(a: usize, b: usize) -> usize { if a < b { a } else { b } }
 fn max_usize(a: usize, b: usize) -> usize { if a > b { a } else { b } }
 fn clamp_usize(x: usize, lo: usize, hi: usize) -> usize { if x < lo { lo } else if x > hi { hi } else { x } }

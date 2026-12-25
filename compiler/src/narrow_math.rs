@@ -30,6 +30,8 @@ const I16: Range = Range { lo: -0x8000, hi: 0x7fff };
 /// `v / 255` is `(v + 1 + (v >> 8)) >> 8`, and that sum fits in 16 bits up to here. WebAssembly has no division
 /// or high half of a product for vectors of 16-bit numbers.
 const MOST_FOR_DIV255: i128 = 65279;
+/// One vector of bytes. With fewer rounds, vectors of 32-bit numbers are as good, and with fewer than 8 better.
+pub const MANY: i128 = 16;
 
 pub struct NarrowInput<'i> {
     pub loop_var: &'i str,
@@ -623,6 +625,9 @@ mod tests {
         }
         assert!(is_narrow("0..out.len", BLEND));
         assert!(is_narrow("0..65", BLEND));
+        // The length of a short loop is only known when it runs.
+        assert!(code("0..n", BLEND, true).contains(" / 16 > (0) / 16 {"));
+        assert!(!code("0..65", BLEND, true).contains(" / 16 "));
     }
 
     #[test]

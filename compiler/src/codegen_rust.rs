@@ -20,9 +20,9 @@ use crate::kernel_ir::{Kernels, lower_kernels};
 use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::loop_sums::{SumPlan, change_of, plan_sums};
-use crate::narrow_math::{NarrowInput, narrow_body};
+use crate::narrow_math::{MANY, NarrowInput, narrow_body};
 use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
-use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
+use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
@@ -1691,10 +1691,26 @@ impl RustGen {
         self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
     }
 
-    /// `for var in (from)..(to) { body }`
+    /// `for var in (from)..(to) { body }`, or two of them where 16 bits are faster in all but short loops.
     fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
-        let narrow = self.narrow_math(head, body);
-        let body = narrow.as_ref().unwrap_or(body);
+        let once = |text: &str, e: &Expr| text.starts_with("__smp_") || calls_nothing(e);
+        let narrow = self.narrow_math(head, body).filter(|_| once(from, head.start) && once(to, head.end));
+        let Some(narrow) = narrow else { return self.emit_rounds(head, from, to, body) };
+        if self.rounds(head).is_some_and(|r| r.lo >= MANY) {
+            return self.emit_rounds(head, from, to, &narrow);
+        }
+        self.line(&format!("if ({to}) / {MANY} > ({from}) / {MANY} {{"));
+        self.indent += 1;
+        self.emit_rounds(head, from, to, &narrow);
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        self.emit_rounds(head, from, to, body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn emit_rounds(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
         let dots = if head.inclusive { "..=" } else { ".." };
         self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
         self.indent += 1;
@@ -1883,12 +1899,17 @@ impl RustGen {
         self.line("}");
     }
 
+    /// How many rounds a loop has that does not include its end.
+    fn rounds(&self, head: &ForHead) -> Option<Range> {
+        match (self.nums.num(head.start), self.nums.num(head.end)) {
+            (Num::Int { range: from, .. }, Num::Int { range: to, .. }) => Some(ArithOp::Sub.on(to, from)),
+            _ => None,
+        }
+    }
+
     /// The loop never has more than a few rounds.
     fn is_short(&self, head: &ForHead) -> bool {
-        match (self.nums.num(head.start), self.nums.num(head.end)) {
-            (Num::Int { range: from, .. }, Num::Int { range: to, .. }) => to.hi.saturating_sub(from.lo) <= SHORT,
-            _ => false,
-        }
+        self.rounds(head).is_some_and(|r| r.hi <= SHORT)
     }
 
     /// The body of a loop with its arithmetic in 16 bits (`narrow_math`).
