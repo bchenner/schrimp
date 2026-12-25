@@ -396,10 +396,10 @@ pub fn part(mut out: []u8, a: []u8, from: usize, to: usize, t: u32) u32 req t <=
 pub fn smear(mut a: []u8, t: u32) void req t <= 256 {
   for i in 1..a.len { a[i] = ((a[i - 1] as u32 * t + a[i] as u32 * (256 - t)) >> 8) as u8; }
 }
-// Only `a[i]` tells that these weights have 32 bits: 2, and 1,431,655,762.
+// Only `a[i]` tells that these weights, 2 and 21,842, are made in 32 bits.
 //= untyped(Array(20).fill(0), Array.from({ length: 20 }, (_, i) => i)) -> [83, 19, 165]
 pub fn untyped(mut out: []u8, a: []u8) [u32; 3] {
-  for i in 0..out.len { out[i] = ((a[i] as u32 * (2 & 4000000000) + 1) >> 1) as u8; }
+  for i in 0..out.len { out[i] = ((a[i] as u32 * (2 & 4294967043) + 1) >> 1) as u8; }
   let twos = out[19] as u32;
   for i in 0..out.len { out[i] = (a[i] as u32 * (!7 / 3 & 65535) + 1) as u8; }
   ret [out[1] as u32, twos, out[2] as u32];

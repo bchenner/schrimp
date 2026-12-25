@@ -715,7 +715,7 @@ mod tests {
             "out[i] = (a[i] as i32 - b[i] as i32).abs() as u8;",
             "out[i] = ((a[i] as u32 + 7) >> 1) as u8;",
             // Nothing in the weight tells its type.
-            "out[i] = ((a[i] as u32 * (2 & 4000000000) + 1) >> 1) as u8;",
+            "out[i] = ((a[i] as u32 * (2 & 4294967043) + 1) >> 1) as u8;",
             "out[i] = (a[i] as u32 * (!7 / 3 & 65535) + 1) as u8;",
             // A shift or a divisor for each element.
             "out[i] = ((a[i] as u32 * t) >> (b[i] as u32 & 7)) as u8;",
