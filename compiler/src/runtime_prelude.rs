@@ -498,6 +498,27 @@ fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 { if x < lo { lo } else if x > hi 
 fn min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 fn max_u64(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 fn clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
+// Loops of a few pixels are faster in 16 bits too. With AVX2 and elsewhere 32 bits are better there.
+const SMP_SHORT_TOO: bool = cfg!(all(target_arch = "x86_64", not(target_feature = "avx2")));
+// `v / n` for an `n` above 1. LLVM makes no vectors of that in WebAssembly, so there it is the product and the shifts
+// of Granlund and Montgomery (1994), which are right for every `v` and `n`.
+#[inline(always)] fn __smp_div(v: u16, n: u16) -> u16 {
+    if !cfg!(target_family = "wasm") { return v / n; }
+    let k = 16 - (n - 1).leading_zeros();
+    let m = (((1u64 << (16 + k)) - 1) / n as u64 + 1) as u16;
+    let t = (v as u32 * m as u32 >> 16) as u16;
+    t.wrapping_add(v.wrapping_sub(t) >> 1) >> (k - 1)
+}
+#[inline(always)] fn __smp_div_signed(v: i16, n: i16) -> u16 {
+    if !cfg!(target_family = "wasm") { return (v / n) as u16; }
+    let q = __smp_div(v.unsigned_abs(), n as u16);
+    if v < 0 { q.wrapping_neg() } else { q }
+}
+// `v / (1 << k)` for a `k` from 1 to 14.
+#[inline(always)] fn __smp_div_2k(v: i16, k: u32) -> u16 { (v.wrapping_add(((v >> 15) as u16 >> (16 - k)) as i16) >> k) as u16 }
+// `v / 255` for a `v` up to 65279. x86 has the high half of a product for vectors of 16-bit numbers; elsewhere
+// these steps are faster.
+#[inline(always)] fn __smp_div255(v: u16) -> u16 { if cfg!(any(target_arch = "x86", target_arch = "x86_64")) { v / 255 } else { v.wrapping_add(1).wrapping_add(v >> 8) >> 8 } }
 fn min_usize(a: usize, b: usize) -> usize { if a < b { a } else { b } }
 fn max_usize(a: usize, b: usize) -> usize { if a > b { a } else { b } }
 fn clamp_usize(x: usize, lo: usize, hi: usize) -> usize { if x < lo { lo } else if x > hi { hi } else { x } }

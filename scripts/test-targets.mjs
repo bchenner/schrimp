@@ -904,7 +904,7 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
     // The `req` is tested once, and a caller that proved it chooses the build as well.
     assert.match(text, /__smp_unchecked_dot_proved\(a: &\[f32\], b: &\[f32\]\) -> f32 \{\s*#\[cfg/);
     assert.equal(text.match(/fn __smp_avx2_/g).length, text.match(/is_x86_feature_detected/g).length);
-    assert.doesNotMatch(module('without'), /avx2/);
+    assert.doesNotMatch(module('without'), /__smp_avx2_|is_x86_feature_detected|enable = "avx2"/);
     const rust = (target, file) => {
       const r = runSmp(['build', src, '-o', path.join(out, target), `--target=${target}`]);
       assert.equal(r.status, 0, r.stdout + r.stderr);

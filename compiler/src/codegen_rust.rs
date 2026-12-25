@@ -22,8 +22,9 @@ use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
 use crate::lane_sums::{LaneSum, lane_sums};
 use crate::loop_sums::{SumPlan, change_of, plan_sums};
+use crate::narrow_math::{MANY, NarrowInput, narrow_body};
 use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
-use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
+use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
@@ -108,6 +109,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         fits_proved: HashSet::new(),
         named: RefCell::default(),
         plain_arith: false,
+        for_avx2: false,
         proved_index_spans: HashSet::new(),
         proved_witnesses: BTreeMap::new(),
         proved_fast_calls: BTreeMap::new(),
@@ -566,6 +568,8 @@ struct RustGen {
     named: RefCell<HashMap<(usize, usize), String>>,
     /// Set where overflow is not ours to check: rustc rejects it in constants, and GPU code wraps.
     plain_arith: bool,
+    /// The function has `@target(avx2)`.
+    for_avx2: bool,
     proved_index_spans: HashSet<(usize, usize)>,
     proved_witnesses: BTreeMap<(usize, usize), (String, String, bool)>,
     proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
@@ -1122,6 +1126,7 @@ impl RustGen {
         self.proved_witnesses.clear();
         self.proved_fast_calls.clear();
         self.current_fn_name = f.sig.name.clone();
+        self.for_avx2 = f.sig.attrs.iter().any(|a| a.name == "target");
 
         self.nums.clear();
         self.fits_proved.clear();
@@ -1422,6 +1427,7 @@ impl RustGen {
         for t in &tests {
             self.names = Names::default();
             self.current_fn_name = format!("test {}", t.name);
+            self.for_avx2 = false;
             self.hoisted.clear();
             self.nums.clear();
             self.fits_proved.clear();
@@ -1705,8 +1711,27 @@ impl RustGen {
         self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
     }
 
-    /// `for var in (from)..(to) { body }`
+    /// `for var in (from)..(to) { body }`, or two of them where 16 bits are faster in all but short loops.
     fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let once = |text: &str, e: &Expr| text.starts_with("__smp_") || calls_nothing(e);
+        let narrow = self.narrow_math(head, body).filter(|_| once(from, head.start) && once(to, head.end));
+        let Some(narrow) = narrow else { return self.emit_rounds(head, from, to, body) };
+        if self.rounds(head).lo >= MANY {
+            return self.emit_rounds(head, from, to, &narrow);
+        }
+        let short_too = if self.for_avx2 || self.kind == EmitKind::Wasm { "" } else { "SMP_SHORT_TOO || " };
+        self.line(&format!("if {short_too}({to}) / {MANY} > ({from}) / {MANY} {{"));
+        self.indent += 1;
+        self.emit_rounds(head, from, to, &narrow);
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        self.emit_rounds(head, from, to, body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn emit_rounds(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
         let dots = if head.inclusive { "..=" } else { ".." };
         self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
         self.indent += 1;
@@ -1899,6 +1924,23 @@ impl RustGen {
         self.line("}");
     }
 
+    /// The body of a loop with its arithmetic in 16 bits (`narrow_math`).
+    fn narrow_math(&self, head: &ForHead, body: &Block) -> Option<Block> {
+        // LLVM unrolls a short loop, and then has a harder time with 16 bits than with 32.
+        if !self.release || self.no_hoist || self.plain_arith || head.inclusive || self.most_rounds(head) <= SHORT {
+            return None;
+        }
+        narrow_body(&NarrowInput {
+            loop_var: head.var,
+            end: head.end,
+            body,
+            env: &self.nums,
+            unchecked: &|sp| self.hoisted.contains_key(sp) || self.proved_witnesses.contains_key(sp),
+            fits: &|sp| self.fits_proved.contains(sp),
+            erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
+        })
+    }
+
     fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
         // Code that runs after a trap would see a total without the last block.
         if head.inclusive || self.seen_after_trap || self.most_rounds(head) <= SHORT {
@@ -1942,10 +1984,10 @@ impl RustGen {
         let change = change_of(target, op, value, span)?;
         let (small, ty) = self.narrowed.get(&change.span)?;
         let x = self.expr_str(change.amount);
-        // A number whose type only the total tells would become an `i32`.
-        let x = match (self.ty(change.amount), self.ty(target)) {
-            (Ty::Int(_), _) => x,
-            (_, Ty::Int(wide)) => format!("{{ let __x: {} = {}; __x }}", wide, x),
+        // A number whose type only the total tells, like `2 & 4000000000`, would become an `i32`.
+        let x = match (self.ty(target), self.ty(change.amount)) {
+            (Ty::Int(wide), _) => format!("{{ let __x: {} = {}; __x }}", wide, x),
+            (_, Ty::Int(_)) => x,
             _ => return None,
         };
         let f = if change.op == ArithOp::Sub { "wrapping_sub" } else { "wrapping_add" };
@@ -3325,6 +3367,7 @@ impl RustGen {
             fits_proved: self.fits_proved.clone(),
             named: RefCell::default(),
             plain_arith: self.plain_arith,
+            for_avx2: self.for_avx2,
             proved_index_spans: self.proved_index_spans.clone(),
             proved_witnesses: self.proved_witnesses.clone(),
             proved_fast_calls: self.proved_fast_calls.clone(),

@@ -3,11 +3,13 @@
 //
 // Expressions and statements are plain objects with a kind `k`; every expression has its type `ty`.
 
+import { genPixels, pixelArg } from './smp-random-pixels.mjs';
+
 const INT = { u8: [0, 8], i8: [1, 8], u16: [0, 16], i16: [1, 16], u32: [0, 32], i32: [1, 32], u64: [0, 64], i64: [1, 64], usize: [0, 32] };
 const isInt = (t) => t in INT;
 const isFloat = (t) => t === 'f32' || t === 'f64';
-const lo = (t) => (INT[t][0] ? -(1n << BigInt(INT[t][1] - 1)) : 0n);
-const hi = (t) => (1n << BigInt(INT[t][1] - INT[t][0])) - 1n;
+export const lo = (t) => (INT[t][0] ? -(1n << BigInt(INT[t][1] - 1)) : 0n);
+export const hi = (t) => (1n << BigInt(INT[t][1] - INT[t][0])) - 1n;
 const wrap = (t, v) => (INT[t][0] ? BigInt.asIntN(INT[t][1], v) : BigInt.asUintN(INT[t][1], v));
 
 export function rng(seed) {
@@ -47,7 +49,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), limits: on(0.4), lanes: on(0.4), near: on(0.5), chains: on(0.4),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), limits: on(0.4), lanes: on(0.4), near: on(0.5), chains: on(0.4), pixels: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -60,6 +62,7 @@ export function genProgram(R, nFns) {
   if (cfg.calls || cfg.structs) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true, structs));
   const fns = [];
   for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false, structs));
+  if (cfg.pixels) for (let i = 0; i < 4; i++) fns.push(genPixels(R, `px${i}`));
   const prog = { cfg, structs, helpers, fns, traps: [] };
   if (cfg.comptime) for (const h of helpers) if (runsInCompiler(h)) addCompileTimeCalls(R, prog, h);
   // Changes what runs on a CPU with AVX2, and never what comes out.
@@ -779,6 +782,8 @@ export function genArgs(R, f, cfg) {
   const odd = f.pub && (cfg.limits || cfg.lanes) ? R.pick([0, 0, 0.02, 0.5]) : 0;
   const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : R.chance(odd) ? oddFloat(R) : floatValue(R, ty));
   return f.params.map((p) => {
+    if (p.full) return pixelArg(R, p, R.chance(0.9) ? len : len + R.int(3));
+    if (p.near) return pixelArg(R, p);
     if (p.slice) return Array.from({ length: R.chance(0.7) ? len : R.pick([len + 1, Math.max(0, len - 1), len * 3, 40]) }, () => val(p.ty));
     if (p.name.startsWith('n')) return BigInt(R.pick([len, len, len, Math.max(0, len - 1), len + 1, len >> 1, 0, 2]));
     if (p.name.startsWith('off')) return BigInt(R.pick([0, 0, 1, 2, len, 4294967295]));
@@ -829,6 +834,7 @@ export function printProgram(prog) {
       case 'ifx': return `(${choice(e)})`;
       case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
+      case 'abs': return `${ex(e.x, 23)}.abs()`;
       case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'comptime': return `comptime { ${ex(e.x)} }`;
@@ -983,6 +989,7 @@ export function interpreter(prog) {
         case 'logic': return e.op === '&&' ? ev(e.l) && ev(e.r) : ev(e.l) || ev(e.r);
         case 'not': return !ev(e.x);
         case 'neg': return fit(e.ty, -ev(e.x));
+        case 'abs': { const x = ev(e.x); return fit(e.ty, x < 0n ? -x : x); }
         case 'cast': return cast(ev(e.x), e.x.ty, e.ty);
         case 'len': return BigInt(find(e.arr, null, true).data.length);
         case 'idx': { const a = find(e.arr, e.ty, true); return a.data[at(a, ev(e.i))]; }

@@ -74,12 +74,16 @@ pub(super) struct LimitPlan<'a> {
 }
 
 impl RustGen {
-    /// How many rounds a loop has at most.
-    pub(super) fn most_rounds(&self, head: &ForHead) -> i128 {
+    /// How many rounds a loop has that does not include its end.
+    pub(super) fn rounds(&self, head: &ForHead) -> Range {
         match (self.nums.num(head.start), self.nums.num(head.end)) {
-            (Num::Int { range: from, .. }, Num::Int { range: to, .. }) => to.hi.saturating_sub(from.lo),
-            _ => i128::MAX,
+            (Num::Int { range: from, .. }, Num::Int { range: to, .. }) => ArithOp::Sub.on(to, from),
+            _ => Range { lo: 0, hi: i128::MAX },
         }
+    }
+
+    pub(super) fn most_rounds(&self, head: &ForHead) -> i128 {
+        self.rounds(head).hi
     }
 
     pub(super) fn plan_limits<'a>(&self, head: &ForHead, body: &'a Block, plan: &HoistPlan, sums: &SumPlan) -> Option<LimitPlan<'a>> {
