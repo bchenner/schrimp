@@ -38,14 +38,14 @@ Every feature in the language must justify itself by eliminating a **measured fa
 ## 3. Unified Architecture: Seven Orthogonal Pillars
 
 ### Pillar 1: Memory & Concurrency — Zero Lifetimes, Zero Coloring, Full `noalias`
-*(Synthesized from [Track 2](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/02-memory-ownership-and-concurrency.md) & [Track 8](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/08-structural-problems-of-existing-languages.md))*
+*(Synthesized from [Track 2](research/02-memory-ownership-and-concurrency.md) & [Track 8](research/08-structural-problems-of-existing-languages.md))*
 - **Mutable Value Semantics (MVS):** Four explicit parameter conventions (`read`, `mut`, `move`, `out`) + subscript projections (`grid[i, j]`). Enforces exclusivity at call/statement boundaries → lowers straight to **LLVM `noalias` + PTX `__restrict__` (`LD.E.128`)** with **zero `'a` lifetime annotations** in structs. Copying large buffers requires explicit `copy(x)` (banning silent clone cliffs).
 - **Second-Class Lexical Views (`Span`/`View`) + First-Class Scoped Arenas (`Arena<T>`, `Id<T>`):** Views cannot escape lexical scopes or cross suspension points (**eliminates `Pin`/`Unpin` entirely**). Cyclic graphs/trees/ECS live in flat typed arenas with $O(1)$ bulk teardown and 1:1 GPU buffer compatibility.
 - **Opt-In Linear (`must_consume`) Handles:** Regular values are affine (RAII `drop`). Critical handles—concurrency scopes, GPU fences, DMA transfers, and capability tokens—are **linear** (cannot be forgotten/leaked), solving Rust's Scoped Task Trilemma so concurrent tasks borrow stack data safely without `'static` or `Arc<Mutex<T>>`.
 - **Capability-Passed Structured Concurrency + Unified Task Graphs:** No `async`/`sync` coloring and no viral `Send`/`Sync` (MVS move isolation guarantees race-free transfer by construction). Capabilities (`using io: Io`, `cpu: CpuPool`, `gpu: GpuStream`) specialize at zero cost to `io_uring`, OS threads, work-stealing CPU pools, or **built-in single-threaded DST**. Cross-device pipelines use **P2300/`nvexec`-style zero-alloc lazy DAGs** that lower directly into **CUDA Graphs / Metal 4 command buffers**.
 
 ### Pillar 2: 3-Tier Progressive GPU Model + Compile-Time Safety
-*(Synthesized from [Track 3](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/03-gpu-programming-and-compilation.md))*
+*(Synthesized from [Track 3](research/03-gpu-programming-and-compilation.md))*
 - **Tier 1 (Default — Safe Tile/View):** Composable **CuTe/Mojo-style algebraic layouts & swizzles** (shared-memory bank-conflict-free by construction) + declarative `pipeline(stages = N)` + compiler-managed coalescing and Tensor Core lowering (`WGMMA` / `tcgen05` / `MFMA` / `MTLTensor`). Covers ~90% of kernels at 95–100% roofline.
 - **Tier 2 (`Plane` / Warp):** Explicit subgroup collectives (`ballot`, `shuffle`, warp specialization) for irregular/sparse workloads (MoE routing, SpMV, graph BFS, ray tracing).
 - **Tier 3 (`unsafe` SIMT):** Quarantined raw thread IDs, `mbarrier`, TMA, inline PTX/AMDGPU intrinsics—audited by opt-in SMT verification.
@@ -53,7 +53,7 @@ Every feature in the language must justify itself by eliminating a **measured fa
 - **Mandatory Deterministic CPU GPU-Simulator:** Execute any GPU kernel on CPU under `lang test` with bounds, race, barrier, and NaN instrumentation—enabling GPU kernel iteration in GPU-less CI and coding sandboxes.
 
 ### Pillar 3: 4-Tier Automated Correctness Oracle + Sealed Specs
-*(Synthesized from [Track 5](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/05-verification-and-oracles.md) & [Track 8](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/08-structural-problems-of-existing-languages.md))*
+*(Synthesized from [Track 5](research/05-verification-and-oracles.md) & [Track 8](research/08-structural-problems-of-existing-languages.md))*
 - **Tier 0 (`lang check`, `<50ms`):** MVS + parametric tensor shapes/layouts (`Tensor<f16, [M, K], RowMajor>`) + Dex-style bounded indices (`Index<M>`) + Flux-style decidable linear refinements + WGSL uniformity + Descend Views + default checked int overflow. **Zero proof burden.**
 - **Tier 1 (`lang test`, `1–5s`):** Pure `requires`/`ensures`/`invariant` contracts + in-tree shrinking property-based & coverage-guided fuzzing + adversarial shape generators (primes, `TILE±1` tails, non-contiguous strides, `±0`/`NaN`/`Inf`) + CPU DST simulator.
 - **Tier 2 (`lang test --gpu`, `5–30s`):** First-class `@reference` CPU-vs-GPU differential oracle + sanitizers (`memcheck`/`racecheck`/`synccheck`/`initcheck`) + **format-aware emulated ULP / SQNR (dB) / NaN-trap diagnostics** (emulating exact FP16/BF16/FP8 accumulation quirks like Hopper WGMMA's 14-bit mantissa truncation—never naive `allclose`) + anti-cheat sync/determinism enforcement.
@@ -61,7 +61,7 @@ Every feature in the language must justify itself by eliminating a **measured fa
 - **Sealed Spec Modules:** Human-authored interfaces, capability ceilings, and `@reference` specs can be marked `sealed` so autonomous agents cannot weaken tests or contracts to turn CI green.
 
 ### Pillar 4: Phased Hybrid Compiler & Sub-50ms Agent-Native ACI
-*(Synthesized from [Track 4](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/04-compiler-architecture-and-tooling.md) & [Track 3](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/03-gpu-programming-and-compilation.md))*
+*(Synthesized from [Track 4](research/04-compiler-architecture-and-tooling.md) & [Track 3](research/03-gpu-programming-and-compilation.md))*
 - **Clean Insulation Behind Our Own Typed Structured Mid-IR:** SSA + structured control flow (`if`/`loop`/`switch` for GPU reconvergence) + explicit address spaces + `noalias` exclusivity + tile/warp ops. **Never bind the frontend directly to upstream C++ MLIR churn.**
 - **Incremental Query Daemon (`Salsa` Red-Green + Durability + Zig `InternPool` + MoonBit Fault-Tolerant Parser):**
   - Target: **10–38 ms** `lang check --json`; **50–130 ms** Cranelift incremental `lang test`.
@@ -75,14 +75,14 @@ Every feature in the language must justify itself by eliminating a **measured fa
   3. **v3 (Datacenter Scale-Out):** Isolated **MLIR lowering bridge** (`nvgpu`/CUDA Tile IR, `amdgpu`/`rocdl`, Metal 4 `MTLTensor` MSL) for advanced tile fusion + `SymmetricBuf<T>` over **NVSHMEM / NCCL Device APIs**.
 
 ### Pillar 5: Familiar Braced Syntax, Constrained Decoding & RL Co-Design
-*(Synthesized from [Track 6](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/06-pretraining-gravity-syntax-and-interop.md))*
+*(Synthesized from [Track 6](research/06-pretraining-gravity-syntax-and-interop.md))*
 - **Spend novelty strictly on semantics:** Stay in the **Rust/TypeScript lexical family** (`fn`, `let`, `mut`, `struct`, `enum`, `match`, `gpu fn`, `{}`) to capture syntax-similarity transfer and avoid the ~19% unseen-syntax fidelity cliff. Ban sigil soup (`::<`, `'a`, custom operators).
 - **Braces (`{}`) + Canonical `lang fmt` + Compact Wire Mode:** Braces maximize search/replace edit accuracy, support LL(1)/LR(1) CFG decoding without stateful `INDENT`/`DEDENT` stacks, and allow a **lossless compact wire mode** saving **~24.5% input tokens** in LLM context windows while auto-formatting cleanly for humans.
 - **Constrained Decoding Hooks (Code Spans Only):** Ship an official grammar + prefix type-checker hook for **XGrammar 2 / LLGuidance** (<6% overhead) and **Type-Constrained Decoding** (>50% fewer compile errors, +37% repair `pass@1`), keeping reasoning/CoT unconstrained.
 - **3-Tier Pretraining-Gravity Kit:** (1) `<4k-token SPEC.md` + `lang doc` CLI on Day 0; (2) **MultiPL-T** compiler+test-filtered translation corpus; (3) sub-50ms compiler/profiler reward harness for **Multi-Turn RLVR (GRPO, Kevin-32B style)** on open 7B–32B models.
 
 ### Pillar 6: Zero-Friction Interop & Hermetic Evolution
-*(Synthesized from [Track 6](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/06-pretraining-gravity-syntax-and-interop.md) & [Track 8](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/08-structural-problems-of-existing-languages.md))*
+*(Synthesized from [Track 6](research/06-pretraining-gravity-syntax-and-interop.md) & [Track 8](research/08-structural-problems-of-existing-languages.md))*
 - **C / CUDA / Vendor Libraries:** Bundled lightweight C header parser (Zig + Aro model, zero `libclang`) + native `extern struct` layout equivalence → day-one zero-cost FFI to POSIX, **cuBLAS, cuDNN, NCCL, Vulkan, ROCm**.
 - **Python / PyTorch:** Compiler-native `@py_export` and `@torch_op` emitting a single wheel combining **Python `abi3` + `STABLE_TORCH_LIBRARY` + $O(1)$ zero-copy DLPack** + `.pyi` stubs (`lang build --python`).
 - **Rust Interop:** Auto-emit `.h` + safe zero-copy Rust wrapper crate (Diplomat/UniFFI pattern) + WIT-inspired ownership-checked FFI contracts.
@@ -121,7 +121,7 @@ fn run_step(using io: Io, using cpu: CpuPool, using gpu: GpuStream, mut w: Buffe
 
 ## 4. Scientific Evaluation Plan: Execution-Verified Language Arena (EVLA)
 
-*(Full specification in [Track 1](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/01-agent-failure-modes-and-benchmarks.md))*
+*(Full specification in [Track 1](research/01-agent-failure-modes-and-benchmarks.md))*
 
 Before scaling the compiler, build **EVLA**—an automated, air-gapped cross-language benchmark pitting **NewLang vs. Rust, C++, CUDA, and Triton** under identical models, harnesses, turn caps ($T \le 12$), and token/cost budgets.
 
@@ -172,13 +172,13 @@ Before scaling the compiler, build **EVLA**—an automated, air-gapped cross-lan
 
 ## 7. Complete Research Dossier (All 10 Tracks)
 
-- **Track 1 — Empirical Agent Failure Modes & EVLA Benchmark Design:** [01-agent-failure-modes-and-benchmarks.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/01-agent-failure-modes-and-benchmarks.md)
-- **Track 2 — Memory Safety, Ownership & Concurrency Models:** [02-memory-ownership-and-concurrency.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/02-memory-ownership-and-concurrency.md)
-- **Track 3 — GPU Programming, Compilation & Static Verification:** [03-gpu-programming-and-compilation.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/03-gpu-programming-and-compilation.md)
-- **Track 4 — Compiler Architecture, Backends & Agent-Native Tooling:** [04-compiler-architecture-and-tooling.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/04-compiler-architecture-and-tooling.md)
-- **Track 5 — Verification, Contracts & Correctness Oracles:** [05-verification-and-oracles.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/05-verification-and-oracles.md)
-- **Track 6 — Pretraining Gravity, Syntax/Tokens & Interop:** [06-pretraining-gravity-syntax-and-interop.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/06-pretraining-gravity-syntax-and-interop.md)
-- **Track 7 — Prior Art & Post-Mortems (Systems, GPU & AI-Native):** [07-prior-art-and-postmortems.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/07-prior-art-and-postmortems.md)
-- **Track 8 — Systemic Problems of Existing Languages Beyond Speed:** [08-structural-problems-of-existing-languages.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/08-structural-problems-of-existing-languages.md)
-- **Track 9 — Rust Limitations & Polyglot Superpowers (JS/TS, Python, C#, Go, Swift, Elixir):** [09-rust-limitations-and-polyglot-superpowers.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/09-rust-limitations-and-polyglot-superpowers.md)
-- **Track 10 — Long-Term Language Evolution & Update Patterns:** [10-language-evolution-and-update-patterns.md](file:///C:/Users/Bryan/.t3/scratch/2026-12-20-how-do-i-create-my-7ae6fbaa/research/10-language-evolution-and-update-patterns.md)
+- **Track 1 — Empirical Agent Failure Modes & EVLA Benchmark Design:** [01-agent-failure-modes-and-benchmarks.md](research/01-agent-failure-modes-and-benchmarks.md)
+- **Track 2 — Memory Safety, Ownership & Concurrency Models:** [02-memory-ownership-and-concurrency.md](research/02-memory-ownership-and-concurrency.md)
+- **Track 3 — GPU Programming, Compilation & Static Verification:** [03-gpu-programming-and-compilation.md](research/03-gpu-programming-and-compilation.md)
+- **Track 4 — Compiler Architecture, Backends & Agent-Native Tooling:** [04-compiler-architecture-and-tooling.md](research/04-compiler-architecture-and-tooling.md)
+- **Track 5 — Verification, Contracts & Correctness Oracles:** [05-verification-and-oracles.md](research/05-verification-and-oracles.md)
+- **Track 6 — Pretraining Gravity, Syntax/Tokens & Interop:** [06-pretraining-gravity-syntax-and-interop.md](research/06-pretraining-gravity-syntax-and-interop.md)
+- **Track 7 — Prior Art & Post-Mortems (Systems, GPU & AI-Native):** [07-prior-art-and-postmortems.md](research/07-prior-art-and-postmortems.md)
+- **Track 8 — Systemic Problems of Existing Languages Beyond Speed:** [08-structural-problems-of-existing-languages.md](research/08-structural-problems-of-existing-languages.md)
+- **Track 9 — Rust Limitations & Polyglot Superpowers (JS/TS, Python, C#, Go, Swift, Elixir):** [09-rust-limitations-and-polyglot-superpowers.md](research/09-rust-limitations-and-polyglot-superpowers.md)
+- **Track 10 — Long-Term Language Evolution & Update Patterns:** [10-language-evolution-and-update-patterns.md](research/10-language-evolution-and-update-patterns.md)

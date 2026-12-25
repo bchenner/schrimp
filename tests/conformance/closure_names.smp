@@ -1,0 +1,19 @@
+mod closure_names;
+// A variable may have the name of a closure somewhere else in the same function.
+
+//= twice([4, 5]) -> 13
+pub fn twice(xs: []u32) u32 {
+    let mut n: u32 = 0;
+    for x in xs { let mut p = || { n += x; }; p(); }
+    n += 2;
+    let p = 1;
+    ret n + p.max(2);
+}
+//= before(3) -> 10
+pub fn before(k: u32) u32 {
+    let mut n = k;
+    let p = n; let q = p + p;
+    { let mut p = |x| { n += x; }; p(1); }
+    n += q;
+    ret n;
+}

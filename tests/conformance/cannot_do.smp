@@ -1,4 +1,4 @@
-//! reject TYP013 x24
+//! reject TYP013 x28
 mod cannot_do;
 
 struct K { a: u32, b: str }
@@ -42,3 +42,8 @@ pub fn fine(mut xs: Vec[str], mut ys: Vec[f64]) bool {
     m.insert(None, 1.5);
     ret larger(ys[0], 1.0) && both(1.5) && starts("a") && xs.contains("a") && total(1.5, 2.0) > 3.0;
 }
+struct NoColumns { x: f32 }
+@soa struct Open[T] { x: T }
+fn no_columns(a: SoaVec[NoColumns], b: SoaVec[u32]) usize { ret a.len() + b.len(); }
+fn open_columns[T](a: SoaVec[T]) usize { ret a.len(); }
+pub fn open_struct() usize { let v: SoaVec[Open[u32]] = SoaVec::new(); ret v.len(); }

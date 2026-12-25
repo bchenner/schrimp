@@ -1,0 +1,38 @@
+mod not_a_place;
+// Only a variable or a part of one can change. rustc said so, not `smp check`, or the change was lost.
+//! reject TYP016 x17
+//! reject TYP016 at not_a_place.smp:12
+struct S { n: u32, len: u32 }
+fn made() S { ret S { n: 1, len: 2 }; }
+fn grow(mut n: Index) { n += 1; }
+fn clear(mut v: Vec2) { v.x = 0.0; }
+fn one(mut x: f32) { x = 1.0; }
+
+pub fn a_sum(x: u32) { x + 1 = 3; }
+pub fn a_literal() { 5 += 3; }
+pub fn a_result() { made().n = 4; }
+pub fn a_function() { grow = 3; }
+pub fn a_copy(xs: Vec[f32]) { xs.clone()[0] = 2.0; }
+pub fn an_element_behind_a_method(mut xs: Vec[Vec[f32]]) { xs.last().unwrap()[0] = 4.0; }
+pub fn a_length(mut xs: Vec[f32]) { xs.len = 3; }
+pub fn a_longer_length(mut xs: []f32) { xs.len += 3; }
+pub fn a_lent_length(mut xs: Vec[f32]) { grow(mut xs.len); }
+pub fn a_part(mut xs: []f32) { xs[0..2] = [1.0, 2.0]; }
+pub fn an_element_of_a_part(mut xs: []f32) { xs[1..3][0] = 1.0; }
+pub fn a_lent_element_of_a_part(mut xs: []f32) { one(mut xs[1..3][0]); }
+pub fn a_lane_twice(mut v: Vec3) { v.xx = vec2(1.0, 2.0); }
+pub fn another_lane_twice(mut v: Vec4) { v.rgr += vec3(1.0, 2.0, 3.0); }
+pub fn a_lane_of_lanes(mut v: Vec3) { v.xy.x = 1.0; }
+pub fn lent_lanes(mut v: Vec3) { clear(mut v.xy); }
+pub fn a_lane_of_a_sum(v: Vec3) { (v * 2.0).x = 1.0; }
+
+pub fn right(mut s: S, mut v: Vec3, mut xs: Vec[Vec2]) {
+  s.len = 3;
+  grow(mut 5);
+  v.zx = v.xy;
+  xs[0].yx = v.zz;
+  one(mut v.r);
+  one(mut xs[1].g);
+  let mut part = v.xy;
+  clear(mut part);
+}
