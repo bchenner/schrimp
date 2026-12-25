@@ -20,6 +20,7 @@ use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears,
 use crate::kernel_ir::{Kernels, lower_kernels};
 use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
+use crate::lane_sums::{LaneSum, lane_sums};
 use crate::loop_sums::{SumPlan, change_of, plan_sums};
 use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
@@ -35,6 +36,9 @@ use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
 use crate::verify_vcgen::implied_reqs;
+
+mod lanes;
+use lanes::LanePlace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitKind {
@@ -95,6 +99,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         names: Names::default(),
         hoisted: HashMap::new(),
         narrowed: HashMap::new(),
+        lane_steps: HashMap::new(),
         no_hoist: false,
         quiet_fns: Rc::new(quiet_fns(prog)),
         harmless: Rc::new(Harmless::new(prog)),
@@ -475,6 +480,10 @@ struct ForHead<'a> {
     inclusive: bool,
     from: String,
     to: String,
+    /// The sums of a loop with `@lanes`.
+    sums: Vec<LaneSum>,
+    /// The number of the first of them: no loop around this one has it.
+    first_sum: usize,
 }
 
 /// What the names in scope stand for in the emitted Rust.
@@ -541,6 +550,8 @@ struct RustGen {
     hoisted: HashMap<(usize, usize), HoistCheck>,
     /// The additions that go to the total of a block, with its name and type: see `narrow_sums`.
     narrowed: HashMap<(usize, usize), (String, &'static str)>,
+    /// The additions to the sums of the loops with `@lanes` around the code at hand.
+    lane_steps: HashMap<(usize, usize), LanePlace>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
     quiet_fns: Rc<QuietFns>,
@@ -1505,7 +1516,7 @@ impl RustGen {
             !ends
         });
         let zero = Expr { kind: ExprKind::Int(0), span: Span::default() };
-        let head = ForHead { var: "", start: &zero, end: &zero, inclusive: false, from: String::new(), to: String::new() };
+        let head = ForHead { var: "", start: &zero, end: &zero, inclusive: false, from: String::new(), to: String::new(), sums: Vec::new(), first_sum: 0 };
         let fixed = |e: &Expr| matches!(self.ty(e), Ty::Array(..));
         let tests = self.hoist_input(&head, blk, false, false, |inp| nears.plan(k, inp, &self.harmless, &fixed));
         for mut t in tests {
@@ -1647,6 +1658,7 @@ impl RustGen {
                 self.line("}");
             }
             Stmt::ForRange {
+                lanes,
                 var,
                 start,
                 end,
@@ -1654,7 +1666,9 @@ impl RustGen {
                 body,
                 ..
             } => {
-                let head = ForHead { var, start, end, inclusive: *inclusive, from: self.expr_str(start), to: self.expr_str(end) };
+                let sums = if lanes.is_some() { lane_sums(body, &|e| self.float_type(e)) } else { Vec::new() };
+                let (from, to) = (self.expr_str(start), self.expr_str(end));
+                let head = ForHead { var, start, end, inclusive: *inclusive, from, to, sums, first_sum: self.lane_steps.len() };
                 let scope = self.nums.mark();
                 let names = self.names.clone();
                 self.nums.bind_for(var, start, end, *inclusive);
@@ -1672,7 +1686,7 @@ impl RustGen {
                 }
             }
             Stmt::Break(_) => self.line("break;"),
-            Stmt::Cont(_) => self.line("continue;"),
+            Stmt::Cont(_) => self.line(self.next_round()),
             Stmt::GhostBlock { .. } => {
                 // Erased completely at runtime!
             }
@@ -1696,6 +1710,7 @@ impl RustGen {
         let dots = if head.inclusive { "..=" } else { ".." };
         self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
         self.indent += 1;
+        self.next_lane(head);
         self.emit_block_body(body);
         self.indent -= 1;
         self.line("}");
@@ -1703,6 +1718,10 @@ impl RustGen {
 
     /// `target op= value;`, where `v` is the value written out.
     fn emit_assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span, v: String) {
+        if let Some(place) = self.lane_steps.get(&(span.start, span.end)) {
+            let line = place.step(op, &v);
+            return self.line(&line);
+        }
         if op == AssignOp::Add && *self.ty(target) == Ty::Str {
             let t = self.target_str(target);
             self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
@@ -1780,8 +1799,14 @@ impl RustGen {
         let mut sums = self.plan_loop_sums(body);
         let lists = std::mem::take(&mut sums.lists);
         let mut plan = self.plan_hoist(head, body, true).unwrap_or_default();
-        if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
+        if !head.sums.is_empty() {
+            if let Some(woven) = self.plan_lanes(head, body, &plan, &sums) {
+                return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_lanes(head, from, body, woven));
+            }
+        } else if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
             return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_measured(head, from, body, &m));
+        } else if let Some(l) = self.plan_limits(head, body, &plan, &sums) {
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_limits(head, from, body, &l));
         }
         let narrow = self.plan_narrow(head, body, &sums);
         if narrow.is_none() {
@@ -1793,11 +1818,11 @@ impl RustGen {
             sums.lists = lists;
         }
         if let Some(n) = narrow {
-            self.emit_copies(head, body, plan, &sums, |g, from| g.emit_narrow(head, from, body, &n));
+            self.emit_copies(head, body, plan, &sums, |g, from| g.add_in_parts(head, |g| g.emit_narrow(head, from, body, &n)));
         } else if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() && sums.lists.is_empty() {
-            self.emit_loop(head, &head.from, &head.to, body);
+            self.add_in_parts(head, |g| g.emit_loop(head, &head.from, &head.to, body));
         } else {
-            self.emit_copies(head, body, plan, &sums, |g, from| g.emit_loop(head, from, "__smp_end", body));
+            self.emit_copies(head, body, plan, &sums, |g, from| g.add_in_parts(head, |g| g.emit_loop(head, from, "__smp_end", body)));
         }
     }
 
@@ -1865,7 +1890,7 @@ impl RustGen {
             self.line("} else {");
             self.indent += 1;
             let was = std::mem::replace(&mut self.no_hoist, true);
-            self.emit_loop(head, &from, "__smp_end", body);
+            self.add_in_parts(head, |g| g.emit_loop(head, &from, "__smp_end", body));
             self.no_hoist = was;
             self.indent -= 1;
             self.line("}");
@@ -1876,13 +1901,8 @@ impl RustGen {
 
     fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
         // Code that runs after a trap would see a total without the last block.
-        if head.inclusive || self.seen_after_trap {
+        if head.inclusive || self.seen_after_trap || self.most_rounds(head) <= SHORT {
             return None;
-        }
-        if let (Num::Int { range: from, .. }, Num::Int { range: to, .. }) = (self.nums.num(head.start), self.nums.num(head.end)) {
-            if to.hi.saturating_sub(from.lo) <= SHORT {
-                return None;
-            }
         }
         plan_narrow(&sums.sums, body, &|e| match self.ty(e) {
             Ty::Int(n) => IntTy::named(n).map_or(64, IntTy::most_bits),
@@ -2084,15 +2104,26 @@ impl RustGen {
         if !self.release || self.no_hoist || self.plain_arith || head.inclusive {
             return None;
         }
-        measured_loop(&MeasuredInput {
+        self.measured_input(head, body, plan, sums, &[], measured_loop)
+    }
+
+    /// `side_by_side`: statements that need nothing from the round before, because of the way the loop is written.
+    fn measured_input<'a, R>(
+        &self, head: &ForHead, body: &'a Block, plan: &HoistPlan, sums: &SumPlan, side_by_side: &[Span], look: impl FnOnce(&MeasuredInput<'_, 'a>) -> R,
+    ) -> R {
+        look(&MeasuredInput {
             loop_var: head.var,
             body,
             env: &self.nums,
             param_uses: &|callee, i| self.param_use(callee, i),
             fns: &self.quiet_fns,
             totals: &sums.open,
-            fits: &|sp| self.fits_proved.contains(sp) || plan.fits.contains(sp) || sums.spans.contains(sp),
+            fits: &|sp| {
+                let apart = side_by_side.iter().any(|x| (x.start, x.end) == *sp);
+                apart || self.fits_proved.contains(sp) || plan.fits.contains(sp) || sums.spans.contains(sp)
+            },
             covered: [&plan.spans, &self.hoisted],
+            any_index: !head.sums.is_empty(),
             erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
         })
     }
@@ -3285,6 +3316,7 @@ impl RustGen {
             names: self.names.clone(),
             hoisted: self.hoisted.clone(),
             narrowed: self.narrowed.clone(),
+            lane_steps: self.lane_steps.clone(),
             no_hoist: self.no_hoist,
             quiet_fns: self.quiet_fns.clone(),
             harmless: self.harmless.clone(),

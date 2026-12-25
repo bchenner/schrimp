@@ -992,6 +992,7 @@ impl<'a> Lower<'a> {
                 let body = self.body(body);
                 self.out.push(S::While { before, cond: c?, body });
             }
+            Stmt::ForRange { lanes: Some(at), .. } => return self.no(*at, "`@lanes`", "write the loop without it"),
             Stmt::ForRange { var, start, end, inclusive, body, .. } => {
                 let mut ends = self.operands(&[start, end])?;
                 let (Some(mut to), Some(from)) = (ends.pop(), ends.pop()) else { return Ok(()) };

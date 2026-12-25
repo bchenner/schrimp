@@ -232,7 +232,7 @@ fn as_for(c: &Counted, from: Option<i128>, st: &Stmt) -> Option<Stmt> {
         last = m.after(from_name, count, c.step);
         (var, first, end, inclusive) = (round, m.new(ExprKind::Int(0)), m.name(count), false);
     }
-    stmts.push(Stmt::ForRange { var: var.to_string(), start: first, end, inclusive, invariants: Vec::new(), body: rounds, span: *span });
+    stmts.push(Stmt::ForRange { lanes: None, var: var.to_string(), start: first, end, inclusive, invariants: Vec::new(), body: rounds, span: *span });
     stmts.push(Stmt::Assign { target: target.clone(), op: AssignOp::Set, value: last, span: *span });
 
     let mut again = cond.clone();

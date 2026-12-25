@@ -270,7 +270,7 @@ stmt ::= ws (let_stmt | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws 
 let_stmt ::= "let" ws1 ("mut" ws1)? ident (ws ":" ws type_expr)? ws "=" ws expr ws ";"?
 if_stmt ::= "if" ws1 expr ws block (ws "else" ws (if_stmt | block))?
 while_stmt ::= "while" ws1 expr ws block
-for_stmt ::= "for" ws1 ident ws1 "in" ws1 expr (ws ("..=" | "..") ws expr)? ws block
+for_stmt ::= ("@lanes" ws1)? "for" ws1 ident ws1 "in" ws1 expr (ws ("..=" | "..") ws expr)? ws block
 ret_stmt ::= "ret" (ws1 expr)? ws ";"?
 assign_op ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 expr ::= or_expr

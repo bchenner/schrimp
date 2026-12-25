@@ -1,0 +1,6 @@
+mod float_limits_own;
+// A function of the program may have the name of one of the language, and then it decides.
+
+fn max_f32(a: f32, b: f32) f32 { ret a + b; }
+//= total(Array.from({ length: 99 }, (_, i) => i)) -> 4851
+pub fn total(xs: []f32) f32 { let mut m: f32 = 0.0; for x in xs { m = max_f32(m, x); } ret m; }
