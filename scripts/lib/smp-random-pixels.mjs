@@ -85,7 +85,8 @@ export function genPixels(R, name) {
     const c = R.int(100);
     const sub = () => tree(d - 1);
     if (c < 25) return step(lerp());
-    if (c < 37) return bin('*', sub(), lit(W, R.pick([2, 3, 5, 38, 75, 150, 257])));
+    // Of `4294967295 & 75`, only the other side of the `*` tells the type.
+    if (c < 37) return bin('*', sub(), R.chance(0.1) ? bin('&', lit(W, hi(W)), lit(W, 75)) : lit(W, R.pick([2, 3, 5, 38, 75, 150, 257])));
     if (c < 45) return bin('*', leaf(), R.pick([w, w2, rest]));
     if (c < 58) return step(bin('+', sub(), R.chance(0.7) ? sub() : lit(W, R.pick([1, 7, 128, 255, 256]))));
     if (c < 70) return signed || R.chance(0.1) ? step(bin('-', sub(), R.chance(0.6) ? sub() : lit(W, 128))) : sub();

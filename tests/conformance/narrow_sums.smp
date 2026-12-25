@@ -16,6 +16,9 @@ pub fn weight(xs: []u16) u64 { let mut n: u64 = 0; for x in xs { if x > 0 { n +=
 //= squares([1, 2, 255]) -> 65030n
 //= squares(Array(70000).fill(255)) -> 4551750000n
 pub fn squares(xs: []u8) u64 { let mut s: u64 = 0; for i in 0..xs.len { s = s + (xs[i] as u64) * (xs[i] as u64); } ret s; }
+// Only the total tells that these numbers, 2 and 82, are made in 64 bits.
+//= untyped([1, 2, 255]) -> 252n
+pub fn untyped(xs: []u8) u64 { let mut s: u64 = 0; for x in xs { if x > 0 { s += 2 & 4611686018427387903; } if x > 0 { s += !7 / 3 & 255; } } ret s; }
 //= apart([1, 9], [4, 2]) -> 10
 //= apart(Array(300).fill(255), Array(300).fill(0)) -> 76500
 //= apart([1, 9], [4]) -> trap

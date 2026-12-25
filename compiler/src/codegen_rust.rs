@@ -1984,10 +1984,10 @@ impl RustGen {
         let change = change_of(target, op, value, span)?;
         let (small, ty) = self.narrowed.get(&change.span)?;
         let x = self.expr_str(change.amount);
-        // A number whose type only the total tells would become an `i32`.
-        let x = match (self.ty(change.amount), self.ty(target)) {
-            (Ty::Int(_), _) => x,
-            (_, Ty::Int(wide)) => format!("{{ let __x: {} = {}; __x }}", wide, x),
+        // A number whose type only the total tells, like `2 & 4000000000`, would become an `i32`.
+        let x = match (self.ty(target), self.ty(change.amount)) {
+            (Ty::Int(wide), _) => format!("{{ let __x: {} = {}; __x }}", wide, x),
+            (_, Ty::Int(_)) => x,
             _ => return None,
         };
         let f = if change.op == ArithOp::Sub { "wrapping_sub" } else { "wrapping_add" };

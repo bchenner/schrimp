@@ -316,6 +316,17 @@ impl Narrower {
         !self.names.iter().any(|(n, ..)| mentions(e, n))
     }
 
+    /// Something in `e` tells its type. Nothing does in `!7 / 3`: under a cast, Rust would take it for an `i32`.
+    fn typed(&self, e: &Expr) -> bool {
+        matches!(number(&self.env, e), Some((Some(_), _)))
+            || match &e.kind {
+                ExprKind::Ident(_) | ExprKind::Field(..) => true,
+                ExprKind::Unary(_, x) | ExprKind::Binary(BinOp::Shl | BinOp::Shr, x, _) => self.typed(x),
+                ExprKind::Binary(_, l, r) => self.typed(l) || self.typed(r),
+                _ => false,
+            }
+    }
+
     fn work(&self, e: &Expr) -> Work {
         if known(&self.env, e).is_some() {
             return Work::default();
@@ -351,6 +362,9 @@ impl Narrower {
             return Some(at(constant(range.lo.rem_euclid(0x10000), "u16", e)));
         }
         if self.is_fixed(e) {
+            if !self.typed(e) {
+                return None;
+            }
             // With a byte known to be one, ARM has a product that widens it.
             let x = if range.within(U8) { cast(e.clone(), "u8") } else { e.clone() };
             return Some(cast(x, "u16"));
@@ -700,6 +714,9 @@ mod tests {
             // LLVM does these well.
             "out[i] = (a[i] as i32 - b[i] as i32).abs() as u8;",
             "out[i] = ((a[i] as u32 + 7) >> 1) as u8;",
+            // Nothing in the weight tells its type.
+            "out[i] = ((a[i] as u32 * (2 & 4000000000) + 1) >> 1) as u8;",
+            "out[i] = (a[i] as u32 * (!7 / 3 & 65535) + 1) as u8;",
             // A shift or a divisor for each element.
             "out[i] = ((a[i] as u32 * t) >> (b[i] as u32 & 7)) as u8;",
             "out[i] = ((a[i] as u32 * t) / (b[i] as u32 + 1)) as u8;",
