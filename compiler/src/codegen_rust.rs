@@ -11,6 +11,7 @@ use crate::ast_walk::{
 };
 use crate::boundary::Boundary;
 use crate::builtins::{self, SelfUse};
+use crate::check::type_size_align_by_name;
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::chain_loops::sums_to_loops;
 use crate::counted_loops::count_while_loops;
@@ -1144,9 +1145,6 @@ impl RustGen {
             if p.mode == ParamMode::Mut || p.mode == ParamMode::Out {
                 self.names.mut_params.insert(p.name.clone());
             }
-            if p.mode == ParamMode::Read && !is_copy_value_type(&p.ty) && self.copies_in_rust(&p.ty) {
-                self.names.copy_params.insert(p.name.clone());
-            }
             if matches!(p.mode, ParamMode::Read | ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Array(..)) {
                 self.names.array_refs.insert(p.name.clone());
             }
@@ -1158,6 +1156,9 @@ impl RustGen {
             }
             let rty = rust_type_in_scope(&p.ty, p.mode, &self.current_type_params);
             let is_ref = p.mode == ParamMode::Read && rty.starts_with('&');
+            if is_ref && self.copies_in_rust(&p.ty) {
+                self.names.copy_params.insert(p.name.clone());
+            }
             if is_ref && !self.names.copy_params.contains(&p.name) && !self.names.slice_params.contains(&p.name) {
                 self.names.refs.insert(p.name.clone());
             }
@@ -1549,7 +1550,7 @@ impl RustGen {
                 let same_ref = ty.is_none() && self.names.refs.contains(from);
                 let is_slice = match ty {
                     Some(t) => matches!(t, TypeExpr::Slice(_)),
-                    None => matches!(self.ty(value), Ty::Slice(_)),
+                    None => matches!(self.ty(value), Ty::Slice(_)) || self.facts.is_lent_vec(&self.current_fn_name, value.span),
                 };
                 let val_str = if takes_over { from.to_string() } else { self.expr_str(value) };
                 // Calling a closure that changes something needs a `mut` name.
@@ -1713,27 +1714,20 @@ impl RustGen {
         let checked = op.bin().and_then(|b| self.check_of(b, target, value, span));
         // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
         let value_first = op != AssignOp::Set
-            && matches!(self.ty(target), Ty::Named(..))
+            && matches!(self.ty(target), Ty::Named(..) | Ty::Param(_))
             && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
         // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
         if let ExprKind::Field(base, swiz) = &target.kind {
-            if self.infer_vec_rank(base).is_some() && op == AssignOp::Set {
-                if let Some(lanes) = parse_swizzle_lanes(swiz) {
-                    let b = self.place_str(base);
-                    if lanes.len() == 1 {
-                        self.line(&format!("{}.{} = {};", b, lanes[0], v));
-                        return;
-                    } else {
-                        let rhs_lanes = ['x', 'y', 'z', 'w'];
-                        let mut assign_s = format!("{{ let __sw_rhs = {}; ", v);
-                        for (i, lch) in lanes.iter().enumerate() {
-                            assign_s.push_str(&format!("{}.{} = __sw_rhs.{}; ", b, lch, rhs_lanes[i]));
-                        }
-                        assign_s.push('}');
-                        self.line(&assign_s);
-                        return;
-                    }
-                }
+            if let Some(lanes) = parse_swizzle_lanes(swiz).filter(|l| l.len() > 1 && self.infer_vec_rank(base).is_some()) {
+                let b = self.place_str(base);
+                // An index in the place may call something, so it is worked out once.
+                let (place, b) = if let ExprKind::Ident(_) = base.kind { (String::new(), b) } else { (format!("let __p = &mut {}; ", b), "__p".to_string()) };
+                let pairs = || lanes.iter().zip(['x', 'y', 'z', 'w']);
+                let old: Vec<String> = pairs().map(|(from, to)| format!("{}: {}.{}", to, b, from)).collect();
+                let new = op.bin().map(|b| format!("let __r = (Vec{} {{ {} }}) {} __r; ", lanes.len(), old.join(", "), b.as_str()));
+                let sets: String = pairs().map(|(to, from)| format!("{}.{} = __r.{}; ", b, to, from)).collect();
+                self.line(&format!("{{ let __r = {}; {}{}{}}}", v, place, new.unwrap_or_default(), sets));
+                return;
             }
         }
         if let ExprKind::Index(base, idx) = &target.kind {
@@ -2288,6 +2282,7 @@ impl RustGen {
             TypeExpr::Array(t, _) | TypeExpr::Option(t) => self.copies_in_rust(t),
             TypeExpr::Result(t, e) => self.copies_in_rust(t) && self.copies_in_rust(e),
             TypeExpr::Named(n, args) if self.copy_types.contains(n) => args.iter().all(|t| self.copies_in_rust(t)),
+            TypeExpr::Named(n, args) if args.is_empty() && self.copy_type_params.contains(n) => true,
             _ => is_copy_value_type(ty),
         }
     }
@@ -2590,7 +2585,20 @@ impl RustGen {
                     };
                     return if first.is_empty() { call } else { format!("({{ {}{} }})", first, call) };
                 }
-                let c = self.expr_str(callee);
+                let c = match (&callee.kind, self.ty(expr)) {
+                    // The container of `@soa struct Rec` is a type of its own.
+                    (ExprKind::Path(p), Ty::Named(n, of)) if n == "SoaVec" && p[0] == "SoaVec" => match of.first() {
+                        Some(Ty::Named(rec, _)) => format!("Soa_{}::{}", rec, p[1..].join("::")),
+                        _ => self.expr_str(callee),
+                    },
+                    _ => self.expr_str(callee),
+                };
+                // In a constant only `new` works.
+                let vector = c.strip_suffix("::splat").and_then(|v| Some((v, builtins::VECTORS.iter().find(|t| v.ends_with(t.name))?)));
+                if let (true, Some((v, of)), [x]) = (self.plain_arith, vector, &args[..]) {
+                    let lanes = 16 / type_size_align_by_name(of.lane).0;
+                    return format!("{}::new({})", v, vec![self.expr_str(&x.expr); lanes].join(", "));
+                }
                 // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
                 if let Some((xs, at, _)) = vector_load(callee, args) {
                     let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs) && calls_nothing(at));
@@ -2707,9 +2715,9 @@ impl RustGen {
                     if let Some(lanes) = parse_swizzle_lanes(f) {
                         match lanes.len() {
                             1 => format!("{}.{}", b, lanes[0]),
-                            2 => format!("{{ let __sw = {}; Vec2 {{ x: __sw.{}, y: __sw.{} }} }}", b, lanes[0], lanes[1]),
-                            3 => format!("{{ let __sw = {}; Vec3 {{ x: __sw.{}, y: __sw.{}, z: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2]),
-                            4 => format!("{{ let __sw = {}; Vec4 {{ x: __sw.{}, y: __sw.{}, z: __sw.{}, w: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2], lanes[3]),
+                            2 => format!("{{ let __sw = &{}; Vec2 {{ x: __sw.{}, y: __sw.{} }} }}", b, lanes[0], lanes[1]),
+                            3 => format!("{{ let __sw = &{}; Vec3 {{ x: __sw.{}, y: __sw.{}, z: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2]),
+                            4 => format!("{{ let __sw = &{}; Vec4 {{ x: __sw.{}, y: __sw.{}, z: __sw.{}, w: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2], lanes[3]),
                             _ => format!("{}.{}", b, f),
                         }
                     } else {
@@ -2853,7 +2861,22 @@ impl RustGen {
                 format!("{{ {} }}", g1.out.trim())
             }
             ExprKind::Closure { params, body } => self.closure_str(expr, params, body, Given::default()),
-            ExprKind::Try(inner) => format!("({})?", self.expr_str(inner)),
+            ExprKind::Try(inner) => {
+                let x = self.expr_str(inner);
+                let is_told = match &inner.kind {
+                    ExprKind::Field(..) | ExprKind::Index(..) => true,
+                    ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Ident(f) if self.fn_type_params.get(f).is_some_and(|tps| tps.is_empty())),
+                    _ => false,
+                };
+                match self.ty(inner) {
+                    // `?` can change the type of an error, so Rust does not learn from it that `x.ok_or(1)` is about a `u8`.
+                    Ty::Result(_, e) if !is_told && !matches!(**e, Ty::Str) => match e.written(self.facts.is_complete(&self.current_fn_name)) {
+                        Some(e) => format!("({{ let __r: Result<_, {}> = {}; __r }})?", rust_type(&e, ParamMode::Move), x),
+                        None => format!("({})?", x),
+                    },
+                    _ => format!("({})?", x),
+                }
+            }
         }
     }
 

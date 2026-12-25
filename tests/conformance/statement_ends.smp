@@ -30,3 +30,9 @@ pub fn negative_patterns(k: i32) i32 {
 }
 //= a_value(5) -> 12
 pub fn a_value(k: i32) i32 { let mut n = k; { n += 1; } ret match k { 5 => { 9 } _ => { 1 } } + { 2 } - -1; }
+//= arms_that_end_in_a_block(1) -> 13
+pub fn arms_that_end_in_a_block(k: i32) i32 {
+    let mut n = 0;
+    match k { 1 => { { n = 4; } } _ => { match n { 0 => { n = 5; } _ => {} } } }
+    [n; 3][0] + 9
+}

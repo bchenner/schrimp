@@ -1,0 +1,11 @@
+mod closures_chosen;
+// Every closure has a type of its own in Rust, so a name stands for one of them for good.
+//! reject TYP001 x4
+fn twice(x: i64) i64 { ret x * 2; }
+
+pub fn another_one() i64 { let mut f = |x| x + 1; let k = f(2); f = |x| x + 2; ret f(1) + k; }
+pub fn by_if(c: bool, y: i64) i64 { let f = if c { |x| x + y } else { |x| x + 2 }; ret f(1); }
+pub fn by_match(c: i64) i64 { let f = match c { 0 => |x| x + 1, _ => |x| x + 2 }; ret f(1); }
+pub fn a_function() i64 { let mut f = twice; f = twice; ret f(1); }
+
+pub fn right(c: bool, y: i64) i64 { let f = |x| if c { x + y } else { x + 2 }; let g = f; let h = twice; ret f(1) + g(2) + h(3); }

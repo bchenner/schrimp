@@ -1,4 +1,4 @@
-//! reject OWN008 x11
+//! reject OWN008 x12
 mod slices_in_use;
 
 struct S { n: u32, v: Vec[u32] }
@@ -12,6 +12,7 @@ pub fn pushed() u32 { let mut v: Vec[u32] = [1, 2]; let part = v[0..1]; v.push(3
 pub fn through_a_call() u32 { let mut v: Vec[u32] = [1, 2]; let part = rest(v); v[0] = 3; ret part[0]; }
 pub fn a_field(mut s: S) u32 { let part = s.v[0..]; s.v[0] = 3; ret part[0]; }
 pub fn in_a_loop(mut xs: []u32) u32 { let part = xs[0..2]; let mut n: u32 = 0; for i in 0..2 { n += part[i]; xs[i] = 0; } ret n; }
+pub fn a_row_in_a_loop(mut rows: Vec[Vec[u32]]) { for x in rows[0] { rows[1].push(x); } }
 pub fn moved() u32 { let v: Vec[u32] = [1, 2]; let part = v[0..]; let n = takes(move v); ret part[0]; }
 pub fn lent_as_mut(mut xs: []u32) u32 { let part = first_set(mut xs); let q = xs[0]; ret part[0] + q; }
 pub fn by_a_closure(mut xs: []u32) u32 { let f = |i| xs[i] + 1; xs[0] = 4; ret f(0); }

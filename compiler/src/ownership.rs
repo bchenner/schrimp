@@ -82,7 +82,7 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
             as_slices: types.as_slices.get(&name).unwrap_or(&none),
         };
         let mut b = Body::new(&w, facts);
-        b.passed_on = names_passed_on(body);
+        b.passed_on = names_passed_on(body, of);
         b.function(body, sig);
         let mut diags = b.finish();
         if !types.with_errors.contains(&name) {
@@ -142,6 +142,8 @@ struct Local {
     add_mut: Option<usize>,
     closure: Option<ClosureUse>,
     is_slice: bool,
+    /// `let w = v;` in a `match` arm: `w` is `v`, whatever that turns out to be.
+    same_as: Option<LocalId>,
     /// Declared outside of the closure whose body this is.
     outside: bool,
 }
@@ -473,6 +475,7 @@ impl<'a> Body<'a> {
             add_mut: None,
             closure: None,
             is_slice: false,
+            same_as: None,
             outside: false,
         });
         self.locals.len() - 1
@@ -729,6 +732,7 @@ impl<'a> Body<'a> {
             _ => Holder::Own,
         };
         let mut srcs = None;
+        let mut same_as = None;
         if let ExprKind::Ident(from) = &value.kind {
             if let Some(l) = self.find(from) {
                 let from = self.locals[l].holder;
@@ -738,11 +742,12 @@ impl<'a> Body<'a> {
                     self.act(Act::Move(same, value.span, "the variable takes over the `mut` slice"));
                     srcs = Some(vec![Src::Of(l)]);
                     holder = Holder::MutRef;
-                } else if from == Holder::Ref && !has_type && self.copies(&ty) == Some(false) {
+                } else if from == Holder::Ref && !has_type && self.copies(&ty) == Some(false) && !(is_mut && self.arm_that_may_take(l).is_some()) {
                     // Another name for a read parameter.
                     self.act(Act::Read(same, value.span));
                     srcs = Some(vec![Src::Of(l)]);
                     holder = Holder::Ref;
+                    same_as = Some(l);
                 }
             }
         }
@@ -778,6 +783,7 @@ impl<'a> Body<'a> {
         self.locals[id].add_mut = (!is_mut).then_some(name_span.start);
         self.locals[id].closure = closure;
         self.locals[id].is_slice = matches!(ty, Ty::Slice(_));
+        self.locals[id].same_as = same_as;
         self.act(Act::Hold { local: id, srcs, add: false });
         for t in kept {
             self.bind("", t);
@@ -837,9 +843,12 @@ impl<'a> Body<'a> {
             ExprKind::Field(b, f) => {
                 let p = self.place(b)?;
                 let is_vector = matches!(self.ty(b), Ty::Named(n, _) if matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4"));
-                // `v.r` is `v.x`.
-                let lane = parse_swizzle_lanes(f).filter(|l| is_vector && l.len() == 1);
-                Some(p.step(Step::Field(lane.map_or(f.clone(), |l| l[0].to_string()))))
+                Some(match parse_swizzle_lanes(f).filter(|_| is_vector) {
+                    // `v.r` is `v.x`, and `v.xy` may be any lanes.
+                    Some(lanes) if lanes.len() == 1 => p.step(Step::Field(lanes[0].to_string())),
+                    Some(_) => p,
+                    None => p.step(Step::Field(f.clone())),
+                })
             }
             ExprKind::Index(b, i) => {
                 let p = self.place(b)?;
@@ -909,6 +918,12 @@ impl<'a> Body<'a> {
         self.diags.push(d);
     }
 
+    /// The name of a `match` arm that `l` stands for, if the arm could take the value instead of looking at it.
+    fn arm_that_may_take(&self, l: LocalId) -> Option<LocalId> {
+        let named = std::iter::successors(Some(l), |l| self.locals[*l].same_as).last()?;
+        self.may_take.contains(&named).then_some(named)
+    }
+
     /// The value of a place is used up, if it does not copy.
     fn take(&mut self, p: Place, ty: &Ty, span: Span, how: &'static str) {
         let l = &self.locals[p.local];
@@ -921,9 +936,7 @@ impl<'a> Body<'a> {
             self.act(Act::Move(p, span, how));
             return;
         }
-        if self.may_take.contains(&p.local) {
-            self.taken.insert(p.local);
-        }
+        self.taken.extend(self.arm_that_may_take(p.local));
         let shown = self.show(&p);
         let whole = p.path.is_empty();
         let (msg, label) = match (l.holder, l.origin) {
@@ -1471,7 +1484,12 @@ impl<'a> Body<'a> {
                 self.act(Act::Use(*h));
             }
         }
-        if let Some(p) = place.filter(|_| !held.is_empty() && (Self::may_borrow(&on) || on == Ty::Unknown)) {
+        // A slice borrows, but what is copied into it stays there only if its elements borrow.
+        let keeps = match &on {
+            Ty::Slice(t) => Self::may_borrow(t),
+            t => Self::may_borrow(t) || *t == Ty::Unknown,
+        };
+        if let Some(p) = place.filter(|_| !held.is_empty() && keeps) {
             // `parts.push(xs[..2])`
             let srcs = held.iter().copied().filter(|s| !matches!(s, Src::Of(h) if self.chain_only.contains(h))).collect();
             self.act(Act::Hold { local: p.local, srcs, add: true });
@@ -1864,16 +1882,17 @@ enum ArgUse {
     Take,
 }
 
-/// The names that `body` uses for more than a call.
-fn names_passed_on(body: &Block) -> HashSet<String> {
-    #[derive(Default)]
-    struct Uses(HashMap<String, (usize, usize)>);
-    impl crate::ast_walk::Visit for Uses {
+/// The names of closures that `body` uses for more than a call.
+fn names_passed_on(body: &Block, types: &HashMap<ArmSpan, Ty>) -> HashSet<String> {
+    struct Uses<'a>(HashMap<String, (usize, usize)>, &'a HashMap<ArmSpan, Ty>);
+    impl crate::ast_walk::Visit for Uses<'_> {
         fn expr(&mut self, e: &Expr) -> bool {
+            // Another variable can have the same name.
+            let is_other = |e: &Expr| self.1.get(&(e.span.start, e.span.end)).is_some_and(|t| !matches!(t, Ty::Fn(..) | Ty::Unknown));
             match &e.kind {
-                ExprKind::Ident(n) => self.0.entry(n.clone()).or_default().0 += 1,
+                ExprKind::Ident(n) if !is_other(e) => self.0.entry(n.clone()).or_default().0 += 1,
                 ExprKind::Call { callee, .. } => {
-                    if let ExprKind::Ident(n) = &callee.kind {
+                    if let (ExprKind::Ident(n), false) = (&callee.kind, is_other(callee)) {
                         self.0.entry(n.clone()).or_default().1 += 1;
                     }
                 }
@@ -1882,7 +1901,7 @@ fn names_passed_on(body: &Block) -> HashSet<String> {
             true
         }
     }
-    let mut v = Uses::default();
+    let mut v = Uses(HashMap::new(), types);
     crate::ast_walk::walk_block(&mut v, body);
     v.0.into_iter().filter(|(_, (all, calls))| all > calls).map(|(n, _)| n).collect()
 }

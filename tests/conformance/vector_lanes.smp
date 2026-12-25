@@ -1,0 +1,34 @@
+mod vector_lanes;
+
+// `v.xy`, `v.bgr`: several lanes of a vector at once, read and set.
+
+fn next(mut n: Index) Index { n += 1; ret n - 1; }
+fn backwards(mut v: Vec3) f32 { v.rgb = v.bgr; let w = v.xxy * 2.0; ret w.x + w.z; }
+fn both(mut x: f32, v: Vec2) f32 { x = v.x * 10.0 + v.y; ret x; }
+
+//= of_a_mut_parameter() -> 3210010
+pub fn of_a_mut_parameter() f32 { let mut v = vec3(1.0, 2.0, 3.0); let s = backwards(mut v); ret s + v.x * 1000000.0 + v.y * 100000.0 + v.z * 10000.0; }
+//= compound() -> 15160
+pub fn compound() f32 {
+  let mut v = vec3(1.0, 2.0, 3.0);
+  v.xy += vec2(1.0, 2.0);
+  v.zy *= 4.0;
+  v.zx -= v.xy;
+  ret v.x * -1000.0 + v.y * 10.0 + v.z * 100.0;
+}
+//= place_found_once() -> 4387
+pub fn place_found_once() f32 {
+  let mut n: Index = 0;
+  let mut vs = [vec2(1.0, 2.0), vec2(3.0, 4.0)];
+  vs[next(mut n)].xy = vec2(7.0, 8.0);
+  ret vs[0].x + vs[0].y * 10.0 + vs[1].x * 100.0 + vs[1].y * 1000.0;
+}
+//= compound_place_found_once() -> 65001
+pub fn compound_place_found_once() f32 {
+  let mut n: Index = 1;
+  let mut vs = [vec2(1.0, 2.0), vec2(3.0, 4.0)];
+  vs[next(mut n)].yx += vec2(1.0, 3.0);
+  ret vs[0].x + vs[1].y * 1000.0 + vs[1].x * 10000.0;
+}
+//= beside_a_mut_lane() -> 24
+pub fn beside_a_mut_lane() f32 { let mut v = vec3(1.0, 2.0, 3.0); let t = both(mut v.x, v.xy); ret t + v.x; }
