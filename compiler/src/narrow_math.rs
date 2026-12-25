@@ -25,6 +25,7 @@ use crate::hoist::is_len_of;
 use crate::num_forms::text_of;
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 
+const U8: Range = Range { lo: 0, hi: 0xff };
 const U16: Range = Range { lo: 0, hi: 0xffff };
 const I16: Range = Range { lo: -0x8000, hi: 0x7fff };
 /// `v / 255` is `(v + 1 + (v >> 8)) >> 8`, and that sum fits in 16 bits up to here.
@@ -350,7 +351,9 @@ impl Narrower {
             return Some(at(constant(range.lo.rem_euclid(0x10000), "u16", e)));
         }
         if self.is_fixed(e) {
-            return Some(cast(e.clone(), "u16"));
+            // With a byte known to be one, ARM has a product that widens it.
+            let x = if range.within(U8) { cast(e.clone(), "u8") } else { e.clone() };
+            return Some(cast(x, "u16"));
         }
         if is_small(&self.env, e) {
             let mut x = e.clone();
@@ -390,8 +393,8 @@ impl Narrower {
                     let ty = holds([all, Range { lo: n, hi: n }])?;
                     let left = self.exact(l)?;
                     if let (BinOp::Div, Some((name, more))) = (op, division(ty, n, all.hi)) {
-                        let args = std::iter::once(left).chain(more.into_iter().map(|(n, ty)| at(constant(n, ty, r))));
-                        let args = args.map(|expr| CallArg { mode: ParamMode::Read, expr }).collect();
+                        let more = more.map(|(n, ty)| at(constant(n, ty, r)));
+                        let args = [left].into_iter().chain(more).map(|expr| CallArg { mode: ParamMode::Read, expr }).collect();
                         return Some(at(ExprKind::Call { callee: Box::new(at(ExprKind::Ident(name.to_string()))), args }));
                     }
                     Some(as_u16(binary(*op, left, at(constant(n, ty, r)))))
@@ -566,22 +569,15 @@ fn constant(n: i128, ty: &str, at: &Expr) -> ExprKind {
 
 /// The runtime's function for `/ n` of a `ty` up to `most`, and what it takes after the number. LLVM makes no vectors
 /// of `/` for WebAssembly, which has no such instruction, unless it is a shift.
-fn division(ty: &str, n: i128, most: i128) -> Option<(&'static str, Vec<(i128, &'static str)>)> {
-    match (ty, n > 1 && n.count_ones() == 1) {
-        ("i16", true) => Some(("__smp_div_2k", vec![(i128::from(n.trailing_zeros()), "u32")])),
-        ("u16", false) if n == 255 && most <= MOST_FOR_DIV255 => Some(("__smp_div255", Vec::new())),
-        ("u16", false) if n > 1 => {
-            let (m, k) = product_for(n as u64, most as u64)?;
-            Some(("__smp_div", vec![(n, "u16"), (m.into(), "u16"), (k.into(), "u32")]))
-        }
-        _ => None,
+fn division(ty: &'static str, n: i128, most: i128) -> Option<(&'static str, Option<(i128, &'static str)>)> {
+    match (ty, n.count_ones() == 1) {
+        _ if n == 1 => None,
+        ("i16", true) => Some(("__smp_div_2k", Some((i128::from(n.trailing_zeros()), "u32")))),
+        ("i16", false) => Some(("__smp_div_signed", Some((n, ty)))),
+        (_, true) => None,
+        (_, false) if n == 255 && most <= MOST_FOR_DIV255 => Some(("__smp_div255", None)),
+        (_, false) => Some(("__smp_div", Some((n, ty)))),
     }
-}
-
-/// An `m` of 16 bits and a `k` so that `v / n` is `(v * m) >> 16 >> k` for every `v` up to `most`.
-fn product_for(n: u64, most: u64) -> Option<(u64, u32)> {
-    let right = |(m, k): &(u64, u32)| *m <= 0xffff && (0..=most).all(|v| (v * m) >> 16 >> k == v / n);
-    (0..16).map(|k| ((0x10000u64 << k) / n + 1, k)).find(right)
 }
 
 /// The 16-bit type that has every value of all ranges.
@@ -592,7 +588,6 @@ fn holds(ranges: impl IntoIterator<Item = Range>) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::product_for;
     use crate::codegen_rust::{EmitKind, emit_rust};
     use crate::lexer::lex;
     use crate::parser::Parser;
@@ -654,16 +649,16 @@ mod tests {
 
     #[test]
     fn divisions_without_a_division() {
-        assert_eq!(product_for(3, 65535), Some((43691, 1)));
-        assert_eq!(product_for(9, 65535), Some((58255, 3)));
-        // Right up to 43,698 only.
-        assert_eq!(product_for(100, 43698), Some((5243, 3)));
-        assert_eq!(product_for(100, 43699), None);
-        let of = |body| code("0..n", body, true);
-        assert!(of("out[i] = ((a[i] as u32 * 100 + b[i] as u32) / 9) as u8;").contains("__smp_div("));
-        assert!(of("out[i] = ((a[i] as i32 * 100 - b[i] as i32) / 64) as u8;").contains("__smp_div_2k("));
-        assert!(!of("out[i] = ((a[i] as u32 * 100 + b[i] as u32) / 64) as u8;").contains("__smp_div"));
-        assert!(!of("out[i] = ((a[i] as i32 * 100 - b[i] as i32) / 9) as u8;").contains("__smp_div"));
+        for (body, name) in [
+            ("out[i] = ((a[i] as u32 * 100 + b[i] as u32) / 9) as u8;", "__smp_div("),
+            ("out[i] = ((a[i] as u32 * 254 + b[i] as u32) / 255) as u8;", "__smp_div255("),
+            ("out[i] = ((a[i] as u32 * 256 + b[i] as u32) / 255) as u8;", "__smp_div("),
+            ("out[i] = ((a[i] as i32 * 100 - b[i] as i32) / 64) as u8;", "__smp_div_2k("),
+            ("out[i] = ((a[i] as i32 * 100 - b[i] as i32) / 9) as u8;", "__smp_div_signed("),
+        ] {
+            assert!(code("0..n", body, true).contains(name), "{body}\n{}", code("0..n", body, true));
+        }
+        assert!(!code("0..n", "out[i] = ((a[i] as u32 * 100 + b[i] as u32) / 64) as u8;", true).contains("__smp_div"));
     }
 
     #[test]

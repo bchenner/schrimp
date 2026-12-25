@@ -104,7 +104,7 @@ pub fn by_255() u32 {
   }
   ret wrong;
 }
-// Divisors for which there is a product instead of a division, and one for which there is not (100 up to 65,535).
+// WebAssembly has a product instead of each division.
 //= quotients() -> 0
 pub fn quotients() u32 {
   let a = each_a(); let b = each_b();
@@ -137,19 +137,22 @@ pub fn percent(p: u32) u32 req p <= 100 {
   ret wrong;
 }
 // Numbers below zero are rounded up.
-//= halves() -> 0
-pub fn halves() u32 {
+//= signed_quotients() -> 0
+pub fn signed_quotients() u32 {
   let mut s = vec_filled(0 as i16, ALL);
   for i in 0..ALL { s[i] = i as u16 as i16; }
   let mut by_2 = vec_filled(7 as i16, ALL);
   let mut by_64 = vec_filled(7 as i16, ALL);
   let mut by_16384 = vec_filled(7 as i16, ALL);
+  let mut by_100 = vec_filled(7 as i16, ALL);
   for i in 0..by_2.len { by_2[i] = ((s[i] as i32 * 1 + 0) / 2) as i16; }
   for i in 0..by_64.len { by_64[i] = ((s[i] as i32 * 1 + 0) / 64) as i16; }
   for i in 0..by_16384.len { by_16384[i] = ((s[i] as i32 * 1 + 0) / 16384) as i16; }
+  for i in 0..by_100.len { by_100[i] = ((s[i] as i32 * 1 + 0) / 100) as i16; }
   let mut wrong: u32 = 0;
   for i in 0..ALL {
     let v = s[i] as i64;
+    if by_100[i] as i64 != v / 100 { wrong += 1; }
     if by_2[i] as i64 != v / 2 { wrong += 1; }
     if by_64[i] as i64 != v / 64 { wrong += 1; }
     if by_16384[i] as i64 != v / 16384 { wrong += 1; }

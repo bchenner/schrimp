@@ -1705,7 +1705,7 @@ impl RustGen {
         if self.rounds(head).is_some_and(|r| r.lo >= MANY) {
             return self.emit_rounds(head, from, to, &narrow);
         }
-        let short_too = if self.for_avx2 { "" } else { "SMP_SHORT_TOO || " };
+        let short_too = if self.for_avx2 || self.kind == EmitKind::Wasm { "" } else { "SMP_SHORT_TOO || " };
         self.line(&format!("if {short_too}({to}) / {MANY} > ({from}) / {MANY} {{"));
         self.indent += 1;
         self.emit_rounds(head, from, to, &narrow);
