@@ -56,6 +56,8 @@ pub struct MeasuredInput<'i, 'a> {
     pub fits: &'i dyn Fn(&SpanKey) -> bool,
     /// The accesses that tests before this loop or a loop around it cover.
     pub covered: [&'i HashMap<SpanKey, HoistCheck>; 2],
+    /// Another access may stay with its test in the loop.
+    pub any_index: bool,
     /// Proof hints, of which nothing is left when the program runs.
     pub erased: &'i dyn Fn(&Expr) -> bool,
 }
@@ -159,7 +161,8 @@ fn walked<'i, 'a>(inp: &'i MeasuredInput<'i, 'a>) -> Option<(Walk<'i, 'a>, usize
     (!w.failed).then_some((w, q.size))
 }
 
-/// The number of expressions in a body that only computes, without a check that is left to make in the loop.
+/// The number of expressions in a body that only computes, without a check that is left to make in the loop (but one of
+/// an index, if that is allowed).
 pub fn size_without_checks(inp: &MeasuredInput) -> Option<usize> {
     let (w, size) = walked(inp)?;
     w.fits.is_empty().then_some(size)
@@ -762,7 +765,7 @@ impl Visit for Quiet<'_, '_> {
             | ExprKind::IfExpr { .. }
             | ExprKind::Block(_) => true,
             ExprKind::Path(p) => p.len() == 2 && (simd_type(&p[0]).is_some() || is_number(&p[0])),
-            ExprKind::Index(..) => self.covers(e),
+            ExprKind::Index(..) => self.covers(e) || self.inp.is_some_and(|i| i.any_index),
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(n) => self.calls(n),
                 ExprKind::Path(p) if p.len() == 2 && simd_type(&p[0]).is_some() => vector_load(callee, args).is_none() || self.covers(e),

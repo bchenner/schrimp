@@ -2129,6 +2129,7 @@ impl RustGen {
                 apart || self.fits_proved.contains(sp) || plan.fits.contains(sp) || sums.spans.contains(sp)
             },
             covered: [&plan.spans, &self.hoisted],
+            any_index: !head.sums.is_empty(),
             erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
         })
     }

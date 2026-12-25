@@ -261,8 +261,8 @@ impl RustGen {
         if by_eights { "break '__smp_round;" } else { "continue;" }
     }
 
-    /// Whether the loop can go by eights, with the parts in vectors. The result tells if a vector holds numbers of one
-    /// round, not numbers for one sum.
+    /// Whether the loop goes by eights, with the parts in vectors. The result tells if a vector holds numbers of one round,
+    /// not numbers for one sum. The rounds stay in their order, so an index may still be tested in its round.
     pub(super) fn plan_lanes(&self, head: &ForHead, body: &Block, plan: &HoistPlan, sums: &SumPlan) -> Option<bool> {
         let known = head.sums.iter().all(|s| !s.ty.is_empty());
         if !self.release || self.no_hoist || self.plain_arith || !known || head.inclusive || self.most_rounds(head) < LANES as i128 {
@@ -276,7 +276,7 @@ impl RustGen {
 
     /// Steps of eight rounds, each of which gives one number for each addition of the body, and vectors that add them to
     /// the parts. The last rounds do the same with `0.0` for those that are missing: that changes nothing, because a part
-    /// is never `-0.0`.
+    /// is never `-0.0`. A loop of fewer than eight rounds needs no vectors.
     pub(super) fn emit_lanes(&mut self, head: &ForHead, from: &str, body: &Block, woven: bool) {
         // Which parts, below 4, of which sums a vector holds. Another one has the parts that are 4 higher.
         let mut vectors: Vec<(&str, Vec<(usize, usize)>)> = Vec::new();
@@ -299,6 +299,24 @@ impl RustGen {
         self.line("}");
         self.line("let __smp_rest = __smp_rounds(__smp_from, __smp_end);");
         (0..LANES - 1).for_each(|r| self.emit_round(head, body, r, &format!("if __smp_rest > {} ", r)));
+        self.line(&format!("if __smp_from == {} {{", from));
+        self.indent += 1;
+        for (j, s) in head.sums.iter().enumerate() {
+            let part = |r: usize| {
+                let xs: Vec<String> = (0..s.steps.len()).map(|q| format!("__smp_x{}_{}_{}", j, q, r)).collect();
+                if xs.len() == 1 { xs.concat() } else { format!("({})", xs.join(" + ")) }
+            };
+            let two = |r: usize| match r + LANES / 2 {
+                high if high < LANES - 1 => format!("({} + {})", part(r), part(high)),
+                _ => part(r),
+            };
+            // The last `0.0` is the one that the parts begin with: a sum of `-0.0`s is `0.0`.
+            let name = self.target_str(&s.target);
+            self.line(&format!("{} = {} + ((({} + {}) + ({} + {})) + 0.0);", name, name, two(0), two(2), two(1), two(3)));
+        }
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
         self.emit_additions(head, &vectors, LANES - 1);
         for k in 0..vectors.len() {
             self.line(&format!("let __smp_w{} = __smp_t{}.add(__smp_t{});", k, 2 * k, 2 * k + 1));
@@ -311,6 +329,8 @@ impl RustGen {
             };
             self.add_up(s, two);
         }
+        self.indent -= 1;
+        self.line("}");
     }
 
     /// Round `__smp_from + r`, if `cond` holds. What it adds goes to `__smp_x<sum>_<step>_<r>`.
@@ -452,9 +472,10 @@ mod tests {
             ("if xs[i] > k { m += xs[i]; } else { o += 1.0; }", true),
             ("if xs[i] > k { cont; } m += xs[i];", true),
             ("m += xs[3 * i]; o += xs[3 * i + 1]; p += xs[3 * i + 2];", true),
-            // An index from the data, a loop, and a number from the round before.
-            ("m += xs[us[i] as usize];", false),
+            ("m += xs[us[i] as usize];", true),
+            // A loop, a sum of whole numbers that may not fit, and a number from the round before.
             ("for j in 0..n { m += xs[j]; }", false),
+            ("m += xs[i]; c += us[i] * 3;", false),
             ("o = o * k + xs[i]; m += o;", false),
         ] {
             assert_eq!(by_eights(&format!("@lanes for i in 0..n {{ {body} }}")), fast, "{body}");
@@ -476,6 +497,7 @@ mod tests {
             "__smp_t1 = __smp_t1.add(F32x4::new(__smp_x0_0_4, __smp_x0_0_5, __smp_x0_0_6, 0.0));",
             "let __smp_w0 = __smp_t0.add(__smp_t1);",
             "m = m + ((__smp_w0.__smp_part(0) + __smp_w0.__smp_part(2)) + (__smp_w0.__smp_part(1) + __smp_w0.__smp_part(3)));",
+            "m = m + ((((__smp_x0_0_0 + __smp_x0_0_4) + (__smp_x0_0_2 + __smp_x0_0_6)) + ((__smp_x0_0_1 + __smp_x0_0_5) + __smp_x0_0_3)) + 0.0);",
         ] {
             assert!(fast.contains(part), "{part}\n{fast}");
         }
