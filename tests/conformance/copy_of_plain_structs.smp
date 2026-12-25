@@ -1,0 +1,16 @@
+mod copy_of_plain_structs;
+// A struct of plain values copies when it is marked `@copy`. Without the mark the error says so.
+
+struct Span { first: usize, last: usize, low: f32, high: f32 }
+struct Named { at: usize, name: str }
+enum Shape { Dot, Box(f32) }
+@copy struct Range { first: usize, last: usize, lanes: F32x4 }
+
+pub fn plain(rows: Vec[Span]) f32 { let row = rows[0]; ret row.low; } //! OWN007 or mark `Span` with `@copy`
+pub fn plain_enum(all: Vec[Shape]) Shape { ret all[0]; } //! OWN007 or mark `Shape` with `@copy`
+pub fn of_a_parameter(row: Span) Span { ret row; } //! OWN007 or mark `Span` with `@copy`
+pub fn each(rows: Vec[Span]) f32 { let mut s: f32 = 0.0; for r in rows { s += r.low; } ret s; } //! OWN007 or mark `Span` with `@copy`
+pub fn with_text(rows: Vec[Named]) usize { let row = rows[0]; ret row.at; } //! OWN007 a `Named` does not copy by itself: write `copy(..)` around it
+
+pub fn marked(rows: Vec[Range]) usize { let row = rows[0]; ret row.last - row.first; }
+pub fn copied(rows: Vec[Span]) f32 { let row = copy(rows[0]); ret row.low; }

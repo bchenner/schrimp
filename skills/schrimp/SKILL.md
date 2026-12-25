@@ -47,7 +47,7 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
-| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `for s in names` over text) | `copy(x)`, or declare the parameter `move x`; `for i in 0..names.len { .. names[i] .. }` |
+| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `for s in names` over text) | `copy(x)`, or declare the parameter `move x`; `for i in 0..names.len { .. names[i] .. }`. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
 | `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
 | `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name | Return `Vec[T]`; give the value a name first |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
