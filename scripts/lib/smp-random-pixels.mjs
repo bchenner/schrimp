@@ -7,9 +7,11 @@ import { hi, lo } from './smp-random.mjs';
 export function genPixels(R, name) {
   let uid = 0;
   const fresh = (p) => `${p}${uid++}`;
-  const W = R.pick(['u32', 'u32', 'u32', 'i32', 'i32', 'i32', 'u64', 'i64', 'usize', 'u16', 'i16']);
+  // Half of them are bytes with a weight that leaves room, so that enough of them fit in 16 bits.
+  const plain = R.chance(0.5);
+  const W = plain ? R.pick(['u32', 'i32']) : R.pick(['u32', 'u32', 'u32', 'i32', 'i32', 'i32', 'u64', 'i64', 'usize', 'u16', 'i16']);
   const signed = W[0] === 'i';
-  const small = () => R.pick(['u8', 'u8', 'u8', 'u8', 'i8', 'u16', 'i16']);
+  const small = () => (plain ? 'u8' : R.pick(['u8', 'u8', 'u8', 'u8', 'i8', 'u16', 'i16']));
 
   const lit = (ty, n) => ({ k: 'lit', ty, v: BigInt(n) });
   const v = (x) => ({ k: 'var', name: x.name, ty: x.ty });
@@ -25,7 +27,7 @@ export function genPixels(R, name) {
   const off = { name: fresh('off'), ty: 'usize' };
   const t = { name: fresh('t'), ty: R.pick([W, W, W, 'u8']) };
   // A weight goes from 0 to C, and what is left of it back to 0.
-  const C = t.ty === 'u8' ? R.pick([16, 255]) : R.pick([1, 16, 64, 100, 128, 255, 256, 256, 256, 257, 258, 300]);
+  const C = t.ty === 'u8' ? R.pick([16, 255]) : R.pick([1, 16, 64, 100, 128, 255, 256, 256, 256, ...(plain ? [] : [257, 258, 300])]);
   t.near = C;
   const other = { name: fresh('t'), ty: W, near: C };
   const params = [out, ...lists, n, off, t, other];
@@ -74,7 +76,7 @@ export function genPixels(R, name) {
   };
   const divided = (e) => {
     const c = R.int(10);
-    if (c < 5) return { k: 'shift', op: '>>', l: e, r: lit('u32', R.pick([1, 4, 6, 8, 8, 8, 15, 16])), ty: W };
+    if (c < 5) return { k: 'shift', op: '>>', l: e, r: lit('u32', R.pick([1, 4, 6, 8, 8, 8, 15, W.endsWith('16') ? 12 : 16])), ty: W };
     if (c < 8) return bin('/', e, lit(W, R.pick([2, 3, 9, 100, 255, 255, 255, 256, 257])));
     return c < 9 ? bin('%', e, lit(W, R.pick([3, 100, 256, 1000]))) : bin('&', e, lit(W, R.pick([15, 255, 511])));
   };
