@@ -82,7 +82,7 @@ function check(prog, calls, modes, stats) {
         const [f, args] = mine[r.differs];
         return { kind: 'another outcome with @target(avx2) than without', mode, name: f.name, args, log: `error: ${f.name}(${args.map(show).join(', ')})\n  --> with    ${r.outcomes[0]}\n  --> without ${r.outcomes[1]}` };
       }
-      const b = mode === 'module' ? buildWasmModuleHost(file, out) : buildWasm(file, out, mode === 'release');
+      const b = mode === 'module' ? buildWasmModuleHost(file, out, shortBlocks, 'deny') : buildWasm(file, out, mode === 'release');
       if (b.ok && mode === 'module' && stats) {
         const text = fs.readFileSync(path.join(out, 'fuzz.rs'), 'utf8').split('mod smp_user')[1];
         const count = (re) => (text.match(re) ?? []).length;
@@ -92,6 +92,15 @@ function check(prog, calls, modes, stats) {
         loops.hoisted += count(/let __smp_last = /g);
         loops.fields += count(/\w\.\w+\.__smp_get_unchecked/g);
         loops.near += count(/__smp_must_near\(/g);
+        // A program that never says `u16`, and code that does.
+        const wide = functions(texts(prog).join('\n')).filter((f) => /^px/.test(f) && !/\bu16\b/.test(f)).map((f) => f.split('(')[0]);
+        loops.pixels += wide.length;
+        loops.in_16_bits += functions(text).filter((f) => wide.includes(f.split('(')[0]) && /\bu16\b/.test(f)).length;
+        loops.limits += count(/__smp_steps_end\(/g);
+        loops.lanes += count(/__smp_rounds\(/g);
+        loops.tables += count(/if .*\d+u64 < \w[\w.]*\.len\(\) as u64/g);
+        loops.counts += count(/__smp_counts_fit\(/g);
+        loops.narrow += count(/let mut __smp_s\d+: /g);
       }
       if (!b.ok) return { kind: `does not build: ${/error\S*:.*|"message":"[^"]*"/.exec(b.log)?.[0]}`, mode, log: b.log };
       const mod = new WasmModule(b.wasm, sigs);
@@ -146,8 +155,15 @@ function shrink(prog, fail, inputs) {
 const calls = { returned: 0, trapped: 0, skipped: 0 };
 // How many `while` loops of the modules became `for` loops, how many loops have indexes tested before them,
 // have their numbers measured, and are measured in blocks, how many accesses to lists in structs have no test of their own,
-// and how many tests stand for several neighbours.
-const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0 };
+// how many tests stand for several neighbours, how many loops test a list for
+// indexes that come from the data, how many test the counts in one, how many totals are kept in a narrow
+// number, how many keep the largest and smallest floats in lanes, how many add up the parts of `@lanes` in vectors,
+// how many functions go over pixels in 32 or 64 bits, and how many of these a release build has written in 16.
+const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, tables: 0, counts: 0, narrow: 0, limits: 0, lanes: 0, pixels: 0, in_16_bits: 0 };
+const functions = (text) => text.split(/\bpub fn /).slice(1);
+// A narrow total is good for thousands of rounds, more than these lists have elements. In the modules it starts over after 5.
+// Pixels are done in 16 bits from 16 rounds on, and there from the first.
+const shortBlocks = (rust) => rust.replace(/(__smp_block_of\(__smp_from, __smp_end, )\d+/g, (_, call) => `${call}5`).replace(/if (?:SMP_SHORT_TOO \|\| )?(\(.*\)) \/ 16 > (\(.*\)) \/ 16 \{$/gm, 'if $1 > $2 {');
 // Calls made in a native build with `@target(avx2)` and in one without, and programs that took too long or too much memory there.
 const avx2 = { calls: 0, given_up: 0 };
 let programs = 0;

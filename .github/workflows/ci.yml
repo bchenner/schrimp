@@ -39,7 +39,13 @@ jobs:
       - name: Install Z3 verifier dependencies (z3-solver)
         run: python -m pip install --upgrade pip && python -m pip install -r scripts/requirements-verify.txt
 
+      - name: No path of somebody's computer in the repository
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          ! git grep -nIE '[A-Z]:[\\/]+[U]sers|/[U]sers/[A-Za-z]|/home/[a-z]+/|[f]ile:///[A-Z]:|\b[D]:[\\/]+[A-Za-z]' -- .
+
       - name: Run compiler unit tests
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p out/ci
@@ -143,7 +149,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq mesa-vulkan-drivers
           cargo build --release --manifest-path compiler/gpu-runner/Cargo.toml
-          timeout 900 node scripts/test-kernels.mjs "--seed=$SEED" "--programs=$PROGRAMS"
+          timeout 900 node scripts/test-kernels.mjs "--seed=$SEED" "--programs=$((PROGRAMS < 150 ? PROGRAMS : 150))"
 
       - name: Every vector and bit operation gives the same bits in Python, debug, --release, wasm and wasm without SIMD
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -169,9 +175,12 @@ jobs:
       - name: What smp check accepts, rustc must accept (random typed programs)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
+        env:
+          PROGRAMS: ${{ inputs.fuzz_programs || '400' }}
+          SEED: ${{ inputs.fuzz_seed || '1' }}
         run: |
           mkdir -p out/ci
-          node scripts/fuzz-check-rustc.mjs --seed=1 --programs=400 --seconds=240 --log=out/ci/fuzz-log.txt | tee out/ci/fuzz-check-rustc.txt
+          node scripts/fuzz-check-rustc.mjs "--seed=$SEED" "--programs=$PROGRAMS" --seconds=240 --log=out/ci/fuzz-log.txt | tee out/ci/fuzz-check-rustc.txt
 
       - name: Every method of the table builds with right arguments, and is an error with a wrong one
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

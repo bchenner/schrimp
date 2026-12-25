@@ -1,4 +1,4 @@
-//! Makes a `for` loop of a chain that adds up whole numbers, in `--release`.
+//! Makes a `for` loop of a chain that adds up whole numbers or counts what a filter lets through, in `--release`.
 //!
 //! ```text
 //! xs.iter().enumerate().filter(|i, x| x > 3).map(|i, x| x * w[i]).sum()
@@ -20,7 +20,7 @@
 //! }
 //! ```
 //!
-//! Every number is computed, and tested, in the order of the chain. Sums of floats have no tests and stay as they are.
+//! `count()` adds 1 instead. Every number is computed, and tested, in the order of the chain. Sums of floats have no tests and stay as they are.
 
 use crate::ast::*;
 use crate::ast_walk::{Visit, VisitMut, field_path, mentions, place_root, walk_block_mut, walk_expr, walk_expr_mut};
@@ -76,6 +76,8 @@ struct Rounds<'a> {
     of: &'a str,
     complete: bool,
     total: Expr,
+    /// The chain ends in `count()`.
+    counts: bool,
     /// The parameters of the closures so far.
     bound: Vec<&'a str>,
     span: Span,
@@ -85,7 +87,8 @@ impl Chains<'_> {
     fn as_loop(&mut self, e: &Expr) -> Option<Block> {
         let ExprKind::MethodCall { receiver, method, args } = &e.kind else { return None };
         let ty = self.facts.type_of(self.of, e.span).clone();
-        if method != "sum" || !args.is_empty() || !matches!(ty, Ty::Int(_) | Ty::AnyInt) {
+        let counts_items = method == "count";
+        if !(counts_items || method == "sum") || !args.is_empty() || !matches!(ty, Ty::Int(_) | Ty::AnyInt) {
             return None;
         }
         let ty_name = ty.written(self.complete)?;
@@ -106,6 +109,10 @@ impl Chains<'_> {
             at = receiver;
         };
         steps.reverse();
+        // Rust has the number of rounds already, and would still compute what a last `map` makes.
+        if counts_items && !matches!(steps.last(), Some(Step::Filter(..))) {
+            return None;
+        }
 
         let id = self.made;
         let mut m = Maker::at(e.span);
@@ -160,9 +167,9 @@ impl Chains<'_> {
         }
         let start = m.new(ExprKind::Int(0));
         let tail = total.clone();
-        let mut rounds = Rounds { m, facts: &mut *self.facts, of: self.of, complete: self.complete, total, bound: Vec::new(), span: e.span };
+        let mut rounds = Rounds { m, facts: &mut *self.facts, of: self.of, complete: self.complete, total, counts: counts_items, bound: Vec::new(), span: e.span };
         let body = Block { stmts: rounds.of_steps(&steps, values)?, tail: None, span: e.span };
-        stmts.push(Stmt::ForRange { var: at, start, end, inclusive: false, invariants: Vec::new(), body, span: e.span });
+        stmts.push(Stmt::ForRange { lanes: None, var: at, start, end, inclusive: false, invariants: Vec::new(), body, span: e.span });
         self.made += 1;
         Some(Block { stmts, tail: Some(Box::new(tail)), span: e.span })
     }
@@ -196,7 +203,14 @@ impl Chains<'_> {
 impl<'a> Rounds<'a> {
     fn of_steps<'e: 'a>(&mut self, steps: &[Step<'e>], values: Vec<Value>) -> Option<Vec<Stmt>> {
         let Some((step, later)) = steps.split_first() else {
-            let [(value, _)] = <[Value; 1]>::try_from(values).ok()?;
+            let value = if self.counts {
+                let one = self.m.new(ExprKind::Int(1));
+                self.facts.set_type(self.of, one.span, Ty::Int("usize"));
+                one
+            } else {
+                let [(value, _)] = <[Value; 1]>::try_from(values).ok()?;
+                value
+            };
             return Some(vec![Stmt::Assign { target: self.total.clone(), op: AssignOp::Add, value, span: self.span }]);
         };
         let (Step::Map(params, body) | Step::Filter(params, body)) = step;

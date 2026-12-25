@@ -56,13 +56,16 @@ pub struct MeasuredInput<'i, 'a> {
     pub fits: &'i dyn Fn(&SpanKey) -> bool,
     /// The accesses that tests before this loop or a loop around it cover.
     pub covered: [&'i HashMap<SpanKey, HoistCheck>; 2],
+    /// Another access may stay with its test in the loop.
+    pub any_index: bool,
     /// Proof hints, of which nothing is left when the program runs.
     pub erased: &'i dyn Fn(&Expr) -> bool,
 }
 
 impl<'i> MeasuredInput<'i, '_> {
     fn covered(&self, e: &Expr) -> Option<&'i HoistCheck> {
-        self.covered.iter().find_map(|c| c.get(&key(e.span)))
+        // A look at the elements of a table would take as long as the loop.
+        self.covered.iter().find_map(|c| c.get(&key(e.span))).filter(|c| !c.table)
     }
 
     /// The index of an access that is covered, if it is the same in every round of the loops inside of this one.
@@ -135,7 +138,8 @@ impl<'a> MeasuredLoop<'a> {
     }
 }
 
-pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>> {
+/// The ranges after one iteration, and how large the body is.
+fn walked<'i, 'a>(inp: &'i MeasuredInput<'i, 'a>) -> Option<(Walk<'i, 'a>, usize)> {
     let mut q = Quiet { inp: Some(inp), fns: inp.fns, ok: true, size: 0 };
     walk_block(&mut q, inp.body);
     if !q.ok || q.size > MAX_SIZE {
@@ -154,11 +158,23 @@ pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>
         failed: false,
     };
     w.block(inp.body);
+    (!w.failed).then_some((w, q.size))
+}
+
+/// The number of expressions in a body that only computes, without a check that is left to make in the loop (but one of
+/// an index, if that is allowed).
+pub fn size_without_checks(inp: &MeasuredInput) -> Option<usize> {
+    let (w, size) = walked(inp)?;
+    w.fits.is_empty().then_some(size)
+}
+
+pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>> {
+    let (mut w, _) = walked(inp)?;
     for (name, change) in std::mem::take(&mut w.changes) {
         let ty = inp.env.int_type_of(&name)?;
         w.steps.push(Step { what: What::Total(name, change), ty: Some(ty), check: true });
     }
-    if w.failed || w.fits.is_empty() {
+    if w.fits.is_empty() {
         return None;
     }
     let outside = w.fx.written.iter().filter(|n| inp.env.knows(n) || !w.fx.binds(n));
@@ -749,7 +765,7 @@ impl Visit for Quiet<'_, '_> {
             | ExprKind::IfExpr { .. }
             | ExprKind::Block(_) => true,
             ExprKind::Path(p) => p.len() == 2 && (simd_type(&p[0]).is_some() || is_number(&p[0])),
-            ExprKind::Index(..) => self.covers(e),
+            ExprKind::Index(..) => self.covers(e) || self.inp.is_some_and(|i| i.any_index),
             ExprKind::Call { callee, args } => match &callee.kind {
                 ExprKind::Ident(n) => self.calls(n),
                 ExprKind::Path(p) if p.len() == 2 && simd_type(&p[0]).is_some() => vector_load(callee, args).is_none() || self.covers(e),

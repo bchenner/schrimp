@@ -322,6 +322,9 @@ impl FnLower<'_> {
 
                 self.cur_bb = merge_bb;
             }
+            Stmt::ForRange { lanes: Some(_), .. } => {
+                self.missing("`@lanes`");
+            }
             Stmt::ForRange { var, start, end, inclusive, body, .. } => {
                 let sv = self.lower_expr(start);
                 let ev = self.lower_expr(end);

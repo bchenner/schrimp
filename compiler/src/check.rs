@@ -1620,15 +1620,17 @@ fn check_expr_with_ghost(
 
             // Law of Exclusivity (MVS): no simultaneous `mut` + read/mut alias of one place in a call. Two fields
             // of a struct are two places. ownership.rs looks at the elements of a `Vec`, which Rust lends as a whole.
-            let params = match &callee.kind {
-                ExprKind::Ident(n) => fns.get(n).map_or(&[][..], |f| &f.sig.params),
-                _ => &[],
+            let sig = if let ExprKind::Ident(n) = &callee.kind { fns.get(n).map(|f| &f.sig) } else { None };
+            let params = sig.map_or(&[][..], |s| &s.params);
+            let is_copied = |t: &TypeExpr| {
+                let is_param = |tp: &TypeParam| matches!(t, TypeExpr::Named(n, _) if *n == tp.name) && tp.bounds.iter().any(|b| b == "Copy" || b == "Num");
+                is_copy_value_type(t) || sig.is_some_and(|s| s.type_params.iter().any(is_param))
             };
             let mut lent: Vec<(String, bool, Span)> = Vec::new();
             for (i, arg) in args.iter().enumerate() {
                 // `f(mut xs, xs.len)` and `f(mut xs, xs[0])` pass a number, not a view.
                 let is_value = matches!(&arg.expr.kind, ExprKind::Field(_, f) if f == "len")
-                    || params.get(i).is_some_and(|p| matches!(p.mode, ParamMode::Read | ParamMode::Move) && is_copy_value_type(&p.ty));
+                    || params.get(i).is_some_and(|p| matches!(p.mode, ParamMode::Read | ParamMode::Move) && is_copied(&p.ty));
                 let place = if in_gpu { place_root(&arg.expr).map(str::to_string) } else { place_name(&arg.expr) };
                 let Some(place) = place.filter(|_| !is_value) else { continue };
                 let is_mut = matches!(arg.mode, ParamMode::Mut | ParamMode::Out);
@@ -2597,7 +2599,7 @@ fn check_copy_types(prog: &Program, diags: &mut Vec<Diagnostic>) {
     }
 }
 
-fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
+pub fn copies_implicitly(ty: &TypeExpr, params: &[TypeParam], marked: &HashSet<&str>) -> bool {
     match ty {
         TypeExpr::Option(t) | TypeExpr::Array(t, _) => copies_implicitly(t, params, marked),
         TypeExpr::Named(n, args) => {

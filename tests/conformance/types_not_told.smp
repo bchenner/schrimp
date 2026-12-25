@@ -1,4 +1,4 @@
-//! reject TYP009 x9
+//! reject TYP009 x12
 mod types_not_told;
 
 pub fn a_list() usize { let v = vec_new(); ret v.len; }
@@ -11,6 +11,7 @@ fn made[T]() Vec[T] { ret vec_new(); }
 pub fn without_a_name() bool { ret vec_new() == []; }
 pub fn in_a_generic_call() usize { ret count([DetMap::new(), DetMap::new()]); }
 pub fn of_a_generic_call() usize { ret made().len; }
+pub fn behind_an_error(s: str) i64!str { let n = s.parse().ok_or("no number")?; ret ok(1); }
 pub fn an_option_in_a_call() usize { ret count([None]); }
 
 pub fn fine() u32 {
@@ -23,3 +24,6 @@ pub fn fine() u32 {
     if w != vec_new() || count([o, None]) != 2 || made() != w { ret 0; }
     ret v[0] as u32;
 }
+enum Either[L, R] { Left(L), Right(R), Neither }
+pub fn a_variant() bool { ret Either::Neither == Either::Neither; }
+pub fn a_variant_with_a_value() bool { ret Either::Right(1) == Either::Right(2); }

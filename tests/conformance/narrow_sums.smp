@@ -1,0 +1,114 @@
+mod narrow_sums;
+// A total of small numbers is kept in a smaller number for a block of rounds, in release code. Lists that are longer
+// than a block, totals that just fit and totals that do not must give what one number after the other gives.
+
+//= dark([3, 200, 7, 8], 8) -> 2n
+//= dark([], 8) -> 0n
+//= dark(Array(65535).fill(1), 8) -> 65535n
+//= dark(Array(65536).fill(1), 8) -> 65536n
+//= dark(Array(140001).fill(1), 8) -> 140001n
+pub fn dark(xs: []u8, t: u8) u64 { let mut n: u64 = 0; for i in 0..xs.len { if xs[i] < t { n += 1; } } ret n; }
+//= weight([9, 1, 0]) -> 30n
+//= weight(Array(4369).fill(9)) -> 65535n
+//= weight(Array(4370).fill(9)) -> 65550n
+//= weight(Array(13108).fill(9)) -> 196620n
+pub fn weight(xs: []u16) u64 { let mut n: u64 = 0; for x in xs { if x > 0 { n += 15; } } ret n; }
+//= squares([1, 2, 255]) -> 65030n
+//= squares(Array(70000).fill(255)) -> 4551750000n
+pub fn squares(xs: []u8) u64 { let mut s: u64 = 0; for i in 0..xs.len { s = s + (xs[i] as u64) * (xs[i] as u64); } ret s; }
+// Only the total tells that these numbers, 2 and 82, are made in 64 bits.
+//= untyped([1, 2, 255]) -> 252n
+pub fn untyped(xs: []u8) u64 { let mut s: u64 = 0; for x in xs { if x > 0 { s += 2 & 4611686018427387903; } if x > 0 { s += !7 / 3 & 255; } } ret s; }
+//= apart([1, 9], [4, 2]) -> 10
+//= apart(Array(300).fill(255), Array(300).fill(0)) -> 76500
+//= apart([1, 9], [4]) -> trap
+pub fn apart(xs: []u8, ys: []u8) usize { let mut s: usize = 0; for i in 0..xs.len { s += ((xs[i] as i32) - (ys[i] as i32)).abs() as usize; } ret s; }
+
+// Down and up in one loop. A block of 4,681 rounds fits in 16 bits.
+//= balance([1, 2, 3], [2, 2, 2]) -> -6n
+//= balance(Array(9999).fill(0), Array(9999).fill(1)) -> -69993n
+//= balance([...Array(5000).fill(0), ...Array(5001).fill(2)], Array(10001).fill(1)) -> -29999n
+pub fn balance(xs: []u8, ys: []u8) i64 {
+  let mut d: i64 = 0;
+  for i in 0..xs.len {
+    if xs[i] < ys[i] { d -= 7; }
+    if xs[i] > ys[i] { d = 1 + d; }
+  }
+  ret d;
+}
+//= drift([10, 0], [250, 3]) -> -243n
+//= drift(Array(20000).fill(0), Array(20000).fill(255)) -> -5100000n
+pub fn drift(xs: []u8, ys: []u8) i64 { let mut d: i64 = 0; for i in 0..xs.len { d += (xs[i] as i64) - (ys[i] as i64); } ret d; }
+
+// The total may start anywhere, and stops the program at the same round as without blocks.
+//= onto(4294967290, [1, 1, 1, 1, 1]) -> 4294967295
+//= onto(4294967290, [1, 1, 1, 1, 1, 0, 0]) -> 4294967295
+//= onto(4294967290, [1, 1, 1, 1, 1, 1]) -> trap
+//= onto(4294897295, Array(70000).fill(1)) -> 4294967295
+//= onto(4294897296, Array(70000).fill(1)) -> trap
+pub fn onto(start: u32, xs: []u8) u32 { let mut n: u32 = start; for x in xs { if x > 0 { n += 1; } } ret n; }
+//= left(5n, [1, 1, 0, 1]) -> 2n
+//= left(3n, [1, 1, 0, 1]) -> 0n
+//= left(2n, [1, 1, 0, 1]) -> trap
+//= left(100000n, Array(99999).fill(1)) -> 1n
+//= left(99998n, Array(99999).fill(1)) -> trap
+pub fn left(start: u64, xs: []u8) u64 { let mut n: u64 = start; for x in xs { if x > 0 { n -= 1; } } ret n; }
+
+struct Seen { dark: u32, all: u64, last: usize }
+//= looks([1, 200, 3, 0]) -> 2000206n
+//= looks(Array(70000).fill(1)) -> 70000139999n
+pub fn looks(xs: []u8) u64 {
+  let mut seen = Seen { dark: 0, all: 0, last: 0 };
+  look(xs, mut seen);
+  ret (seen.dark as u64) * 1000000 + seen.all + (seen.last as u64);
+}
+fn look(xs: []u8, mut seen: Seen) {
+  for i in 0..xs.len {
+    if xs[i] == 0 { cont; }
+    if xs[i] < 9 { seen.dark += 1; }
+    seen.all += xs[i] as u64;
+    seen.last = i;
+  }
+}
+
+// These read the total in the loop, or leave it early.
+//= until([5, 6, 7], 11n) -> 2
+//= until(Array(70000).fill(1), 69999n) -> 69999
+//= until([1], 9n) -> 1
+pub fn until(xs: []u8, most: u64) usize { let mut s: u64 = 0; for i in 0..xs.len { if s >= most { ret i; } s += xs[i] as u64; } ret xs.len; }
+//= first_zero([4, 5, 0, 9]) -> 9n
+pub fn first_zero(xs: []u8) u64 { let mut s: u64 = 0; for x in xs { if x == 0 { break; } s += x as u64; } ret s; }
+//= running([5, 6, 7]) -> 34n
+pub fn running(xs: []u8) u64 { let mut s: u64 = 0; let mut all: u64 = 0; for x in xs { s += x as u64; all = all + s; } ret all; }
+
+// The loop variable has 16 bits.
+//= part(Array(65535).fill(2), 3, 60003) -> 900000n
+//= part([1, 0, 1], 0, 3) -> 30n
+//= part([1, 0, 1], 0, 4) -> trap
+//= part([1, 0, 1], 9, 4) -> 0n
+pub fn part(xs: []u8, a: u16, b: u16) u64 { let mut n: u64 = 0; for i in a..b { if xs[i as usize] > 0 { n += 15; } } ret n; }
+//= backwards(Array(70000).fill(3), 70000) -> 210000n
+//= backwards([1, 2, 3], 4) -> trap
+pub fn backwards(xs: []u8, n: usize) u64 { let mut s: u64 = 0; for i in 0..n { s += xs[xs.len - 1 - i] as u64; } ret s; }
+//= in_rows([1, 2, 3, 4, 5, 6], 3) -> 21n
+//= in_rows([1, 2, 3, 4, 5], 3) -> 6n
+//= in_rows(Array(140000).fill(255), 70000) -> 35700000n
+pub fn in_rows(xs: []u8, w: usize) u64 { let mut s: u64 = 0; for y in 0..xs.len / w { for x in 0..w { s += xs[y * w + x] as u64; } } ret s; }
+
+// What a chain counts.
+//= evens([1, 2, 4]) -> 2
+//= evens(Array(70001).fill(6)) -> 70001
+pub fn evens(xs: []u8) usize { ret xs.iter().filter(|x| x % 2 == 0).count(); }
+//= same([1, 2, 3, 4], [1, 5, 3]) -> 2
+pub fn same(xs: []u8, ys: []u8) usize { ret xs.iter().zip(ys.iter()).filter(|x, y| x == y).count(); }
+//= own_place([0, 7, 2]) -> 2
+pub fn own_place(xs: []u32) usize { ret xs.iter().enumerate().filter(|i, x| i == (x as usize)).count(); }
+//= big_doubles([1, 5, 9], 9) -> 2
+//= big_doubles([1, 5, 4294967295], 9) -> trap
+pub fn big_doubles(xs: []u32, k: u32) usize { ret xs.iter().map(|x| x * 2).filter(|d| d > k).count(); }
+// The last `map` still runs.
+//= counted_after([1, 5, 9], 4) -> 2
+//= counted_after([1, 5, 4294967295], 4) -> trap
+pub fn counted_after(xs: []u32, k: u32) usize { ret xs.iter().filter(|x| x > k).map(|x| x * 2).count(); }
+//= above([0.5, 2.5, NaN, 3.5], 1) -> 2
+pub fn above(xs: []f32, t: f32) usize { ret xs.iter().filter(|x| x > t).count(); }

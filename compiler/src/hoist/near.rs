@@ -139,6 +139,7 @@ impl<'a> Nears<'a> {
                 loop_var: String::new(),
                 index: of.iter().map(|a| a.index.clone()).collect(),
                 lanes: of[0].lanes,
+                table: false,
             };
             tested.extend(spans.keys().copied());
             out.push(NearTest {

@@ -1,0 +1,11 @@
+mod pixel_sums;
+// Totals over pixels and samples, in 64 bits so that no picture is too large.
+
+pub fn dark(px: []u8, t: u8) u64 { let mut n: u64 = 0; for i in 0..px.len { if px[i] < t { n += 1; } } ret n; }
+pub fn dark_chain(px: []u8, t: u8) usize { ret px.iter().filter(|x| x < t).count(); }
+pub fn brightness(px: []u8) u64 { let mut s: u64 = 0; for x in px { s += x as u64; } ret s; }
+pub fn difference(a: []u8, b: []u8) u64 { let mut s: u64 = 0; for i in 0..a.len { s += ((a[i] as i32) - (b[i] as i32)).abs() as u64; } ret s; }
+pub fn error(a: []u8, b: []u8) u64 { let mut s: u64 = 0; for i in 0..a.len { let d = (a[i] as i32) - (b[i] as i32); s += (d * d) as u64; } ret s; }
+pub fn loud(xs: []f32, t: f32) usize { let mut n: usize = 0; for x in xs { if x.abs() > t { n += 1; } } ret n; }
+// Many short rows: starting a total for each of them has to be cheap.
+pub fn short_rows(px: []u8, w: usize) u64 { let mut best: u64 = 0; for y in 0..px.len / w { let mut s: u64 = 0; for x in 0..w { s += px[y * w + x] as u64; } if s > best { best = s; } } ret best; }

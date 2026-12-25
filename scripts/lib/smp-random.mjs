@@ -3,11 +3,13 @@
 //
 // Expressions and statements are plain objects with a kind `k`; every expression has its type `ty`.
 
+import { genPixels, pixelArg } from './smp-random-pixels.mjs';
+
 const INT = { u8: [0, 8], i8: [1, 8], u16: [0, 16], i16: [1, 16], u32: [0, 32], i32: [1, 32], u64: [0, 64], i64: [1, 64], usize: [0, 32] };
 const isInt = (t) => t in INT;
 const isFloat = (t) => t === 'f32' || t === 'f64';
-const lo = (t) => (INT[t][0] ? -(1n << BigInt(INT[t][1] - 1)) : 0n);
-const hi = (t) => (1n << BigInt(INT[t][1] - INT[t][0])) - 1n;
+export const lo = (t) => (INT[t][0] ? -(1n << BigInt(INT[t][1] - 1)) : 0n);
+export const hi = (t) => (1n << BigInt(INT[t][1] - INT[t][0])) - 1n;
 const wrap = (t, v) => (INT[t][0] ? BigInt.asIntN(INT[t][1], v) : BigInt.asUintN(INT[t][1], v));
 
 export function rng(seed) {
@@ -35,6 +37,8 @@ function floatValue(R, t) {
   const v = R.pick([0, 1, -1, 0.5, R.int(100) - 50, (R.int(2000) - 1000) / 16, 1e6, -3e9, 255.9]);
   return t === 'f32' ? Math.fround(v) : v;
 }
+// Numbers that only an argument can bring: a NaN and an infinity have no literal.
+const oddFloat = (R) => R.pick([NaN, NaN, -0, -0, 0, Infinity, -Infinity]);
 
 // ---- generator --------------------------------------------------------------------------------
 
@@ -45,7 +49,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), near: on(0.5), chains: on(0.4),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), limits: on(0.4), lanes: on(0.4), near: on(0.5), chains: on(0.4), pixels: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -58,6 +62,7 @@ export function genProgram(R, nFns) {
   if (cfg.calls || cfg.structs) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true, structs));
   const fns = [];
   for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false, structs));
+  if (cfg.pixels) for (let i = 0; i < 4; i++) fns.push(genPixels(R, `px${i}`));
   const prog = { cfg, structs, helpers, fns, traps: [] };
   if (cfg.comptime) for (const h of helpers) if (runsInCompiler(h)) addCompileTimeCalls(R, prog, h);
   // Changes what runs on a CPU with AVX2, and never what comes out.
@@ -277,9 +282,11 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const map = (to) => close('map', (inner) => { const e = expr(inner, to, d); return typed(e) ? e : cast(literal(to, cfg.edge), to); });
     filter(0.4);
     if (R.chance(0.2)) map(anyTy());
-    if (hand.length > 1 || hand[0].ty !== ty || R.chance(0.6)) map(ty);
-    filter(0.15);
-    return { k: 'sum', arr: a.name, i, other: other?.name, count, steps, ty };
+    // `filter(..).count()` instead of a sum.
+    const counted = ty === 'usize' && R.chance(0.5);
+    if (!counted && (hand.length > 1 || hand[0].ty !== ty || R.chance(0.6))) map(ty);
+    filter(counted ? 1 : 0.15);
+    return { k: 'sum', arr: a.name, i, other: other?.name, count, steps, counted, ty };
   }
 
   // The lists and structs a helper asks for, with null for its numbers. Null if there is nothing to give it, or
@@ -593,8 +600,17 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const names = R.chance(0.8) ? [R.pick(sums)] : [R.pick(sums), R.pick(sums)];
     // Now and then something else in the loop reads a total, which asks for exact ones.
     const seen = [...vars(sc, (y) => isScalar(y) && (!names.includes(y) || R.chance(0.1))), x, ...elems];
+    // A place that is small whatever the data is: `(t & 7) as usize`.
+    const small = () => {
+      const t = R.pick(elems);
+      const x = isInt(t.ty) ? v(t) : cast(v(t), 'u8');
+      return cast(bin('&', x, num(x.ty, R.pick([0, 1, 3, 7, 15]))), 'usize');
+    };
     const amount = (ty) => {
+      const tables = arrs.filter((y) => y.ty === ty);
+      if (tables.length && R.chance(0.2)) return { k: 'idx', arr: R.pick(tables).name, i: small(), ty };
       if (R.chance(0.3)) return expr(seen, ty, 2);
+      if (isInt(ty) && R.chance(0.3)) return num(ty, R.range(1, 20));
       const t = R.pick(elems);
       const e = t.ty === ty ? v(t) : { k: 'cast', x: v(t), ty };
       return R.chance(0.6) ? e : bin(R.pick(cfg.minus ? ['*', '+', '-'] : ['*', '+']), e, expr(seen, ty, 1));
@@ -607,8 +623,124 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     });
     const stores = vars(sc, (y) => y.kind === 'mutslice' || (y.kind === 'vec' && isMember(y)));
     if (stores.length && R.chance(0.3)) { const o = R.pick(stores); steps.push({ k: 'put', arr: o.name, i: v(x), op: accOp(o.ty), e: amount(o.ty) }); }
+    for (let n = stores.length && R.chance(0.35) ? R.range(1, 2) : 0; n > 0; n--) {
+      const o = R.pick(stores);
+      const i = small();
+      const [op, e] = [cfg.minus && R.chance(0.2) ? '-' : '+', isInt(o.ty) && R.chance(0.7) ? num(o.ty, R.range(1, 20)) : amount(o.ty)];
+      steps.push({ k: 'put', arr: o.name, i, ...(R.chance(0.6) ? { op: `${op}=`, e } : { op: '=', e: bin(op, { k: 'idx', arr: o.name, i: structuredClone(i), ty: o.ty }, e) }) });
+    }
     const lets = elems.map((e) => ({ k: 'let', name: e.name, mut: false, ty: e.ty, bare: false, e: { k: 'idx', arr: e.from.name, i: v(x), ty: e.ty } }));
     return { k: 'for', v: x.name, ty: 'usize', lo: num('usize', R.chance(0.8) ? 0 : 1), hi: len(a), incl: false, body: [...lets, ...steps] };
+  }
+
+  // The largest and smallest floats of a list, in all the ways to write them, and now and then with something else in
+  // the loop. What comes out goes where it can be seen, with the sign of a zero.
+  function limits(sc) {
+    const arrs = vars(sc, isArray);
+    if (!arrs.length) return [loop(sc, 1, 0)];
+    const floats = arrs.filter((x) => isFloat(x.ty));
+    const a = R.pick(floats.length && R.chance(0.8) ? floats : arrs);
+    const x = { name: fresh('i'), ty: R.chance(0.7) ? 'usize' : anyInt(), kind: 'loop' };
+    const each = R.pick([1, 1, 1, 2, 3]);
+    const ts = Array.from({ length: each }, () => ({ name: fresh('t'), ty: a.ty, kind: 'val' }));
+    const olds = vars(sc, (y) => y.kind === 'mut' && isFloat(y.ty));
+    const starts = [];
+    const ms = Array.from({ length: R.pick([1, 1, 2, each, 2 * each]) }, () => {
+      if (olds.length && R.chance(0.2)) return R.pick(olds);
+      const m = { name: fresh('m'), ty: isFloat(a.ty) && R.chance(0.8) ? a.ty : R.pick(['f32', 'f64']), kind: 'mut' };
+      const zero = lit(m.ty, 0);
+      starts.push({ k: 'let', name: m.name, mut: true, ty: m.ty, e: R.chance(0.1) ? bin('/', zero, zero) : lit(m.ty, R.pick([0, 0, -0, -1, 1, 1e6, -1e6])) });
+      return m;
+    });
+    const seen = [...sc, x, ...ts];
+    const ups = R.pick([[true], [false], [true, false]]);
+    const steps = ms.map((m, j) => {
+      const t = v(ts[j % each]);
+      const e = t.ty === m.ty ? t : { k: 'cast', x: t, ty: m.ty };
+      const value = R.chance(0.6) ? e : bin(R.pick(['*', '-', '+']), e, R.chance(0.5) ? e : expr(seen, m.ty, 1));
+      const up = ups[Math.floor(j / each) % ups.length];
+      const larger = (l, r) => ({ k: 'cmp', op: R.chance(0.05) ? '>=' : up ? '>' : '<', l, r, ty: 'bool' });
+      const smaller = (l, r) => ({ k: 'cmp', op: up ? '<' : '>', l, r, ty: 'bool' });
+      const set = (y) => ({ k: 'set', name: m.name, op: '=', e: y });
+      const pick = (l, r) => ({ k: 'ifx', c: R.chance(0.5) ? larger(l, r) : smaller(r, l), a: l, b: r, ty: m.ty });
+      const call = (...args) => ({ k: 'limit', what: up ? 'max' : 'min', args, ty: m.ty });
+      const s = R.pick([
+        () => set(call(v(m), value)), () => set(call(value, v(m))), () => set(pick(v(m), value)), () => set(pick(value, v(m))),
+        () => ({ k: 'if', c: R.chance(0.5) ? larger(value, v(m)) : smaller(v(m), value), t: [set(value)], e: null }),
+      ])();
+      return R.chance(0.05) ? { k: 'if', c: cond(seen, 1), t: [s], e: null } : s;
+    });
+    if (R.chance(0.1)) steps.push(...stmt([...seen, ...ms], 0, 1));
+    const at = (k) => { const i = each > 1 ? bin('*', num(x.ty, each), v(x)) : v(x); return k ? bin('+', i, num(x.ty, k)) : i; };
+    const lets = ts.map((t, k) => ({ k: 'let', name: t.name, mut: false, ty: t.ty, bare: R.chance(0.5), e: { k: 'idx', arr: a.name, i: at(k), ty: t.ty } }));
+    const end = each > 1 ? bin('/', len(a), num('usize', each)) : len(a);
+    sc.push(...ms.filter((m) => !olds.includes(m)));
+    return [...starts, { k: 'for', v: x.name, ty: x.ty, lo: num(x.ty, R.chance(0.8) ? 0 : 1), hi: x.ty === 'usize' ? end : cast(end, x.ty), incl: false, body: [...lets, ...steps] }, ...shown(sc, ms)];
+  }
+
+  // Floats go where they can be seen from outside, as they are or as a whole number and the sign of a zero.
+  function shown(sc, ms) {
+    const outs = vars(sc, (y) => y.kind === 'mutslice' && isFloat(y.ty));
+    const ints = vars(sc, (y) => y.kind === 'mut' && isInt(y.ty));
+    return ms.flatMap((m, k) => {
+      if (outs.length) {
+        const o = R.pick(outs);
+        const put = { k: 'put', arr: o.name, i: num('usize', k), op: '=', e: m.ty === o.ty ? v(m) : cast(v(m), o.ty) };
+        return [{ k: 'if', c: { k: 'cmp', op: '<', l: num('usize', k), r: len(o), ty: 'bool' }, t: [put], e: null }];
+      }
+      if (!ints.length) return [];
+      const n = R.pick(ints);
+      const below = { k: 'cmp', op: '<', l: bin('/', lit(m.ty, 1), v(m)), r: lit(m.ty, 0), ty: 'bool' };
+      return [{ k: 'set', name: n.name, op: '^=', e: cast(v(m), n.ty) }, { k: 'if', c: below, t: [{ k: 'set', name: n.name, op: '^=', e: num(n.ty, 1) }], e: null }];
+    });
+  }
+
+  // A loop with `@lanes`: its sums, and anything else that neither looks at a sum nor ends the loop.
+  function laneSums(sc) {
+    const arrs = vars(sc, isArray);
+    if (!arrs.length) return [loop(sc, 1, 0)];
+    const floats = arrs.filter((x) => isFloat(x.ty));
+    const a = R.pick(floats.length && R.chance(0.7) ? floats : arrs);
+    const x = { name: fresh('i'), ty: R.chance(0.7) ? 'usize' : anyInt(), kind: 'loop' };
+    // A field of a struct is no sum.
+    const isSum = (y) => y.kind === 'mut' && isFloat(y.ty) && !y.name.includes('.');
+    const olds = vars(sc, isSum);
+    const starts = [];
+    const sums = Array.from({ length: R.pick([1, 1, 2, 3]) }, () => {
+      if (olds.length && R.chance(0.3)) return R.pick(olds);
+      const s = { name: fresh('s'), ty: isFloat(a.ty) && R.chance(0.7) ? a.ty : R.pick(['f32', 'f64']), kind: 'mut' };
+      starts.push({ k: 'let', name: s.name, mut: true, ty: s.ty, e: lit(s.ty, R.pick([0, 0, 0, -0, 1, floatValue(R, s.ty)])) });
+      return s;
+    });
+    const each = R.pick([1, 1, 1, 2, 3]);
+    const ts = Array.from({ length: each }, () => ({ name: fresh('t'), ty: a.ty, kind: 'val' }));
+    // Every float that the loop adds to is a sum, so the others only have a value there.
+    const others = sc.filter((y) => !sums.some((s) => s.name === y.name)).map((y) => (isSum(y) ? { ...y, kind: 'val' } : y));
+    const seen = [...others, x, ...ts];
+    const step = (s) => {
+      const t = R.pick(ts);
+      const e = t.ty === s.ty ? v(t) : cast(v(t), s.ty);
+      return { k: 'set', name: s.name, op: R.chance(0.2) ? '-=' : '+=', e: R.chance(0.4) ? e : bin(R.pick(['*', '*', '+', '-']), e, R.chance(0.3) ? e : expr(seen, s.ty, 1)) };
+    };
+    const steps = (R.chance(0.2) ? [...sums, R.pick(sums)] : sums).map((s) => {
+      const c = R.int(100);
+      if (c < 15) return { k: 'if', c: cond(seen, 1), t: [step(s)], e: R.chance(0.4) ? [step(R.pick(sums))] : null };
+      if (c < 22) return { k: 'for', v: fresh('k'), ty: 'usize', lo: num('usize', 0), hi: num('usize', R.range(1, 4)), incl: false, body: [step(s)] };
+      return step(s);
+    });
+    const ends = (b, inner) => b.some((s) => s.k === 'ret' || (s.k === 'brk' && !inner) || [s.t, s.e, s.body].some((c) => Array.isArray(c) && ends(c, inner || s.k === 'for' || s.k === 'while')));
+    const put = (s) => steps.splice(R.int(steps.length + 1), 0, s);
+    if (R.chance(0.1)) put({ k: 'if', c: cond(seen, 1), t: [{ k: 'cnt' }], e: null });
+    const stores = vars(sc, (y) => y.kind === 'mutslice');
+    if (stores.length && R.chance(0.2)) { const o = R.pick(stores); put({ k: 'put', arr: o.name, i: v(x), op: '=', e: expr(seen, o.ty, 1) }); }
+    if (R.chance(0.2)) { const more = stmt(seen.slice(), R.int(2), 1); if (!ends(more, false)) steps.push(...more); }
+    const at = (k) => { const i = each > 1 ? bin('*', num(x.ty, each), v(x)) : v(x); return k ? bin('+', i, num(x.ty, k)) : i; };
+    const lets = ts.map((t, k) => ({ k: 'let', name: t.name, mut: false, ty: t.ty, bare: R.chance(0.5), e: { k: 'idx', arr: a.name, i: at(k), ty: t.ty } }));
+    const end = each > 1 ? bin('/', len(a), num('usize', each)) : len(a);
+    sc.push(...sums.filter((s) => !olds.includes(s)));
+    const names = [...new Set(sums.map((s) => s.name))];
+    const loops = { k: 'for', lanes: names, v: x.name, ty: x.ty, lo: num(x.ty, R.chance(0.8) ? 0 : 1), hi: x.ty === 'usize' ? end : cast(end, x.ty), incl: R.chance(0.08), body: [...lets, ...steps] };
+    return [...starts, loops, ...shown(sc, sums)];
   }
 
   const bound = (sc) => {
@@ -636,7 +768,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
   if (R.chance(0.5)) body.push(...stmt(sc, 0, 0));
   if (cfg.arrays || cfg.rows) for (let i = R.int(3); i > 0; i--) body.push(newList(sc));
   if (cfg.structs) body.push(structStmt(sc));
-  for (let i = R.range(1, 2); i > 0; i--) body.push(cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0));
+  for (let i = R.range(1, 2); i > 0; i--) body.push(...(cfg.limits && R.chance(0.4) ? limits(sc) : cfg.lanes && R.chance(0.4) ? laneSums(sc) : [cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0)]));
   body.push({ k: 'ret', e: scalars(sc, ret).some((x) => x.name === acc.name) && R.chance(0.7) ? v(acc) : expr(sc, ret, 1) });
   return { name, params, ret, body, pub: true };
 }
@@ -646,8 +778,12 @@ export function genArgs(R, f, cfg) {
   // Loops of 32 iterations and more are measured, in blocks of 512.
   const len = cfg.totals && R.chance(0.15) ? R.pick([511, 512, 513, 1100]) : R.pick([0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 33, 40, 64, 65, 100]);
   const calm = R.chance(0.6);
-  const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : floatValue(R, ty));
+  // A call in the compiler gets literals.
+  const odd = f.pub && (cfg.limits || cfg.lanes) ? R.pick([0, 0, 0.02, 0.5]) : 0;
+  const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : R.chance(odd) ? oddFloat(R) : floatValue(R, ty));
   return f.params.map((p) => {
+    if (p.full) return pixelArg(R, p, R.chance(0.9) ? len : len + R.int(3));
+    if (p.near) return pixelArg(R, p);
     if (p.slice) return Array.from({ length: R.chance(0.7) ? len : R.pick([len + 1, Math.max(0, len - 1), len * 3, 40]) }, () => val(p.ty));
     if (p.name.startsWith('n')) return BigInt(R.pick([len, len, len, Math.max(0, len - 1), len + 1, len >> 1, 0, 2]));
     if (p.name.startsWith('off')) return BigInt(R.pick([0, 0, 1, 2, len, 4294967295]));
@@ -674,7 +810,7 @@ export function printProgram(prog) {
     if (isInt(e.ty)) return e.v < 0n ? `(-${-e.v})` : String(e.v);
     const s = String(Math.abs(e.v));
     const f = /[.e]/.test(s) ? s : `${s}.0`;
-    return e.v < 0 ? `(-${f})` : f;
+    return e.v < 0 || Object.is(e.v, -0) ? `(-${f})` : f;
   };
   const infix = (e, min) => {
     const p = PREC[e.op];
@@ -698,10 +834,11 @@ export function printProgram(prog) {
       case 'ifx': return `(${choice(e)})`;
       case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
+      case 'abs': return `${ex(e.x, 23)}.abs()`;
       case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'call': return `${e.fn}(${e.args.map((a) => ex(a)).join(', ')})`;
       case 'comptime': return `comptime { ${ex(e.x)} }`;
-      case 'sum': return `${e.arr}${e.i ? `[${ex(e.i)}]` : ''}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.sum()`;
+      case 'sum': return `${e.arr}${e.i ? `[${ex(e.i)}]` : ''}.iter()${e.count ? '.enumerate()' : e.other ? `.zip(${e.other}.iter())` : ''}${e.steps.map((s) => `.${s.what}(|${s.params.join(', ')}| ${ex(s.e)})`).join('')}.${e.counted ? 'count' : 'sum'}()`;
       default: throw new Error(e.k);
     }
   }
@@ -742,7 +879,7 @@ export function printProgram(prog) {
       case 'set': return `${p}${s.name} ${s.op} ${ex(s.e)};\n`;
       case 'put': return `${p}${s.arr}[${ex(s.i)}] ${s.op} ${ex(s.e)};\n`;
       case 'if': return `${p}if ${ex(s.c)} ${body(s.t)}${s.e ? ` else ${body(s.e)}` : ''}\n`;
-      case 'for': return `${p}for ${s.v} in ${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)} ${body(s.body)}\n`;
+      case 'for': return `${p}${s.lanes ? '@lanes ' : ''}for ${s.v} in ${ex(s.lo, 99)}..${s.incl ? '=' : ''}${ex(s.hi, 99)} ${body(s.body)}\n`;
       case 'while': return `${p}while ${ex(s.c)} ${body(s.body)}\n`;
       case 'brk': return `${p}break;\n`;
       case 'cnt': return `${p}cont;\n`;
@@ -852,6 +989,7 @@ export function interpreter(prog) {
         case 'logic': return e.op === '&&' ? ev(e.l) && ev(e.r) : ev(e.l) || ev(e.r);
         case 'not': return !ev(e.x);
         case 'neg': return fit(e.ty, -ev(e.x));
+        case 'abs': { const x = ev(e.x); return fit(e.ty, x < 0n ? -x : x); }
         case 'cast': return cast(ev(e.x), e.x.ty, e.ty);
         case 'len': return BigInt(find(e.arr, null, true).data.length);
         case 'idx': { const a = find(e.arr, e.ty, true); return a.data[at(a, ev(e.i))]; }
@@ -876,7 +1014,7 @@ export function interpreter(prog) {
               if (s.what === 'map') hand = [r];
               return s.what === 'map' || r;
             });
-            if (stays) total = arith('+', total, hand[0], e.ty);
+            if (stays) total = arith('+', total, e.counted ? 1n : hand[0], e.ty);
           }
           return total;
         }
@@ -957,13 +1095,23 @@ export function interpreter(prog) {
         case 'for': {
           let i = ev(s.lo);
           const end = ev(s.hi) + (s.incl ? 1n : 0n);
-          for (; i < end; i++) {
+          // With `@lanes` a sum is, in each round, the one of its eight parts that the round adds to.
+          const adds = (b, n) => b.some((y) => (y.k === 'set' && y.name === n) || [y.t, y.e, y.body].some((c) => Array.isArray(c) && adds(c, n)));
+          const sums = (s.lanes ?? []).filter((n) => adds(s.body, n)).map((n) => find(n, null, false)).map((x) => ({ x, old: x.box.v, t: Array(8).fill(0) }));
+          for (let round = 0; i < end; i++, round++) {
             step();
+            for (const { x, t } of sums) x.box.v = t[round % 8];
             env.push({ name: s.v, ty: s.ty, box: { v: i } });
             const r = block(s.body);
             env.pop();
+            for (const { x, t } of sums) t[round % 8] = x.box.v;
             if (r === BRK) break;
             if (r instanceof Ret) return r;
+          }
+          for (const { x, old, t } of sums) {
+            const add = (a, b) => arith('+', a, b, x.ty);
+            const w = (k) => add(t[k], t[k + 4]);
+            x.box.v = add(old, add(add(w(0), w(2)), add(w(1), w(3))));
           }
           return undefined;
         }

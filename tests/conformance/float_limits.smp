@@ -1,0 +1,164 @@
+mod float_limits;
+// The largest and smallest float of a loop is found with several numbers side by side in release code. A NaN, a zero with
+// a sign and the value before the loop must do there what they do one after the other. From 32 numbers on it matters.
+
+//= largest(0, []) -> 0
+//= largest(-0, []) -> -0
+//= largest(3, [1, 7, 2]) -> 7
+//= largest(9, Array.from({ length: 99 }, (_, i) => i % 7)) -> 9
+//= largest(-9, Array.from({ length: 99 }, (_, i) => i - 200)) -> -9
+//= largest(0, Array.from({ length: 32 }, (_, i) => i)) -> 31
+//= largest(0, Array.from({ length: 47 }, (_, i) => i)) -> 46
+//= largest(0, Array.from({ length: 48 }, (_, i) => 48 - i)) -> 48
+//= largest(0, Array(99).fill(Infinity)) -> Infinity
+//= largest(-Infinity, Array(99).fill(-Infinity)) -> -Infinity
+//= largest(-Infinity, Array.from({ length: 99 }, (_, i) => i == 50 ? -3 : -Infinity)) -> -3
+// The old value comes first: a NaN replaces it, and the next number replaces the NaN.
+//= largest(200, [NaN]) -> NaN
+//= largest(200, [NaN, 3]) -> 3
+//= largest(NaN, Array.from({ length: 99 }, (_, i) => 99 - i)) -> 99
+//= largest(NaN, Array.from({ length: 99 }, (_, i) => i ? 99 - i : NaN)) -> 98
+//= largest(200, Array.from({ length: 99 }, (_, i) => i == 0 ? NaN : 99 - i)) -> 98
+//= largest(200, Array.from({ length: 99 }, (_, i) => i == 40 ? NaN : 99 - i)) -> 58
+//= largest(200, Array.from({ length: 99 }, (_, i) => i == 97 ? NaN : 99 - i)) -> 1
+//= largest(200, Array.from({ length: 99 }, (_, i) => i == 98 ? NaN : 99 - i)) -> NaN
+//= largest(200, Array(99).fill(NaN)) -> NaN
+//= largest(200, Array(64).fill(NaN)) -> NaN
+// Of two zeros the last one stays.
+//= largest(0, Array(99).fill(-0)) -> -0
+//= largest(-0, Array(99).fill(0)) -> 0
+//= largest(0, Array(99).fill(-1)) -> 0
+//= largest(-0, Array(99).fill(-1)) -> -0
+//= largest(-1, Array.from({ length: 99 }, (_, i) => i == 10 ? 0 : i == 50 ? -0 : -1)) -> -0
+//= largest(-1, Array.from({ length: 99 }, (_, i) => i == 10 ? -0 : i == 50 ? 0 : -1)) -> 0
+//= largest(-1, Array.from({ length: 99 }, (_, i) => i == 98 ? -0 : i == 50 ? 0 : -1)) -> -0
+//= largest(-1, Array.from({ length: 99 }, (_, i) => i % 2 ? 0 : -0)) -> -0
+pub fn largest(old: f32, xs: []f32) f32 { let mut m: f32 = old; for x in xs { m = max_f32(m, x); } ret m; }
+
+// The old value comes second: a NaN in the list changes nothing, and a NaN before the loop stays.
+//= highest(200, [NaN]) -> 200
+//= highest(NaN, [3]) -> NaN
+//= highest(NaN, Array.from({ length: 99 }, (_, i) => i)) -> NaN
+//= highest(0, Array.from({ length: 99 }, (_, i) => i == 0 || i == 40 || i == 98 ? NaN : i)) -> 97
+//= highest(0, Array(99).fill(NaN)) -> 0
+//= highest(-0, Array(99).fill(NaN)) -> -0
+// Of two zeros the first one stays.
+//= highest(0, Array(99).fill(-0)) -> 0
+//= highest(-0, Array(99).fill(0)) -> -0
+//= highest(-1, Array.from({ length: 99 }, (_, i) => i == 10 ? 0 : i == 50 ? -0 : -1)) -> 0
+//= highest(-1, Array.from({ length: 99 }, (_, i) => i == 10 ? -0 : i == 50 ? 0 : -1)) -> -0
+//= highest(-1, Array.from({ length: 99 }, (_, i) => i % 2 ? 0 : -0)) -> -0
+pub fn highest(old: f32, xs: []f32) f32 { let mut m: f32 = old; for x in xs { m = max_f32(x, m); } ret m; }
+//= above(-1, Array.from({ length: 99 }, (_, i) => i == 10 ? -0 : i == 50 ? 0 : i == 60 ? NaN : -1)) -> -0
+//= above(NaN, Array(99).fill(1)) -> NaN
+//= above(5, Array.from({ length: 99 }, (_, i) => i)) -> 98
+pub fn above(old: f32, xs: []f32) f32 { let mut m: f32 = old; for i in 0..xs.len { if xs[i] > m { m = xs[i]; } } ret m; }
+//= below(1, Array.from({ length: 99 }, (_, i) => i == 10 ? -0 : i == 50 ? 0 : i == 60 ? NaN : 1)) -> -0
+//= below(NaN, Array(99).fill(1)) -> NaN
+//= below(5, Array.from({ length: 99 }, (_, i) => 50 - i)) -> -48
+pub fn below(old: f64, xs: []f64) f64 { let mut m: f64 = old; for i in 0..xs.len { if m > xs[i] { m = xs[i]; } } ret m; }
+//= smallest(0, []) -> 0
+//= smallest(9, Array.from({ length: 99 }, (_, i) => 50 - i)) -> -48
+//= smallest(-200, Array.from({ length: 99 }, (_, i) => i == 40 ? NaN : i)) -> 41
+//= smallest(-200, Array.from({ length: 99 }, (_, i) => i == 98 ? NaN : i)) -> NaN
+//= smallest(1, Array.from({ length: 99 }, (_, i) => i == 10 ? 0 : i == 50 ? -0 : 1)) -> -0
+//= smallest(1, Array.from({ length: 99 }, (_, i) => i == 10 ? -0 : i == 50 ? 0 : 1)) -> 0
+//= smallest(1e300, Array(99).fill(1e301)) -> 1e300
+pub fn smallest(old: f64, xs: []f64) f64 { let mut m: f64 = old; for x in xs { m = min_f64(m, x); } ret m; }
+// `if a > b { a } else { b }` is what `max_f32(a, b)` does, whoever writes it.
+//= by_hand(200, Array.from({ length: 99 }, (_, i) => i == 40 ? NaN : 99 - i)) -> 58
+//= by_hand(1, Array.from({ length: 99 }, (_, i) => -i)) -> 1
+pub fn by_hand(old: f32, xs: []f32) f32 { let mut m: f32 = old; for x in xs { m = if m > x { m } else { x }; } ret m; }
+// The other way around: the numbers themselves decide which one stays, and a tie goes to the old value.
+//= not_less(-1, Array.from({ length: 99 }, (_, i) => i == 10 ? -0 : i == 50 ? 0 : -1)) -> 0
+//= not_less(NaN, Array.from({ length: 99 }, (_, i) => i)) -> NaN
+pub fn not_less(old: f32, xs: []f32) f32 { let mut m: f32 = old; for x in xs { if x >= m { m = x; } } ret m; }
+
+// Every length up to 80 gives the bits that a loop gives which no vector helps, because it could end early.
+fn slow(old: f32, xs: []f32) u32 {
+  let mut m: f32 = old;
+  let mut n: f32 = old;
+  for i in 0..xs.len { if i > xs.len { break; } m = max_f32(m, xs[i]); n = min_f32(xs[i], n); }
+  ret m.to_bits() ^ n.to_bits().rotate_left(7);
+}
+fn fast(old: f32, xs: []f32) u32 {
+  let mut m: f32 = old;
+  let mut n: f32 = old;
+  for x in xs { m = max_f32(m, x); n = min_f32(x, n); }
+  ret m.to_bits() ^ n.to_bits().rotate_left(7);
+}
+//= lengths(0, Array.from({ length: 80 }, (_, i) => (i * 37) % 81 - 40)) -> 81
+//= lengths(-0, Array.from({ length: 80 }, (_, i) => i % 3 ? 0 : -0)) -> 81
+//= lengths(-0, Array.from({ length: 80 }, (_, i) => i % 3 ? -0 : 0)) -> 81
+//= lengths(1e9, Array.from({ length: 80 }, (_, i) => (i * 37) % 81 - 40)) -> 81
+//= lengths(1, Array.from({ length: 80 }, (_, i) => [0, -0, 5, -5, 0.5][(i * i) % 5])) -> 81
+pub fn lengths(old: f32, xs: []f32) usize {
+  let mut same: usize = 0;
+  for n in 0..xs.len + 1 { if slow(old, xs[0..n]) == fast(old, xs[0..n]) { same += 1; } }
+  ret same;
+}
+
+// Points, three numbers each: the lowest and highest corner, in six numbers or in two vectors.
+//= corners(Array.from({ length: 300 }, (_, i) => (i * 7) % 101 - 50 + i % 3)) -> [-50, -49, -48, 50, 51, 52]
+//= corners(Array.from({ length: 300 }, (_, i) => i == 100 ? NaN : (i * 7) % 101 - 50 + i % 3)) -> [-50, -49, -48, 50, 51, 52]
+//= corners([1, 2, 3]) -> [1, 2, 3, 1, 2, 3]
+//= corners(Array(300).fill(-0)) -> [-0, -0, -0, -0, -0, -0]
+pub fn corners(ps: []f32) [f32; 6] {
+  let mut lo = vec3(1e9, 1e9, 1e9);
+  let mut hi = vec3(-1e9, -1e9, -1e9);
+  for i in 0..ps.len / 3 {
+    let x = ps[3 * i]; let y = ps[3 * i + 1]; let z = ps[3 * i + 2];
+    lo.x = min_f32(lo.x, x); lo.y = min_f32(lo.y, y); lo.z = min_f32(lo.z, z);
+    hi.x = max_f32(hi.x, x); hi.y = max_f32(hi.y, y); hi.z = max_f32(hi.z, z);
+  }
+  ret [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z];
+}
+pub struct Box { lo: Vec3, hi: Vec3 }
+//= around(Array.from({ length: 80 }, (_, i) => i)) -> { lo: { x: 0, y: -74, z: 0 }, hi: { x: 79, y: 5, z: 39.5 } }
+//= around([7]) -> { lo: { x: 7, y: -2, z: 3.5 }, hi: { x: 7, y: -2, z: 3.5 } }
+//= around(Array.from({ length: 80 }, (_, i) => i == 70 ? NaN : i)) -> { lo: { x: 0, y: -74, z: 0 }, hi: { x: 79, y: 5, z: 39.5 } }
+pub fn around(xs: []f32) Box {
+  let mut ps: Vec[Vec3] = vec_new();
+  for x in xs { ps.push(vec3(x, 5.0 - x, x * 0.5)); }
+  let mut b = Box { lo: ps[0], hi: ps[0] };
+  for p in ps {
+    if p.x < b.lo.x { b.lo.x = p.x; } if p.y < b.lo.y { b.lo.y = p.y; } if p.z < b.lo.z { b.lo.z = p.z; }
+    if p.x > b.hi.x { b.hi.x = p.x; } if p.y > b.hi.y { b.hi.y = p.y; } if p.z > b.hi.z { b.hi.z = p.z; }
+  }
+  ret b;
+}
+// One limit from two numbers of each round, a limit in 64 bits beside one in 32, and one that is given in and out.
+//= pairs(Array.from({ length: 200 }, (_, i) => i % 2 ? i : -i), 7) -> 199
+//= pairs(Array.from({ length: 200 }, (_, i) => i == 150 ? NaN : i % 2 ? i : -i), 7) -> 199
+pub fn pairs(xs: []f32, old: f32) f32 { let mut m = old; for i in 0..xs.len / 2 { m = max_f32(m, xs[2 * i]); m = max_f32(m, xs[2 * i + 1]); } ret m; }
+//= wide(Array.from({ length: 99 }, (_, i) => i - 9), 0.1) -> 89 * 89 + 0.1 + 89
+pub fn wide(xs: []f32, more: f64) f64 {
+  let mut m: f32 = -5.0;
+  let mut d: f64 = 0.0;
+  for x in xs { m = max_f32(m, x); d = max_f64(d, (x as f64) * (x as f64) + more); }
+  ret d + (m as f64);
+}
+fn raise(xs: []f32, mut m: f32) { for x in xs { m = max_f32(m, abs_f32(x)); } }
+//= raised(Array.from({ length: 99 }, (_, i) => 9 - i)) -> 89
+pub fn raised(xs: []f32) f32 { let mut m: f32 = 2.0; raise(xs, mut m); ret m; }
+
+// Part of a list, from a number that may be below zero, and an index that is not in the list.
+//= part(Array.from({ length: 99 }, (_, i) => i), -5, 80, 6) -> 85
+//= part(Array.from({ length: 99 }, (_, i) => i), 90, 80, 6) -> -1
+//= part(Array.from({ length: 99 }, (_, i) => i), 0, 94, 5) -> 98
+//= part(Array.from({ length: 99 }, (_, i) => i), 0, 95, 5) -> trap
+//= part(Array.from({ length: 99 }, (_, i) => i), -6, 80, 5) -> trap
+pub fn part(xs: []f32, a: i32, b: i32, k: i32) f32 { let mut m: f32 = -1.0; for i in a..b { m = max_f32(m, xs[(i + k) as usize]); } ret m; }
+// A limit that the loop reads, a limit under a condition and a limit of the limits are left as they are.
+//= growing(Array.from({ length: 50 }, (_, i) => i % 10)) -> 14
+pub fn growing(xs: []f32) f32 { let mut m: f32 = 0.0; let mut n: f32 = 0.0; for x in xs { m = max_f32(m, x); n = max_f32(n, m + x - 4.0); } ret n; }
+//= some_of(Array.from({ length: 50 }, (_, i) => i)) -> 48
+pub fn some_of(xs: []f32) f32 { let mut m: f32 = 0.0; for i in 0..xs.len { if i % 2 == 0 { m = max_f32(m, xs[i]); } } ret m; }
+// The name in the value is not the one of the `let` after it.
+//= renamed(Array.from({ length: 50 }, (_, i) => i), 100) -> 247
+pub fn renamed(xs: []f32, k: f32) f32 {
+  let mut m: f32 = 0.0;
+  let mut n: f32 = 0.0;
+  for x in xs { m = max_f32(m, x + k); let k = x * 2.0; n = max_f32(n, k); }
+  ret m + n;
+}

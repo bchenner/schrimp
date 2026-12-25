@@ -11,6 +11,7 @@ use crate::ast_walk::{
 };
 use crate::boundary::Boundary;
 use crate::builtins::{self, SelfUse};
+use crate::check::type_size_align_by_name;
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::chain_loops::sums_to_loops;
 use crate::counted_loops::count_while_loops;
@@ -19,19 +20,26 @@ use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears,
 use crate::kernel_ir::{Kernels, lower_kernels};
 use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
-use crate::loop_sums::{SumPlan, plan_sums};
-use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv};
+use crate::lane_sums::{LaneSum, lane_sums};
+use crate::loop_sums::{SumPlan, change_of, plan_sums};
+use crate::narrow_math::{MANY, NarrowInput, narrow_body};
+use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
+use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 use crate::prelude_parts::{idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
+use crate::table_loops::bounded_indexes;
 use crate::typeck::{Ty, check_types, closure_block};
 use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
 use crate::verify_vcgen::implied_reqs;
+
+mod lanes;
+use lanes::LanePlace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmitKind {
@@ -91,6 +99,8 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         open_rest_fields: HashMap::new(),
         names: Names::default(),
         hoisted: HashMap::new(),
+        narrowed: HashMap::new(),
+        lane_steps: HashMap::new(),
         no_hoist: false,
         quiet_fns: Rc::new(quiet_fns(prog)),
         harmless: Rc::new(Harmless::new(prog)),
@@ -99,6 +109,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         fits_proved: HashSet::new(),
         named: RefCell::default(),
         plain_arith: false,
+        for_avx2: false,
         proved_index_spans: HashSet::new(),
         proved_witnesses: BTreeMap::new(),
         proved_fast_calls: BTreeMap::new(),
@@ -471,6 +482,10 @@ struct ForHead<'a> {
     inclusive: bool,
     from: String,
     to: String,
+    /// The sums of a loop with `@lanes`.
+    sums: Vec<LaneSum>,
+    /// The number of the first of them: no loop around this one has it.
+    first_sum: usize,
 }
 
 /// What the names in scope stand for in the emitted Rust.
@@ -535,6 +550,10 @@ struct RustGen {
     names: Names,
     /// Accesses inside the current loop copy whose check already ran before the loop.
     hoisted: HashMap<(usize, usize), HoistCheck>,
+    /// The additions that go to the total of a block, with its name and type: see `narrow_sums`.
+    narrowed: HashMap<(usize, usize), (String, &'static str)>,
+    /// The additions to the sums of the loops with `@lanes` around the code at hand.
+    lane_steps: HashMap<(usize, usize), LanePlace>,
     /// Set while emitting the checked copy of a versioned loop.
     no_hoist: bool,
     quiet_fns: Rc<QuietFns>,
@@ -549,6 +568,8 @@ struct RustGen {
     named: RefCell<HashMap<(usize, usize), String>>,
     /// Set where overflow is not ours to check: rustc rejects it in constants, and GPU code wraps.
     plain_arith: bool,
+    /// The function has `@target(avx2)`.
+    for_avx2: bool,
     proved_index_spans: HashSet<(usize, usize)>,
     proved_witnesses: BTreeMap<(usize, usize), (String, String, bool)>,
     proved_fast_calls: BTreeMap<(usize, usize), (String, String)>,
@@ -1105,6 +1126,7 @@ impl RustGen {
         self.proved_witnesses.clear();
         self.proved_fast_calls.clear();
         self.current_fn_name = f.sig.name.clone();
+        self.for_avx2 = f.sig.attrs.iter().any(|a| a.name == "target");
 
         self.nums.clear();
         self.fits_proved.clear();
@@ -1139,9 +1161,6 @@ impl RustGen {
             if p.mode == ParamMode::Mut || p.mode == ParamMode::Out {
                 self.names.mut_params.insert(p.name.clone());
             }
-            if p.mode == ParamMode::Read && !is_copy_value_type(&p.ty) && self.copies_in_rust(&p.ty) {
-                self.names.copy_params.insert(p.name.clone());
-            }
             if matches!(p.mode, ParamMode::Read | ParamMode::Mut | ParamMode::Out) && matches!(p.ty, TypeExpr::Array(..)) {
                 self.names.array_refs.insert(p.name.clone());
             }
@@ -1153,6 +1172,9 @@ impl RustGen {
             }
             let rty = rust_type_in_scope(&p.ty, p.mode, &self.current_type_params);
             let is_ref = p.mode == ParamMode::Read && rty.starts_with('&');
+            if is_ref && self.copies_in_rust(&p.ty) {
+                self.names.copy_params.insert(p.name.clone());
+            }
             if is_ref && !self.names.copy_params.contains(&p.name) && !self.names.slice_params.contains(&p.name) {
                 self.names.refs.insert(p.name.clone());
             }
@@ -1405,6 +1427,7 @@ impl RustGen {
         for t in &tests {
             self.names = Names::default();
             self.current_fn_name = format!("test {}", t.name);
+            self.for_avx2 = false;
             self.hoisted.clear();
             self.nums.clear();
             self.fits_proved.clear();
@@ -1499,7 +1522,7 @@ impl RustGen {
             !ends
         });
         let zero = Expr { kind: ExprKind::Int(0), span: Span::default() };
-        let head = ForHead { var: "", start: &zero, end: &zero, inclusive: false, from: String::new(), to: String::new() };
+        let head = ForHead { var: "", start: &zero, end: &zero, inclusive: false, from: String::new(), to: String::new(), sums: Vec::new(), first_sum: 0 };
         let fixed = |e: &Expr| matches!(self.ty(e), Ty::Array(..));
         let tests = self.hoist_input(&head, blk, false, false, |inp| nears.plan(k, inp, &self.harmless, &fixed));
         for mut t in tests {
@@ -1544,7 +1567,7 @@ impl RustGen {
                 let same_ref = ty.is_none() && self.names.refs.contains(from);
                 let is_slice = match ty {
                     Some(t) => matches!(t, TypeExpr::Slice(_)),
-                    None => matches!(self.ty(value), Ty::Slice(_)),
+                    None => matches!(self.ty(value), Ty::Slice(_)) || self.facts.is_lent_vec(&self.current_fn_name, value.span),
                 };
                 let val_str = if takes_over { from.to_string() } else { self.expr_str(value) };
                 // Calling a closure that changes something needs a `mut` name.
@@ -1578,6 +1601,9 @@ impl RustGen {
                 }
             }
             Stmt::Assign { target, op, value, span } => {
+                if let Some(line) = self.narrow_step(target, *op, value, *span) {
+                    return self.line(&line);
+                }
                 let joins = *op == AssignOp::Add && *self.ty(target) == Ty::Str;
                 let v = if joins { self.text(value) } else { self.expr_str(value) };
                 // Text that reads the list it is in writes the place twice.
@@ -1638,6 +1664,7 @@ impl RustGen {
                 self.line("}");
             }
             Stmt::ForRange {
+                lanes,
                 var,
                 start,
                 end,
@@ -1645,7 +1672,9 @@ impl RustGen {
                 body,
                 ..
             } => {
-                let head = ForHead { var, start, end, inclusive: *inclusive, from: self.expr_str(start), to: self.expr_str(end) };
+                let sums = if lanes.is_some() { lane_sums(body, &|e| self.float_type(e)) } else { Vec::new() };
+                let (from, to) = (self.expr_str(start), self.expr_str(end));
+                let head = ForHead { var, start, end, inclusive: *inclusive, from, to, sums, first_sum: self.lane_steps.len() };
                 let scope = self.nums.mark();
                 let names = self.names.clone();
                 self.nums.bind_for(var, start, end, *inclusive);
@@ -1663,7 +1692,7 @@ impl RustGen {
                 }
             }
             Stmt::Break(_) => self.line("break;"),
-            Stmt::Cont(_) => self.line("continue;"),
+            Stmt::Cont(_) => self.line(self.next_round()),
             Stmt::GhostBlock { .. } => {
                 // Erased completely at runtime!
             }
@@ -1682,11 +1711,31 @@ impl RustGen {
         self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
     }
 
-    /// `for var in (from)..(to) { body }`
+    /// `for var in (from)..(to) { body }`, or two of them where 16 bits are faster in all but short loops.
     fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let once = |text: &str, e: &Expr| text.starts_with("__smp_") || calls_nothing(e);
+        let narrow = self.narrow_math(head, body).filter(|_| once(from, head.start) && once(to, head.end));
+        let Some(narrow) = narrow else { return self.emit_rounds(head, from, to, body) };
+        if self.rounds(head).lo >= MANY {
+            return self.emit_rounds(head, from, to, &narrow);
+        }
+        let short_too = if self.for_avx2 || self.kind == EmitKind::Wasm { "" } else { "SMP_SHORT_TOO || " };
+        self.line(&format!("if {short_too}({to}) / {MANY} > ({from}) / {MANY} {{"));
+        self.indent += 1;
+        self.emit_rounds(head, from, to, &narrow);
+        self.indent -= 1;
+        self.line("} else {");
+        self.indent += 1;
+        self.emit_rounds(head, from, to, body);
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    fn emit_rounds(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
         let dots = if head.inclusive { "..=" } else { ".." };
         self.line(&format!("for {} in ({}){}({}) {{", head.var, from, dots, to));
         self.indent += 1;
+        self.next_lane(head);
         self.emit_block_body(body);
         self.indent -= 1;
         self.line("}");
@@ -1694,6 +1743,10 @@ impl RustGen {
 
     /// `target op= value;`, where `v` is the value written out.
     fn emit_assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span, v: String) {
+        if let Some(place) = self.lane_steps.get(&(span.start, span.end)) {
+            let line = place.step(op, &v);
+            return self.line(&line);
+        }
         if op == AssignOp::Add && *self.ty(target) == Ty::Str {
             let t = self.target_str(target);
             self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
@@ -1705,27 +1758,20 @@ impl RustGen {
         let checked = op.bin().and_then(|b| self.check_of(b, target, value, span));
         // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
         let value_first = op != AssignOp::Set
-            && matches!(self.ty(target), Ty::Named(..))
+            && matches!(self.ty(target), Ty::Named(..) | Ty::Param(_))
             && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
         // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
         if let ExprKind::Field(base, swiz) = &target.kind {
-            if self.infer_vec_rank(base).is_some() && op == AssignOp::Set {
-                if let Some(lanes) = parse_swizzle_lanes(swiz) {
-                    let b = self.place_str(base);
-                    if lanes.len() == 1 {
-                        self.line(&format!("{}.{} = {};", b, lanes[0], v));
-                        return;
-                    } else {
-                        let rhs_lanes = ['x', 'y', 'z', 'w'];
-                        let mut assign_s = format!("{{ let __sw_rhs = {}; ", v);
-                        for (i, lch) in lanes.iter().enumerate() {
-                            assign_s.push_str(&format!("{}.{} = __sw_rhs.{}; ", b, lch, rhs_lanes[i]));
-                        }
-                        assign_s.push('}');
-                        self.line(&assign_s);
-                        return;
-                    }
-                }
+            if let Some(lanes) = parse_swizzle_lanes(swiz).filter(|l| l.len() > 1 && self.infer_vec_rank(base).is_some()) {
+                let b = self.place_str(base);
+                // An index in the place may call something, so it is worked out once.
+                let (place, b) = if let ExprKind::Ident(_) = base.kind { (String::new(), b) } else { (format!("let __p = &mut {}; ", b), "__p".to_string()) };
+                let pairs = || lanes.iter().zip(['x', 'y', 'z', 'w']);
+                let old: Vec<String> = pairs().map(|(from, to)| format!("{}: {}.{}", to, b, from)).collect();
+                let new = op.bin().map(|b| format!("let __r = (Vec{} {{ {} }}) {} __r; ", lanes.len(), old.join(", "), b.as_str()));
+                let sets: String = pairs().map(|(to, from)| format!("{}.{} = __r.{}; ", b, to, from)).collect();
+                self.line(&format!("{{ let __r = {}; {}{}{}}}", v, place, new.unwrap_or_default(), sets));
+                return;
             }
         }
         if let ExprKind::Index(base, idx) = &target.kind {
@@ -1775,16 +1821,33 @@ impl RustGen {
     /// Writes a loop in up to three copies: without the checks that tests before it make needless, the same
     /// with overflow checks, and with every check.
     fn emit_for(&mut self, head: &ForHead, body: &Block) {
-        let sums = self.plan_loop_sums(body);
-        let plan = self.plan_hoist(head, body, true).unwrap_or_default();
-        if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
+        let mut sums = self.plan_loop_sums(body);
+        let lists = std::mem::take(&mut sums.lists);
+        let mut plan = self.plan_hoist(head, body, true).unwrap_or_default();
+        if !head.sums.is_empty() {
+            if let Some(woven) = self.plan_lanes(head, body, &plan, &sums) {
+                return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_lanes(head, from, body, woven));
+            }
+        } else if let Some(m) = self.plan_measured(head, body, &plan, &sums) {
             return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_measured(head, from, body, &m));
+        } else if let Some(l) = self.plan_limits(head, body, &plan, &sums) {
+            return self.emit_copies(head, body, plan, &sums, |g, from| g.emit_limits(head, from, body, &l));
         }
-        let plan = self.plan_hoist(head, body, false).unwrap_or_default();
-        if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() {
-            self.emit_loop(head, &head.from, &head.to, body);
+        let narrow = self.plan_narrow(head, body, &sums);
+        if narrow.is_none() {
+            plan = self.plan_hoist(head, body, false).unwrap_or_default();
+        }
+        // A short loop fails the test of the lists, and would lose what other tests can do for it.
+        if plan.tests.is_empty() || plan.only_tables {
+            sums.spans.extend(lists.iter().flat_map(|l| l.steps.iter().copied()));
+            sums.lists = lists;
+        }
+        if let Some(n) = narrow {
+            self.emit_copies(head, body, plan, &sums, |g, from| g.add_in_parts(head, |g| g.emit_narrow(head, from, body, &n)));
+        } else if plan.tests.is_empty() && plan.must.is_empty() && sums.sums.is_empty() && sums.lists.is_empty() {
+            self.add_in_parts(head, |g| g.emit_loop(head, &head.from, &head.to, body));
         } else {
-            self.emit_copies(head, body, plan, &sums, |g, from| g.emit_loop(head, from, "__smp_end", body));
+            self.emit_copies(head, body, plan, &sums, |g, from| g.add_in_parts(head, |g| g.emit_loop(head, from, "__smp_end", body)));
         }
     }
 
@@ -1832,6 +1895,9 @@ impl RustGen {
                 self.read_name(&s.name), from, head.inclusive, s.lo, s.hi
             ));
         }
+        for s in &sums.lists {
+            tests.push(format!("__smp_counts_fit(&{}[..], {}, __smp_end, {}, {}, {})", s.list, from, head.inclusive, s.lo, s.hi));
+        }
         if !tests.is_empty() {
             self.line(&format!("if {} {{", tests.join(" && ")));
             self.indent += 1;
@@ -1849,13 +1915,83 @@ impl RustGen {
             self.line("} else {");
             self.indent += 1;
             let was = std::mem::replace(&mut self.no_hoist, true);
-            self.emit_loop(head, &from, "__smp_end", body);
+            self.add_in_parts(head, |g| g.emit_loop(head, &from, "__smp_end", body));
             self.no_hoist = was;
             self.indent -= 1;
             self.line("}");
         }
         self.indent -= 1;
         self.line("}");
+    }
+
+    /// The body of a loop with its arithmetic in 16 bits (`narrow_math`).
+    fn narrow_math(&self, head: &ForHead, body: &Block) -> Option<Block> {
+        // LLVM unrolls a short loop, and then has a harder time with 16 bits than with 32.
+        if !self.release || self.no_hoist || self.plain_arith || head.inclusive || self.most_rounds(head) <= SHORT {
+            return None;
+        }
+        narrow_body(&NarrowInput {
+            loop_var: head.var,
+            end: head.end,
+            body,
+            env: &self.nums,
+            unchecked: &|sp| self.hoisted.contains_key(sp) || self.proved_witnesses.contains_key(sp),
+            fits: &|sp| self.fits_proved.contains(sp),
+            erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
+        })
+    }
+
+    fn plan_narrow(&self, head: &ForHead, body: &Block, sums: &SumPlan) -> Option<NarrowPlan> {
+        // Code that runs after a trap would see a total without the last block.
+        if head.inclusive || self.seen_after_trap || self.most_rounds(head) <= SHORT {
+            return None;
+        }
+        plan_narrow(&sums.sums, body, &|e| match self.ty(e) {
+            Ty::Int(n) => IntTy::named(n).map_or(64, IntTy::most_bits),
+            Ty::Bool => 8,
+            Ty::Float(n) if *n == "f64" => 64,
+            _ => 32,
+        })
+    }
+
+    /// Blocks of rounds that add to totals of their own (`narrow_sums`).
+    fn emit_narrow(&mut self, head: &ForHead, from: &str, body: &Block, n: &NarrowPlan) {
+        self.line(&format!("let mut __smp_from = {};", from));
+        self.line("while __smp_from < __smp_end {");
+        self.indent += 1;
+        self.line(&format!("let __smp_to = __smp_block_of(__smp_from, __smp_end, {});", n.rounds));
+        for (k, s) in n.sums.iter().enumerate() {
+            self.line(&format!("let mut __smp_s{}: {} = 0;", k, s.narrow));
+            self.narrowed.extend(s.steps.iter().map(|sp| (*sp, (format!("__smp_s{}", k), s.narrow))));
+        }
+        self.emit_loop(head, "__smp_from", "__smp_to", body);
+        // A narrow loop has no loop inside.
+        self.narrowed.clear();
+        for (k, s) in n.sums.iter().enumerate() {
+            let total = self.read_name(&s.name);
+            self.line(&format!("{} = {}.wrapping_add(__smp_s{} as {});", total, total, k, s.wide));
+        }
+        self.line("__smp_from = __smp_to;");
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    /// `total += x` in a loop where the total of the block takes it.
+    fn narrow_step(&self, target: &Expr, op: AssignOp, value: &Expr, span: Span) -> Option<String> {
+        if self.narrowed.is_empty() {
+            return None;
+        }
+        let change = change_of(target, op, value, span)?;
+        let (small, ty) = self.narrowed.get(&change.span)?;
+        let x = self.expr_str(change.amount);
+        // A number whose type only the total tells, like `2 & 4000000000`, would become an `i32`.
+        let x = match (self.ty(target), self.ty(change.amount)) {
+            (Ty::Int(wide), _) => format!("{{ let __x: {} = {}; __x }}", wide, x),
+            (_, Ty::Int(_)) => x,
+            _ => return None,
+        };
+        let f = if change.op == ArithOp::Sub { "wrapping_sub" } else { "wrapping_add" };
+        Some(format!("{} = {}.{}(({}) as {});", small, small, f, x, ty))
     }
 
     /// A loop whose overflow checks a look at its numbers can replace, block by block (`measured_loops`).
@@ -2010,15 +2146,26 @@ impl RustGen {
         if !self.release || self.no_hoist || self.plain_arith || head.inclusive {
             return None;
         }
-        measured_loop(&MeasuredInput {
+        self.measured_input(head, body, plan, sums, &[], measured_loop)
+    }
+
+    /// `side_by_side`: statements that need nothing from the round before, because of the way the loop is written.
+    fn measured_input<'a, R>(
+        &self, head: &ForHead, body: &'a Block, plan: &HoistPlan, sums: &SumPlan, side_by_side: &[Span], look: impl FnOnce(&MeasuredInput<'_, 'a>) -> R,
+    ) -> R {
+        look(&MeasuredInput {
             loop_var: head.var,
             body,
             env: &self.nums,
             param_uses: &|callee, i| self.param_use(callee, i),
             fns: &self.quiet_fns,
             totals: &sums.open,
-            fits: &|sp| self.fits_proved.contains(sp) || plan.fits.contains(sp) || sums.spans.contains(sp),
+            fits: &|sp| {
+                let apart = side_by_side.iter().any(|x| (x.start, x.end) == *sp);
+                apart || self.fits_proved.contains(sp) || plan.fits.contains(sp) || sums.spans.contains(sp)
+            },
             covered: [&plan.spans, &self.hoisted],
+            any_index: !head.sums.is_empty(),
             erased: &|e| is_erased_proof_expr(e, &self.lemma_fns),
         })
     }
@@ -2027,7 +2174,9 @@ impl RustGen {
         if !self.release || self.no_hoist {
             return None;
         }
-        self.hoist_input(head, body, in_blocks, !self.seen_after_trap && self.harmless.block(body), plan_loop)
+        let harmless = !self.seen_after_trap && self.harmless.block(body);
+        let tables = bounded_indexes(body, &self.nums, &|e| is_erased_proof_expr(e, &self.lemma_fns));
+        self.hoist_input(head, body, in_blocks, harmless, |inp| plan_loop(&HoistInput { tables, ..*inp }))
     }
 
     fn hoist_input<R>(&self, head: &ForHead, body: &Block, in_blocks: bool, harmless: bool, plan: impl FnOnce(&HoistInput) -> R) -> R {
@@ -2045,6 +2194,7 @@ impl RustGen {
             lanes_of: &|name| self.nums.lanes_of(name),
             in_blocks,
             int_type_of: &|name| self.nums.int_type_of(name),
+            tables: BTreeMap::new(),
             harmless,
         })
     }
@@ -2205,6 +2355,7 @@ impl RustGen {
             TypeExpr::Array(t, _) | TypeExpr::Option(t) => self.copies_in_rust(t),
             TypeExpr::Result(t, e) => self.copies_in_rust(t) && self.copies_in_rust(e),
             TypeExpr::Named(n, args) if self.copy_types.contains(n) => args.iter().all(|t| self.copies_in_rust(t)),
+            TypeExpr::Named(n, args) if args.is_empty() && self.copy_type_params.contains(n) => true,
             _ => is_copy_value_type(ty),
         }
     }
@@ -2507,7 +2658,20 @@ impl RustGen {
                     };
                     return if first.is_empty() { call } else { format!("({{ {}{} }})", first, call) };
                 }
-                let c = self.expr_str(callee);
+                let c = match (&callee.kind, self.ty(expr)) {
+                    // The container of `@soa struct Rec` is a type of its own.
+                    (ExprKind::Path(p), Ty::Named(n, of)) if n == "SoaVec" && p[0] == "SoaVec" => match of.first() {
+                        Some(Ty::Named(rec, _)) => format!("Soa_{}::{}", rec, p[1..].join("::")),
+                        _ => self.expr_str(callee),
+                    },
+                    _ => self.expr_str(callee),
+                };
+                // In a constant only `new` works.
+                let vector = c.strip_suffix("::splat").and_then(|v| Some((v, builtins::VECTORS.iter().find(|t| v.ends_with(t.name))?)));
+                if let (true, Some((v, of)), [x]) = (self.plain_arith, vector, &args[..]) {
+                    let lanes = 16 / type_size_align_by_name(of.lane).0;
+                    return format!("{}::new({})", v, vec![self.expr_str(&x.expr); lanes].join(", "));
+                }
                 // `F32x4::load(xs, i)` reads through a slice, so `xs` may be a `Vec` as well.
                 if let Some((xs, at, _)) = vector_load(callee, args) {
                     let tag = self.hoisted_tag(expr.span).filter(|_| calls_nothing(xs) && calls_nothing(at));
@@ -2624,9 +2788,9 @@ impl RustGen {
                     if let Some(lanes) = parse_swizzle_lanes(f) {
                         match lanes.len() {
                             1 => format!("{}.{}", b, lanes[0]),
-                            2 => format!("{{ let __sw = {}; Vec2 {{ x: __sw.{}, y: __sw.{} }} }}", b, lanes[0], lanes[1]),
-                            3 => format!("{{ let __sw = {}; Vec3 {{ x: __sw.{}, y: __sw.{}, z: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2]),
-                            4 => format!("{{ let __sw = {}; Vec4 {{ x: __sw.{}, y: __sw.{}, z: __sw.{}, w: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2], lanes[3]),
+                            2 => format!("{{ let __sw = &{}; Vec2 {{ x: __sw.{}, y: __sw.{} }} }}", b, lanes[0], lanes[1]),
+                            3 => format!("{{ let __sw = &{}; Vec3 {{ x: __sw.{}, y: __sw.{}, z: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2]),
+                            4 => format!("{{ let __sw = &{}; Vec4 {{ x: __sw.{}, y: __sw.{}, z: __sw.{}, w: __sw.{} }} }}", b, lanes[0], lanes[1], lanes[2], lanes[3]),
                             _ => format!("{}.{}", b, f),
                         }
                     } else {
@@ -2770,7 +2934,22 @@ impl RustGen {
                 format!("{{ {} }}", g1.out.trim())
             }
             ExprKind::Closure { params, body } => self.closure_str(expr, params, body, Given::default()),
-            ExprKind::Try(inner) => format!("({})?", self.expr_str(inner)),
+            ExprKind::Try(inner) => {
+                let x = self.expr_str(inner);
+                let is_told = match &inner.kind {
+                    ExprKind::Field(..) | ExprKind::Index(..) => true,
+                    ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Ident(f) if self.fn_type_params.get(f).is_some_and(|tps| tps.is_empty())),
+                    _ => false,
+                };
+                match self.ty(inner) {
+                    // `?` can change the type of an error, so Rust does not learn from it that `x.ok_or(1)` is about a `u8`.
+                    Ty::Result(_, e) if !is_told && !matches!(**e, Ty::Str) => match e.written(self.facts.is_complete(&self.current_fn_name)) {
+                        Some(e) => format!("({{ let __r: Result<_, {}> = {}; __r }})?", rust_type(&e, ParamMode::Move), x),
+                        None => format!("({})?", x),
+                    },
+                    _ => format!("({})?", x),
+                }
+            }
         }
     }
 
@@ -3178,6 +3357,8 @@ impl RustGen {
             open_rest_fields: self.open_rest_fields.clone(),
             names: self.names.clone(),
             hoisted: self.hoisted.clone(),
+            narrowed: self.narrowed.clone(),
+            lane_steps: self.lane_steps.clone(),
             no_hoist: self.no_hoist,
             quiet_fns: self.quiet_fns.clone(),
             harmless: self.harmless.clone(),
@@ -3186,6 +3367,7 @@ impl RustGen {
             fits_proved: self.fits_proved.clone(),
             named: RefCell::default(),
             plain_arith: self.plain_arith,
+            for_avx2: self.for_avx2,
             proved_index_spans: self.proved_index_spans.clone(),
             proved_witnesses: self.proved_witnesses.clone(),
             proved_fast_calls: self.proved_fast_calls.clone(),

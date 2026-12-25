@@ -684,8 +684,16 @@ impl Formatter<'_> {
         }
     }
 
+    fn write_loop_attr(&mut self, lanes: Option<Span>) {
+        if lanes.is_some() {
+            self.out.push_str("@lanes");
+            if self.mode == FmtMode::Human { self.nl() } else { self.out.push(' ') }
+        }
+    }
+
     fn write_stmt(&mut self, st: &Stmt, need_semi_compact: bool) {
         if let Some(each) = for_each(st) {
+            self.write_loop_attr(each.lanes);
             self.out.push_str("for ");
             self.out.push_str(each.var);
             self.out.push_str(" in ");
@@ -785,6 +793,7 @@ impl Formatter<'_> {
                 self.write_block(body);
             }
             Stmt::ForRange {
+                lanes,
                 var,
                 start,
                 end,
@@ -793,6 +802,7 @@ impl Formatter<'_> {
                 body,
                 ..
             } => {
+                self.write_loop_attr(*lanes);
                 self.out.push_str("for ");
                 self.out.push_str(var);
                 self.out.push_str(" in ");
