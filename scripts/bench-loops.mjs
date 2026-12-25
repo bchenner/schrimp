@@ -186,6 +186,13 @@ const FILES = {
     ['rows_of_10', f32(N), 10, new Float32Array(N)],
     ['rows_of_40', f32(N), 40, new Float32Array(N)],
   ],
+  lane_sums: [
+    ...['dot', 'dot_in_order', 'angle', 'angle_in_order'].map((name) => [name, f32(N), f32(N)]),
+    ...['energy', 'energy_in_order'].map((name) => [name, f32(N)]),
+    ...['middle', 'middle_in_order'].map((name) => [name, f32(N), new Float32Array(3)]),
+    ...['picked', 'picked_in_order'].map((name) => [name, f32(4096), u32(N, 4096)]),
+    ...[3, 10, 40].flatMap((w) => [`rows_of_${w}`, `rows_of_${w}_in_order`].map((name) => [name, f32(N), w, new Float32Array(N)])),
+  ],
   tables: [
     ['histogram', u8(N), new Uint32Array(256)],
     ['histogram_rgb', u8(N), new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)],
