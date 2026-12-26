@@ -26,7 +26,10 @@ function parseType(s) {
       s = s.slice(1);
     }
   }
-  if (s[0] === '?') return [{ n: 'Option', a: [t] }, s.slice(1)];
+  if (s[0] === '?') {
+    t = { n: 'Option', a: [t] };
+    s = s.slice(1);
+  }
   if (s[0] === '!') {
     const [err, rest] = parseType(s.slice(1));
     return [{ n: 'Result', a: [t, err] }, rest];

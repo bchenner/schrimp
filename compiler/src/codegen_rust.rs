@@ -2750,6 +2750,10 @@ impl RustGen {
                             rendered_args.push(self.emit_call_arg(&out, None, None));
                             continue;
                         }
+                        if matches!(name.as_str(), "dst_input" | "dst_set_env") && sig_params.is_none() {
+                            rendered_args.push(self.text(&arg.expr));
+                            continue;
+                        }
                         rendered_args.push(self.emit_call_arg(arg, expected_param, callee_tps));
                     }
                     let closure = matches!(self.ty(callee), Ty::Fn(..)).then_some(name.as_str());

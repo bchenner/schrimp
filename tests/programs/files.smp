@@ -27,7 +27,7 @@ fn names(move r: Vec[str]!str, root: str) str {
 fn yes(b: bool) str { ret if b { "yes" } else { "no" }; }
 
 fn work(cap fs: Fs, cap io: Io, root: str, seed: u64, steps: usize) {
-  let all: Vec[str] = ["a", "b", "dir", "dir/a", "dir/sub", "dir/sub/a", "a/b", "dir/../b", "./a", "none/a", "dir//a"];
+  let all: Vec[str] = ["a", "b", "dir", "dir/a", "dir/sub", "dir/sub/a", "a/b", "dir/../b", "none/../a", "./a", "none/a", "dir//a"];
   let mut s = seed;
   for step in 0..steps {
     let name = copy(all[below(mut s, all.len)]);
@@ -71,4 +71,12 @@ test in_memory {
   dst_args(["work", seed, "400"]);
   assert(main(dst_fs(), dst_io()).is_ok());
   println("LOG\n" + dst_output() + "END");
+}
+
+test dots_in_paths {
+  let fs = dst_fs();
+  fs.make_dir("a/b").unwrap();
+  fs.write_text("a/b/../c", "x").unwrap();
+  assert(fs.exists("a/c") && fs.exists("none/../a//./c") && fs.is_dir("a/..") && fs.is_dir("/a/../../a"));
+  assert(fs.read_text("a/b/../../none") == err("no such file or folder: none"));
 }

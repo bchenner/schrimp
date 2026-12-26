@@ -188,63 +188,88 @@ impl Io {
 // happens and what the errors say is the same in both, on every system.
 #[derive(Clone, Copy, Debug)] pub struct Fs;
 impl Fs { pub fn read_text(&self, path: &str) -> Result<String, String> { String::from_utf8(self.read_bytes(path)?).map_err(|_| format!("not a text in UTF-8: {}", path)) } }
-impl Fs { pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, String> { if __smp_in_test() { __smp_mem_read(path, 0, usize::MAX) } else { __smp_disk(path, false, std::fs::read(path)) } } }
-impl Fs { pub fn read_part(&self, path: &str, from: u64, most: usize) -> Result<Vec<u8>, String> { if __smp_in_test() { __smp_mem_read(path, from, most) } else { __smp_disk(path, false, __smp_disk_part(path, from, most)) } } }
+impl Fs { pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_read(path, 0, usize::MAX) } else { __smp_disk(path, false, std::fs::read(path)) } } }
+impl Fs { pub fn read_part(&self, path: &str, from: u64, most: usize) -> Result<Vec<u8>, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_read(path, from, most) } else { __smp_disk_part(path, from, most) } } }
 impl Fs { pub fn write_text(&self, path: &str, text: &str) -> Result<(), String> { self.write_bytes(path, text.as_bytes()) } }
-impl Fs { pub fn write_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { if __smp_in_test() { __smp_mem_write(path, data, false) } else { __smp_disk(path, false, std::fs::write(path, data)) } } }
+impl Fs { pub fn write_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_write(path, data, false) } else { __smp_disk(path, false, std::fs::write(path, data)) } } }
 impl Fs { pub fn append_text(&self, path: &str, text: &str) -> Result<(), String> { self.append_bytes(path, text.as_bytes()) } }
-impl Fs { pub fn append_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { if __smp_in_test() { __smp_mem_write(path, data, true) } else { __smp_disk(path, false, __smp_disk_append(path, data)) } } }
-impl Fs { pub fn exists(&self, path: &str) -> bool { if __smp_in_test() { __smp_mem_at(path).is_ok() } else { std::path::Path::new(path).exists() } } }
-impl Fs { pub fn is_dir(&self, path: &str) -> bool { if __smp_in_test() { __smp_mem_at(path) == Ok(None) } else { std::path::Path::new(path).is_dir() } } }
-impl Fs { pub fn is_link(&self, path: &str) -> bool { if __smp_in_test() { false } else { std::path::Path::new(path).is_symlink() } } }
-impl Fs { pub fn size(&self, path: &str) -> Result<u64, String> { if __smp_in_test() { __smp_mem_file(path).map(|f| f.0) } else { __smp_disk(path, false, __smp_disk_file(path).map(|m| m.len())) } } }
-impl Fs { pub fn modified_ms(&self, path: &str) -> Result<u64, String> { if __smp_in_test() { __smp_mem_file(path).map(|f| f.1) } else { __smp_disk(path, false, __smp_disk_file(path).and_then(|m| m.modified()).map(__smp_ms)) } } }
-impl Fs { pub fn list(&self, path: &str) -> Result<Vec<String>, String> { if __smp_in_test() { __smp_mem_list(path) } else { __smp_disk_list(path) } } }
-impl Fs { pub fn make_dir(&self, path: &str) -> Result<(), String> { if __smp_in_test() { __smp_mem_make_dir(path) } else { __smp_disk_make_dir(path) } } }
-impl Fs { pub fn delete(&self, path: &str) -> Result<(), String> { if __smp_in_test() { __smp_mem_delete(path) } else { __smp_disk(path, true, __smp_disk_delete(path)) } } }
-impl Fs { pub fn rename(&self, from: &str, to: &str) -> Result<(), String> { if __smp_in_test() { __smp_mem_rename(from, to) } else { __smp_disk_rename(from, to) } } }
+impl Fs { pub fn append_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_write(path, data, true) } else { __smp_disk(path, false, __smp_disk_append(path, data)) } } }
+impl Fs { pub fn exists(&self, path: &str) -> bool { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_at(path).is_ok() } else { std::path::Path::new(path).exists() } } }
+impl Fs { pub fn is_dir(&self, path: &str) -> bool { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_at(path) == Ok(None) } else { std::path::Path::new(path).is_dir() } } }
+impl Fs { pub fn is_link(&self, path: &str) -> bool { let path = &*__smp_path(path); if __smp_in_test() { false } else { std::path::Path::new(path).is_symlink() } } }
+impl Fs { pub fn size(&self, path: &str) -> Result<u64, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_file(path).map(|f| f.0) } else { __smp_disk_file(path).map(|m| m.len()) } } }
+impl Fs { pub fn modified_ms(&self, path: &str) -> Result<u64, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_file(path).map(|f| f.1) } else { __smp_disk_file(path).and_then(|m| __smp_disk(path, false, m.modified())).map(__smp_ms) } } }
+impl Fs { pub fn list(&self, path: &str) -> Result<Vec<String>, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_list(path) } else { __smp_disk_list(path) } } }
+impl Fs { pub fn make_dir(&self, path: &str) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_make_dir(path) } else { __smp_disk_make_dir(path) } } }
+impl Fs { pub fn delete(&self, path: &str) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_delete(path) } else { __smp_disk(path, true, __smp_disk_delete(path)) } } }
+impl Fs { pub fn rename(&self, from: &str, to: &str) -> Result<(), String> { let (from, to) = (&*__smp_path(from), &*__smp_path(to)); if __smp_in_test() { __smp_mem_rename(from, to) } else { __smp_disk_rename(from, to) } } }
 
-fn __smp_file_error(kind: std::io::ErrorKind, path: &str) -> Option<String> {
-    use std::io::ErrorKind as K;
+// `..` takes away the name before it, on every system: not only if that is a folder, and not where a link leads.
+fn __smp_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let cut = |c| c == '/' || (cfg!(windows) && c == '\\');
+    if !path.split(cut).any(|p| p == "..") { return path.into(); }
+    // `/`, `C:/`: nothing is above them.
+    let top = |parts: &[&str]| parts.iter().all(|t| t.is_empty() || (cfg!(windows) && t.ends_with(':')));
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split(cut) {
+        match p {
+            "." => {}
+            // Two `/` begin the path to another computer.
+            "" if !parts.is_empty() && !(cfg!(windows) && parts == [""]) => {}
+            ".." if parts.last().is_some_and(|l| *l != "..") => if !top(&parts) { parts.pop(); },
+            p => parts.push(p),
+        }
+    }
+    let end = if parts.is_empty() { "." } else if top(&parts) { "/" } else { "" };
+    (parts.join("/") + end).into()
+}
+
+// `kind` is the name of an `ErrorKind`: Rust 1.82 has these kinds, and no way to write some of them.
+fn __smp_file_error(kind: &str, path: &str) -> Option<String> {
     let why = match kind {
-        K::NotFound => "no such file or folder",
-        K::NotADirectory => "not a folder",
-        K::IsADirectory => "it is a folder",
-        K::DirectoryNotEmpty => "the folder is not empty",
-        K::AlreadyExists => "there is one with this name",
-        K::PermissionDenied => "no permission",
-        K::StorageFull => "the disk is full",
+        "NotFound" => "no such file or folder",
+        "NotADirectory" => "not a folder",
+        "IsADirectory" => "it is a folder",
+        "DirectoryNotEmpty" => "the folder is not empty",
+        "AlreadyExists" => "there is one with this name",
+        "IntoItself" => "a folder cannot go into itself",
+        "PermissionDenied" => "no permission",
+        "StorageFull" => "the disk is full",
         _ => return None,
     };
     Some(format!("{}: {}", why, path))
 }
+fn __smp_file_fail<T>(kind: &str, path: &str) -> Result<T, String> { Err(__smp_file_error(kind, path).expect("one of the errors with a text")) }
 // Systems do not agree on what is wrong with a folder in the place of a file, and with a path that goes through a file.
 fn __smp_disk<T>(path: &str, folders: bool, got: std::io::Result<T>) -> Result<T, String> {
-    use std::io::ErrorKind as K;
     let at = std::path::Path::new(path);
     got.map_err(|e| {
-        let kind = match e.kind() {
-            K::NotADirectory | K::NotFound => if at.exists() { K::NotADirectory } else { K::NotFound },
-            K::PermissionDenied if !folders && at.is_dir() => K::IsADirectory,
+        let kind = format!("{:?}", e.kind());
+        let kind = match kind.as_str() {
+            "NotADirectory" | "NotFound" => if at.exists() { "NotADirectory" } else { "NotFound" },
+            "PermissionDenied" if !folders && at.is_dir() => "IsADirectory",
             k => k,
         };
         __smp_file_error(kind, path).unwrap_or_else(|| format!("{}: {}", e, path))
     })
 }
-fn __smp_disk_file(path: &str) -> std::io::Result<std::fs::Metadata> {
-    let m = std::fs::metadata(path)?;
-    if m.is_dir() { Err(std::io::ErrorKind::IsADirectory.into()) } else { Ok(m) }
+fn __smp_disk_file(path: &str) -> Result<std::fs::Metadata, String> {
+    let m = __smp_disk(path, false, std::fs::metadata(path))?;
+    if m.is_dir() { __smp_file_fail("IsADirectory", path) } else { Ok(m) }
 }
 fn __smp_ms(t: std::time::SystemTime) -> u64 { t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
-fn __smp_disk_part(path: &str, from: u64, most: usize) -> std::io::Result<Vec<u8>> {
+fn __smp_disk_part(path: &str, from: u64, most: usize) -> Result<Vec<u8>, String> {
     use std::io::{Read, Seek};
-    let mut f = std::fs::File::open(path)?;
-    let left = f.metadata()?.len().saturating_sub(from);
-    f.seek(std::io::SeekFrom::Start(from))?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(left.min(most as u64) as usize)?;
-    f.take(most as u64).read_to_end(&mut out)?;
-    Ok(out)
+    let left = __smp_disk_file(path)?.len().saturating_sub(from);
+    let read = || {
+        let mut f = std::fs::File::open(path)?;
+        f.seek(std::io::SeekFrom::Start(from))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(left.min(most as u64) as usize)?;
+        f.take(most as u64).read_to_end(&mut out)?;
+        Ok(out)
+    };
+    __smp_disk(path, false, read())
 }
 fn __smp_disk_append(path: &str, data: &[u8]) -> std::io::Result<()> {
     std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).create(true).open(path)?, data)
@@ -258,9 +283,10 @@ fn __smp_disk_list(path: &str) -> Result<Vec<String>, String> {
     Ok(texts)
 }
 fn __smp_disk_make_dir(path: &str) -> Result<(), String> {
-    use std::io::ErrorKind as K;
-    let made = std::fs::create_dir_all(path).map_err(|e| if e.kind() == K::NotADirectory { K::AlreadyExists.into() } else { e });
-    __smp_disk(path, true, made)
+    match std::fs::create_dir_all(path) {
+        Err(e) if format!("{:?}", e.kind()) == "NotADirectory" => __smp_file_fail("AlreadyExists", path),
+        made => __smp_disk(path, true, made),
+    }
 }
 // Of a link the link, never what it points to. A folder only if it is empty.
 fn __smp_disk_delete(path: &str) -> std::io::Result<()> {
@@ -269,13 +295,16 @@ fn __smp_disk_delete(path: &str) -> std::io::Result<()> {
     if as_dir { std::fs::remove_dir(path) } else { std::fs::remove_file(path) }
 }
 fn __smp_disk_rename(from: &str, to: &str) -> Result<(), String> {
-    use std::io::ErrorKind as K;
     let m = __smp_disk(from, false, std::fs::symlink_metadata(from))?;
-    let there = std::fs::symlink_metadata(to).ok();
-    if there.is_some_and(|t| t.is_dir() || m.is_dir()) {
-        return __smp_disk(to, true, Err(K::AlreadyExists.into()));
+    if std::fs::symlink_metadata(to).is_ok_and(|t| t.is_dir() || m.is_dir()) {
+        return __smp_file_fail("AlreadyExists", to);
     }
-    __smp_disk(to, false, std::fs::rename(from, to))
+    let Err(e) = std::fs::rename(from, to) else { return Ok(()) };
+    if e.kind() != std::io::ErrorKind::InvalidInput { return __smp_disk(to, false, Err(e)); }
+    let folder = std::path::Path::new(to).parent().filter(|f| *f != std::path::Path::new("")).unwrap_or(std::path::Path::new("."));
+    let into_itself = m.is_dir() && matches!((folder.canonicalize(), std::path::Path::new(from).canonicalize()), (Ok(f), Ok(d)) if f.starts_with(&d));
+    // Otherwise the path goes through the file that is to get the new name.
+    __smp_file_fail(if into_itself { "IntoItself" } else { "NotFound" }, to)
 }
 
 // What a test gives a program: files, arguments and input. And what the program printed.
@@ -306,7 +335,6 @@ fn dst_input(text: &str) { __smp_world().input = std::io::Cursor::new(text.as_by
 fn dst_output() -> String { __smp_world().out.clone() }
 fn dst_errors() -> String { __smp_world().err.clone() }
 
-fn __smp_mem_fail<T>(kind: std::io::ErrorKind, path: &str) -> Result<T, String> { Err(__smp_file_error(kind, path).expect("one of the errors with a text")) }
 // The parts of a path without `.` and `..`, joined with `/`.
 fn __smp_mem_name(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -326,13 +354,13 @@ fn __smp_mem_at(path: &str) -> Result<Option<(u64, u64)>, String> {
     match __smp_world().files.get(&name) {
         Some(f) => Ok(f.as_ref().map(|(data, at)| (data.len() as u64, *at))),
         None if name.is_empty() && !path.is_empty() => Ok(None),
-        None => __smp_mem_fail(std::io::ErrorKind::NotFound, path),
+        None => __smp_file_fail("NotFound", path),
     }
 }
 fn __smp_mem_file(path: &str) -> Result<(u64, u64), String> {
     match __smp_mem_at(path)? {
         Some(f) => Ok(f),
-        None => __smp_mem_fail(std::io::ErrorKind::IsADirectory, path),
+        None => __smp_file_fail("IsADirectory", path),
     }
 }
 fn __smp_mem_read(path: &str, from: u64, most: usize) -> Result<Vec<u8>, String> {
@@ -344,17 +372,16 @@ fn __smp_mem_read(path: &str, from: u64, most: usize) -> Result<Vec<u8>, String>
 }
 // A disk that is full keeps the part that still had room, as real ones do.
 fn __smp_mem_write(path: &str, data: &[u8], append: bool) -> Result<(), String> {
-    use std::io::ErrorKind as K;
     let name = __smp_mem_name(path);
     if path.is_empty() || __smp_mem_at(&format!("/{}", __smp_mem_folder_of(&name))) != Ok(None) {
-        return __smp_mem_fail(K::NotFound, path);
+        return __smp_file_fail("NotFound", path);
     }
     if __smp_mem_at(path) == Ok(None) {
-        return __smp_mem_fail(K::IsADirectory, path);
+        return __smp_file_fail("IsADirectory", path);
     }
     let now = Clock.now_ms();
     let w = &mut *__smp_world();
-    let f = w.files.entry(name).or_default().get_or_insert_default();
+    let f = w.files.entry(name).or_default().get_or_insert_with(Default::default);
     if !append {
         w.room = w.room.saturating_add(f.0.len());
         f.0 = Vec::new();
@@ -363,11 +390,11 @@ fn __smp_mem_write(path: &str, data: &[u8], append: bool) -> Result<(), String> 
     if w.room != usize::MAX { w.room -= fits; }
     f.0.extend_from_slice(&data[..fits]);
     f.1 = now;
-    if fits < data.len() { __smp_mem_fail(K::StorageFull, path) } else { Ok(()) }
+    if fits < data.len() { __smp_file_fail("StorageFull", path) } else { Ok(()) }
 }
 fn __smp_mem_list(path: &str) -> Result<Vec<String>, String> {
     if __smp_mem_at(path)?.is_some() {
-        return __smp_mem_fail(std::io::ErrorKind::NotADirectory, path);
+        return __smp_file_fail("NotADirectory", path);
     }
     let folder = __smp_mem_name(path);
     Ok(__smp_world().files.keys().filter(|n| !n.is_empty() && __smp_mem_folder_of(n) == folder).map(|n| n[n.rfind('/').map_or(0, |i| i + 1)..].to_string()).collect())
@@ -377,18 +404,18 @@ fn __smp_mem_make_dir(path: &str) -> Result<(), String> {
     let ends = name.match_indices('/').map(|(i, _)| i).chain([name.len()]);
     let folders: Vec<&str> = ends.map(|i| &name[..i]).filter(|f| !f.is_empty()).collect();
     if path.is_empty() {
-        return __smp_mem_fail(std::io::ErrorKind::NotFound, path);
+        return __smp_file_fail("NotFound", path);
     }
     for f in folders {
         if !__smp_world().files.entry(f.to_string()).or_default().is_none() {
-            return __smp_mem_fail(std::io::ErrorKind::AlreadyExists, path);
+            return __smp_file_fail("AlreadyExists", path);
         }
     }
     Ok(())
 }
 fn __smp_mem_delete(path: &str) -> Result<(), String> {
     if __smp_mem_at(path)?.is_none() && !__smp_mem_list(path)?.is_empty() {
-        return __smp_mem_fail(std::io::ErrorKind::DirectoryNotEmpty, path);
+        return __smp_file_fail("DirectoryNotEmpty", path);
     }
     let mut w = __smp_world();
     let size = w.files.remove(&__smp_mem_name(path)).flatten().map_or(0, |f| f.0.len());
@@ -396,14 +423,16 @@ fn __smp_mem_delete(path: &str) -> Result<(), String> {
     Ok(())
 }
 fn __smp_mem_rename(from: &str, to: &str) -> Result<(), String> {
-    use std::io::ErrorKind as K;
     let (is, (old, new)) = (__smp_mem_at(from)?, (__smp_mem_name(from), __smp_mem_name(to)));
     let there = __smp_mem_at(to);
     if to.is_empty() || __smp_mem_at(&format!("/{}", __smp_mem_folder_of(&new))) != Ok(None) {
-        return __smp_mem_fail(K::NotFound, to);
+        return __smp_file_fail("NotFound", to);
     }
-    if there == Ok(None) || (is.is_none() && there.is_ok()) || new.starts_with(&format!("{}/", old)) {
-        return __smp_mem_fail(K::AlreadyExists, to);
+    if there == Ok(None) || (is.is_none() && there.is_ok()) {
+        return __smp_file_fail("AlreadyExists", to);
+    }
+    if new.starts_with(&format!("{}/", old)) {
+        return __smp_file_fail("IntoItself", to);
     }
     let mut w = __smp_world();
     let moved: Vec<String> = w.files.keys().filter(|n| **n == old || n.starts_with(&format!("{}/", old))).cloned().collect();
@@ -446,8 +475,8 @@ fn __smp_out(text: &str) {
     if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) { __smp_no_output(e) }
 }
 #[cold] fn __smp_no_output(e: std::io::Error) -> ! {
-    // Nobody reads any more, as in `tool | head`: a program just ends.
-    if __smp_is_program() && e.kind() == std::io::ErrorKind::BrokenPipe { std::process::exit(0) }
+    // Nobody reads any more, as in `tool | head`: a program just ends. Some programs read through a socket.
+    if __smp_is_program() && matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset) { std::process::exit(0) }
     panic!("cannot write the output: {}", e)
 }
 fn __smp_exit(code: i32) -> ! { std::process::exit(if (0..=255).contains(&code) { code } else { 255 }) }

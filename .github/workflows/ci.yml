@@ -133,11 +133,13 @@ jobs:
         run: node scripts/test-targets.mjs
 
       # The oldest Rust that a rust-module promises to compile with.
-      - name: A module with `@target(avx2)` in a crate built by Rust 1.82
+      - name: Modules in a crate built by Rust 1.82
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           rustup toolchain install 1.82 --profile minimal --target wasm32-unknown-unknown
-          RUSTC="$(rustup which --toolchain 1.82 rustc)" node scripts/test-targets.mjs '@target(avx2)'
+          export RUSTC="$(rustup which --toolchain 1.82 rustc)"
+          node scripts/test-targets.mjs '@target(avx2)'
+          node scripts/test-targets.mjs 'rust-module: files, input'
 
       - name: Every shader is valid WGSL (naga)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
