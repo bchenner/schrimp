@@ -157,7 +157,8 @@ export function genChannels(R, name) {
   const leaf = () => (shared && R.chance(0.2) ? () => v(alpha) : element());
   const number = () => {
     const each = Array.from({ length: S }, () => R.int(256));
-    return (c) => lit(W, typeof c === 'number' && !same ? each[c] : each[0]);
+    const one = (c) => lit(W, typeof c === 'number' && !same ? each[c] : each[0]);
+    return R.chance(0.3) ? (c) => bin('+', v(t), one(c)) : one;
   };
   const formula = () => {
     const [x, y, k] = [leaf(), leaf(), number()];
