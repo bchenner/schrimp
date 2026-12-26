@@ -12,9 +12,9 @@ fn in_a_closure() u64 { let f = |x| x + dst_rng().next_u64(); ret f(1); } //! CA
 fn in_a_loop(n: usize) { for i in 0..n { dst_input("a"); } } //! CAP004 `dst_input` is for `test` blocks
 sealed spec Reader { pub fn size_of(files: Fs, name: str) u64; } //! CAP004 does not say so
 fn default_of[T: Default]() T { ret T::default(); }
-fn a_default() bool { let f: Fs = default_of(); ret f.exists("a"); } //! TYP013 Default
-fn of_an_option() u64 { let r: Rng? = None; ret r.unwrap_or_default().next_u64(); } //! TYP013 Default
-fn its_own() u64 { ret Clock::default().now_ms(); } //! TYP013 Default
+fn a_default() bool { let f: Fs = default_of(); ret f.exists("a"); } //! TYP013 has no default value
+fn of_an_option() u64 { let r: Rng? = None; ret r.unwrap_or_default().next_u64(); } //! TYP013 has no default value
+fn its_own() u64 { ret Clock::default().now_ms(); } //! TYP013 has no default value
 fn no_value() usize { let a = Arena; ret 1; } //! NAM001 is a type
 
 fn asks(cap files: Fs, cap c: Clock) bool { ret files.exists("a") && c.now_ms() > 0; }

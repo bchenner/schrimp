@@ -149,7 +149,7 @@ export function methodCalls(table, R) {
         this.params.push(`mut x: ${show(t)}`);
         return R.pick(['x', 'x', 'x[0..2]', 'x[1..][..1]']);
       }
-      if (['Clock', 'Rng', 'Io'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
+      if (['Clock', 'Rng', 'Io', 'Fs', 'Env'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
       else if (t.n === 'ViewMut') {
         this.params.push(`mut x0: []${show(t.a[0])}`);
         this.before.push('let mut x = view_mut(x0);');

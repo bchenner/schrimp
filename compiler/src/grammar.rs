@@ -264,7 +264,7 @@ params ::= ws param (ws "," ws param)*
 param ::= (param_mode ws1)? ident ws ":" ws type_expr
 param_mode ::= "cap" | "mut" | "move" | "out"
 clause ::= ws ("req" | "ens" | "inv") ws1 expr
-type_expr ::= ("[]" type_expr | ident (ws "[" ws type_expr (ws "," ws type_expr)* ws "]")?) ("?" | "!" type_expr)?
+type_expr ::= ("[]" type_expr | "[" ws type_expr ws ";" ws expr ws "]" | ident (ws "[" ws type_expr (ws "," ws type_expr)* ws "]")?) "?"? ("!" type_expr)?
 block ::= "{{" stmt* (ws expr)? ws "}}"
 stmt ::= ws (let_stmt | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws ";"? | "cont" ws ";"? | expr (ws assign_op ws expr)? ws ";"?)
 let_stmt ::= "let" ws1 ("mut" ws1)? ident (ws ":" ws type_expr)? ws "=" ws expr ws ";"?
@@ -324,7 +324,7 @@ test_decl: "test " IDENT block
 fn_decl: fn_sig block
 fn_sig: "comptime "? "unsafe "? "gpu "? "fn " IDENT ("[" IDENT ("," IDENT)* "]")? "(" (param ("," param)*)? ")" ("-> "? type_expr)?
 param: ("cap " | "mut " | "move " | "out ")? IDENT ":" type_expr
-type_expr: ("[]" type_expr | IDENT ("[" type_expr ("," type_expr)* "]")?) ("?" | "!" type_expr)?
+type_expr: ("[]" type_expr | "[" type_expr ";" (NUMBER | IDENT) "]" | IDENT ("[" type_expr ("," type_expr)* "]")?) "?"? ("!" type_expr)?
 block: "{{" /[^}}]+/ "}}"
 path: IDENT ("::" IDENT)*
 IDENT: /[a-zA-Z_][a-zA-Z0-9_]*/

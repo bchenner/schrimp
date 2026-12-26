@@ -939,7 +939,9 @@ impl Parser {
 
         if self.eat(&TokenKind::Question) {
             base = TypeExpr::Option(Box::new(base));
-        } else if self.eat(&TokenKind::Bang) {
+        }
+        // Also behind the `?`: `str?!str` may fail, and may have nothing to give.
+        if self.eat(&TokenKind::Bang) {
             let err_ty = self.parse_type();
             base = TypeExpr::Result(Box::new(base), Box::new(err_ty));
         }
