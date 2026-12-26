@@ -1,0 +1,71 @@
+mod pixel_channels;
+// Pixels with their channels side by side. A release build does the ones above the line in blocks of 16 pixels.
+
+pub fn over(mut out: []u8, a: []u8, t: u32) void req t <= 256 {
+  for i in 0..out.len / 4 {
+    let p = 4 * i;
+    out[p] = ((out[p] as u32 * (256 - t) + a[p] as u32 * t) >> 8) as u8;
+    out[p + 1] = ((out[p + 1] as u32 * (256 - t) + a[p + 1] as u32 * t) >> 8) as u8;
+    out[p + 2] = ((out[p + 2] as u32 * (256 - t) + a[p + 2] as u32 * t) >> 8) as u8;
+  }
+}
+pub fn alpha_over(mut out: []u8, a: []u8) void {
+  for i in 0..out.len / 4 {
+    let p = 4 * i; let t = a[p + 3] as u32;
+    for k in 0..3 { let v = out[p + k] as u32 * (255 - t) + a[p + k] as u32 * t + 128; out[p + k] = (v / 255) as u8; }
+  }
+}
+pub fn premultiply(mut px: []u8) void { for i in 0..px.len / 4 { let p = 4 * i; let t = px[p + 3] as u32; for k in 0..3 { px[p + k] = ((px[p + k] as u32 * t + 127) / 255) as u8; } } }
+pub fn invert(mut px: []u8) void { for i in 0..px.len / 4 { let p = 4 * i; px[p] = 255 - px[p]; px[p + 1] = 255 - px[p + 1]; px[p + 2] = 255 - px[p + 2]; } }
+pub fn bright(mut out: []u8, a: []u8, c: i32, light: i32) void req c >= 0 req c <= 256 req light >= -255 req light <= 255 {
+  for i in 0..out.len / 4 { let p = 4 * i; for k in 0..3 { out[p + k] = ((a[p + k] as i32 - 128) * c / 64 + 128 + light).clamp(0, 255) as u8; } out[p + 3] = a[p + 3]; }
+}
+pub fn gains(mut px: []u8, r: u32, g: u32, b: u32) void req r <= 256 req g <= 256 req b <= 256 {
+  for i in 0..px.len / 4 { let p = 4 * i; px[p] = ((px[p] as u32 * r) >> 8) as u8; px[p + 1] = ((px[p + 1] as u32 * g) >> 8) as u8; px[p + 2] = ((px[p + 2] as u32 * b) >> 8) as u8; }
+}
+pub fn opaque(mut out: []u8, a: []u8) void { for i in 0..out.len / 4 { let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k]; } out[p + 3] = 255; } }
+pub fn mix3(mut out: []u8, a: []u8, t: u32) void req t <= 256 { for i in 0..out.len / 3 { for k in 0..3 { let p = 3 * i + k; out[p] = ((out[p] as u32 * (256 - t) + a[p] as u32 * t) >> 8) as u8; } } }
+pub fn blur4(mut out: []u8, a: []u8) void req a.len >= out.len + 8 {
+  for i in 0..out.len / 4 { for k in 0..4 { let p = 4 * i + k; out[p] = ((a[p] as u32 + 2 * a[p + 4] as u32 + a[p + 8] as u32 + 2) >> 2) as u8; } }
+}
+pub fn half(mut out: []u8, px: []u8, w: usize, h: usize) void {
+  let wide = w / 2;
+  for y in 0..h / 2 { for x in 0..wide { for k in 0..4 {
+    let p = 4 * (2 * y * w + 2 * x) + k;
+    out[4 * (y * wide + x) + k] = ((px[p] as u32 + px[p + 4] as u32 + px[p + 4 * w] as u32 + px[p + 4 * w + 4] as u32 + 2) / 4) as u8;
+  } } }
+}
+// How far apart the pixels are only the caller knows.
+pub fn mix_step(mut out: []u8, a: []u8, n: usize, step: usize, t: u32) void req t <= 256 req step >= 3 {
+  for i in 0..n { let p = i * step; for k in 0..3 { out[p + k] = ((out[p + k] as u32 * (256 - t) + a[p + k] as u32 * t) >> 8) as u8; } }
+}
+pub fn mix_step_3(mut out: []u8, a: []u8, n: usize, step: usize, t: u32) void req t <= 256 req step >= 3 { mix_step(mut out, a, n, step, t); }
+pub fn mix_step_4(mut out: []u8, a: []u8, n: usize, step: usize, t: u32) void req t <= 256 req step >= 3 { mix_step(mut out, a, n, step, t); }
+pub fn mix_step_5(mut out: []u8, a: []u8, n: usize, step: usize, t: u32) void req t <= 256 req step >= 3 { mix_step(mut out, a, n, step, t); }
+// Rows of a few pixels.
+pub fn over_rows(mut out: []u8, a: []u8, w: usize, t: u32) void req t <= 256 req w >= 1 {
+  for y in 0..out.len / (4 * w) { for x in 0..w { for k in 0..3 { let p = 4 * (y * w + x) + k; out[p] = ((out[p] as u32 * (256 - t) + a[p] as u32 * t) >> 8) as u8; } } }
+}
+pub fn over_rows_of_7(mut out: []u8, a: []u8, w: usize, t: u32) void req t <= 256 req w >= 1 { over_rows(mut out, a, w, t); }
+pub fn over_rows_of_40(mut out: []u8, a: []u8, w: usize, t: u32) void req t <= 256 req w >= 1 { over_rows(mut out, a, w, t); }
+
+// ---- These stay as they are: the numbers need 32 bits, or a formula needs all channels. ----
+pub fn mix_fine(mut out: []u8, a: []u8, t: u32) void req t <= 65536 {
+  for i in 0..out.len / 4 { let p = 4 * i; for k in 0..3 { out[p + k] = ((out[p + k] as u32 * (65536 - t) + a[p + k] as u32 * t) >> 16) as u8; } }
+}
+pub fn gray4(mut out: []u8, a: []u8) void {
+  for i in 0..out.len / 4 { let p = 4 * i; let g = ((a[p] as u32 * 77 + a[p + 1] as u32 * 150 + a[p + 2] as u32 * 29 + 128) >> 8) as u8; out[p] = g; out[p + 1] = g; out[p + 2] = g; out[p + 3] = a[p + 3]; }
+}
+pub fn swap(mut px: []u8) void { for i in 0..px.len / 4 { let r = px[4 * i]; px[4 * i] = px[4 * i + 2]; px[4 * i + 2] = r; } }
+fn top(v: i32) u8 { ret if v < 0 { 0 } else if v > 16777215 { 255 } else { shr_i32(v, 16) as u8 }; }
+pub fn yuv(mut out: []u8, y: []u8, uv: []u8) void {
+  for i in 0..y.len {
+    let l = (y[i] as i32 - 16) * 76309 + 32768; let u = uv[2 * i] as i32 - 128; let v = uv[2 * i + 1] as i32 - 128;
+    out[3 * i] = top(l + 104597 * v); out[3 * i + 1] = top(l - 25675 * u - 53279 * v); out[3 * i + 2] = top(l + 132201 * u);
+  }
+}
+pub fn luma3(mut out: []u8, px: []u8) void { for i in 0..out.len { out[i] = ((px[3 * i] as u32 * 11966 + px[3 * i + 1] as u32 * 40254 + px[3 * i + 2] as u32 * 4064 + 1081344) >> 16) as u8; } }
+pub fn luma4(mut out: []u8, px: []u8) void { for i in 0..out.len { out[i] = ((px[4 * i] as u32 * 11966 + px[4 * i + 1] as u32 * 40254 + px[4 * i + 2] as u32 * 4064 + 1081344) >> 16) as u8; } }
+pub fn luma_step(mut out: []u8, px: []u8, step: usize) void req step >= 3 {
+  for i in 0..out.len { out[i] = ((px[i * step] as u32 * 11966 + px[i * step + 1] as u32 * 40254 + px[i * step + 2] as u32 * 4064 + 1081344) >> 16) as u8; }
+}

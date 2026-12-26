@@ -3,7 +3,7 @@
 //
 // Expressions and statements are plain objects with a kind `k`; every expression has its type `ty`.
 
-import { genPixels, pixelArg } from './smp-random-pixels.mjs';
+import { genChannels, genPixels, pixelArg } from './smp-random-pixels.mjs';
 
 const INT = { u8: [0, 8], i8: [1, 8], u16: [0, 16], i16: [1, 16], u32: [0, 32], i32: [1, 32], u64: [0, 64], i64: [1, 64], usize: [0, 32] };
 const isInt = (t) => t in INT;
@@ -62,7 +62,7 @@ export function genProgram(R, nFns) {
   if (cfg.calls || cfg.structs) for (let i = 0; i < 3; i++) helpers.push(genFn(R, cfg, `h${i}`, [], true, structs));
   const fns = [];
   for (let i = 0; i < nFns; i++) fns.push(genFn(R, cfg, `f${i}`, helpers, false, structs));
-  if (cfg.pixels) for (let i = 0; i < 4; i++) fns.push(genPixels(R, `px${i}`));
+  if (cfg.pixels) for (let i = 0; i < 4; i++) fns.push(genPixels(R, `px${i}`), genChannels(R, `ch${i}`));
   const prog = { cfg, structs, helpers, fns, traps: [] };
   if (cfg.comptime) for (const h of helpers) if (runsInCompiler(h)) addCompileTimeCalls(R, prog, h);
   // Changes what runs on a CPU with AVX2, and never what comes out.
@@ -783,7 +783,7 @@ export function genArgs(R, f, cfg) {
   const val = (ty) => (isInt(ty) ? intValue(R, ty, calm ? 0 : cfg.edge) : R.chance(odd) ? oddFloat(R) : floatValue(R, ty));
   return f.params.map((p) => {
     if (p.full) return pixelArg(R, p, R.chance(0.9) ? len : len + R.int(3));
-    if (p.near) return pixelArg(R, p);
+    if (p.near || p.step) return pixelArg(R, p);
     if (p.slice) return Array.from({ length: R.chance(0.7) ? len : R.pick([len + 1, Math.max(0, len - 1), len * 3, 40]) }, () => val(p.ty));
     if (p.name.startsWith('n')) return BigInt(R.pick([len, len, len, Math.max(0, len - 1), len + 1, len >> 1, 0, 2]));
     if (p.name.startsWith('off')) return BigInt(R.pick([0, 0, 1, 2, len, 4294967295]));
