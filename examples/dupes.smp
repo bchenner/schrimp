@@ -87,13 +87,23 @@ fn options(args: []str) Options!str {
 }
 
 struct File { path: str, size: u64 }
-struct Found { files: Vec[File], problems: usize }
+struct Found { files: Vec[File], folders: DetMap[str, bool], problems: usize }
+
+// `./photos/` and `photos` are one folder.
+fn plain(folder: str) str {
+  let mut end = folder.len;
+  while end > 1 && folder[..end].ends_with("/") { end -= 1; }
+  ret folder[if folder.starts_with("./") && end > 2 { 2 } else { 0 }..end];
+}
 
 // Goes through folders without a call for each: a list holds what is still to do. Links are left out, one could lead back.
+// A folder that was given twice, or is inside of another one, counts once: a file is not a copy of itself.
 fn walk(cap fs: Fs, cap io: Io, folder: str, min: u64, mut found: Found) {
-  let mut todo: Vec[str] = [copy(folder)];
+  let mut todo: Vec[str] = [plain(folder)];
   while todo.len > 0 {
     let at = todo.pop().unwrap();
+    if found.folders.contains_key(at) { cont; }
+    found.folders.insert(copy(at), true);
     match fs.list(at) {
       Err(e) => {
         io.eprintln(e);
@@ -159,6 +169,8 @@ fn readable(bytes: u64) str {
   ret (n / 10).to_string() + "." + (n % 10).to_string() + " " + units[unit];
 }
 
+fn count(n: usize, what: str) str { ret n.to_string() + " " + what + if n == 1 { "" } else { "s" }; }
+
 fn report(all: []Group, files: usize) str {
   let mut out = "";
   let mut waste: u64 = 0;
@@ -167,7 +179,7 @@ fn report(all: []Group, files: usize) str {
     out += g.paths.len.to_string() + " files of " + readable(g.size) + " are the same:\n";
     for path in g.paths { out += "  " + path + "\n"; }
   }
-  out += files.to_string() + " files, " + all.len.to_string() + " groups of equal ones, " + readable(waste) + " could be free\n";
+  out += count(files, "file") + ", " + count(all.len, "group") + " of equal ones, " + readable(waste) + " could be free\n";
   ret out;
 }
 
@@ -180,14 +192,14 @@ fn main(cap fs: Fs, cap io: Io) i32!str {
     if line.trim().is_empty() { ret err("no folder"); }
     o.folders.push(line.trim());
   }
-  let mut found = Found { files: [], problems: 0 };
+  let mut found = Found { files: [], folders: DetMap::new(), problems: 0 };
   for folder in o.folders {
     if !fs.is_dir(folder) { ret err("no such folder: " + folder); }
     walk(fs, io, folder, o.min, mut found);
   }
-  let count = found.files.len;
+  let files = found.files.len;
   let all = groups(fs, io, mut found);
-  let text = report(all, count);
+  let text = report(all, files);
   if o.report.is_empty() {
     io.print(text);
   } else {
@@ -233,6 +245,18 @@ test finds_equal_files_in_folders {
   assert(dst_output() == "3 files of 12 bytes are the same:\n  photos/a.jpg\n  photos/2024/b.jpg\n  photos/2024/may/c.jpg\n2 files of 2 bytes are the same:\n  photos/x\n  photos/y\n6 files, 2 groups of equal ones, 26 bytes could be free\n");
 }
 
+test counts_a_folder_once {
+  let fs = dst_fs();
+  fs.make_dir("a/b").unwrap();
+  fs.write_text("a/b/x", "same").unwrap();
+  fs.write_text("a/y", "same").unwrap();
+  dst_args(["a/b", "a", "./a/", "a/b//"]);
+  assert(main(fs, dst_io()) == ok(0));
+  assert(dst_output() == "2 files of 4 bytes are the same:\n  a/b/x\n  a/y\n2 files, 1 group of equal ones, 4 bytes could be free\n");
+  assert(plain("/") == "/");
+  assert(plain("./") == ".");
+}
+
 test asks_for_the_folder_and_writes_a_report {
   let fs = dst_fs();
   fs.make_dir("d").unwrap();
@@ -241,7 +265,7 @@ test asks_for_the_folder_and_writes_a_report {
   dst_input("d\r\n");
   assert(main(fs, dst_io()) == ok(0));
   assert(dst_output() == "Which folder? written to out.txt\n");
-  assert(fs.read_text("out.txt") == ok("1 files, 0 groups of equal ones, 0 bytes could be free\n"));
+  assert(fs.read_text("out.txt") == ok("1 file, 0 groups of equal ones, 0 bytes could be free\n"));
 }
 
 test says_what_is_wrong {

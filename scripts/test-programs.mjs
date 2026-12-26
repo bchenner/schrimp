@@ -154,7 +154,8 @@ const tests = {
     fs.symlinkSync(dir, `${dir}/old/loop`, 'junction');
     const want = `2 files of 3.1 MB are the same:\n  ${dir}/big.bin\n  ${dir}/old/älter/copy ✓.bin\n2 files of 5 bytes are the same:\n  ${dir}/a.txt\n  ${dir}/old/b.txt\n5 files, 2 groups of equal ones, 3.1 MB could be free\n`;
     assert.deepEqual(run(dupes, [dir]), { code: 0, out: want, err: '' });
-    assert.deepEqual(run(dupes, ['--min=100'], `${dir}\n`).out, `Which folder? ${want.replace(/2 files of 5[^]*b.txt\n/, '').replace('5 files, 2', '3 files, 1')}`);
+    assert.deepEqual(run(dupes, ['--min=100'], `${dir}\n`).out, `Which folder? ${want.replace(/2 files of 5[^]*b.txt\n/, '').replace('5 files, 2 groups', '3 files, 1 group')}`);
+    assert.deepEqual(run(dupes, [dir, `${dir}/old`, `${dir}/`]).out, want);
     const report = `${dir}/old/report.txt`;
     assert.equal(run(dupes, [dir, `--report=${report}`]).out, `written to ${report}\n`);
     assert.equal(fs.readFileSync(report, 'utf8'), want);
