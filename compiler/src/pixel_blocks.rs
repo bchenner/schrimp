@@ -783,7 +783,7 @@ impl<'a> Writer<'_, 'a, '_> {
         if let Some(others) = of.numbers.get(&(self.group[0], t.e as Node)) {
             return self.numbers(t, others);
         }
-        if of.is_fixed(t) && !self.has_numbers(t.e) {
+        if of.is_fixed(t) && !self.has_numbers(t, None) {
             self.keep_fits(t.e);
             return Some(t.e.clone());
         }
@@ -834,18 +834,32 @@ impl<'a> Writer<'_, 'a, '_> {
         args.iter().map(|a| Some(CallArg { mode: a.mode, expr: self.tree(Tree { e: &a.expr, ..t })? })).collect()
     }
 
-    /// A part of `e` is not the same for every channel.
-    fn has_numbers(&self, e: &Expr) -> bool {
-        struct Has<'h>(usize, &'h HashMap<(usize, Node), HashMap<usize, Expr>>, bool);
-        impl Visit for Has<'_> {
+    /// A part of `t`, or of what its names stand for, is another number for `store`, or for any of them.
+    fn has_numbers(&self, t: Tree, store: Option<usize>) -> bool {
+        struct Has<'h, 's> {
+            numbers: &'h HashMap<(usize, Node), HashMap<usize, Expr>>,
+            first: usize,
+            store: Option<usize>,
+            scope: &'s Scope<'s>,
+            found: bool,
+        }
+        impl Visit for Has<'_, '_> {
             fn expr(&mut self, e: &Expr) -> bool {
-                self.2 |= self.1.contains_key(&(self.0, e as Node));
-                !self.2
+                let of = self.numbers.get(&(self.first, e as Node));
+                self.found |= of.is_some_and(|of| self.store.is_none_or(|s| of.contains_key(&s)));
+                if let ExprKind::Ident(n) = &e.kind
+                    && let Some((k, Is::Let { value, .. })) = find(self.scope, n)
+                {
+                    let mut inner = Has { scope: &self.scope[..k], ..*self };
+                    walk_expr(&mut inner, value);
+                    self.found = inner.found;
+                }
+                !self.found
             }
         }
-        let mut v = Has(self.group[0], &self.of.numbers, false);
-        walk_expr(&mut v, e);
-        v.2
+        let mut v = Has { numbers: &self.of.numbers, first: self.group[0], store, scope: t.scope, found: false };
+        walk_expr(&mut v, t.e);
+        v.found
     }
 
     fn keep_fits(&mut self, e: &Expr) {
@@ -864,6 +878,10 @@ impl<'a> Writer<'_, 'a, '_> {
     /// A number that is not the same for every channel.
     fn numbers(&mut self, t: Tree<'a, '_>, others: &HashMap<usize, Expr>) -> Option<Expr> {
         let of = self.of;
+        // `t + 1` here, `t + 2` there and `9` for a third one: the number of the second one is only known in parts.
+        if self.group[1..].iter().any(|s| !others.contains_key(s) && self.has_numbers(t, Some(*s))) {
+            return None;
+        }
         let first = of.outside(t.e, t.scope)?;
         let store = |lane: usize| self.group.iter().find(|s| of.lane(**s) == lane);
         let all: Vec<Expr> = (0..of.lanes).map(|l| store(l).and_then(|s| others.get(s)).unwrap_or(&first).clone()).collect();
@@ -1012,6 +1030,9 @@ mod tests {
             // It can stop the program.
             "let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k] - b[p + k]; }",
             "let p = 4 * i; for k in 0..3 { out[p + k] = 200 / a[p + k]; }",
+            // A number for one channel, and a part of a number for another.
+            "let p = 4 * i; out[p] = ((a[p] as u32 * (t / 2 + 4)) >> 8) as u8; out[p + 1] = ((a[p + 1] as u32 * (t / 2 + 3)) >> 8) as u8; out[p + 2] = ((a[p + 2] as u32 * 9) >> 8) as u8;",
+            "let p = 4 * i; for k in 0..2 { let f = k as u32 * 80 + 10; out[p + k] = ((a[p + k] as u32 * f) >> 8) as u8; } out[p + 2] = ((a[p + 2] as u32 * 9) >> 8) as u8;",
             // The number of the pixel is in the formula.
             "let p = 4 * i; for k in 0..3 { out[p + k] = ((a[p + k] as u32 * (p as u32 & 255)) >> 8) as u8; }",
             // Three channels for each one.
