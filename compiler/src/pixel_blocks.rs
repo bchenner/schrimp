@@ -909,6 +909,10 @@ mod tests {
             assert!(has_blocks(body), "{body}\n{}", code(body, true));
         }
         assert!(!code(MIX, false).contains("__smp_upto"), "a debug build");
+        // This index starts again at 256. Only rounds that do not get that far are done in blocks.
+        let short = code("let p = (4 * i) as u8 as usize; for k in 0..3 { out[p + k] = 255 - out[p + k]; }", true);
+        let test = short.find("(0 as u8))").expect("a test of the cast");
+        assert!(short[test..].contains("__smp_upto") && !short[..test].contains("__smp_upto"), "{short}");
     }
 
     #[test]
@@ -949,8 +953,6 @@ mod tests {
             "let p = 4 * i; for k in 0..3 { out[p + k] = ((a[p + k] as u32 * (p as u32 & 255)) >> 8) as u8; }",
             // Three channels for each one.
             "let p = 4 * i; let v = ((a[p] as u32 * 77 + a[p + 1] as u32 * 150 + a[p + 2] as u32 * 29) >> 8) as u8; out[p] = v; out[p + 1] = v; out[p + 2] = v;",
-            // The index starts again at 256.
-            "let p = (4 * i) as u8 as usize; for k in 0..3 { out[p + k] = 255 - out[p + k]; }",
         ] {
             assert!(!has_blocks(body), "{body}\n{}", code(body, true));
         }
