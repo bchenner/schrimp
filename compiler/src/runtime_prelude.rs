@@ -476,8 +476,10 @@ fn __smp_out(text: &str) {
     if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) { __smp_no_output(e) }
 }
 #[cold] fn __smp_no_output(e: std::io::Error) -> ! {
-    // Nobody reads any more, as in `tool | head`: a program just ends. Some programs read through a socket.
-    if __smp_is_program() && matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset) { std::process::exit(0) }
+    // Nobody reads any more, as in `tool | head`: a program just ends. Some programs read through a socket, and for one
+    // that is just being closed macOS says `NotConnected`.
+    let gone = matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::NotConnected);
+    if __smp_is_program() && gone { std::process::exit(0) }
     panic!("cannot write the output: {}", e)
 }
 fn __smp_exit(code: i32) -> ! { std::process::exit(if (0..=255).contains(&code) { code } else { 255 }) }

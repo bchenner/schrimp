@@ -117,14 +117,19 @@ const tests = {
   },
 
   async 'a program whose reader leaves ends without an error'() {
-    const p = spawn(build('tests/programs/talk.smp'), ['endless'], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let err = '';
-    p.stderr.on('data', (d) => { err += d; });
-    p.stdout.once('data', () => p.stdout.destroy());
-    const late = setTimeout(() => p.kill('SIGKILL'), 30_000);
-    const code = await new Promise((done) => p.on('close', done));
-    clearTimeout(late);
-    assert.deepEqual([code, err], [0, '']);
+    const talk = build('tests/programs/talk.smp');
+    const one = async () => {
+      const p = spawn(talk, ['endless'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let err = '';
+      p.stderr.on('data', (d) => { err += d; });
+      p.stdout.once('data', () => p.stdout.destroy());
+      const late = setTimeout(() => p.kill('SIGKILL'), 30_000);
+      const code = await new Promise((done) => p.on('close', done));
+      clearTimeout(late);
+      assert.deepEqual([code, err], [0, '']);
+    };
+    // Which error the program gets depends on the moment: 4 of 100 get another one on macOS.
+    for (let i = 0; i < 16; i++) await Promise.all(Array.from({ length: 8 }, one));
   },
 
   'smp run: the arguments behind `--`, only the output of the program, and its exit code'() {
