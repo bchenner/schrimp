@@ -456,6 +456,16 @@ fn changes_receiver(method: &str) -> bool {
     )
 }
 
+/// A number, or a value that holds nothing but numbers and says of which type.
+fn of_numbers(t: &Ty) -> bool {
+    match t {
+        Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Bool => true,
+        Ty::Vec(t) | Ty::Array(t, _) | Ty::Option(t) => of_numbers(t),
+        Ty::Named(_, args) => !args.is_empty() && args.iter().all(of_numbers),
+        _ => false,
+    }
+}
+
 /// What a closure gets from the function it is an argument of.
 #[derive(Clone, Copy, Default)]
 struct Given {
@@ -3292,8 +3302,7 @@ impl RustGen {
                 }
             }
             // Rust knows what the chain gives, but not always the type of a number in it.
-            let is_plain = matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::AnyInt | Ty::AnyFloat | Ty::Bool);
-            list.push((p.clone(), written.filter(|_| is_plain).map_or("_".to_string(), |t| rust(&t))));
+            list.push((p.clone(), written.filter(|_| of_numbers(ty)).map_or("_".to_string(), |t| rust(&t))));
         }
         let elements = list.split_off(given.element.unwrap_or(list.len()).min(list.len()));
         let mut shown: Vec<String> = list.into_iter().map(|(p, t)| if t.is_empty() { p } else { format!("{}: {}", p, t) }).collect();
