@@ -519,6 +519,37 @@ const SMP_SHORT_TOO: bool = cfg!(all(target_arch = "x86_64", not(target_feature 
 // `v / 255` for a `v` up to 65279. x86 has the high half of a product for vectors of 16-bit numbers; elsewhere
 // these steps are faster.
 #[inline(always)] fn __smp_div255(v: u16) -> u16 { if cfg!(any(target_arch = "x86", target_arch = "x86_64")) { v / 255 } else { v.wrapping_add(1).wrapping_add(v >> 8) >> 8 } }
+// The blocks of `pixel_blocks`: `N` elements from `at` on, if the list has them.
+#[inline(always)] fn __smp_block<T, const N: usize>(xs: &[T], at: usize) -> Option<&[T; N]> { xs.get(at..)?.first_chunk() }
+#[inline(always)] fn __smp_block_mut<T, const N: usize>(xs: &mut [T], at: usize) -> Option<&mut [T; N]> { xs.get_mut(at..)?.first_chunk_mut() }
+// Pixels of `L` bytes that start `step` apart.
+#[inline(always)] fn __smp_every<const L: usize, const N: usize>(xs: &[u8], at: usize, step: usize) -> Option<[u8; N]> {
+    let xs = xs.get(at..)?.get(..(N / L - 1).checked_mul(step)?.checked_add(L)?)?;
+    let mut all = [0; N];
+    for (k, to) in all.chunks_exact_mut(L).enumerate() { to.copy_from_slice(&xs[k * step..k * step + L]); }
+    Some(all)
+}
+// Byte `C` of each pixel, for its four bytes. LLVM makes vectors of this if it is done in words, and in three loops.
+#[inline(always)] fn __smp_spread<const C: usize>(xs: &[u8; 64]) -> [u8; 64] {
+    let mut w = [0u32; 16];
+    for i in 0..16 { w[i] = u32::from_le_bytes(xs[4 * i..4 * i + 4].try_into().unwrap()); }
+    for i in 0..16 { let x = w[i] >> (8 * C) & 255; let x = x | x << 8; w[i] = x | x << 16; }
+    let mut all = [0; 64];
+    for i in 0..16 { all[4 * i..4 * i + 4].copy_from_slice(&w[i].to_le_bytes()); }
+    all
+}
+// `xs[at]`, `xs[at + 1]` and so on for each of `L` channels. One that `xs` does not have is not used.
+#[inline(always)] fn __smp_table<T: Copy + Default, const L: usize, const N: usize>(xs: &[T], at: usize) -> [T; N] {
+    let mut of = [T::default(); L];
+    for (k, x) in of.iter_mut().enumerate() { *x = xs.get(at.wrapping_add(k)).copied().unwrap_or_default(); }
+    __smp_lanes(of)
+}
+#[inline(always)] const fn __smp_lanes<T: Copy, const L: usize, const N: usize>(of: [T; L]) -> [T; N] {
+    let mut all = [of[0]; N];
+    let mut k = 0;
+    while k < N { all[k] = of[k % L]; k += 1; }
+    all
+}
 fn min_usize(a: usize, b: usize) -> usize { if a < b { a } else { b } }
 fn max_usize(a: usize, b: usize) -> usize { if a > b { a } else { b } }
 fn clamp_usize(x: usize, lo: usize, hi: usize) -> usize { if x < lo { lo } else if x > hi { hi } else { x } }

@@ -53,14 +53,39 @@ pub fn narrow_body(input: &NarrowInput) -> Option<Block> {
     if input.body.tail.is_some() || !input.body.stmts.iter().all(plain) || !input.body.stmts.iter().any(stores) {
         return None;
     }
-    if !Straight::new(input).body() {
+    if !Straight::new(input).block(input.body) {
         return None;
     }
+    let (body, n) = narrowed(input);
+    n.found.then_some(body)
+}
+
+/// Nothing in the loop can stop the program, whatever the order in which it goes through its lists.
+pub fn never_traps(input: &NarrowInput) -> bool {
+    Straight { any_order: true, ..Straight::new(input) }.block(input.body)
+}
+
+/// `e` cannot stop the program where the body starts.
+pub fn is_free(input: &NarrowInput, e: &Expr) -> bool {
+    Straight { any_order: true, ..Straight::new(input) }.expr(e)
+}
+
+/// `body` with 16 bits where that is faster, unless some of its work needs more.
+pub fn small_body(input: &NarrowInput) -> Option<Block> {
+    if !Straight::new(input).block(input.body) {
+        return None;
+    }
+    let (body, n) = narrowed(input);
+    (!n.stays_wide).then_some(body)
+}
+
+fn narrowed(input: &NarrowInput) -> (Block, Narrower) {
     let mut n = Narrower {
         env: input.env.clone(),
         names: Vec::new(),
         narrow: vec![true; input.body.stmts.len()],
         found: false,
+        stays_wide: false,
         failed: HashSet::new(),
     };
     // A `let` in 16 bits is right only if everything that reads it wants 16 bits. Each round finds more that do not.
@@ -68,7 +93,7 @@ pub fn narrow_body(input: &NarrowInput) -> Option<Block> {
         let before = n.narrow.clone();
         let body = n.body(input);
         if n.narrow == before {
-            return n.found.then_some(body);
+            return (body, n);
         }
     }
 }
@@ -104,7 +129,7 @@ fn is_compare(op: BinOp) -> bool {
 }
 
 /// The value of a branch without statements.
-fn value_of(b: &Block) -> Option<&Expr> {
+pub fn value_of(b: &Block) -> Option<&Expr> {
     b.tail.as_deref().filter(|_| b.stmts.is_empty())
 }
 
@@ -117,6 +142,8 @@ struct Straight<'i> {
     names: Vec<(&'i str, Option<i128>)>,
     /// The lists that are written, and at which index.
     written: HashMap<String, Vec<Option<String>>>,
+    /// Lists may be read and written in any order, and in small loops.
+    any_order: bool,
 }
 
 impl<'i> Straight<'i> {
@@ -127,12 +154,12 @@ impl<'i> Straight<'i> {
                 written.entry(field_path(list).unwrap_or_default()).or_default().push(text_of(at));
             }
         }
-        Straight { input, env: input.env.clone(), names: vec![(input.loop_var, Some(1))], written }
+        Straight { input, env: input.env.clone(), names: vec![(input.loop_var, Some(1))], written, any_order: false }
     }
 
-    fn body(&mut self) -> bool {
-        self.input.body.stmts.iter().all(|st| match st {
-            Stmt::Let { is_ghost: true, .. } | Stmt::Expr(_) => true,
+    fn block(&mut self, b: &'i Block) -> bool {
+        b.stmts.iter().all(|st| match st {
+            Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Expr(_) => true,
             Stmt::Let { is_mut, name, ty, value, .. } => {
                 let ok = !is_mut && number(&self.env, value).is_some() && self.expr(value);
                 let step = self.step(value);
@@ -141,6 +168,15 @@ impl<'i> Straight<'i> {
                 ok
             }
             Stmt::Assign { target, value, .. } => self.expr(target) && self.expr(value),
+            Stmt::ForRange { var, start, end, inclusive, body, .. } if self.any_order => {
+                let (scope, names) = (self.env.mark(), self.names.len());
+                self.env.bind_for(var, start, end, *inclusive);
+                self.names.push((var, None));
+                let ok = self.block(body);
+                self.env.leave(scope);
+                self.names.truncate(names);
+                ok
+            }
             _ => false,
         })
     }
@@ -228,6 +264,9 @@ impl<'i> Straight<'i> {
         if !(is_loop_var && is_len_of(self.input.end, &list)) && !(self.input.unchecked)(&(e.span.start, e.span.end)) {
             return false;
         }
+        if self.any_order {
+            return true;
+        }
         // What was written in an earlier round and is read now makes the rounds depend on each other.
         if self.written.get(&list).is_some_and(|all| !all.contains(&text_of(at)) || text_of(at).is_none()) {
             return false;
@@ -268,6 +307,8 @@ struct Narrower {
     /// By statement: a `let` that is a `u16` now.
     narrow: Vec<bool>,
     found: bool,
+    /// Something that is worth 16 bits does not fit in them.
+    stays_wide: bool,
     /// Casts that cannot be narrowed, so that none is tried once more for each cast around it.
     failed: HashSet<(usize, usize)>,
 }
@@ -276,7 +317,7 @@ impl Narrower {
     fn body(&mut self, input: &NarrowInput) -> Block {
         let scope = self.env.mark();
         self.names = vec![(input.loop_var.to_string(), None, Work::default())];
-        self.found = false;
+        (self.found, self.stays_wide) = (false, false);
         self.failed.clear();
         let mut body = input.body.clone();
         for (k, st) in body.stmts.iter_mut().enumerate() {
@@ -546,11 +587,15 @@ impl VisitMut for Narrower {
             }
             _ if self.failed.contains(&key) || self.is_fixed(e) => None,
             ExprKind::Cast(x, t) if is_small(&self.env, e) && is_wide(&self.env, x) && self.work(x).pays() => {
-                self.low(x).map(|x| ExprKind::Cast(Box::new(x), t.clone()))
+                let x = self.low(x);
+                self.stays_wide |= x.is_none();
+                x.map(|x| ExprKind::Cast(Box::new(x), t.clone()))
             }
             ExprKind::Binary(op, l, r) if is_compare(*op) && (is_wide(&self.env, l) || is_wide(&self.env, r)) => {
                 let w = self.work(l).with(self.work(r));
-                if w.wide || w.pays() { self.condition(e).map(|c| c.kind) } else { None }
+                let c = if w.wide || w.pays() { self.condition(e) } else { None };
+                self.stays_wide |= c.is_none() && w.pays();
+                c.map(|c| c.kind)
             }
             _ => None,
         };

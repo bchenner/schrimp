@@ -41,6 +41,7 @@ use crate::verify_smt::SolverBackend;
 use crate::verify_vcgen::implied_reqs;
 
 mod lanes;
+mod pixels;
 use lanes::LanePlace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1720,8 +1721,18 @@ impl RustGen {
         self.fn_params.get(callee)?.get(idx).map(ParamUse::of)
     }
 
-    /// `for var in (from)..(to) { body }`, or two of them where 16 bits are faster in all but short loops.
+    /// `for var in (from)..(to) { body }`, with blocks of pixels before it where that is faster.
     fn emit_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
+        let pixels = self.plan_pixels(head, body);
+        if pixels.is_empty() {
+            self.emit_plain_loop(head, from, to, body);
+        } else {
+            self.emit_pixels(head, from, to, body, &pixels);
+        }
+    }
+
+    /// The loop, or two of them where 16 bits are faster in all but short loops.
+    fn emit_plain_loop(&mut self, head: &ForHead, from: &str, to: &str, body: &Block) {
         let once = |text: &str, e: &Expr| text.starts_with("__smp_") || calls_nothing(e);
         let narrow = self.narrow_math(head, body).filter(|_| once(from, head.start) && once(to, head.end));
         let Some(narrow) = narrow else { return self.emit_rounds(head, from, to, body) };
@@ -1936,10 +1947,14 @@ impl RustGen {
         self.line("}");
     }
 
+    fn can_narrow(&self, head: &ForHead) -> bool {
+        self.release && !self.no_hoist && !self.plain_arith && !head.inclusive
+    }
+
     /// The body of a loop with its arithmetic in 16 bits (`narrow_math`).
     fn narrow_math(&self, head: &ForHead, body: &Block) -> Option<Block> {
         // LLVM unrolls a short loop, and then has a harder time with 16 bits than with 32.
-        if !self.release || self.no_hoist || self.plain_arith || head.inclusive || self.most_rounds(head) <= SHORT {
+        if !self.can_narrow(head) || self.most_rounds(head) <= SHORT {
             return None;
         }
         narrow_body(&NarrowInput {

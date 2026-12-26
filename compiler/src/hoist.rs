@@ -98,11 +98,11 @@ impl LoopTest {
 }
 
 impl Poly {
-    fn lit(n: i64) -> Option<Poly> {
+    pub fn lit(n: i64) -> Option<Poly> {
         (0..=MAX_LIT).contains(&n).then(|| Poly { terms: Vec::new(), konst: n })
     }
 
-    fn var(name: &str) -> Poly {
+    pub fn var(name: &str) -> Poly {
         Poly { terms: vec![Term { coef: 1, vars: vec![name.to_string()] }], konst: 0 }
     }
 
@@ -112,11 +112,11 @@ impl Poly {
         ok.then_some(Poly { terms, konst })
     }
 
-    fn add(&self, o: &Poly) -> Option<Poly> {
+    pub fn add(&self, o: &Poly) -> Option<Poly> {
         self.add_times(o, 1)
     }
 
-    fn sub(&self, o: &Poly) -> Option<Poly> {
+    pub fn sub(&self, o: &Poly) -> Option<Poly> {
         self.add_times(o, -1)
     }
 
@@ -130,7 +130,7 @@ impl Poly {
         Poly::from_map(m, self.konst + times * o.konst)
     }
 
-    fn mul(&self, o: &Poly) -> Option<Poly> {
+    pub fn mul(&self, o: &Poly) -> Option<Poly> {
         // A zero factor would hide the other side's size, so `0 * x` is left alone.
         let is_zero = |p: &Poly| p.terms.is_empty() && p.konst == 0;
         if is_zero(self) || is_zero(o) {
@@ -178,7 +178,7 @@ impl Poly {
     }
 
     /// The number it is, if there is no name in it.
-    fn number(&self) -> Option<i64> {
+    pub fn number(&self) -> Option<i64> {
         self.terms.is_empty().then_some(self.konst)
     }
 
@@ -329,7 +329,7 @@ impl Tests {
 }
 
 /// `4`, or `4 as usize`, which `typed.rs` makes of the end of a range.
-fn literal(e: &Expr) -> Option<i128> {
+pub fn literal(e: &Expr) -> Option<i128> {
     match &e.kind {
         ExprKind::Int(n) => Some(*n).filter(|n| *n <= MAX_LIT.into()),
         ExprKind::Unary(UnOp::Neg, x) => literal(x).map(|n| -n),

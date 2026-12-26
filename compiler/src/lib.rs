@@ -43,6 +43,7 @@ mod num_forms;
 mod num_ranges;
 mod ownership;
 mod parser;
+mod pixel_blocks;
 mod prelude_parts;
 mod proof_witness;
 mod resolver;

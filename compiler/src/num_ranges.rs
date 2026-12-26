@@ -257,7 +257,7 @@ struct Var {
     /// A path (`p.w`) where a condition says more about a field.
     name: String,
     ty: Ty,
-    /// Bounds tighter than the type's, for names that are never written.
+    /// Bounds tighter than the type's, for names that are never written. For a list, those of its elements.
     range: Option<Range>,
     /// For names that are never written: a number that no other value has, and what a number was made of.
     id: Option<u64>,
@@ -334,6 +334,12 @@ impl NumEnv {
 
     pub fn bind_unknown(&mut self, name: &str) {
         self.bind(name, Ty::Unknown, None, false, None);
+    }
+
+    /// A list that the code generator has made.
+    pub fn bind_list(&mut self, name: &str, element: &str, range: Option<Range>) {
+        let of = TypeExpr::Named(element.to_string(), Vec::new());
+        self.bind(name, Ty::Known(TypeExpr::Slice(Box::new(of))), range, false, None);
     }
 
     pub fn bind_param(&mut self, p: &Param, type_params: &[TypeParam]) {
@@ -770,12 +776,13 @@ impl NumEnv {
                         (bits <= 64).then(|| Range { lo: 0, hi: (1i128 << bits) - 1 })
                     }
                     BinOp::Shr | BinOp::Shl => {
-                        let Num::Int { ty, .. } = self.num(l) else { return None };
+                        let Num::Int { ty, .. } = self.num_of(&self.ty(l)) else { return None };
                         shifted(*op == BinOp::Shr, a, b, ty)
                     }
                     _ => None,
                 }
             }
+            ExprKind::Index(list, _) => self.place(&field_path(list)?)?.1,
             ExprKind::Field(base, f) => match self.ty(base) {
                 Ty::Known(TypeExpr::Array(_, ArrayLen::Is(n))) if f == "len" => Some(Range { lo: n as i128, hi: n as i128 }),
                 // No slice is longer than `isize::MAX` bytes.
