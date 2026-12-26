@@ -419,8 +419,13 @@ impl<'a> Pixels<'a, '_> {
         }
         let count = |is: fn(&How) -> bool| w.taken.iter().filter(|(.., t)| is(&t.how)).count();
         let (spreads, copies) = (count(|h| matches!(h, How::Spread(_))), count(|h| matches!(h, How::Every(_))));
-        // LLVM copies whole pixels well. Three formulas for a pixel are as much work as they save.
-        let gains = if groups.len() == 1 && all { work > 0 } else { groups.len() < 3 || work < 2 };
+        // LLVM does copies of whole pixels well, and those where channels change places. Three formulas for a pixel are
+        // as much work as they save.
+        let gains = match work {
+            0 => spreads == 0 && !(groups.len() == 1 && all),
+            1 => groups.len() < 3 || spreads == 0,
+            _ => groups.len() < 3,
+        };
         if !gains || spreads > MOST_SPREADS || copies > MOST_COPIES {
             return None;
         }
@@ -924,6 +929,7 @@ mod tests {
             // Another formula for the last one, or none.
             "let p = 4 * i; for k in 0..3 { out[p + k] = 255 - a[p + k]; } out[p + 3] = a[p + 3];",
             "let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k]; } out[p + 3] = 255;",
+            "let p = 4 * i; out[p] = a[p]; out[p + 1] = a[p + 1]; out[p + 2] = b[p + 2]; out[p + 3] = 255;",
             "let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k]; }",
             // A number for each channel.
             "let p = 4 * i; out[p] = ((a[p] as u32 * r) >> 8) as u8; out[p + 1] = ((a[p + 1] as u32 * g) >> 8) as u8;",
@@ -979,6 +985,7 @@ mod tests {
             "let p = 4 * i; let v = out[p]; out[p] = out[p + 2]; out[p + 2] = v;",
             // LLVM copies well.
             "for k in 0..4 { out[4 * i + k] = a[4 * i + k]; }",
+            "let p = 4 * i; out[p] = a[p + 2]; out[p + 1] = a[p + 1]; out[p + 2] = a[p]; out[p + 3] = a[p + 3];",
             // A round reads what another one wrote, or what it wrote itself.
             "let p = 4 * i; for k in 0..4 { out[p + 4 + k] = ((out[p + 4 + k] as u32 * t + out[p + k] as u32 * (256 - t)) >> 8) as u8; }",
             "let p = 4 * i; for k in 0..4 { out[p + k] = ((out[p + 4 + k] as u32 * t) >> 8) as u8; }",
