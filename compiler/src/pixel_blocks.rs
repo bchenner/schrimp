@@ -653,9 +653,10 @@ impl VisitMut for Outside<'_, '_> {
             Some((k, Is::Let { ty, value, .. })) => {
                 let mut value = value.clone();
                 Outside { scope: &self.scope[..k], left: &mut *self.left }.expr(&mut value);
-                e.kind = match (&value.kind, ty) {
-                    (ExprKind::Int(_), Some(ty)) => ExprKind::Cast(Box::new(value), ty.clone()),
-                    _ if is_typed(&value) => value.kind,
+                // What is known about an operator goes by its place in the text, so the value keeps its own.
+                *e = match (&value.kind, ty) {
+                    (ExprKind::Int(_), Some(ty)) => Expr { span: e.span, kind: ExprKind::Cast(Box::new(value), ty.clone()) },
+                    _ if is_typed(&value) => value,
                     _ => return *self.left = 0,
                 };
             }
