@@ -324,7 +324,7 @@ test_decl: "test " IDENT block
 fn_decl: fn_sig block
 fn_sig: "comptime "? "unsafe "? "gpu "? "fn " IDENT ("[" IDENT ("," IDENT)* "]")? "(" (param ("," param)*)? ")" ("-> "? type_expr)?
 param: ("cap " | "mut " | "move " | "out ")? IDENT ":" type_expr
-type_expr: ("[]" type_expr | IDENT ("[" type_expr ("," type_expr)* "]")?) ("?" | "!" type_expr)?
+type_expr: ("[]" type_expr | "[" type_expr ";" (NUMBER | IDENT) "]" | IDENT ("[" type_expr ("," type_expr)* "]")?) "?"? ("!" type_expr)?
 block: "{{" /[^}}]+/ "}}"
 path: IDENT ("::" IDENT)*
 IDENT: /[a-zA-Z_][a-zA-Z0-9_]*/
