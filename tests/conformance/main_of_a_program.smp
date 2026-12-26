@@ -1,0 +1,7 @@
+mod main_of_a_program;
+
+fn main( //! CAP005 cannot give a `str`
+  count: u32, //! CAP005 nothing gives `main` a value for `count`
+  cap io: Io,
+  name: str, //! CAP005 `io.args()`
+) str { ret name; }

@@ -1,0 +1,25 @@
+mod capabilities;
+
+fn no_word(files: Fs) bool { ret files.exists("a"); } //! CAP004 write `cap files: Fs`
+fn changed(mut r: Rng) u64 { ret r.next_u64(); } //! CAP004 does not say so
+fn taken(move c: Clock) u64 { ret c.now_ms(); } //! CAP004 does not say so
+fn not_one(cap n: u32) u32 { ret n; } //! CAP004 `u32` is not a capability
+fn a_list(cap n: Vec[Fs]) usize { ret n.len; } //! CAP004 `Vec[Fs]` is not a capability
+fn by_name() bool { let f = Fs; ret f.exists("a"); } //! CAP004 cannot make a `Fs`
+fn by_fields() bool { ret Fs {}.exists("a"); } //! CAP004 cannot make a `Fs`
+fn from_a_test() bool { ret dst_fs().exists("a"); } //! CAP004 `dst_fs` is for `test` blocks
+fn in_a_closure() u64 { let f = |x| x + dst_rng().next_u64(); ret f(1); } //! CAP004 `cap rng: Rng`
+fn in_a_loop(n: usize) { for i in 0..n { dst_input("a"); } } //! CAP004 `dst_input` is for `test` blocks
+sealed spec Reader { pub fn size_of(files: Fs, name: str) u64; } //! CAP004 does not say so
+fn default_of[T: Default]() T { ret T::default(); }
+fn a_default() bool { let f: Fs = default_of(); ret f.exists("a"); } //! TYP013 Default
+fn of_an_option() u64 { let r: Rng? = None; ret r.unwrap_or_default().next_u64(); } //! TYP013 Default
+fn its_own() u64 { ret Clock::default().now_ms(); } //! TYP013 Default
+fn no_value() usize { let a = Arena; ret 1; } //! NAM001 is a type
+
+fn asks(cap files: Fs, cap c: Clock) bool { ret files.exists("a") && c.now_ms() > 0; }
+fn hands_on(cap files: Fs, cap c: Clock) bool { let mine = files; ret asks(mine, c); }
+fn seeds() u64 { ret dst_seed(); }
+fn dst_own(x: u32) u32 { ret x; }
+fn calls_own() u32 { ret dst_own(1); }
+test gives { dst_args(["a"]); assert(!hands_on(dst_fs(), dst_clock())); }

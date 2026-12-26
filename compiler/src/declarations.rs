@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::abilities::{BOUNDS, Can};
 use crate::ast::*;
+use crate::builtins::CAPABILITIES;
 use crate::span::{Applicability, Diagnostic, Span};
 
 pub const DEFINED_TWICE: &str = "NAM009";
@@ -140,7 +141,7 @@ fn not_storable(ty: &TypeExpr, decls: &HashMap<&str, Decl>) -> Option<(String, &
             "SmpScopeHandle" | "SmpCpuScope" | "Task" | "GpuGraph" | "GpuGraphBuilder" => {
                 ("a running job", "join it in the function that started it, and store what it gives")
             }
-            "Fs" | "Net" | "Gpu" | "CpuPool" | "Clock" | "Rng" | "Io" => {
+            n if CAPABILITIES.contains(&n) => {
                 ("a capability", "pass it as a `cap` parameter to the function that uses it")
             }
             _ => return args.iter().find_map(|a| not_storable(a, decls)),

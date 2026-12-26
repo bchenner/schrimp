@@ -8,6 +8,7 @@ mod boundary;
 mod builtins;
 mod c_header;
 mod chain_loops;
+mod capabilities;
 mod check;
 mod codegen_gpu_native;
 mod codegen_llvm_mlir;
@@ -163,7 +164,7 @@ fn print_help() {
          \x20 schrimp bench --incremental [--loc=100000]\n\
          \x20 schrimp import-c <header.h> [--json]\n\
          \x20 schrimp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|llvm|mlir|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c] [--locked]\n\
-         \x20 schrimp run <file.smp> [--release]",
+         \x20 schrimp run <file.smp> [--release] [-- <arguments of the program>]",
         VERSION
     );
 }
@@ -994,7 +995,7 @@ fn cmd_build(args: &[String]) {
     let mut file: Option<&String> = None;
     let mut target = "native".to_string();
     let mut out_dir = PathBuf::from("out");
-    let (mut release, mut native_cpu, mut extern_c, mut experimental) = (false, false, false, false);
+    let (mut release, mut native_cpu, mut extern_c, mut experimental, mut quiet) = (false, false, false, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1004,6 +1005,7 @@ fn cmd_build(args: &[String]) {
             "--native-cpu" => native_cpu = true,
             "--extern-c" => extern_c = true,
             "--experimental" => experimental = true,
+            "--quiet" => quiet = true,
             "--json" | "--locked" => {}
             _ if a.starts_with("--target=") => target = a["--target=".len()..].to_string(),
             _ if a.starts_with("--lockfile=") => {}
@@ -1175,7 +1177,9 @@ fn cmd_build(args: &[String]) {
             let cas_key = compute_cas_key("native", release, native_cpu, &manifest, file);
             if let Some(ref k) = cas_key {
                 if cas_try_restore(k, &out_dir, &[bin_name.as_str()]) {
-                    println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":true,\"cas_key\":{},\"ms\":{}}}", json_str(&bin_p.display().to_string()), json_str(&k[..16]), t0.elapsed().as_millis());
+                    if !quiet {
+                        println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":true,\"cas_key\":{},\"ms\":{}}}", json_str(&bin_p.display().to_string()), json_str(&k[..16]), t0.elapsed().as_millis());
+                    }
                     return;
                 }
             }
@@ -1206,7 +1210,9 @@ fn cmd_build(args: &[String]) {
             if let Some(ref k) = cas_key {
                 cas_store(k, &out_dir, &[bin_name.as_str()]);
             }
-            println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":false,\"ms\":{}}}", json_str(&bin_p.display().to_string()), t0.elapsed().as_millis());
+            if !quiet {
+                println!("{{\"ok\":true,\"target\":\"native\",\"out\":{},\"cache_hit\":false,\"ms\":{}}}", json_str(&bin_p.display().to_string()), t0.elapsed().as_millis());
+            }
         }
         "cdylib" | "py" | "wheel" => {
             let rs = emit_rust(&prog, EmitKind::Cdylib, release);
@@ -1330,18 +1336,31 @@ fn cmd_build(args: &[String]) {
     }
 }
 
+/// Builds a program and runs it. What stands behind `--` is for the program, and all output is its own.
 fn cmd_run(args: &[String]) {
-    let file = args.iter().find(|a| !a.starts_with('-')).unwrap_or_else(|| {
-        eprintln!("usage: schrimp run <file.smp> [--release]");
-        exit(2);
-    });
-    let release = args.iter().any(|a| a == "--release");
-    let tmp = env::temp_dir().join("schrimp-run");
+    let (own, given) = match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], &args[i + 1..]),
+        None => (args, &[][..]),
+    };
+    let files: Vec<&String> = own.iter().filter(|a| *a != "--release").collect();
+    let file = match files[..] {
+        [f] if !f.starts_with('-') => f,
+        _ => {
+            eprintln!("usage: schrimp run <file.smp> [--release] [-- <arguments of the program>]");
+            exit(2);
+        }
+    };
+    let release = own.iter().any(|a| a == "--release");
+    // A folder for each program: two with one name can run at the same time.
+    let path = fs::canonicalize(file).unwrap_or_else(|_| PathBuf::from(file));
+    let key = sha256_hex(format!("{} {}", path.display(), release).as_bytes());
+    let tmp = env::temp_dir().join("schrimp-run").join(&key[..16]);
     let mut build_args = vec![
         file.clone(),
         "--target=native".to_string(),
         "-o".to_string(),
         tmp.display().to_string(),
+        "--quiet".to_string(),
     ];
     if release {
         build_args.push("--release".to_string());
@@ -1352,7 +1371,7 @@ fn cmd_run(args: &[String]) {
         .and_then(|s| s.to_str())
         .unwrap_or("out");
     let bin = tmp.join(format!("{}{}", stem, if cfg!(windows) { ".exe" } else { "" }));
-    let st = Command::new(bin).status().expect("run binary");
+    let st = Command::new(bin).args(given).status().expect("run binary");
     if !st.success() {
         exit(st.code().unwrap_or(1));
     }

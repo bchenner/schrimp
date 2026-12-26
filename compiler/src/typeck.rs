@@ -18,6 +18,7 @@ use crate::array_lens::ARRAY_LENGTH;
 use crate::ast::*;
 use crate::ast_walk::place_root;
 use crate::builtins::{self, Operators, Place};
+use crate::capabilities::NOT_GIVEN;
 use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lane_sums::check_lanes;
@@ -46,6 +47,7 @@ pub const NO_ABILITY: &str = "TYP013";
 pub const NO_LOOP: &str = "TYP014";
 pub const LOOSE_ITERATOR: &str = "TYP015";
 pub const NOT_A_PLACE: &str = "TYP016";
+pub const LOST_ERROR: &str = "TYP017";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -1437,10 +1439,31 @@ impl<'w> Checker<'w> {
             return Some(format!("`{}` is a type: a value of it is `{} {{ .. }}`", n, n));
         }
         let vector = index().types.contains_key(n) && n.ends_with(|c: char| c.is_ascii_digit());
-        vector.then(|| format!("`{}` is a type: its functions are written `{}::splat(..)`", n, n))
+        if vector {
+            return Some(format!("`{}` is a type: its functions are written `{}::splat(..)`", n, n));
+        }
+        (runtime_type_args(n).is_some() && !self.w.names.open).then(|| match index().methods.get(n).and_then(|g| g.statics.first()) {
+            Some(f) => format!("`{}` is a type: a value of it is made with `{}::{}(..)`", n, n, f.name()),
+            None => format!("`{}` is a type", n),
+        })
+    }
+
+    /// `let f = Fs;`, `Fs {}`: that would be a way around the `cap` parameters.
+    fn makes_capability(&mut self, n: &str, span: Span) -> bool {
+        let is = builtins::CAPABILITIES.contains(&n)
+            && self.local(n).is_none()
+            && !(self.w.consts.contains_key(n) || self.w.fns.contains_key(n) || self.w.enums.contains_key(n) || self.w.structs.contains_key(n));
+        if is {
+            let hint = format!("take it as a parameter, `cap {}: {}`: `main` gets it from the system", n.to_lowercase(), n);
+            self.report(NOT_GIVEN, format!("a program cannot make a `{}`", n), span, hint);
+        }
+        is
     }
 
     fn variable(&mut self, n: &str, span: Span) -> Ty {
+        if self.makes_capability(n, span) {
+            return Ty::Unknown;
+        }
         if let Some(hint) = self.only_a_type(n) {
             self.undefined(UNDEFINED_VARIABLE, "variable `{}`", n, span, None, std::iter::empty(), Some(hint));
             return Ty::Unknown;
@@ -1796,7 +1819,13 @@ impl<'w> Checker<'w> {
                 }
                 self.diverged = true;
             }
-            Stmt::Expr(e) => drop(self.infer(e)),
+            Stmt::Expr(e) => {
+                let t = self.infer(e);
+                if let Ty::Result(..) = self.shallow(&t) {
+                    let hint = "hand it on with `?`, look at it with `match`, or write `let _ = ..;` if it does not matter";
+                    self.report(LOST_ERROR, format!("nobody looks at this `{}`: an error in it would be lost", self.deep(&t)), e.span, hint);
+                }
+            }
         }
     }
 
@@ -3382,9 +3411,12 @@ impl<'w> Checker<'w> {
                 if let Some(r) = rest {
                     self.infer(r);
                 }
-                if !is_known_type(name, &self.tps, &w.names) && !w.from_outside(name) {
+                if self.makes_capability(name, span) {
+                } else if !is_known_type(name, &self.tps, &w.names) && !w.from_outside(name) {
                     let at = Span::new(span.start, span.start + name.len());
                     self.undefined_type(name, span, Some(at));
+                } else if let Some(hint) = self.only_a_type(name) {
+                    self.report(MISSING_FIELD, format!("a `{}` cannot be written field by field", name), span, hint);
                 }
                 return Ty::Unknown;
             }
@@ -4084,7 +4116,7 @@ pub fn h36(s: str, b: []u8) u32? {
             (Can::Key, "Ord"),
             (Can::Item, "Copy"),
         ];
-        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
+        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\nconst fn __smp_in_test() -> bool {{ false }}\nconst fn __smp_is_program() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
         for (i, (_, bound)) in traits.iter().enumerate() {
             code.push_str(&format!("\nfn __can{}<T: {}>() {{}}", i, bound));
         }

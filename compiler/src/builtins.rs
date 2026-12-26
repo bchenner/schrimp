@@ -17,6 +17,10 @@
 //! Rust string needs a call written by hand there. `scripts/fuzz-check-rustc.mjs --methods` calls every
 //! method on every kind of receiver, and `smp query methods` prints the list that SPEC.md has.
 
+/// The runtime types that let a program do something outside of its own numbers. Only `main`, a `test` and the
+/// host have one to give, see `capabilities.rs`.
+pub const CAPABILITIES: &[&str] = &["Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
+
 /// Where a function may be called.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
@@ -118,6 +122,8 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn buggify() bool", "fn buggify(tag: str) bool", "fn dst_fault() bool", "fn dst_fault(tag: str) bool",
         "fn dst_clock() Clock", "fn dst_rng() Rng", "fn dst_io() Io", "fn dst_cpu() CpuPool", "fn dst_gpu() Gpu",
         "fn dst_seed() u64",
+        "fn dst_fs() Fs", "fn dst_disk_room(bytes: usize)",
+        "fn dst_args(args: []str)", "fn dst_input(text: str)", "fn dst_output() str", "fn dst_errors() str",
     ]),
     group("CPU threads", &[
         "fn cpu_scope[R](cpu: CpuPool, body: Fn[SmpCpuScope, R]) R",
@@ -446,6 +452,17 @@ pub const METHODS: &[Methods] = &[
     on("Io", &[
         "fn sleep_ms(dt: u64)", "fn send(chan: str, msg: str) bool", "fn recv(chan: str, timeout_ms: u64) str!str",
         "fn spawn[T](body: Fn[T]) Task[T]", "fn join[T](t: Task[T]) T",
+        "fn args() Vec[str]", "fn read_line() str?!str", "fn read_all() str!str",
+        "fn print(text: str)", "fn println(text: str)", "fn eprint(text: str)", "fn eprintln(text: str)",
+    ]),
+    on("Fs", &[
+        "fn read_text(path: str) str!str", "fn read_bytes(path: str) Vec[u8]!str",
+        "fn read_part(path: str, from: u64, most: usize) Vec[u8]!str",
+        "fn write_text(path: str, text: str) void!str", "fn write_bytes(path: str, data: []u8) void!str",
+        "fn append_text(path: str, text: str) void!str", "fn append_bytes(path: str, data: []u8) void!str",
+        "fn exists(path: str) bool", "fn is_dir(path: str) bool", "fn is_link(path: str) bool",
+        "fn size(path: str) u64!str", "fn modified_ms(path: str) u64!str", "fn list(path: str) Vec[str]!str",
+        "fn make_dir(path: str) void!str", "fn delete(path: str) void!str", "fn rename(from: str, to: str) void!str",
     ]),
     on("Task[T]", &["fn join() T"]),
     on("SmpScopeHandle[T]", &["fn join() T"]),
@@ -833,7 +850,8 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
         "Option" | "Result" => method == "expect",
         "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
         "Vec" | "[]" => matches!(method, "contains" | "binary_search" | "join"),
-        "Io" => method == "send" || (method == "recv" && i == 0),
+        "Io" => matches!(method, "send" | "print" | "println" | "eprint" | "eprintln") || (method == "recv" && i == 0),
+        "Fs" => !(method == "read_part" && i > 0),
         _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
     }
 }
@@ -845,7 +863,7 @@ pub fn lends_to_closure(on: &str, method: &str) -> bool {
 
 /// Functions that only look at their arguments.
 pub fn reads_args(name: &str) -> bool {
-    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault")
+    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input")
 }
 
 /// Functions that only look at their first argument.
@@ -860,14 +878,14 @@ pub fn is_number_type(name: &str) -> bool {
 /// Whether a value of a runtime type copies by itself. `None`: not known.
 pub fn copies(name: &str) -> Option<bool> {
     const COPY: &[&str] = &[
-        "Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io", "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
+        "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
         "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf", "SinCos",
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",
         "GpuGraphBuilder", "GpuGraph", "JsonVal",
     ];
-    if COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
+    if CAPABILITIES.contains(&name) || COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
         Some(true)
     } else {
         OWN.contains(&name).then_some(false)

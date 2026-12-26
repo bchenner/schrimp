@@ -27,7 +27,7 @@ use crate::loop_sums::{SumPlan, change_of, plan_sums};
 use crate::narrow_math::{MANY, NarrowInput, narrow_body};
 use crate::narrow_sums::{NarrowPlan, SHORT, plan_narrow};
 use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
-use crate::prelude_parts::{idents, prelude_for, without_dst};
+use crate::prelude_parts::{answered, idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
 use crate::sources::Sources;
@@ -367,6 +367,20 @@ pub fn py_ctype(ty: &TypeExpr) -> Option<(String, bool)> {
         }
         _ => None,
     }
+}
+
+/// Rust's own `main`: gives the capabilities, and turns the result into an exit code.
+fn call_of_main(sig: &FnSig) -> String {
+    let caps: Vec<String> = sig.params.iter().map(|p| p.ty.format()).collect();
+    let call = format!("smp_user::main({})", caps.join(", "));
+    let run = match &sig.ret {
+        TypeExpr::Void => call,
+        TypeExpr::Result(ok, _) if **ok == TypeExpr::Void => format!("if let Err(e) = {} {{ __smp_failed(&e) }}", call),
+        TypeExpr::Result(..) => format!("match {} {{ Ok(code) => __smp_exit(code), Err(e) => __smp_failed(&e) }}", call),
+        _ => format!("__smp_exit({})", call),
+    };
+    let seed = if caps.iter().any(|c| c == "Rng") { "__smp_seed_from_system(); " } else { "" };
+    format!("fn main() {{ {}{} }}", seed, run)
 }
 
 /// `path/to/my-kernels.smp` becomes `__smp_my_kernels`, so two generated modules can share a scope.
@@ -763,8 +777,12 @@ impl RustGen {
         } else {
             "const fn __smp_dst_on() -> bool { false }\n"
         };
-        let prelude = format!("{}{}", dst_on, if is_test { CORE_RUNTIME_PRELUDE.into() } else { without_dst(CORE_RUNTIME_PRELUDE) });
-        let mut runtime = prelude_for(&prelude, &format!("{}\n{}", user, ffi));
+        let prelude = answered(CORE_RUNTIME_PRELUDE, "__smp_in_test()", is_test);
+        let program = format!("const fn __smp_is_program() -> bool {{ {} }}\n", self.kind == EmitKind::NativeExe);
+        let prelude = format!("{}{}{}", dst_on, program, if is_test { prelude } else { without_dst(&prelude) });
+        let main = prog.items.iter().find_map(|i| if let Item::Fn(f) = i { (f.sig.name == "main").then_some(&f.sig) } else { None });
+        let main = main.filter(|_| self.kind == EmitKind::NativeExe).map_or(String::new(), call_of_main);
+        let mut runtime = prelude_for(&prelude, &format!("{}\n{}\n{}", user, ffi, main));
         if matches!(self.kind, EmitKind::Wasm | EmitKind::Cdylib) {
             runtime.push_str(FFI_ALLOCATOR);
         }
@@ -791,20 +809,8 @@ impl RustGen {
                 self.emit_reexports(prog, name, &runtime);
             }
             None if is_test => self.line("fn main() { smp_user::__smp_run_tests() }"),
-            None => {
-                for item in &prog.items {
-                    if let Item::Fn(f) = item {
-                        if f.sig.name == "main" && matches!(self.kind, EmitKind::NativeExe) {
-                            let ret = match f.sig.ret {
-                                TypeExpr::Void => String::new(),
-                                _ => format!(" -> {}", rust_type(&f.sig.ret, ParamMode::Move)),
-                            };
-                            let caps: Vec<String> = f.sig.params.iter().map(|p| format!("{}::default()", p.ty.format())).collect();
-                            self.line(&format!("fn main(){} {{ smp_user::main({}) }}", ret, caps.join(", ")));
-                        }
-                    }
-                }
-            }
+            None if !main.is_empty() => self.line(&main),
+            None => {}
         }
     }
 
@@ -1453,6 +1459,8 @@ impl RustGen {
             self.indent -= 1;
             self.line("}");
         }
+        // The memory of what a test gave its program belongs to no test.
+        let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
         self.line("pub fn __smp_run_tests() {");
         self.indent += 1;
         // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines
@@ -1481,7 +1489,7 @@ impl RustGen {
                 t.name
             ));
             self.line("let us = t0.elapsed().as_micros();");
-            self.line("if let Ok(mut q) = __smp_io_q().lock() { q.clear(); q.shrink_to_fit(); }");
+            self.line(&format!("{}if let Ok(mut q) = __smp_io_q().lock() {{ q.clear(); q.shrink_to_fit(); }}", world));
             self.line("let leak_allocs = (SCHRIMP_LIVE_ALLOCS.load(std::sync::atomic::Ordering::Relaxed) - allocs_before).max(0);");
             self.line("let leak_bytes = (SCHRIMP_LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed) - bytes_before).max(0);");
             self.line("match res {");
@@ -2660,8 +2668,12 @@ impl RustGen {
                         return format!("schrimp_assert({}, &{})", a0, msg);
                     }
                     if built_in == "print" || built_in == "println" {
-                        let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "\"\"".to_string());
-                        return format!("println!(\"{{:?}}\", {})", a0);
+                        return match args.first().map(|a| &a.expr) {
+                            None if built_in == "print" => "()".to_string(),
+                            None => "println!()".to_string(),
+                            Some(x) if *self.ty(x) == Ty::Str => format!("{}!(\"{{}}\", {})", built_in, self.text(x)),
+                            Some(x) => format!("{}!(\"{{:?}}\", {})", built_in, self.expr_str(x)),
+                        };
                     }
                     if built_in == "copy" && args.len() == 1 {
                         // A slice gives an owned `Vec`; everything else gives its own type.
@@ -3748,7 +3760,7 @@ fn rust_type_in_scope(ty: &TypeExpr, mode: ParamMode, type_params: &HashSet<Stri
                 ParamMode::Read
                     if !is_copy_value_type(ty)
                         && !is_tp
-                        && !matches!(name.as_str(), "Io" | "Fs" | "Net" | "Clock" | "Rng" | "Gpu" | "CpuPool") =>
+                        && !builtins::CAPABILITIES.contains(&name.as_str()) =>
                 {
                     format!("&{}", mapped)
                 }
