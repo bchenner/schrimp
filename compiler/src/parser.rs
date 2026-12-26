@@ -26,6 +26,11 @@ pub struct ForEach<'a> {
     pub body: &'a Block,
 }
 
+/// `xs[__at_x]`
+pub fn is_loop_item(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Index(_, at) if matches!(&at.kind, ExprKind::Ident(n) if n.starts_with(EACH_AT)))
+}
+
 pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
     match st {
         Stmt::ForRange { lanes, var, end, invariants, body, .. } => match &end.kind {
@@ -1171,6 +1176,10 @@ impl Parser {
 
     fn parse_for(&mut self, lanes: Option<Span>) -> Stmt {
         let start = self.expect(&TokenKind::For, "`for`");
+        if self.at(&TokenKind::Mut) {
+            let hint = "leave `mut` out. To change the list, go over its indexes: `for i in 0..xs.len { xs[i] = .. }`";
+            self.fail(Diagnostic::error("SYN001", "the variable of a `for` loop cannot be `mut`", self.peek().span, hint));
+        }
         let (var, var_span) = self.expect_ident();
         let in_span = self.expect(&TokenKind::In, "`in`");
         let first = self.parse_expr(false);

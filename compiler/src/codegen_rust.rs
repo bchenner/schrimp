@@ -1584,7 +1584,14 @@ impl RustGen {
                     Some(t) => matches!(t, TypeExpr::Slice(_)),
                     None => matches!(self.ty(value), Ty::Slice(_)) || self.facts.is_lent_vec(&self.current_fn_name, value.span),
                 };
-                let val_str = if takes_over { from.to_string() } else { self.expr_str(value) };
+                let is_item = self.facts.is_lent_item(&self.current_fn_name, value.span);
+                let val_str = if takes_over {
+                    from.to_string()
+                } else if is_item {
+                    format!("&{}", self.expr_str(value))
+                } else {
+                    self.expr_str(value)
+                };
                 // Calling a closure that changes something needs a `mut` name.
                 let mut_kw = if matches!(value.kind, ExprKind::Closure { .. }) { "mut " } else { mut_kw };
                 self.line(&format!("let {}{}{} = {};", mut_kw, name, ty_str, val_str));
@@ -1596,7 +1603,7 @@ impl RustGen {
                     _ => false,
                 };
                 self.names.hide(name);
-                if same_ref {
+                if same_ref || is_item {
                     self.names.refs.insert(name.clone());
                 }
                 if takes_over {
@@ -1605,7 +1612,7 @@ impl RustGen {
                 if is_slice {
                     self.names.slice_params.insert(name.clone());
                 }
-                if is_part || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
+                if is_part || (is_item && matches!(self.ty(value), Ty::Vec(_) | Ty::Array(..))) || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
                     self.names.arrays.insert(name.clone());
                 }
                 if let Some(rank) = rank {

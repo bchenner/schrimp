@@ -666,8 +666,9 @@ class Fn {
       case 'str': return [
         () => `(${this.text()} + ${this.text()})`,
         () => `(${this.value(R.pick(INTS))}).to_string()`,
-        () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['to_uppercase', 'to_lowercase', 'trim'])}()`,
-        () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.replace(${this.text()}, ${this.text()})`,
+        () => this.textPart(),
+        () => `${this.someText()}.${R.pick(['to_uppercase', 'to_lowercase', 'trim'])}()`,
+        () => `${this.someText()}.replace(${this.text()}, ${this.text()})`,
         () => `${this.use(this.placeToRead(listOf(STR)), 'read')}.join(${this.text()})`,
       ];
       case 'vec3': return [
@@ -716,7 +717,7 @@ class Fn {
           () => this.inArena(t.of, (id) => `get(${id})`),
           () => `${this.result((x) => x.of === t.of)[0]}.ok()`,
           () => `${this.result((x) => x.err === t.of)[0]}.err()`,
-          () => { if (t.of !== STR) throw new Stuck(); return `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['strip_prefix', 'strip_suffix'])}(${this.text()})`; },
+          () => { if (t.of !== STR) throw new Stuck(); return `${this.someText()}.${R.pick(['strip_prefix', 'strip_suffix'])}(${this.text()})`; },
           () => {
             const p = this.placeToRead((x) => x.k === 'map' && x.val === t.of);
             return `${this.use(p, 'read')}.get(${this.keyFor(p.t.key)})`;
@@ -750,7 +751,16 @@ class Fn {
 
   /// Text that is only read.
   text() {
-    return this.oneOf([() => this.use(this.placeToRead((x) => x === STR), 'read'), () => this.leaf(STR), () => this.expr(STR, 0)]);
+    return this.oneOf([() => this.someText(), () => this.leaf(STR), () => this.expr(STR, 0)]);
+  }
+
+  /// A variable with a text, or a part of one.
+  someText() { return this.R.chance(0.3) ? this.textPart() : this.use(this.placeToRead((x) => x === STR), 'read'); }
+
+  textPart() {
+    const text = this.use(this.placeToRead((x) => x === STR), 'read');
+    const [a, b] = [this.index(), this.index()];
+    return `${text}[${this.R.pick([`${a}..${b}`, `${a}..`, `..${b}`, `${a}..=${b}`, `${a}..${text}.len`, '..'])}]`;
   }
 
   cond(d) {
@@ -775,7 +785,7 @@ class Fn {
         return this.p.ordered(p.t.of) && R.chance(0.5) ? `${xs}.is_sorted()` : `${xs}.${R.pick(['starts_with', 'ends_with'])}(${this.borrowed(slice(p.t.of))})`;
       },
       () => `${this.use(this.placeToRead((x) => isList(x) || x === STR), 'read')}.is_empty()`,
-      () => `${this.use(this.placeToRead((x) => x === STR), 'read')}.${R.pick(['contains', 'starts_with', 'ends_with'])}(${this.text()})`,
+      () => `${this.someText()}.${R.pick(['contains', 'starts_with', 'ends_with'])}(${this.text()})`,
       () => {
         const p = this.placeToRead((x) => isList(x) && this.p.equals(x.of));
         return `${this.use(p, 'read')}.contains(${this.oneOf([() => this.use(this.placeToRead((x) => x === p.t.of), 'read')], () => this.leaf(p.t.of))})`;
@@ -1223,29 +1233,33 @@ class Fn {
     ]);
   }
 
-  /// `for x in xs`. It reads `xs` in every round, but a part or a row of a list is found once and lent to the end.
+  /// `for x in xs`. It reads `xs` in every round, but a part or a row of a list is found once and lent to the end. So
+  /// is a list whose elements do not copy: the loop only looks at them.
   eachHead(name) {
     const { R } = this;
-    const copied = (t) => isList(t) && this.copies(t.of);
+    const looks = R.chance(0.35);
+    const fits = (t) => isList(t) && this.copies(t.of) !== looks;
     let part = R.chance(0.3);
     let row = false;
     const inPlace = () => {
-      const p = this.placeToRead(copied);
+      const p = this.placeToRead(fits);
       row = p.path.includes('[') && p.t.k !== 'array';
       return [this.use(p, 'read'), p.t.of, [p.root, ...p.root.roots]];
     };
     const [text, of, roots = []] = this.oneOf([
       inPlace, inPlace,
-      () => { const c = R.pick(this.p.consts.filter((x) => copied(x.t))); return [c.name, c.t.of]; },
+      () => { const c = R.pick(this.p.consts.filter((x) => fits(x.t))); return [c.name, c.t.of]; },
       () => {
-        const of = this.p.copyType(1);
+        const of = looks ? R.pick([STR, STR, vec(U32), vec(STR), type('Item', 'struct')]) : this.p.copyType(1);
         if (of.k === 'array') throw new Stuck();
+        if (looks) return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `copy(${this.part(slice(of))})`])(), of, null];
         return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `${this.chain(of)}.collect()`])(), of, null];
       },
     ]);
     part &&= roots !== null;
-    if (roots && (part || row)) this.bind({ name: '', t: slice(of), roots: new Set(roots) });
-    return { name, head: `for ${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: of.k !== 'slice', roots: new Set(of.k === 'slice' ? roots : []) } };
+    if (roots && (part || row || looks)) this.bind({ name: '', t: slice(of), roots: new Set(roots) });
+    const lent = looks || of.k === 'slice';
+    return { name, head: `for ${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: !lent, roots: new Set(lent ? roots ?? [] : []) } };
   }
 
   matchStmt(d) {
@@ -1345,6 +1359,8 @@ class Fn {
       ['OWN003', () => `${whole((v) => !v.mut && v.t.k === 'vec').name}.clear();`],
       ['OWN007', () => `let zz1 = same(${whole((v) => v.kind === 'param' && !v.own && !this.copies(v.t)).name});`],
       ['OWN007', () => `let zz1 = ${whole((v) => (v.t.k === 'vec' || v.t.k === 'slice') && !this.copies(v.t.of)).name}[0];`],
+      ['OWN007', () => `for zz1 in ${whole((v) => (v.t.k === 'vec' || v.t.k === 'slice') && !this.copies(v.t.of)).name} { let zz2 = same(zz1); }`],
+      ['OWN008', () => { const v = whole((x) => x.mut && x.t.k === 'vec' && !this.copies(x.t.of)).name; return `for zz1 in ${v} { ${v}.clear(); }`; }],
       ['OWN008', () => { const v = whole((x) => x.mut && x.t.k === 'vec').name; return `let zz1 = ${v}[0..]; ${v}.clear(); let zz2 = zz1.len;`; }],
       ['OWN008', () => { const v = whole((x) => x.mut && x.t.k === 'slice' && x.t.of.k === 'int').name; return `let zz1 = ${v}[0..2]; ${v}[0] = 1; let zz2 = zz1[0];`; }],
       ['OWN009', () => 'let mut zz1: []u32 = [1]; { let zz2: Vec[u32] = vec_filled(1, 2); zz1 = zz2[0..]; } let zz3 = zz1.len;'],

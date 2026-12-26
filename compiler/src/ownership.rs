@@ -16,7 +16,7 @@ use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, ve
 use crate::builtins::{self, SelfUse};
 use crate::check::copies_implicitly;
 use crate::codegen_rust::{is_copy_value_type, parse_swizzle_lanes, returned_slice_has_owner};
-use crate::parser::EACH_AT;
+use crate::parser::{EACH_IN, for_each, is_loop_item};
 use crate::span::{Applicability, Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, closure_block};
 
@@ -25,6 +25,11 @@ const NOT_MUT: &str = "OWN003";
 const BORROWED: &str = "OWN007";
 const IN_USE: &str = "OWN008";
 const OUTLIVES: &str = "OWN009";
+
+/// What to do instead of a change of `x` in `for x in xs`.
+pub fn item_reads(x: &str) -> String {
+    format!("`for` only looks at the element: change `xs[i]` in `for i in 0..xs.len {{ .. }}`, or a value of your own: `let mut own = copy({});`", x)
+}
 
 /// Byte range of a match arm.
 pub type ArmSpan = (usize, usize);
@@ -37,6 +42,8 @@ pub struct Ownership {
     pub ref_arms: HashMap<String, HashSet<ArmSpan>>,
     /// The closures without parameters that take what they use: `move ||` in Rust.
     pub taking: HashMap<String, HashSet<ArmSpan>>,
+    /// The elements that a loop `for x in xs` only looks at: `x` is a reference in Rust.
+    pub lent_items: HashMap<String, HashSet<ArmSpan>>,
     /// Arguments that a `move` parameter gets a copy of: the value copies, and the call does not say `move`.
     pub copied: HashSet<ArmSpan>,
 }
@@ -105,6 +112,7 @@ pub fn check_ownership(prog: &Program, types: &TypeInfo) -> Ownership {
         }
         out.copied.extend(b.copied);
         out.ref_arms.insert(name.clone(), b.ref_arms);
+        out.lent_items.insert(name.clone(), b.lent_items);
         out.taking.insert(name, b.taking);
     }
     out
@@ -125,7 +133,7 @@ type LoanId = usize;
 enum Holder {
     /// The variable is the value.
     Own,
-    /// `&T` in Rust: a read parameter, or a slice.
+    /// `&T` in Rust: a read parameter, a slice, or an element that a loop looks at.
     Ref,
     /// `&mut T` in Rust: a `mut` parameter.
     MutRef,
@@ -143,6 +151,8 @@ enum Origin {
     Pattern,
     /// The variable of a `for` loop.
     Loop,
+    /// The `x` of `for x in xs` where the elements do not copy by themselves.
+    Item,
 }
 
 #[derive(Clone)]
@@ -215,7 +225,17 @@ struct Loan {
     place: Place,
     is_mut: bool,
     span: Span,
-    by_closure: bool,
+    by: By,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    /// Whoever called the function: what a parameter stands for.
+    Caller,
+    Slice,
+    Closure,
+    /// `for x in xs`, until its last round.
+    Loop,
 }
 
 /// What a value borrows: a loan of its own, or whatever a variable holds.
@@ -237,6 +257,8 @@ enum Act {
     Use(LocalId),
     Dead(LocalId),
     Return(Vec<Src>, Span),
+    /// A job gets these: one that ends with its `cpu_scope` (`in_scope`), or one that may outlast the function.
+    Spawn { srcs: Vec<Src>, span: Span, in_scope: bool },
 }
 
 #[derive(Clone, Default)]
@@ -269,6 +291,7 @@ struct Body<'a> {
     temps: Vec<LocalId>,
     diags: Vec<Diagnostic>,
     ref_arms: HashSet<ArmSpan>,
+    lent_items: HashSet<ArmSpan>,
     /// Arms that take the value.
     value_arms: HashSet<ArmSpan>,
     /// Bindings of `ref` arms whose value was taken, with the loans they would need.
@@ -336,7 +359,7 @@ impl State {
 
     fn step(&mut self, act: &Act) {
         match act {
-            Act::Read(..) | Act::Use(_) | Act::Return(..) => {}
+            Act::Read(..) | Act::Use(_) | Act::Return(..) | Act::Spawn { .. } => {}
             Act::Borrow(l) => drop(self.issued.insert(*l)),
             Act::Move(p, span, how) => drop(self.moved.insert((p.local, p.path.clone()), (*span, *how))),
             Act::Write(p, _) => self.moved.retain(|(l, path), _| *l != p.local || !path.starts_with(&p.path)),
@@ -377,7 +400,7 @@ fn live_before(live: &mut BTreeSet<LocalId>, act: &Act) {
             srcs_of(live, srcs);
         }
         Act::Dead(l) => drop(live.remove(l)),
-        Act::Return(srcs, _) => srcs_of(live, srcs),
+        Act::Return(srcs, _) | Act::Spawn { srcs, .. } => srcs_of(live, srcs),
     }
 }
 
@@ -397,6 +420,7 @@ impl<'a> Body<'a> {
             temps: Vec::new(),
             diags: Vec::new(),
             ref_arms: HashSet::new(),
+            lent_items: HashSet::new(),
             value_arms: HashSet::new(),
             taken: HashSet::new(),
             may_take: HashSet::new(),
@@ -573,6 +597,10 @@ impl<'a> Body<'a> {
                 let is_mut = !matches!(p.mode, ParamMode::Read | ParamMode::Cap);
                 let id = self.local(&p.name, holder, Origin::Param, is_mut, p.span);
                 self.bind(&p.name, id);
+                if matches!(holder, Holder::Ref | Holder::MutRef) {
+                    let lent = self.loan(Place { local: id, path: Vec::new() }, false, p.span, By::Caller);
+                    self.act(Act::Hold { local: id, srcs: vec![lent], add: false });
+                }
             }
         }
         // check.rs reports a returned slice that no parameter can own.
@@ -698,10 +726,17 @@ impl<'a> Body<'a> {
             Stmt::ForRange { var, start, end, body, .. } => {
                 self.value(start, "");
                 self.value(end, "");
+                self.scopes.push(Vec::new());
+                if let Some(each) = for_each(st).filter(|each| self.only_looks(each.body)) {
+                    let srcs = self.borrow(each.list);
+                    self.lent_to_loop(&srcs);
+                    let list = self.local("", Holder::Own, Origin::Temp, false, each.list.span);
+                    self.act(Act::Hold { local: list, srcs, add: false });
+                    self.bind(&held_for(var), list);
+                }
                 self.end_statement();
                 let from = self.at;
                 let head = self.after(from);
-                self.scopes.push(Vec::new());
                 let v = self.local(var, Holder::Own, Origin::Loop, false, start.span);
                 self.bind(var, v);
                 self.loop_body(head, head, body);
@@ -765,11 +800,8 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        if matches!(&value.kind, ExprKind::Index(_, i) if matches!(&i.kind, ExprKind::Ident(at) if at.starts_with(EACH_AT))) && self.copies(&ty) == Some(false) {
-            self.element_of_loop(value, name, &ty);
-            let id = self.local(name, Holder::Open, Origin::Let, is_mut, name_span);
-            self.bind(name, id);
-            return;
+        if is_loop_item(value) && self.copies(&ty) == Some(false) {
+            return self.loop_item(value, name, name_span);
         }
         if matches!(value.kind, ExprKind::Closure { .. }) && !self.passed_on.contains(name) {
             self.staying.insert((value.span.start, value.span.end));
@@ -789,12 +821,17 @@ impl<'a> Body<'a> {
             .filter(|l| self.locals[*l].origin == Origin::Temp)
             .collect();
         self.temps.retain(|t| !kept.contains(t));
+        let of_loop = name.starts_with(EACH_IN);
+        if of_loop {
+            self.lent_to_loop(&srcs);
+        }
         let closure = match &value.kind {
             ExprKind::Closure { .. } => self.locals.last().and_then(|l| l.closure),
             _ => None,
         };
-        let id = self.local(name, holder, Origin::Let, is_mut, name_span);
-        self.locals[id].add_mut = (!is_mut).then_some(name_span.start);
+        let origin = if of_loop { Origin::Temp } else if is_loop_item(value) { Origin::Item } else { Origin::Let };
+        let id = self.local(name, holder, origin, is_mut, name_span);
+        self.locals[id].add_mut = (!is_mut && origin == Origin::Let).then_some(name_span.start);
         self.locals[id].closure = closure;
         self.locals[id].is_slice = matches!(ty, Ty::Slice(_));
         self.locals[id].same_as = same_as;
@@ -805,16 +842,34 @@ impl<'a> Body<'a> {
         self.bind(name, id);
     }
 
-    /// `for x in xs` over a list of values that do not copy by themselves.
-    fn element_of_loop(&mut self, element: &Expr, name: &str, ty: &Ty) {
-        let ExprKind::Index(list, _) = &element.kind else { return };
-        let Some(p) = self.place(list) else { return };
-        let shown = if matches!(list.kind, ExprKind::Ident(_) | ExprKind::Field(..)) && !self.show(&p).starts_with("__") { self.show(&p) } else { "xs".to_string() };
-        self.act(Act::Read(p, list.span));
-        if self.nodes[self.at].reached {
-            let msg = format!("cannot take each `{}` out of its list: a `{}` does not copy by itself", name, ty);
-            let label = self.or_mark(ty, format!("go over the indexes: `for i in 0..{}.len {{ .. {}[i] .. }}`, with `copy({}[i])` where you need a value", shown, shown, shown));
-            self.report(BORROWED, element.span, msg, label, None);
+    /// The body of `for x in xs`: whether `x` is only a look at the element, because it does not copy by itself.
+    fn only_looks(&self, body: &Block) -> bool {
+        let ty = match body.stmts.first() {
+            Some(Stmt::Let { name_span, .. }) => self.facts.types.get(&(name_span.start, name_span.end)),
+            _ => None,
+        };
+        ty.is_some_and(|t| self.copies(t) == Some(false))
+    }
+
+    /// `x` of `for x in xs`, as a read parameter is. The loop needs its list in every round.
+    fn loop_item(&mut self, element: &Expr, name: &str, name_span: Span) {
+        let srcs = self.borrow(element);
+        let id = self.local(name, Holder::Ref, Origin::Item, false, name_span);
+        self.act(Act::Hold { local: id, srcs, add: false });
+        if let ExprKind::Index(_, at) = &element.kind {
+            if let Some(list) = place_root(at).and_then(|at| self.find(&held_for(at))) {
+                self.act(Act::Use(list));
+            }
+        }
+        self.bind(name, id);
+        self.lent_items.insert((element.span.start, element.span.end));
+    }
+
+    fn lent_to_loop(&mut self, srcs: &[Src]) {
+        for s in srcs {
+            if let Src::Loan(l) = s {
+                self.loans[*l].by = By::Loop;
+            }
         }
     }
 
@@ -915,11 +970,12 @@ impl<'a> Body<'a> {
         let msg = format!("cannot change `{}`: `{}` is not `mut`", self.show(p), l.name);
         let label = match (l.holder, l.origin) {
             (Holder::Ref, Origin::Param) => format!("`{}` is a read parameter: declare it `mut {}`", l.name, l.name),
-            (Holder::Ref, Origin::Let) if !l.is_slice => format!("`{}` is another name for a read parameter: write `copy(..)` in its `let`", l.name),
+            (Holder::Ref, Origin::Let) if !l.is_slice => format!("`{}` is another name for something that is only borrowed: write `copy(..)` in its `let`", l.name),
+            (_, Origin::Item) if !l.is_slice => item_reads(&l.name),
             (Holder::Ref, _) => format!("`{}` only reads: change the value it was made from, as in `f(mut xs[a..b])`", l.name),
             (_, Origin::Param) => format!("declare the parameter `mut {}`, or `move {}` to change your own", l.name, l.name),
             (_, Origin::Temp) => "the value has no name".to_string(),
-            (_, Origin::Pattern | Origin::Loop) => format!("the name only reads: write `let mut x = {};` first", l.name),
+            (_, Origin::Pattern | Origin::Loop | Origin::Item) => format!("the name only reads: write `let mut x = {};` first", l.name),
             (_, Origin::Let) => "declare it with `let mut`".to_string(),
         };
         if !self.reported.insert((NOT_MUT.to_string(), span.start)) {
@@ -974,6 +1030,7 @@ impl<'a> Body<'a> {
                 format!("cannot take `{}` out of the read parameter `{}`", shown, l.name),
                 format!("write `copy({})`, or declare the parameter `move {}`", shown, l.name),
             ),
+            (Holder::Ref, Origin::Item) => (format!("cannot take `{}`: the loop only looks at the elements of its list", shown), format!("write `copy({})`", shown)),
             (Holder::MutRef, _) => (
                 format!("cannot take `{}`: a `mut` parameter must keep a value", shown),
                 format!("write `copy({})`, or put another value in its place first", shown),
@@ -988,8 +1045,8 @@ impl<'a> Body<'a> {
         }
     }
 
-    fn loan(&mut self, place: Place, is_mut: bool, span: Span) -> Src {
-        self.loans.push(Loan { place, is_mut, span, by_closure: false });
+    fn loan(&mut self, place: Place, is_mut: bool, span: Span, by: By) -> Src {
+        self.loans.push(Loan { place, is_mut, span, by });
         let id = self.loans.len() - 1;
         self.act(Act::Borrow(id));
         Src::Loan(id)
@@ -1013,7 +1070,7 @@ impl<'a> Body<'a> {
                 self.act(Act::Read(p, span));
                 Vec::new()
             }
-            Holder::Own | Holder::MutRef => vec![self.loan(p, false, span), Src::Of(local)],
+            Holder::Own | Holder::MutRef => vec![self.loan(p, false, span, By::Slice), Src::Of(local)],
         }
     }
 
@@ -1037,7 +1094,7 @@ impl<'a> Body<'a> {
             self.act(Act::Read(p.clone(), e.span));
             return (Vec::new(), Some(p));
         }
-        (vec![self.loan(p.clone(), true, e.span), Src::Of(p.local)], Some(p))
+        (vec![self.loan(p.clone(), true, e.span, By::Slice), Src::Of(p.local)], Some(p))
     }
 
     fn slice_ends(&mut self, args: &[SliceArg]) {
@@ -1076,7 +1133,7 @@ impl<'a> Body<'a> {
                 let l = &self.locals[local];
                 if l.holder == Holder::MutRef && p.path.is_empty() && matches!(ty, Ty::Slice(_)) {
                     // Codegen writes `&*xs`.
-                    return vec![self.loan(p, false, e.span), Src::Of(local)];
+                    return vec![self.loan(p, false, e.span, By::Slice), Src::Of(local)];
                 }
                 if l.closure.is_some_and(|c| c.once || c.changes) {
                     self.act(Act::Move(p, e.span, how));
@@ -1098,7 +1155,9 @@ impl<'a> Body<'a> {
             ExprKind::MethodCall { receiver, method, args } => self.method(receiver, method, args, e),
             ExprKind::SliceIndex { base, args } => {
                 let srcs = self.borrow(base);
+                let held = self.temp(srcs.clone(), base.span);
                 self.slice_ends(args);
+                self.act(Act::Use(held));
                 if Self::may_borrow(&self.ty(e)) { srcs } else { Vec::new() }
             }
             ExprKind::StructLit { fields, rest, .. } => {
@@ -1366,7 +1425,7 @@ impl<'a> Body<'a> {
             match self.locals[f].closure {
                 Some(c) if c.once => self.act(Act::Move(place, callee.span, "the closure uses up what it took, so it runs only once")),
                 Some(c) if c.changes => {
-                    let l = self.loan(place, true, callee.span);
+                    let l = self.loan(place, true, callee.span, By::Slice);
                     let t = self.temp(vec![l, Src::Of(f)], callee.span);
                     self.act(Act::Use(t));
                 }
@@ -1481,6 +1540,9 @@ impl<'a> Body<'a> {
             }
         }
         let held: Vec<Src> = held.into_iter().map(Src::Of).collect();
+        if let ("Io" | "SmpCpuScope", "spawn") = (class, method) {
+            self.act(Act::Spawn { srcs: held.clone(), span: e.span, in_scope: class == "SmpCpuScope" });
+        }
         let (is_step, on_step) = (matches!(ret, Ty::Iter(_)), matches!(on, Ty::Iter(_)));
         let given = |c: &Self, srcs: Vec<Src>| -> Vec<Src> {
             let stays = |s: &Src| is_step || !matches!(s, Src::Of(h) if c.chain_only.contains(h));
@@ -1490,7 +1552,7 @@ impl<'a> Body<'a> {
             self.act(Act::Use(t));
             // `f()[..]` borrows from a value that is gone after the statement, and so does `f().iter()`.
             let borrows = matches!(method, "as_slice" | "as_mut_slice" | "as_bytes") || (is_step && !on_step);
-            let own = if borrows { vec![self.loan(Place { local: t, path: Vec::new() }, false, receiver.span)] } else { Vec::new() };
+            let own = if borrows { vec![self.loan(Place { local: t, path: Vec::new() }, false, receiver.span, By::Slice)] } else { Vec::new() };
             // Every step of a chain keeps what the steps before it borrow.
             let before = if on_step { srcs } else { vec![Src::Of(t)] };
             return given(self, own.into_iter().chain(before).chain(held).collect());
@@ -1637,6 +1699,7 @@ impl<'a> Body<'a> {
                 }
                 Holder::MutRef if takes_all => {
                     self.act(Act::Move(Place { local: p.local, path: Vec::new() }, *span, "a closure that is passed on takes all it uses"));
+                    srcs.push(Src::Of(p.local));
                 }
                 Holder::Own if takes_all => {
                     // A number copies; the type of the part tells, and it is known only at its use.
@@ -1648,10 +1711,7 @@ impl<'a> Body<'a> {
                     srcs.push(Src::Of(p.local));
                 }
                 _ => {
-                    srcs.push(self.loan(place, is_mut, *span));
-                    if let Some(l) = self.loans.last_mut() {
-                        l.by_closure = true;
-                    }
+                    srcs.push(self.loan(place, is_mut, *span, By::Closure));
                     srcs.push(Src::Of(p.local));
                 }
             }
@@ -1818,6 +1878,19 @@ impl<'a> Body<'a> {
                     self.report(OUTLIVES, *span, msg, label, Some((loan.span, "the slice is made here")));
                 }
             }
+            Act::Spawn { srcs, span, in_scope } => {
+                let ends_first = |x: &Loan| {
+                    let l = &self.locals[x.place.local];
+                    !in_scope || (l.holder == Holder::Own && !l.outside)
+                };
+                let of = s.of(srcs);
+                let Some(loan) = of.iter().map(|i| &self.loans[*i]).find(|x| ends_first(x)).cloned() else { return };
+                let shown = self.show(&loan.place);
+                let what = if *in_scope { "which ends before the job does" } else { "because it may run longer than the function" };
+                let msg = format!("the job cannot borrow from `{}`, {}", shown, what);
+                let label = "give it a value of its own: `let own = copy(..);` before the closure, and use `own` in it".to_string();
+                self.report(OUTLIVES, *span, msg, label, Some((loan.span, "it is borrowed here")));
+            }
         }
     }
 
@@ -1858,13 +1931,13 @@ impl<'a> Body<'a> {
 
     /// `changes`: the place is written, moved or lent as `mut`.
     fn no_conflict(&mut self, p: &Place, span: Span, in_use: &BTreeSet<LoanId>, changes: bool) {
-        let hit = in_use.iter().map(|l| &self.loans[*l]).find(|l| (changes || l.is_mut) && l.place.overlaps(p));
+        let hit = in_use.iter().map(|l| &self.loans[*l]).find(|l| (changes || l.is_mut) && l.by != By::Caller && l.place.overlaps(p));
         let Some(loan) = hit.cloned() else { return };
         if self.locals[p.local].holder == Holder::Ref {
             return;
         }
         let shown = self.show(p);
-        if loan.by_closure {
+        if loan.by == By::Closure {
             let msg = format!("`{}` {} while a closure that uses it is still in use", shown, if changes { "changes" } else { "is read" });
             let label = "do it after the last call of the closure, or give the closure a parameter".to_string();
             self.report(IN_USE, span, msg, label, Some((loan.span, "the closure uses it here")));
@@ -1875,6 +1948,10 @@ impl<'a> Body<'a> {
                 format!("`{}` is used while `{}` is still in use", shown, self.show(&loan.place)),
                 "an element borrows all of its `Vec`: do it in a function that gets the `Vec` as a slice (`mut xs: []T`), or after the last use".to_string(),
             )
+        } else if loan.by == By::Loop {
+            let msg = format!("`{}` changes while a loop still goes over it", shown);
+            let label = format!("change it after the loop, or go over `copy({})`", self.show(&loan.place));
+            return self.report(IN_USE, span, msg, label, Some((loan.span, "the loop goes over it here")));
         } else if loan.is_mut {
             (format!("`{}` is used while a `mut` slice of it is still in use", shown), "use it after the last use of the slice".to_string())
         } else {
@@ -1885,6 +1962,11 @@ impl<'a> Body<'a> {
         };
         self.report(IN_USE, span, msg, label, Some((loan.span, "the slice is made here")));
     }
+}
+
+/// The name for the list that a loop with the variable `at` goes over.
+fn held_for(at: &str) -> String {
+    format!("__held{}", at)
 }
 
 struct Snapshot {
