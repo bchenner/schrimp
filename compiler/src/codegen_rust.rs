@@ -15,6 +15,7 @@ use crate::check::type_size_align_by_name;
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::chain_loops::sums_to_loops;
 use crate::counted_loops::count_while_loops;
+use crate::edge_loops::cut_at_edges;
 use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears, OfType, Poly, plan_loop};
 use crate::kernel_ir::{Kernels, lower_kernels};
@@ -82,6 +83,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
     if release {
         sums_to_loops(&mut prog, &mut facts);
         count_while_loops(&mut prog, &facts);
+        cut_at_edges(&mut prog, &mut facts);
     }
     small_vecs_to_arrays(&mut prog);
     let prog = &prog;

@@ -586,10 +586,12 @@ __smp_rounding! { f32 8388608.0 0.49999997; f64 4503599627370496.0 0.49999999999
 trait SmpTo<T> { fn __smp_to(self) -> T; }
 macro_rules! __smp_to_small { ($($f:ident: $($t:ident)*;)*) => { $($(impl SmpTo<$t> for $f { #[inline(always)] fn __smp_to(self) -> $t {
     if cfg!(target_family = "wasm") && std::mem::size_of::<$f>() == 4 { return (self as i32).clamp($t::MIN as i32, $t::MAX as i32) as $t; }
-    if !cfg!(target_arch = "x86_64") { return self as $t; }
+    if !cfg!(any(target_arch = "x86_64", target_family = "wasm")) { return self as $t; }
     let x = if $t::MIN == 0 || self == self { self } else { 0.0 };
     let x = if x > $t::MIN as $f { x } else { $t::MIN as $f };
     let x = if x < $t::MAX as $f { x } else { $t::MAX as $f };
+    // LLVM makes no vectors of a conversion from f64 to WebAssembly. This sum has the whole number in its last bits.
+    if cfg!(target_family = "wasm") { return ((x as f64).trunc() + 6755399441055744.0).to_bits() as $t; }
     // SAFETY: `x` is a number from `MIN` to `MAX`.
     (unsafe { x.to_int_unchecked::<i32>() }) as $t
 } })*)* } }

@@ -210,6 +210,15 @@ const FILES = {
     ['curve', new Uint8Array(N), f32(N), u8(256)],
     ['lattice', new Float32Array(N), f32(N), f32(256)],
   ],
+  edge_loops: [
+    ['blur', new Float32Array(N), f32(N), 256],
+    ['blur_bytes', new Uint8Array(N), u8(N), 256],
+    ['slope', new Float32Array(N), f32(N), 256],
+    ['wear', new Float32Array(N), f32(N), 256],
+    ['blur', new Float32Array(N), f32(N), 12],
+    ['blur_bytes', new Uint8Array(N), u8(N), 12],
+    ['wear', new Float32Array(N), f32(N), 12],
+  ],
   float_limits: [
     ['peak', f32(N)],
     ['top', f32(N)],
