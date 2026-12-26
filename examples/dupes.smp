@@ -71,8 +71,7 @@ struct Options { folders: Vec[str], min: u64, report: str }
 
 fn options(args: []str) Options!str {
   let mut o = Options { folders: [], min: 1, report: "" };
-  for i in 0..args.len {
-    let a = copy(args[i]);
+  for a in args {
     if a.starts_with("--min=") {
       let n = a.strip_prefix("--min=").unwrap_or("");
       o.min = n.parse().ok_or("not a number of bytes: " + n)?;
@@ -81,7 +80,7 @@ fn options(args: []str) Options!str {
     } else if a.starts_with("-") {
       ret err("unknown option " + a + "\nusage: dupes <folder>.. [--min=<bytes>] [--report=<file>]");
     } else {
-      o.folders.push(a);
+      o.folders.push(copy(a));
     }
   }
   ret ok(o);
@@ -101,8 +100,8 @@ fn walk(cap fs: Fs, cap io: Io, folder: str, min: u64, mut found: Found) {
         found.problems += 1;
       }
       Ok(names) => {
-        for i in 0..names.len {
-          let path = at + "/" + names[i];
+        for name in names {
+          let path = at + "/" + name;
           if fs.is_link(path) { cont; }
           if fs.is_dir(path) { todo.push(path); cont; }
           match fs.size(path) {
@@ -163,10 +162,10 @@ fn readable(bytes: u64) str {
 fn report(all: []Group, files: usize) str {
   let mut out = "";
   let mut waste: u64 = 0;
-  for i in 0..all.len {
-    waste += wasted(all[i]);
-    out += all[i].paths.len.to_string() + " files of " + readable(all[i].size) + " are the same:\n";
-    for k in 0..all[i].paths.len { out += "  " + all[i].paths[k] + "\n"; }
+  for g in all {
+    waste += wasted(g);
+    out += g.paths.len.to_string() + " files of " + readable(g.size) + " are the same:\n";
+    for path in g.paths { out += "  " + path + "\n"; }
   }
   out += files.to_string() + " files, " + all.len.to_string() + " groups of equal ones, " + readable(waste) + " could be free\n";
   ret out;
@@ -182,9 +181,9 @@ fn main(cap fs: Fs, cap io: Io) i32!str {
     o.folders.push(line.trim());
   }
   let mut found = Found { files: [], problems: 0 };
-  for i in 0..o.folders.len {
-    if !fs.is_dir(o.folders[i]) { ret err("no such folder: " + o.folders[i]); }
-    walk(fs, io, o.folders[i], o.min, mut found);
+  for folder in o.folders {
+    if !fs.is_dir(folder) { ret err("no such folder: " + folder); }
+    walk(fs, io, folder, o.min, mut found);
   }
   let count = found.files.len;
   let all = groups(fs, io, mut found);
@@ -201,7 +200,7 @@ fn main(cap fs: Fs, cap io: Io) i32!str {
 fn hex(h: [u32; 8]) str {
   let digits = "0123456789abcdef".into_bytes();
   let mut out: Vec[u8] = vec_new();
-  for i in 0..8 { for k in 0..8 { out.push(digits[(h[i] >> (28 - k * 4) & 15) as usize]); } }
+  for word in h { for k in 0..8 { out.push(digits[((word >> (28 - k * 4)) & 15) as usize]); } }
   ret String::from_utf8(out).unwrap();
 }
 
