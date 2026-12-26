@@ -188,21 +188,41 @@ impl Io {
 // happens and what the errors say is the same in both, on every system.
 #[derive(Clone, Copy, Debug)] pub struct Fs;
 impl Fs { pub fn read_text(&self, path: &str) -> Result<String, String> { String::from_utf8(self.read_bytes(path)?).map_err(|_| format!("not a text in UTF-8: {}", path)) } }
-impl Fs { pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, String> { if __smp_in_test() { __smp_mem_read(path, 0, usize::MAX) } else { __smp_disk(path, false, std::fs::read(path)) } } }
-impl Fs { pub fn read_part(&self, path: &str, from: u64, most: usize) -> Result<Vec<u8>, String> { if __smp_in_test() { __smp_mem_read(path, from, most) } else { __smp_disk_part(path, from, most) } } }
+impl Fs { pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_read(path, 0, usize::MAX) } else { __smp_disk(path, false, std::fs::read(path)) } } }
+impl Fs { pub fn read_part(&self, path: &str, from: u64, most: usize) -> Result<Vec<u8>, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_read(path, from, most) } else { __smp_disk_part(path, from, most) } } }
 impl Fs { pub fn write_text(&self, path: &str, text: &str) -> Result<(), String> { self.write_bytes(path, text.as_bytes()) } }
-impl Fs { pub fn write_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { if __smp_in_test() { __smp_mem_write(path, data, false) } else { __smp_disk(path, false, std::fs::write(path, data)) } } }
+impl Fs { pub fn write_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_write(path, data, false) } else { __smp_disk(path, false, std::fs::write(path, data)) } } }
 impl Fs { pub fn append_text(&self, path: &str, text: &str) -> Result<(), String> { self.append_bytes(path, text.as_bytes()) } }
-impl Fs { pub fn append_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { if __smp_in_test() { __smp_mem_write(path, data, true) } else { __smp_disk(path, false, __smp_disk_append(path, data)) } } }
-impl Fs { pub fn exists(&self, path: &str) -> bool { if __smp_in_test() { __smp_mem_at(path).is_ok() } else { std::path::Path::new(path).exists() } } }
-impl Fs { pub fn is_dir(&self, path: &str) -> bool { if __smp_in_test() { __smp_mem_at(path) == Ok(None) } else { std::path::Path::new(path).is_dir() } } }
-impl Fs { pub fn is_link(&self, path: &str) -> bool { if __smp_in_test() { false } else { std::path::Path::new(path).is_symlink() } } }
-impl Fs { pub fn size(&self, path: &str) -> Result<u64, String> { if __smp_in_test() { __smp_mem_file(path).map(|f| f.0) } else { __smp_disk_file(path).map(|m| m.len()) } } }
-impl Fs { pub fn modified_ms(&self, path: &str) -> Result<u64, String> { if __smp_in_test() { __smp_mem_file(path).map(|f| f.1) } else { __smp_disk_file(path).and_then(|m| __smp_disk(path, false, m.modified())).map(__smp_ms) } } }
-impl Fs { pub fn list(&self, path: &str) -> Result<Vec<String>, String> { if __smp_in_test() { __smp_mem_list(path) } else { __smp_disk_list(path) } } }
-impl Fs { pub fn make_dir(&self, path: &str) -> Result<(), String> { if __smp_in_test() { __smp_mem_make_dir(path) } else { __smp_disk_make_dir(path) } } }
-impl Fs { pub fn delete(&self, path: &str) -> Result<(), String> { if __smp_in_test() { __smp_mem_delete(path) } else { __smp_disk(path, true, __smp_disk_delete(path)) } } }
-impl Fs { pub fn rename(&self, from: &str, to: &str) -> Result<(), String> { if __smp_in_test() { __smp_mem_rename(from, to) } else { __smp_disk_rename(from, to) } } }
+impl Fs { pub fn append_bytes(&self, path: &str, data: &[u8]) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_write(path, data, true) } else { __smp_disk(path, false, __smp_disk_append(path, data)) } } }
+impl Fs { pub fn exists(&self, path: &str) -> bool { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_at(path).is_ok() } else { std::path::Path::new(path).exists() } } }
+impl Fs { pub fn is_dir(&self, path: &str) -> bool { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_at(path) == Ok(None) } else { std::path::Path::new(path).is_dir() } } }
+impl Fs { pub fn is_link(&self, path: &str) -> bool { let path = &*__smp_path(path); if __smp_in_test() { false } else { std::path::Path::new(path).is_symlink() } } }
+impl Fs { pub fn size(&self, path: &str) -> Result<u64, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_file(path).map(|f| f.0) } else { __smp_disk_file(path).map(|m| m.len()) } } }
+impl Fs { pub fn modified_ms(&self, path: &str) -> Result<u64, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_file(path).map(|f| f.1) } else { __smp_disk_file(path).and_then(|m| __smp_disk(path, false, m.modified())).map(__smp_ms) } } }
+impl Fs { pub fn list(&self, path: &str) -> Result<Vec<String>, String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_list(path) } else { __smp_disk_list(path) } } }
+impl Fs { pub fn make_dir(&self, path: &str) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_make_dir(path) } else { __smp_disk_make_dir(path) } } }
+impl Fs { pub fn delete(&self, path: &str) -> Result<(), String> { let path = &*__smp_path(path); if __smp_in_test() { __smp_mem_delete(path) } else { __smp_disk(path, true, __smp_disk_delete(path)) } } }
+impl Fs { pub fn rename(&self, from: &str, to: &str) -> Result<(), String> { let (from, to) = (&*__smp_path(from), &*__smp_path(to)); if __smp_in_test() { __smp_mem_rename(from, to) } else { __smp_disk_rename(from, to) } } }
+
+// `..` takes away the name before it, on every system: not only if that is a folder, and not where a link leads.
+fn __smp_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let cut = |c| c == '/' || (cfg!(windows) && c == '\\');
+    if !path.split(cut).any(|p| p == "..") { return path.into(); }
+    // `/`, `C:/`: nothing is above them.
+    let top = |parts: &[&str]| parts.iter().all(|t| t.is_empty() || (cfg!(windows) && t.ends_with(':')));
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split(cut) {
+        match p {
+            "." => {}
+            // Two `/` begin the path to another computer.
+            "" if !parts.is_empty() && !(cfg!(windows) && parts == [""]) => {}
+            ".." if parts.last().is_some_and(|l| *l != "..") => if !top(&parts) { parts.pop(); },
+            p => parts.push(p),
+        }
+    }
+    let end = if parts.is_empty() { "." } else if top(&parts) { "/" } else { "" };
+    (parts.join("/") + end).into()
+}
 
 // `kind` is the name of an `ErrorKind`: Rust 1.82 has these kinds, and no way to write some of them.
 fn __smp_file_error(kind: &str, path: &str) -> Option<String> {

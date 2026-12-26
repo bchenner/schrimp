@@ -484,6 +484,43 @@ pub fn fine(x: f32) f32 { ret x; }
     }
   },
 
+  'rust-module: files, input and output in a host crate, which gives the capabilities'() {
+    const { out, src } = program('files', { 'files.smp': `mod files;
+pub fn lines_in(cap fs: Fs, path: str) usize!str { ret ok(fs.read_text(path)?.lines().count()); }
+pub fn all(cap fs: Fs, cap io: Io, dir: str) str!str {
+  fs.make_dir(dir)?;
+  let f = dir + "/a.txt";
+  fs.write_text(f, "one\\ntwo\\n")?;
+  fs.append_bytes(f, [51])?;
+  let g = dir + "/b.txt";
+  fs.rename(f, g)?;
+  io.println(String::from_utf8(fs.read_part(g, 4, 3)?).ok_or("no text")?);
+  let first = io.read_line()?.unwrap_or("no line");
+  let said = first + " " + lines_in(fs, g)?.to_string() + " " + fs.size(g)?.to_string() + " " + fs.list(dir)?.join(",");
+  fs.delete(g)?;
+  fs.delete(dir)?;
+  ret ok(said);
+}
+` });
+    const r = runSmp(['build', src, '--target=rust-module', '-o', out]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const host = `
+      #![deny(warnings)]
+      mod files;
+      fn main() {
+        let dir = std::env::args().nth(1).unwrap();
+        println!("{:?}", files::all(files::Fs, files::Io, &dir));
+        println!("{:?}", files::lines_in(files::Fs, &dir));
+      }`;
+    fs.writeFileSync(path.join(out, 'main.rs'), host);
+    for (const edition of editions()) {
+      const bin = path.join(out, `host${edition}${exe}`);
+      rustc(`--edition=${edition}`, path.join(out, 'main.rs'), '-o', bin);
+      const h = spawnSync(bin, ['work/deep'], { encoding: 'utf8', input: 'from outside\r\n', cwd: out });
+      assert.deepEqual([h.status, h.stdout], [0, 'two\nOk("from outside 3 9 b.txt")\nErr("no such file or folder: work/deep")\n'], h.stderr);
+    }
+  },
+
   'rust-module: nothing in the text but one module'() {
     const text = fs.readFileSync(path.join(build('module', '--target=rust-module', '--extern-c').out, 'kernels.rs'), 'utf8');
     for (const bad of ['#![', 'schrimp_alloc', 'global_allocator', 'fn main', 'DetMap', 'Tex2D']) {

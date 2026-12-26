@@ -1,5 +1,4 @@
 mod outside_of_schrimp;
-use std::fs::{read_to_string}; //! MOD002 leave the line out
 extern "c" "../../examples/sample_codec.h";
 // What is not Schrimp's own is an error here, not in rustc, and no way around the `cap` parameters.
 

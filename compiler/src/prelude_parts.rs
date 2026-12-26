@@ -346,15 +346,15 @@ pub fn without_dst(prelude: &str) -> String {
     answered(prelude, "__smp_dst_on()", false)
 }
 
-/// Of `{ if question { a } else { b } }` on one line only `a` stays, or only `b`.
+/// Of `.. if question { a } else { b } }` on one line only `.. a }` stays, or only `.. b }`.
 pub fn answered(prelude: &str, question: &str, yes: bool) -> String {
-    let ask = format!("{{ if {} {{ ", question);
+    let ask = format!("if {} {{ ", question);
     let short = |l: &str| {
         let (head, rest) = l.split_once(&ask)?;
         let (a, b) = rest.split_once(" } else { ")?;
         let b = b.strip_suffix(" }")?;
         let ends = &b[b.trim_end_matches(" }").len()..];
-        Some(if yes { format!("{}{{ {}{}", head, a, ends) } else { format!("{}{{ {}", head, b) })
+        Some(if yes { format!("{}{}{}", head, a, ends) } else { format!("{}{}", head, b) })
     };
     prelude.lines().map(|l| short(l).unwrap_or_else(|| l.to_string()) + "\n").collect()
 }
