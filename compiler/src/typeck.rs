@@ -3121,6 +3121,9 @@ impl<'w> Checker<'w> {
                     let msg = "`rev()` cannot find the end of this chain".to_string();
                     self.report(LOOSE_ITERATOR, msg, span, "write `rev()` right after `iter()` and the like, before the steps that count or leave out; `split(..)` only goes forward");
                 }
+                if seen == Ty::Str && matches!(receiver.kind, ExprKind::SliceIndex { .. }) && builtins::self_use("str", name) == builtins::SelfUse::Change {
+                    self.changes(receiver, false);
+                }
                 let mut sizes = Vec::new();
                 let map = self.receiver_map(&t, &groups, &mut sizes);
                 let element = match &seen {

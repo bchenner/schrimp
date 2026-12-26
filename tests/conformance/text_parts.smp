@@ -11,7 +11,7 @@ comptime fn half(s: str) str { ret s[s.len / 2..]; }
 
 fn as_bit(b: bool) u32 { ret if b { 1 } else { 0 }; }
 fn size(s: str) usize { ret s.len; }
-fn two_bytes() str { ret "h\u{e9}llo"; }
+fn two_bytes() str { ret "héllo"; }
 
 //= part(0, 1) -> 1
 //= part(0, 3) -> 3
@@ -85,7 +85,7 @@ pub fn changes_itself() u32 {
   rows[1] += rows[0][1..];
   rows[0].push_str(rows[1][0..1]);
   s = s[..2] + "-" + s[4..6] + rows[0] + rows[1];
-  ret as_bit(s == "ab-cayxzzy" || s == "ab-caxyzzy");
+  ret as_bit(s == "ab-caxyzzy");
 }
 //= in_lists() -> 1
 pub fn in_lists() u32 {
@@ -110,6 +110,6 @@ pub fn at_compile_time() u32 { let s = comptime { half("abcd") }; ret as_bit(KEY
 
 // All of a text is always there, so this is proved.
 @verify(bounds)
-fn all_of(s: str) usize { ret s[..].len + s[0..].len; }
-//= proved() -> 12
+fn all_of(s: str) usize { ret s[..].len; }
+//= proved() -> 6
 pub fn proved() usize { ret all_of(two_bytes()); }

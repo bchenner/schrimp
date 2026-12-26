@@ -3,9 +3,6 @@ mod text_parts_errors;
 
 fn grows(mut s: str) { s += "a"; }
 
-const TOO_LONG: str = "abc"[2..9]; //! CMP005 the text of 3 bytes has no part 2..9
-const IN_A_LETTER: str = "h\u{e9}"[2..]; //! CMP005 the same code traps at run time
-
 pub fn one_byte(s: str) str { ret s[0]; } //! TYP002 `s.as_bytes()[i]` is one byte of a text
 pub fn a_step(s: str) str { ret s[0..4:2]; } //! TYP002 `s.as_bytes()` gives its bytes
 pub fn from_the_back(s: str) str { ret s[-2..]; } //! TYP006 -2

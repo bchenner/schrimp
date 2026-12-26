@@ -236,6 +236,8 @@ enum By {
     Closure,
     /// `for x in xs`, until its last round.
     Loop,
+    /// The `x` of one round.
+    Item,
 }
 
 /// What a value borrows: a loan of its own, or whatever a variable holds.
@@ -729,7 +731,7 @@ impl<'a> Body<'a> {
                 self.scopes.push(Vec::new());
                 if let Some(each) = for_each(st).filter(|each| self.only_looks(each.body)) {
                     let srcs = self.borrow(each.list);
-                    self.lent_to_loop(&srcs);
+                    self.lent_to(By::Loop, &srcs);
                     let list = self.local("", Holder::Own, Origin::Temp, false, each.list.span);
                     self.act(Act::Hold { local: list, srcs, add: false });
                     self.bind(&held_for(var), list);
@@ -823,7 +825,7 @@ impl<'a> Body<'a> {
         self.temps.retain(|t| !kept.contains(t));
         let of_loop = name.starts_with(EACH_IN);
         if of_loop {
-            self.lent_to_loop(&srcs);
+            self.lent_to(By::Loop, &srcs);
         }
         let closure = match &value.kind {
             ExprKind::Closure { .. } => self.locals.last().and_then(|l| l.closure),
@@ -854,6 +856,7 @@ impl<'a> Body<'a> {
     /// `x` of `for x in xs`, as a read parameter is. The loop needs its list in every round.
     fn loop_item(&mut self, element: &Expr, name: &str, name_span: Span) {
         let srcs = self.borrow(element);
+        self.lent_to(By::Item, &srcs);
         let id = self.local(name, Holder::Ref, Origin::Item, false, name_span);
         self.act(Act::Hold { local: id, srcs, add: false });
         if let ExprKind::Index(_, at) = &element.kind {
@@ -865,10 +868,10 @@ impl<'a> Body<'a> {
         self.lent_items.insert((element.span.start, element.span.end));
     }
 
-    fn lent_to_loop(&mut self, srcs: &[Src]) {
+    fn lent_to(&mut self, by: By, srcs: &[Src]) {
         for s in srcs {
             if let Src::Loan(l) = s {
-                self.loans[*l].by = By::Loop;
+                self.loans[*l].by = by;
             }
         }
     }
@@ -1637,6 +1640,7 @@ impl<'a> Body<'a> {
         self.diags.append(&mut diags);
         self.reported.extend(inner.reported.iter().cloned());
         self.ref_arms.extend(inner.ref_arms.iter().copied());
+        self.lent_items.extend(inner.lent_items.iter().copied());
         self.value_arms.extend(inner.value_arms.iter().copied());
         self.taking.extend(inner.taking.iter().copied());
         self.copied.extend(inner.copied.iter().copied());
@@ -1845,12 +1849,18 @@ impl<'a> Body<'a> {
                 self.no_conflict(p, *span, in_use, true);
             }
             Act::Move(p, span, _) => {
-                self.not_moved(p, *span, s);
+                // What goes over `p` in a loop is in the way of the first move already.
+                if !in_use.iter().any(|l| self.loans[*l].by == By::Loop && self.loans[*l].place.overlaps(p)) {
+                    self.not_moved(p, *span, s);
+                }
                 self.no_conflict(p, *span, in_use, true);
             }
             Act::Borrow(l) => {
                 let loan = self.loans[*l].clone();
-                self.not_moved(&loan.place, loan.span, s);
+                // The list of a loop was there before the first round, and what takes it in a round has the error.
+                if loan.by != By::Item {
+                    self.not_moved(&loan.place, loan.span, s);
+                }
                 self.no_conflict(&loan.place, loan.span, in_use, loan.is_mut);
             }
             Act::Use(_) | Act::Hold { .. } => {}
@@ -1948,9 +1958,11 @@ impl<'a> Body<'a> {
                 format!("`{}` is used while `{}` is still in use", shown, self.show(&loan.place)),
                 "an element borrows all of its `Vec`: do it in a function that gets the `Vec` as a slice (`mut xs: []T`), or after the last use".to_string(),
             )
-        } else if loan.by == By::Loop {
+        } else if matches!(loan.by, By::Loop | By::Item) {
             let msg = format!("`{}` changes while a loop still goes over it", shown);
-            let label = format!("change it after the loop, or go over `copy({})`", self.show(&loan.place));
+            let list = self.show(&loan.place);
+            let own = if list.contains("[..]") { "a `copy(..)` of the list".to_string() } else { format!("`copy({})`", list) };
+            let label = format!("change it after the loop, or go over {}", own);
             return self.report(IN_USE, span, msg, label, Some((loan.span, "the loop goes over it here")));
         } else if loan.is_mut {
             (format!("`{}` is used while a `mut` slice of it is still in use", shown), "use it after the last use of the slice".to_string())

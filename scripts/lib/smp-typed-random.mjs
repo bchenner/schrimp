@@ -1248,7 +1248,7 @@ class Fn {
     };
     const [text, of, roots = []] = this.oneOf([
       inPlace, inPlace,
-      () => { const c = R.pick(this.p.consts.filter((x) => fits(x.t))); return [c.name, c.t.of]; },
+      () => { const c = R.pick(this.p.consts.filter((x) => fits(x.t))); if (!c) throw new Stuck(); return [c.name, c.t.of]; },
       () => {
         const of = looks ? R.pick([STR, STR, vec(U32), vec(STR), type('Item', 'struct')]) : this.p.copyType(1);
         if (of.k === 'array') throw new Stuck();

@@ -133,6 +133,8 @@ pub fn in_closures() usize {
   }
   ret n + 1;
 }
+//= loops_in_closures() -> 27
+pub fn loops_in_closures() usize { let all = names(); ret [1, 2].iter().map(|k| { let mut n: usize = 0; for s in all { n += k * s.len; } n }).sum(); }
 //= bytes() -> 98
 pub fn bytes() u32 { let mut top: u32 = 0; for s in ["ab", "", "b"] { for b in s.as_bytes() { top = max_u32(top, b as u32); } } ret top; }
 
