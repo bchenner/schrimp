@@ -319,8 +319,8 @@ const RESULT: &str = "";
 
 struct Shifts<'a> {
     facts: &'a mut Facts,
-    /// The functions of the program and the names of their parameters.
-    params: HashMap<String, Vec<String>>,
+    /// The functions of the program: the names of their parameters, and which of them they write to.
+    params: HashMap<String, Vec<(String, bool)>>,
     /// What the names in each function may stand for, anywhere in it. A list or a struct counts as a whole.
     names: HashMap<String, HashMap<String, Made>>,
     /// The function that is looked at.
@@ -328,7 +328,8 @@ struct Shifts<'a> {
 }
 
 fn split_shifts(prog: &mut Program, facts: &mut Facts) {
-    let params = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some((f.sig.name.clone(), f.sig.params.iter().map(|p| p.name.clone()).collect())) } else { None });
+    let writes = |p: &Param| matches!(p.mode, ParamMode::Mut | ParamMode::Out);
+    let params = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some((f.sig.name.clone(), f.sig.params.iter().map(|p| (p.name.clone(), writes(p))).collect())) } else { None });
     let mut s = Shifts { facts, params: params.collect(), names: HashMap::new(), of: String::new() };
     loop {
         let mut changed = false;
@@ -387,6 +388,15 @@ impl Shifts<'_> {
             ExprKind::Ident(n) => self.facts.is_const(n),
             ExprKind::Cast(x, _) => self.is_fixed(x),
             _ => false,
+        }
+    }
+
+    /// The number in the text, or a constant, is one of these.
+    fn may_be(&self, e: &Expr, of: &[i128]) -> bool {
+        match &e.kind {
+            ExprKind::Int(n) => of.contains(n),
+            ExprKind::Cast(x, _) => self.may_be(x, of),
+            _ => self.is_number(e),
         }
     }
 
@@ -513,7 +523,7 @@ impl Visit for Makes<'_, '_> {
                 Some(Shift { right, x, by }) if s.is_fixed(by) => {
                     let m = s.made(x);
                     // `x << 16 >> 16` is `x & 0xffff`.
-                    if right && matches!(by.kind, ExprKind::Int(16 | 24 | 48 | 56) | ExprKind::Ident(_) | ExprKind::Cast(..)) { cut(m) } else { m }
+                    if right && s.may_be(by, &[16, 24, 48, 56]) { cut(m) } else { m }
                 }
                 Some(Shift { right, x, .. }) => {
                     let m = s.made(x);
@@ -578,10 +588,9 @@ impl Visit for Names<'_, '_> {
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(f) = &callee.kind {
                     if let Some(params) = s.params.get(f) {
-                        for (p, a) in params.iter().zip(args) {
-                            // The function gets what is given, and may write to it.
+                        for ((p, writes), a) in params.iter().zip(args) {
                             self.found.push((f.clone(), p.clone(), s.made(&a.expr)));
-                            if let Some(n) = place_root(&a.expr) {
+                            if let Some(n) = place_root(&a.expr).filter(|_| *writes) {
                                 self.gets(n, s.named(f, p));
                             }
                         }
@@ -593,13 +602,13 @@ impl Visit for Names<'_, '_> {
             ExprKind::MethodCall { receiver, args, .. } => (Some(&**receiver), args),
             _ => return true,
         };
-        // `xs.push(x << a)`, `xs.map(|x| x >> b)`: anything may get to anything.
+        // `xs.push(x << a)`, `xs.map(|x| x >> b)`: anything may get into a list. A method of a number changes nothing.
         let parts: Vec<&Expr> = on.into_iter().chain(args.iter().map(|a| &a.expr)).collect();
         let made = parts.iter().fold(Made::default(), |m, x| m.and(s.made(x)));
         for x in parts {
             if let ExprKind::Closure { params, .. } = &x.kind {
                 params.iter().for_each(|p| self.gets(p, made));
-            } else if let Some(n) = place_root(x) {
+            } else if let Some(n) = place_root(x).filter(|_| !matches!(s.facts.type_of(&s.of, x.span), Ty::Int(_) | Ty::AnyInt | Ty::Float(_) | Ty::AnyFloat | Ty::Bool)) {
                 self.gets(n, made);
             }
         }
@@ -689,6 +698,8 @@ mod tests {
             "ret ((w << a) & 511) >> b;",
             "let m = (1 << a) - 1; ret (w & m) >> b;",
             "let xs = [w, 3]; ret xs[((w << a) & 255) as usize] >> b;",
+            "let c = (w << a) >> 8; ret c >> b;",
+            "let c = (x << a) as u32; ret w.wrapping_shr(c & 15).wrapping_shr(b);",
             "ret (x >> b) as u32;",
         ] {
             assert!(!one(body), "{body}");
