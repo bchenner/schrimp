@@ -217,14 +217,17 @@ pub fn gains(r: u32, g: u32, b: u32) u32 req r <= 256 req g <= 256 req b <= 256 
 //= factors(16) -> 0
 pub fn factors(t: u32) u32 req t <= 100 {
   let a = first(PIXELS, 4);
-  let mut sums = second(PIXELS, 4); let mut round = second(PIXELS, 4); let mut last = second(PIXELS, 4);
+  let mut sums = second(PIXELS, 4); let mut round = second(PIXELS, 4); let mut last = second(PIXELS, 4); let mut named = second(PIXELS, 4);
   for i in 0..sums.len / 4 { let p = 4 * i; sums[p] = ((a[p] as u32 * (t + 121)) / 255) as u8; sums[p + 1] = ((a[p + 1] as u32 * (t + 77)) / 255) as u8; sums[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; }
   for i in 0..round.len / 4 { let p = 4 * i; for k in 0..2 { let f = k as u32 * 80 + 10; round[p + k] = ((a[p + k] as u32 * f) / 255) as u8; } round[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; }
   for i in 0..last.len / 4 { let p = 4 * i; last[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; last[p] = ((a[p] as u32 * (t + 121)) / 255) as u8; last[p + 1] = ((a[p + 1] as u32 * (t + 77)) / 255) as u8; }
+  for i in 0..named.len / 4 { let p = 4 * i; let f = t / 2; let h = t / 3; named[p] = ((a[p] as u32 * (f + 121)) / 255) as u8; named[p + 1] = ((a[p + 1] as u32 * (h + 121)) / 255) as u8; named[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; }
   let mut wrong: u32 = 0;
   for j in 0..a.len {
     let k = j % 4; let x = a[j] as u64;
     if k != 2 {
+      let of_name = if k == 0 { t as u64 / 2 + 121 } else if k == 1 { t as u64 / 3 + 121 } else { 250 };
+      if named[j] as u64 != x * of_name / 255 { wrong += 1; }
       let of_sum = if k == 0 { t as u64 + 121 } else if k == 1 { t as u64 + 77 } else { 250 };
       let of_round: u64 = if k == 0 { 10 } else if k == 1 { 90 } else { 250 };
       if sums[j] as u64 != x * of_sum / 255 { wrong += 1; }

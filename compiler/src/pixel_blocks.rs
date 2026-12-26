@@ -957,6 +957,7 @@ mod tests {
             "let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k]; } out[p + 3] = 255;",
             "let p = 4 * i; out[p] = a[p]; out[p + 1] = a[p + 1]; out[p + 2] = b[p + 2]; out[p + 3] = 255;",
             "let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k]; }",
+            "let p = 4 * i; for k in 0..2 { let f = k as u32 * 80 + 10; out[p + k] = ((a[p + k] as u32 * f) >> 8) as u8; } out[p + 2] = ((a[p + 2] as u32 * 9) >> 8) as u8;",
             // A number for each channel.
             "let p = 4 * i; out[p] = ((a[p] as u32 * r) >> 8) as u8; out[p + 1] = ((a[p + 1] as u32 * g) >> 8) as u8;",
             "let p = 4 * i; for k in 0..3 { out[p + k] = ((a[p + k] as u32 * w[k] as u32 + 128) / 255) as u8; }",
@@ -1032,7 +1033,7 @@ mod tests {
             "let p = 4 * i; for k in 0..3 { out[p + k] = 200 / a[p + k]; }",
             // A number for one channel, and a part of a number for another.
             "let p = 4 * i; out[p] = ((a[p] as u32 * (t / 2 + 4)) >> 8) as u8; out[p + 1] = ((a[p + 1] as u32 * (t / 2 + 3)) >> 8) as u8; out[p + 2] = ((a[p + 2] as u32 * 9) >> 8) as u8;",
-            "let p = 4 * i; for k in 0..2 { let f = k as u32 * 80 + 10; out[p + k] = ((a[p + k] as u32 * f) >> 8) as u8; } out[p + 2] = ((a[p + 2] as u32 * 9) >> 8) as u8;",
+            "let p = 4 * i; let f = t / 2; let h = t / 3; out[p] = ((a[p] as u32 * (f + 4)) >> 8) as u8; out[p + 1] = ((a[p + 1] as u32 * (h + 4)) >> 8) as u8; out[p + 2] = ((a[p + 2] as u32 * 9) >> 8) as u8;",
             // The number of the pixel is in the formula.
             "let p = 4 * i; for k in 0..3 { out[p + k] = ((a[p + k] as u32 * (p as u32 & 255)) >> 8) as u8; }",
             // Three channels for each one.
