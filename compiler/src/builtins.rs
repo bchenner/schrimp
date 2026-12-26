@@ -19,7 +19,7 @@
 
 /// The runtime types that let a program do something outside of its own numbers. Only `main`, a `test` and the
 /// host have one to give, see `capabilities.rs`.
-pub const CAPABILITIES: &[&str] = &["Fs", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
+pub const CAPABILITIES: &[&str] = &["Fs", "Env", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
 
 /// Where a function may be called.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,6 +123,7 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn dst_clock() Clock", "fn dst_rng() Rng", "fn dst_io() Io", "fn dst_cpu() CpuPool", "fn dst_gpu() Gpu",
         "fn dst_seed() u64",
         "fn dst_fs() Fs", "fn dst_disk_room(bytes: usize)",
+        "fn dst_env() Env", "fn dst_set_env(name: str, value: str)",
         "fn dst_args(args: []str)", "fn dst_input(text: str)", "fn dst_output() str", "fn dst_errors() str",
     ]),
     group("CPU threads", &[
@@ -455,6 +456,7 @@ pub const METHODS: &[Methods] = &[
         "fn args() Vec[str]", "fn read_line() str?!str", "fn read_all() str!str",
         "fn print(text: str)", "fn println(text: str)", "fn eprint(text: str)", "fn eprintln(text: str)",
     ]),
+    on("Env", &["fn var(name: str) str?"]),
     on("Fs", &[
         "fn read_text(path: str) str!str", "fn read_bytes(path: str) Vec[u8]!str",
         "fn read_part(path: str, from: u64, most: usize) Vec[u8]!str",
@@ -851,6 +853,7 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
         "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
         "Vec" | "[]" => matches!(method, "contains" | "binary_search" | "join"),
         "Io" => matches!(method, "send" | "print" | "println" | "eprint" | "eprintln") || (method == "recv" && i == 0),
+        "Env" => true,
         "Fs" => !(method == "read_part" && i > 0),
         _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
     }
@@ -863,7 +866,7 @@ pub fn lends_to_closure(on: &str, method: &str) -> bool {
 
 /// Functions that only look at their arguments.
 pub fn reads_args(name: &str) -> bool {
-    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input")
+    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input" | "dst_set_env")
 }
 
 /// Functions that only look at their first argument.

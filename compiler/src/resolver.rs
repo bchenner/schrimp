@@ -60,10 +60,6 @@ pub fn is_syntax_error(d: &Diagnostic) -> bool {
     d.severity == Severity::Error && (d.code.starts_with("SYN") || d.code.starts_with("LEX"))
 }
 
-fn is_builtin_root(seg: &str) -> bool {
-    matches!(seg, "std" | "core" | "gpu" | "math")
-}
-
 /// The file of a module, seen from the folder of the file that imports it.
 pub fn locate_module_file(base_dir: &Path, path_segs: &[String]) -> Option<String> {
     let path = path_segs.join("/");
@@ -137,8 +133,8 @@ impl Loader {
     /// The constants of `extern "c" "header.h";` become items of the file that has the line.
     fn c_constants(&mut self, dir: &Path, prog: &mut Program, imported: bool) {
         let mut found = Vec::new();
-        for item in &prog.items {
-            let Item::ExternC { header, span } = item else { continue };
+        for item in &mut prog.items {
+            let Item::ExternC { header, others, span } = item else { continue };
             let constant = |name: String, ty: &str, value: i64| {
                 Item::Const(ConstDecl {
                     is_pub: true,
@@ -151,6 +147,9 @@ impl Loader {
             match parse_c_header_file(&dir.join(header)) {
                 Ok(parsed) => {
                     self.diags.extend(parsed.diagnostics.into_iter().map(|d| if imported { Diagnostic { span: *span, ..d } } else { d }));
+                    others.extend(parsed.funcs.into_iter().map(|f| f.name));
+                    others.extend(parsed.structs.into_iter().map(|s| s.name));
+                    others.extend(parsed.typedefs.into_keys());
                     found.extend(parsed.consts.into_iter().map(|c| constant(c.name, "i64", c.value)));
                     found.extend(parsed.enums.into_iter().flat_map(|e| e.variants).map(|(name, value)| constant(name, "i32", value)));
                 }
@@ -188,9 +187,13 @@ impl Loader {
             if u.names.is_empty() && locate_module_file(&dir, parent).is_some() {
                 let hint = format!("write `use {}::{{{}}};`", parent.join("::"), last);
                 self.report(IMPORT_BY_NAME, format!("`use {};` names no file: `{}` is one, and a name in it goes in braces", module, parent.join("::")), u.span, hint);
-            } else if !is_builtin_root(&u.path[0]) {
+            } else {
                 let msg = format!("module `{}` not found (looked for `{}.smp` relative to `{}`)", module, u.path.join("/"), dir.display());
-                self.report("MOD002", msg, u.span, "create the local .smp module file or fix the module path".to_string());
+                let hint = match u.path[0].as_str() {
+                    "std" | "core" => "leave the line out: the functions and types of Schrimp need no `use`, and those of Rust are not there",
+                    _ => "create the local .smp module file or fix the module path",
+                };
+                self.report("MOD002", msg, u.span, hint.to_string());
             }
             return None;
         };

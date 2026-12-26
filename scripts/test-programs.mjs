@@ -162,6 +162,47 @@ const tests = {
     assert.equal(run(dupes, ['--fast']).code, 1);
   },
 
+  'variables of the system, for a package that may read them'() {
+    const text = `mod vars;
+fn main(cap env: Env, cap io: Io) { io.println(env.var("SMP_TEST_VALUE").unwrap_or("none")); }
+test one { dst_set_env("SMP_TEST_VALUE", "mine"); main(dst_env(), dst_io()); assert(dst_output() == "mine\\n"); }
+test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
+`;
+    const f = written('vars', text, '[package]\nname = "vars"\n[caps]\nallow = ["Env", "Io"]\n');
+    const env = { ...process.env, SMP_TEST_VALUE: 'ä from outside' };
+    const t = runSmp(['test', f], { env });
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+    assert.equal(spawnSync(findSmp(), ['run', f], { ...LIMIT, env }).stdout, 'ä from outside\n');
+    assert.match(refused(written('novars', text.replace('mod vars', 'mod novars'), '[package]\nname = "novars"\n[caps]\nallow = ["Io"]\n')), /CAP003/);
+  },
+
+  'the programs in the docs are right, and their tests pass'() {
+    let blocks = 0;
+    for (const doc of ['SPEC.md', 'skills/schrimp/SKILL.md', 'skills/schrimp-gpu/SKILL.md']) {
+      const text = fs.readFileSync(path.join(ROOT, doc), 'utf8').replaceAll('\r\n', '\n');
+      for (const m of text.matchAll(/^```(?:schrimp|rust)\n([^]*?)^```$/gm)) {
+        // A piece of a function is not a program.
+        if (!/^(pub |gpu )?fn |^mod /m.test(m[1])) continue;
+        const at = `${doc}:${text.slice(0, m.index).split('\n').length}`;
+        const dir = path.join(tmp, `doc${blocks++}`);
+        fs.mkdirSync(dir);
+        // `// shared.smp` begins a file.
+        const parts = m[1].split(/^\/\/ (\w+)\.smp.*$/m);
+        const files = parts.length > 1 ? parts.slice(1) : ['main', m[1]];
+        for (let i = 0; i < files.length; i += 2) fs.writeFileSync(path.join(dir, `${files[i]}.smp`), files[i + 1]);
+        const main = path.join(dir, `${files.at(-2)}.smp`);
+        const r = runSmp([/^test /m.test(m[1]) ? 'test' : 'check', main]);
+        assert.equal(r.status, 0, `${at}\n${r.stdout}\n${r.stderr}`);
+      }
+    }
+    assert.ok(blocks >= 9, `only ${blocks} programs found`);
+    const spec = fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8').replaceAll('\r\n', '\n');
+    const [compact, human] = [...spec.slice(spec.indexOf('\n## 8.')).matchAll(/^```schrimp\n([^]*?)^```$/gm)].map((m) => m[1]);
+    const f = written('blend', human);
+    assert.equal(runSmp(['fmt', f, '--compact']).stdout.trim(), compact.trim());
+    assert.equal(runSmp(['fmt', written('blend', compact), '--human']).stdout.trim(), human.trim());
+  },
+
   'a program cannot make itself a capability'() {
     const holes = {
       'its default value': 'fn f() u64 { let r = Rng::default(); ret r.next_u64(); }',
@@ -172,6 +213,8 @@ const tests = {
       'a parameter that does not say `cap`': 'fn f(files: Fs) bool { ret files.exists("x"); }',
       'the one of a test': 'fn f() bool { ret dst_fs().exists("x"); }',
       'the one of a test, in a constant': 'const F: bool = dst_fs().exists("x");',
+      'the library of Rust': 'fn f() bool { ret std::fs::read("x").is_ok(); }',
+      'what the compiler puts beside the program': 'fn f() bool { ret __smp_disk_file("x"); }',
     };
     for (const [what, text] of Object.entries(holes)) {
       const said = refused(written('hole', `mod hole;\n${text}\n`, '[package]\nname = "hole"\n[caps]\nallow = ["Clock"]\n'));

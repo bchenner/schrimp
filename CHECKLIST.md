@@ -108,7 +108,7 @@
 - [x] **Arrays, `Vec2` to `Vec4` and `pub` structs cross to JavaScript, Python, C and Rust** — as parameters, `mut` parameters and results, nested too, through one pointer each. Null, misaligned and overlapping pointers and wrong `bool` bytes trap, and `cdylib` writes a C header *(scripts/test-targets.mjs, `small values: ..`: NaN, `-0.0`, 64-bit integers and padding, there and back in wasm debug and release, Python, C, C++ and Rust 2021 and 2024; tests/conformance/small_values.smp; rustc also compiles the exports of the random programs of scripts/fuzz-check-rustc.mjs)*
 - [x] **Stable cross-language plugin ABI (`plugin interface` → `--target=wit`)** emitting WebAssembly Component Model `.wit` interfaces
 - [x] **Automated 3-OS GitHub Actions CI (`macos-latest` Apple Silicon, `windows-latest`, `ubuntu-latest`)** guaranteeing zero-Mac cross-platform compatibility
-- [x] **Bundled pure-Rust C header parser (`extern "c" "header.h"` + `schrimp import-c`, zero `libclang`, `FFI001–004`)** parsing `#define`, `typedef`, `struct`, opaque handles, `enum`, `<stdint.h>`, and `extern` prototypes *(verified on `examples/sample_codec.h` in v0.5 Wave 4)*
+- [x] **Bundled pure-Rust C header parser (`extern "c" "header.h"` + `schrimp import-c`, zero `libclang`, `FFI001–004`)** parsing `#define`, `typedef`, `struct`, opaque handles, `enum`, `<stdint.h>`, and `extern` prototypes *(verified on `examples/sample_codec.h` in v0.5 Wave 4; a program gets the constants only: calling a C function was never built, and is an error since round 12, `tests/conformance/outside_of_schrimp.smp`)*
 - [x] **Zero-copy PyTorch / NumPy DLPack (`DLManagedTensor` v0.8/v1.0) & PEP 427 `cp39-abi3` wheel export (`@py_export`, `@torch_op`, `--target=wheel`)** *(verified LIVE on Python 3.12 + NumPy 2.5.4 + PyTorch 2.14.1+cpu: exact `data_ptr()` match = 0-copy + `torch.library.custom_op` PASS in v0.5 Wave 4)*
 - [x] **First-class bit-exact `f16` / `bf16` / `f8e4` (OCP E4M3FN, NO Inf, max `448.0`, NaN `0x7F`) / `f8e5` (OCP E5M2)** RNE storage & math *(verified on exact IEEE/OCP bit vectors & tie boundaries in v0.5 Wave 4)*
 - [x] **Operators on vectors** — `v * 0.5 + w`, `-v`, `v += w`, `mask & other`, `bits >> 4` on SIMD vectors, masks and `Vec2 Vec3 Vec4`, with a number for all lanes on either side, and constants of vector types *(tests/conformance/vector_operators.smp, simd_type_errors.smp; random programs that rustc must accept)*
@@ -200,8 +200,9 @@ Deep engineering closure of every high-ROI formal verification & TCB gap against
 ---
 
 ## 11. Whole Programs
-The aim is a language for whole programs, and so far a program can only compute, print, sleep and use threads (`Clock`, `Rng`, `Io`, `CpuPool`). `Fs` and `Net` are names without methods. Next, in this order:
-- [ ] **Files, arguments, environment, keyboard input, exit codes and text for errors**, each behind its `cap` and with a stand-in that `smp test --dst` can control. Shown by a command-line tool of some use that is written in Schrimp alone.
-- [ ] **Random numbers that differ from run to run.** `Rng` gives the same ones in every run, not only in a test.
+The aim is a language for whole programs. `Net` is still a name without methods.
+- [x] **Files, arguments, environment, keyboard input, exit codes and text for errors**, each behind its `cap` and with a stand-in in memory that every `smp test` uses (`Fs`, `Env`, `Io`). *(verified: `scripts/test-programs.mjs` runs 10,000 random file operations on the disk of each CI system and in the memory of a test, and both must give the same log; `examples/dupes.smp`, a finder of duplicate files with SHA-256, is written in Schrimp alone and runs there on real folders)*
+- [x] **Random numbers that differ from run to run** in a program; a test keeps its seed. *(verified: `scripts/test-programs.mjs`)*
+- [x] **Nothing but `main`, a `test` and the host gives a capability.** Up to 0.8.0 this was said here and was not true: `Rng::default()`, `Rng {}`, `dst_rng()` in any function, a parameter without the word `cap`, and a path into Rust's library such as `std::fs::read("x")` got around the manifest. *(verified: `tests/conformance/capabilities.smp`, `outside_of_schrimp.smp`)*
 - [ ] **The network, HTTP and other programs.**
 - [ ] **Windows and user interfaces.**

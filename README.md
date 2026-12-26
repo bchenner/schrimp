@@ -16,9 +16,9 @@ Schrimp asks a different question: **what should a language look like when off-t
 - **Rust-Class CPU & GPU Speed (Without Rust's Lifetime Tar Pit):** Simple "one writer at a time" ownership rules deliver full native compiler optimizations and zero garbage collection without forcing agents into lifetime-annotation loops or silent `.clone()` slowdowns.
 - **First-Class GPU Execution:** Unified host + GPU programming with progressive abstraction (safe high-level tiled operations by default, dropping down to explicit warp/hardware control only when needed) plus a CPU version of every kernel that `smp test` runs, so agents can test GPU code on a machine without a GPU.
 - **Built-In Trust & Permissions:** Because humans don't hand-read generated code, Schrimp enforces explicit capability permissions (no hidden filesystem, network, or secret access), sealed behavior specs, deterministic replay, and automated multi-tier verification.
-- **Real-World Interop:** Designed to call existing C, OS, CUDA/Vulkan, and Python/PyTorch libraries directly rather than living on an isolated island.
+- **Real-World Interop:** Made to be called: a kernel becomes a Rust module, a C library with its header, a Python wheel or a WebAssembly module. The other direction is not built: a Schrimp program cannot call C functions yet, only use the constants of a header.
 
-**What you can write in it today:** the parts of a program that compute (CPU and WebAssembly kernels, parsers, codecs, GPU compute shaders), as libraries for Rust, C, Python and JavaScript, and command-line programs that only compute and print. **Not yet:** whole applications. A program cannot read files or its arguments, use the network, start another program or open a window ([section 11 of the checklist](CHECKLIST.md)).
+**What you can write in it today:** the parts of a program that compute (CPU and WebAssembly kernels, parsers, codecs, GPU compute shaders), as libraries for Rust, C, Python and JavaScript, and command-line programs that work with files, arguments and input ([`examples/dupes.smp`](examples/dupes.smp) finds duplicate files). **Not yet:** whole applications. A program cannot use the network, start another program or open a window ([section 11 of the checklist](CHECKLIST.md)).
 
 ---
 
