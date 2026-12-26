@@ -103,7 +103,7 @@ impl Pass<'_> {
 
     fn cut(&mut self, st: &Stmt) -> Option<Stmt> {
         let Stmt::ForRange { lanes: None, var, start, end, inclusive: false, body, span, .. } = st else { return None };
-        if matches!((&start.kind, &end.kind), (ExprKind::Int(a), ExprKind::Int(b)) if b - a < 2 * MIN_ROUNDS) {
+        if literal(start).zip(literal(end)).is_some_and(|(a, b)| b - a < 2 * MIN_ROUNDS) {
             return None;
         }
         let (size, exits) = (Size::of(body), Exits::of(body));
@@ -228,10 +228,9 @@ impl Pass<'_> {
             _ => false,
         };
         let Some(base) = &l.base else { return false };
-        l.less.is_empty() && match (l.side, &base.kind, &start.kind) {
-            (Side::Low, ExprKind::Int(n), ExprKind::Int(from)) => n + l.more - from <= FEW,
-            (Side::High, ..) => l.more >= -FEW && (is_end(base) || before_end(&value(base))),
-            _ => false,
+        l.less.is_empty() && match l.side {
+            Side::Low => literal(base).zip(literal(start)).is_some_and(|(n, from)| n + l.more - from <= FEW),
+            Side::High => l.more >= -FEW && (is_end(base) || before_end(&value(base))),
         }
     }
 
@@ -359,9 +358,43 @@ struct Edges<'a, 'b> {
 impl VisitMut for Edges<'_, '_> {
     fn expr(&mut self, e: &mut Expr) {
         walk_expr_mut(self, e);
-        if let Some(new) = self.answer(e).or_else(|| shorter(e)) {
+        if let Some(new) = self.answer(e) {
             *e = new;
+        } else if let Some(new) = shorter(e) {
+            // In `if x > 0 { a[x] } else { 2 }` the other answer says what the `2` is.
+            let ty = match self.pass.facts.type_of(self.pass.of, e.span) {
+                _ if !is_untyped(&new) => None,
+                Ty::Int(n) | Ty::Float(n) => Some(TypeExpr::Named(n.to_string(), Vec::new())),
+                _ => return,
+            };
+            *e = match ty {
+                Some(ty) => Expr { span: e.span, kind: ExprKind::Cast(Box::new(new), ty) },
+                None => new,
+            };
         }
+    }
+}
+
+/// A number in the text, also where its type was written to it.
+fn literal(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(n) => Some(*n),
+        ExprKind::Cast(x, _) => literal(x),
+        _ => None,
+    }
+}
+
+/// Made of literals alone, so that nothing in it tells the type.
+fn is_untyped(e: &Expr) -> bool {
+    let of = |b: &Block| b.tail.as_ref().is_some_and(|x| is_untyped(x));
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary(_, x) => is_untyped(x),
+        ExprKind::Binary(op, l, r) => mirrored(*op).is_none() && is_untyped(l) && is_untyped(r),
+        ExprKind::IfExpr { then_blk, else_blk, .. } => of(then_blk) && of(else_blk),
+        ExprKind::Match { arms, .. } => arms.iter().all(|a| is_untyped(&a.body)),
+        ExprKind::Block(b) => of(b),
+        _ => false,
     }
 }
 
@@ -390,8 +423,8 @@ fn shorter(e: &mut Expr) -> Option<Expr> {
 
 impl Edges<'_, '_> {
     fn block(&mut self, b: &mut Block) {
-        for st in &mut b.stmts {
-            match st {
+        for mut st in std::mem::take(&mut b.stmts) {
+            match &mut st {
                 Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Ret { value: Some(value), .. } => self.expr(value),
                 Stmt::Assign { target, value, .. } => {
                     self.expr(target);
@@ -402,9 +435,14 @@ impl Edges<'_, '_> {
                     self.block(then_blk);
                     else_blk.iter_mut().for_each(|b| self.block(b));
                     if let ExprKind::Bool(yes) = cond.kind {
-                        let none = Block { stmts: Vec::new(), tail: None, span: *span };
-                        let taken = if yes { then_blk.clone() } else { else_blk.clone().unwrap_or(none) };
-                        *st = Stmt::Expr(Expr { kind: ExprKind::Block(taken), span: *span });
+                        let taken = if yes { Some(then_blk) } else { else_blk.as_mut() };
+                        let Some(taken) = taken else { continue };
+                        // A name from in there must not hide one of the lines after it.
+                        if taken.tail.is_none() && !taken.stmts.iter().any(|st| matches!(st, Stmt::Let { .. })) {
+                            b.stmts.append(&mut taken.stmts);
+                            continue;
+                        }
+                        st = Stmt::Expr(Expr { kind: ExprKind::Block(taken.clone()), span: *span });
                     }
                 }
                 Stmt::ForRange { lanes: None, start, end, body, .. } => {
@@ -416,6 +454,7 @@ impl Edges<'_, '_> {
                 }
                 _ => {}
             }
+            b.stmts.push(st);
         }
         if let Some(e) = &mut b.tail {
             self.expr(e);
@@ -542,9 +581,9 @@ impl Edges<'_, '_> {
 
     /// The question is about the last rounds, not about the first ones.
     fn is_near_end(&self, f: &Fixed) -> bool {
-        match (&f.base.kind, &self.end.kind) {
-            (ExprKind::Int(n), ExprKind::Int(end)) => 2 * n > *end,
-            _ => !self.pass.names_in(&f.base).is_disjoint(&self.ends),
+        match literal(&f.base).zip(literal(self.end)) {
+            Some((n, end)) => 2 * n > end,
+            None => !self.pass.names_in(&f.base).is_disjoint(&self.ends),
         }
     }
 

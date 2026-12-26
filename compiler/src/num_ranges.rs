@@ -386,6 +386,11 @@ impl NumEnv {
         self.var(root_of(place)).is_some()
     }
 
+    /// The variable of `place` is in scope, and the program may write to it.
+    pub fn can_change(&self, place: &str) -> bool {
+        self.var(root_of(place)).is_some_and(|v| v.id.is_none())
+    }
+
     /// The number, truth value or small vector that `place` is, or is a lane of. Copying one does not take it away.
     pub fn plain_number<'p>(&self, place: &'p str) -> Option<&'p str> {
         let ends = place.match_indices('.').map(|(k, _)| k).chain([place.len()]);
