@@ -30,8 +30,8 @@ fn work(cap fs: Fs, cap io: Io, root: str, seed: u64, steps: usize) {
   let all: Vec[str] = ["a", "b", "dir", "dir/a", "dir/sub", "dir/sub/a", "a/b", "dir/../b", "./a", "none/a", "dir//a"];
   let mut s = seed;
   for step in 0..steps {
-    let name = all[below(mut s, all.len)];
-    let other = all[below(mut s, all.len)];
+    let name = copy(all[below(mut s, all.len)]);
+    let other = copy(all[below(mut s, all.len)]);
     let p = root + name;
     let q = root + other;
     let data = "xyz".repeat(below(mut s, 4)) + step.to_string();

@@ -18,6 +18,21 @@ pub fn lowest() i64 { ret -9223372036854775808; }
 //= limits() -> 255
 pub fn limits() i64 { ret (u8::MAX as i64) + (i8::MIN as i64) + (u32::BITS as i64) + 96; }
 
+// A result with an optional in it.
+fn size_of(words: Vec[str], i: u32) u32?!str {
+    if i > 9 { ret err("too far"); }
+    if i as usize >= words.len { ret ok(None); }
+    ret ok(some(words[i as usize].len as u32));
+}
+fn size_or(words: Vec[str], i: u32, other: u32) u32!str { ret ok(size_of(words, i)?.unwrap_or(other)); }
+//= sizes(1) -> 5
+//= sizes(2) -> 77
+//= sizes(10) -> 100
+pub fn sizes(i: u32) u32 {
+    let words: Vec[str] = ["a", "seven"];
+    ret size_or(words, i, 77).unwrap_or(100);
+}
+
 // Methods that rustc has and Schrimp does not define.
 //= bits(8, 3) -> 25
 pub fn bits(x: u32, k: u32) u32 { ret x.wrapping_mul(k).count_ones() + (x.leading_zeros() - 3) + x.rotate_right(k) - k; }

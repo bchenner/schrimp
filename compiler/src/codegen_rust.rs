@@ -1359,7 +1359,8 @@ impl RustGen {
         for p in &sig.params {
             let n = &p.name;
             if p.mode == ParamMode::Cap {
-                call_args.push(format!("{}::default()", p.ty.format()));
+                // The host decides what it calls, so the library has every capability it asks for.
+                call_args.push(p.ty.format());
                 continue;
             }
             let written = is_written(p);

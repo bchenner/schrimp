@@ -327,7 +327,9 @@ impl TypeExpr {
             TypeExpr::Array(inner, n) => format!("[{}; {}]", inner.format(), n.format()),
             // `[]T?` is a slice of options, and `T??` cannot be read back.
             TypeExpr::Option(inner) if !inner.takes_a_sign() => format!("Option[{}]", inner.format()),
-            TypeExpr::Result(ok, err) if !ok.takes_a_sign() => format!("Result[{},{}]", ok.format(), err.format()),
+            TypeExpr::Result(ok, err) if !ok.takes_a_sign() && !matches!(&**ok, TypeExpr::Option(of) if of.takes_a_sign()) => {
+                format!("Result[{},{}]", ok.format(), err.format())
+            }
             TypeExpr::Option(inner) => format!("{}?", inner.format()),
             TypeExpr::Result(ok, err) => format!("{}!{}", ok.format(), err.format()),
             TypeExpr::Named(name, args) => {
