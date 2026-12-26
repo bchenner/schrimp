@@ -3887,4 +3887,22 @@ mod tests {
             assert!(!b.contains(".min(") && !b.contains(".max("), "{b}");
         }
     }
+
+    /// A part of a text is copied only to keep it, and a loop over texts copies none.
+    #[test]
+    fn text_that_is_only_looked_at_is_not_copied() {
+        let cases = [
+            ("bool", "ret s[1..] == t[..2] && s[1..] < t && s.contains(s[1..2]) && !s[2..].starts_with(t[1..]);", 0),
+            ("usize", "t += s[1..]; t.push_str(s[..1]); println(s[2..]); ret s[1..][..1].len + s[1..].find(t).unwrap_or(0);", 0),
+            ("str", "ret s[1..] + t[..1];", 0),
+            ("usize", "let mut n: usize = 0; for x in xs { if x == s { n += x.len; } t += x; } ret n;", 0),
+            ("str", "ret s[1..];", 1),
+            ("usize", "t.push_str(t[1..]); ret t.len;", 1),
+        ];
+        for (gives, body, copies) in cases {
+            let code = release_code(&format!("pub fn f(s: str, mut t: str, xs: []str) {gives} {{ {body} }}"));
+            let found = [".to_string()", ".to_owned()", ".clone()"].iter().map(|c| code.matches(c).count()).sum::<usize>();
+            assert_eq!(found, copies, "{code}");
+        }
+    }
 }
