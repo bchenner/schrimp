@@ -776,7 +776,7 @@ impl NumEnv {
                         (bits <= 64).then(|| Range { lo: 0, hi: (1i128 << bits) - 1 })
                     }
                     BinOp::Shr | BinOp::Shl => {
-                        let Num::Int { ty, .. } = self.num(l) else { return None };
+                        let Num::Int { ty, .. } = self.num_of(&self.ty(l)) else { return None };
                         shifted(*op == BinOp::Shr, a, b, ty)
                     }
                     _ => None,
