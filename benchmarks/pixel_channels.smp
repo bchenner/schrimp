@@ -23,7 +23,15 @@ pub fn bright(mut out: []u8, a: []u8, c: i32, light: i32) void req c >= 0 req c 
 pub fn gains(mut px: []u8, r: u32, g: u32, b: u32) void req r <= 256 req g <= 256 req b <= 256 {
   for i in 0..px.len / 4 { let p = 4 * i; px[p] = ((px[p] as u32 * r) >> 8) as u8; px[p + 1] = ((px[p + 1] as u32 * g) >> 8) as u8; px[p + 2] = ((px[p + 2] as u32 * b) >> 8) as u8; }
 }
+pub fn gains4(mut px: []u8, r: u32, g: u32, b: u32, a: u32) void req r <= 256 req g <= 256 req b <= 256 req a <= 256 {
+  for i in 0..px.len / 4 {
+    let p = 4 * i;
+    px[p] = ((px[p] as u32 * r) >> 8) as u8; px[p + 1] = ((px[p + 1] as u32 * g) >> 8) as u8;
+    px[p + 2] = ((px[p + 2] as u32 * b) >> 8) as u8; px[p + 3] = ((px[p + 3] as u32 * a) >> 8) as u8;
+  }
+}
 pub fn opaque(mut out: []u8, a: []u8) void { for i in 0..out.len / 4 { let p = 4 * i; for k in 0..3 { out[p + k] = a[p + k]; } out[p + 3] = 255; } }
+pub fn mix2(mut out: []u8, a: []u8, t: u32) void req t <= 256 { for i in 0..out.len / 2 { for k in 0..2 { let p = 2 * i + k; out[p] = ((out[p] as u32 * (256 - t) + a[p] as u32 * t) >> 8) as u8; } } }
 pub fn mix3(mut out: []u8, a: []u8, t: u32) void req t <= 256 { for i in 0..out.len / 3 { for k in 0..3 { let p = 3 * i + k; out[p] = ((out[p] as u32 * (256 - t) + a[p] as u32 * t) >> 8) as u8; } } }
 pub fn blur4(mut out: []u8, a: []u8) void req a.len >= out.len + 8 {
   for i in 0..out.len / 4 { for k in 0..4 { let p = 4 * i + k; out[p] = ((a[p] as u32 + 2 * a[p + 4] as u32 + a[p + 8] as u32 + 2) >> 2) as u8; } }

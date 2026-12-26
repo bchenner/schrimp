@@ -10,7 +10,7 @@
 //! ```text
 //! let a0: &[u8; 64] = the pixels of `a`;  let a1: [u8; 64] = the fourth byte of each, four times;
 //! let o: &mut [u8; 64] = the pixels of `out`;
-//! for j in 0..64 { let v = mix(o[j], a0[j], a1[j] as u32); let w = o[j]; o[j] = if MASK[j] != 0 { w } else { v }; }
+//! for j in 0..64 { let v = mix(o[j], a0[j], a1[j] as u32); let w = o[j]; o[j] = (w & MASK[j]) | (v & !MASK[j]); }
 //! ```
 //!
 //! and `narrow_math` then writes the inner loop in 16 bits. The loop as it was written does the pixels that are left.
@@ -51,6 +51,8 @@ pub struct Plan {
     pub lanes: usize,
     /// The step of the loop is this number, and has to be `lanes`.
     pub when: Option<String>,
+    /// Elsewhere LLVM has instructions that take the channels apart, and is as fast without the blocks, or faster.
+    pub only_x86: bool,
     pub tables: Vec<Table>,
     pub taken: Vec<Taken>,
     pub out: Place,
@@ -94,7 +96,7 @@ pub enum Step {
 /// Numbers that are the same for every pixel, one for each channel.
 pub struct Table {
     pub name: String,
-    pub element: &'static str,
+    pub element: String,
     pub of: Vec<Expr>,
     range: Range,
 }
@@ -107,7 +109,7 @@ impl Plan {
     /// The names that `body` uses.
     pub fn bind(&self, env: &mut NumEnv) {
         for t in &self.tables {
-            env.bind_list(&t.name, t.element, Some(t.range));
+            env.bind_list(&t.name, &t.element, Some(t.range));
         }
         for t in &self.taken {
             env.bind_list(&t.name, &t.from.element, None);
@@ -425,13 +427,15 @@ impl<'a> Pixels<'a, '_> {
         let mut values = values.into_iter();
         let mut value = values.next()?.0;
         for (other, of) in values {
-            value = w.pick(other, &of, value);
+            value = w.pick(&out.element, other, &of, value);
         }
         let (target, span) = (w.element(OUT), w.span());
         w.stmts.push(Stmt::Assign { target, op: AssignOp::Set, value, span });
-        let (fits, taken) = (w.fits, w.taken.into_iter().map(|(.., t)| t).collect());
+        let (fits, taken) = (w.fits, w.taken.into_iter().map(|(.., t)| t).collect::<Vec<_>>());
         let body = Block { stmts: w.stmts, tail: None, span: self.inp.narrow.body.span };
-        let mut plan = Plan { lanes: self.lanes, when: self.when.map(str::to_string), tables: w.tables, taken, out, body };
+        let only_x86 = self.lanes != 3 && w.tables.is_empty() && taken.iter().all(|t| t.how == How::Same);
+        let when = self.when.map(str::to_string);
+        let mut plan = Plan { lanes: self.lanes, when, only_x86, tables: w.tables, taken, out, body };
         let mut env = self.inp.narrow.env.clone();
         plan.bind(&mut env);
         plan.body = small_body(&NarrowInput {
@@ -467,6 +471,10 @@ impl<'a> Pixels<'a, '_> {
         let same = self.same(stores[x].value(), stores[y].value(), x, y);
         if !same {
             self.hows = hows;
+            self.numbers.retain(|_, of| {
+                of.remove(&y);
+                !of.is_empty()
+            });
         }
         same
     }
@@ -732,21 +740,27 @@ impl<'a> Writer<'_, 'a, '_> {
         self.new(ExprKind::Ident(name))
     }
 
-    /// `if TABLE[j] != 0 { yes } else { no }`, with a table that has 1 for these channels.
-    fn pick(&mut self, yes: Expr, lanes: &[usize], no: Expr) -> Expr {
-        let of = (0..self.of.lanes).map(|l| int(usize::from(lanes.contains(&l)))).collect();
-        let mask = self.table(of, Range { lo: 0, hi: 1 });
-        let zero = self.new(ExprKind::Int(0));
-        let cond = Box::new(self.new(ExprKind::Binary(BinOp::Ne, Box::new(mask), Box::new(zero))));
-        let [then_blk, else_blk] = [yes, no].map(|e| Block { stmts: Vec::new(), span: e.span, tail: Some(Box::new(e)) });
-        self.new(ExprKind::IfExpr { cond, then_blk, else_blk })
+    /// `(yes & TABLE[j]) | (no & !TABLE[j])`, with a table that has all bits for these channels. With an `if`, LLVM
+    /// reads what only one side needs on that side, and then makes no vectors.
+    fn pick(&mut self, element: &str, yes: Expr, lanes: &[usize], no: Expr) -> Expr {
+        let (ones, range) = match element {
+            "u8" => (0xff, Range { lo: 0, hi: 0xff }),
+            "u16" => (0xffff, Range { lo: 0, hi: 0xffff }),
+            _ => (-1, Range { lo: -1, hi: 0 }),
+        };
+        let number = |l| Expr { kind: ExprKind::Int(if lanes.contains(&l) { ones } else { 0 }), span: Span::default() };
+        let mask = self.table(element, (0..self.of.lanes).map(number).collect(), range);
+        let others = self.new(ExprKind::Unary(UnOp::Not, Box::new(mask.clone())));
+        let [yes, no] = [(yes, mask), (no, others)]
+            .map(|(e, mask)| Box::new(self.new(ExprKind::Binary(BinOp::BitAnd, Box::new(e), Box::new(mask)))));
+        self.new(ExprKind::Binary(BinOp::BitOr, yes, no))
     }
 
     /// The element of a new table.
-    fn table(&mut self, of: Vec<Expr>, range: Range) -> Expr {
+    fn table(&mut self, element: &str, of: Vec<Expr>, range: Range) -> Expr {
         let name = format!("__smp_t{}", self.tables.len());
         let e = self.element(&name);
-        self.tables.push(Table { name, element: if range.hi <= 0xff { "u8" } else { "u16" }, of, range });
+        self.tables.push(Table { name, element: element.to_string(), of, range });
         e
     }
 
@@ -756,7 +770,7 @@ impl<'a> Writer<'_, 'a, '_> {
         if let Some(others) = of.numbers.get(&(self.group[0], t.e as Node)) {
             return self.numbers(t, others);
         }
-        if of.is_fixed(t) {
+        if of.is_fixed(t) && !self.has_numbers(t.e) {
             self.keep_fits(t.e);
             return Some(t.e.clone());
         }
@@ -807,6 +821,20 @@ impl<'a> Writer<'_, 'a, '_> {
         args.iter().map(|a| Some(CallArg { mode: a.mode, expr: self.tree(Tree { e: &a.expr, ..t })? })).collect()
     }
 
+    /// A part of `e` is not the same for every channel.
+    fn has_numbers(&self, e: &Expr) -> bool {
+        struct Has<'h>(usize, &'h HashMap<(usize, Node), HashMap<usize, Expr>>, bool);
+        impl Visit for Has<'_> {
+            fn expr(&mut self, e: &Expr) -> bool {
+                self.2 |= self.1.contains_key(&(self.0, e as Node));
+                !self.2
+            }
+        }
+        let mut v = Has(self.group[0], &self.of.numbers, false);
+        walk_expr(&mut v, e);
+        v.2
+    }
+
     fn keep_fits(&mut self, e: &Expr) {
         struct Fits<'f>(&'f dyn Fn(&(usize, usize)) -> bool, &'f mut HashSet<(usize, usize)>);
         impl Visit for Fits<'_> {
@@ -827,7 +855,7 @@ impl<'a> Writer<'_, 'a, '_> {
         let store = |lane: usize| self.group.iter().find(|s| of.lane(**s) == lane);
         let all: Vec<Expr> = (0..of.lanes).map(|l| store(l).and_then(|s| others.get(s)).unwrap_or(&first).clone()).collect();
         let range = all.iter().map(|e| of.range_before(e)).reduce(|a, b| Some(a?.join(b?)))??;
-        let e = self.table(all, range);
+        let e = self.table(if range.hi <= 0xff { "u8" } else { "u16" }, all, range);
         Some(self.new(ExprKind::Cast(Box::new(e), named((of.inp.int_name)(t.e)?))))
     }
 
@@ -913,6 +941,25 @@ mod tests {
         let short = code("let p = (4 * i) as u8 as usize; for k in 0..3 { out[p + k] = 255 - out[p + k]; }", true);
         let test = short.find("(0 as u8))").expect("a test of the cast");
         assert!(short[test..].contains("__smp_upto") && !short[..test].contains("__smp_upto"), "{short}");
+    }
+
+    #[test]
+    fn a_number_for_each_channel() {
+        // It is part of something that the loop does not change.
+        let all = code("let p = 4 * i; for k in 0..3 { out[p + k] = ((a[p + k] as u32 * (t / 2 + 4 - k as u32)) >> 8) as u8; }", true);
+        assert!(all.contains("__smp_lanes([(0) as u8, (1) as u8, (2) as u8, (0) as u8])"), "{all}");
+        let all = code("let p = 4 * i; out[p] = ((a[p] as u32 * (t / 2 + 4)) >> 8) as u8; out[p + 1] = ((a[p + 1] as u32 * (t / 2 + 3)) >> 8) as u8;", true);
+        assert!(all.contains("__smp_lanes([(4) as u8, (3) as u8, (4) as u8, (4) as u8])"), "{all}");
+    }
+
+    #[test]
+    fn one_formula_for_all_channels() {
+        const ONLY: &str = "if cfg!(any(target_arch = \"x86\", target_arch = \"x86_64\")) && __smp_at < __smp_upto {";
+        let all = MIX.replace("0..3", "0..4");
+        assert!(code(&all, true).contains(ONLY), "{}", code(&all, true));
+        for body in [MIX, &MIX.replace("4 * i", "3 * i"), &all.replace("* t)", "* w[k] as u32)").replace("256 - t", "1")] {
+            assert!(has_blocks(body) && !code(body, true).contains(ONLY), "{}", code(body, true));
+        }
     }
 
     #[test]

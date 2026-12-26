@@ -9,7 +9,7 @@ impl RustGen {
         if !self.can_narrow(head) || !from_zero || self.most_rounds(head) < PIXELS as i128 {
             return Vec::new();
         }
-        pixel_blocks(&PixelInput {
+        let mut plans = pixel_blocks(&PixelInput {
             narrow: NarrowInput {
                 loop_var: head.var,
                 end: head.end,
@@ -21,7 +21,9 @@ impl RustGen {
             },
             tested: &|sp| self.hoisted.contains_key(sp),
             int_name: &|e| if let Ty::Int(t) = self.ty(e) { Some(*t) } else { None },
-        })
+        });
+        plans.retain(|p| !p.only_x86 || self.kind != EmitKind::Wasm);
+        plans
     }
 
     /// As many blocks as there are, and then the loop as it is written.
@@ -32,7 +34,8 @@ impl RustGen {
         self.line(&format!("let __smp_upto = {};", to));
         for p in plans {
             let step = p.when.as_ref().map(|n| format!(" && {} == {}", self.read_name(n), p.lanes));
-            self.line(&format!("if __smp_at < __smp_upto{} {{", step.unwrap_or_default()));
+            let x86 = if p.only_x86 { "cfg!(any(target_arch = \"x86\", target_arch = \"x86_64\")) && " } else { "" };
+            self.line(&format!("if {}__smp_at < __smp_upto{} {{", x86, step.unwrap_or_default()));
             self.indent += 1;
             self.emit_pixel_blocks(head, p);
             self.indent -= 1;
