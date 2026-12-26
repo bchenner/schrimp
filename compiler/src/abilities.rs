@@ -123,7 +123,7 @@ impl Can {
             Can::Inspect => "inspect its parts",
             Can::Places => "use a `U32x4` or an `I32x4`: `U32x4::splat(i)` is the same index four times",
             Can::Key => "numbers, `bool`, `str` and lists of integers have one: take a field that is one of them",
-            Can::Item => "go over the indexes: `for i in 0..xs.len { .. xs[i] .. }`",
+            Can::Item => "write a loop: `for x in xs { .. }`",
         }
     }
 }

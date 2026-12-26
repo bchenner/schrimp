@@ -16,8 +16,8 @@ pub fn other_element(xs: []i32) Vec[f32] { ret xs.iter().map(|x| x + 1).collect(
 pub fn other_zip(xs: []i32) usize { ret xs.iter().zip(xs).count(); } //! TYP001 found `[]i32`
 pub fn sum_of_text(xs: []str) str { ret xs.iter().sum(); } //! TYP013 is not a number
 pub fn min_of_vectors(xs: []Vec3) Vec3? { ret xs.iter().min(); } //! TYP013 has no largest and smallest value
-pub fn list_elements(xs: []Vec[i32]) usize { ret xs.iter().count(); } //! TYP013 go over the indexes
-pub fn struct_elements(xs: []P) usize { ret xs.iter().count(); } //! TYP013 go over the indexes
+pub fn list_elements(xs: []Vec[i32]) usize { ret xs.iter().count(); } //! TYP013 write a loop: `for x in xs { .. }`
+pub fn struct_elements(xs: []P) usize { ret xs.iter().count(); } //! TYP013 write a loop: `for x in xs { .. }`
 
 pub fn kept(xs: []i32) i32 { let it = xs.iter(); ret 0; } //! TYP015 leave `.iter()` out
 pub fn looped(xs: []i32) i32 { let mut s: i32 = 0; for x in xs.iter() { s += x; } ret s; } //! TYP015 as in `for x in xs { .. }`

@@ -1,0 +1,115 @@
+mod text_parts;
+// `s[a..b]` of a text is a text of its own. The bounds count bytes; one that is not there, or inside of a character, stops
+// the program.
+
+struct Pair { key: str, val: str }
+
+const TITLE: str = "count=12";
+const KEY: str = TITLE[0..5];
+const LAST: str = TITLE[TITLE.len - 2..][1..=1];
+comptime fn half(s: str) str { ret s[s.len / 2..]; }
+
+fn as_bit(b: bool) u32 { ret if b { 1 } else { 0 }; }
+fn size(s: str) usize { ret s.len; }
+fn two_bytes() str { ret "héllo"; }
+
+//= part(0, 1) -> 1
+//= part(0, 3) -> 3
+//= part(1, 3) -> 2
+//= part(6, 6) -> 0
+//= part(0, 6) -> 6
+//= part(0, 2) -> trap
+//= part(2, 3) -> trap
+//= part(4, 3) -> trap
+//= part(0, 7) -> trap
+//= part(7, 7) -> trap
+pub fn part(a: usize, b: usize) usize { let s = two_bytes(); let t = s[a..b]; ret t.len(); }
+//= with_its_end(0, 0) -> 1
+//= with_its_end(1, 2) -> 2
+//= with_its_end(3, 2) -> 0
+//= with_its_end(0, 1) -> trap
+//= with_its_end(0, 6) -> trap
+pub fn with_its_end(a: usize, b: usize) usize { ret two_bytes()[a..=b].len; }
+//= from(3) -> 3
+//= from(6) -> 0
+//= from(2) -> trap
+//= from(9) -> trap
+pub fn from(a: u8) usize { let s = two_bytes(); ret s[a..].len; }
+//= up_to(3) -> 3
+//= up_to(2) -> trap
+pub fn up_to(b: u32) usize { let s = two_bytes(); ret s[..b].len; }
+//= signed(1, 3) -> 2
+//= signed(-1, 3) -> trap
+//= signed(0, -1) -> trap
+pub fn signed(a: i32, b: i32) usize { let s = two_bytes(); ret s[a..b].len; }
+//= large(1) -> trap
+//= large(0) -> 6
+pub fn large(k: u32) usize { let s = two_bytes(); let a = (k as u64) << 32; ret s[a..].len; }
+//= whole() -> 6
+pub fn whole() usize { let s = two_bytes(); ret s[..].len; }
+
+//= key_and_value() -> 1
+pub fn key_and_value() u32 {
+  let line = "name=ann=b";
+  let at = line.find("=").unwrap_or(line.len);
+  let p = Pair { key: line[..at], val: line[at + 1..] };
+  let last = line.rfind("=").unwrap_or(0);
+  ret as_bit(p.key == "name" && p.val == "ann=b" && line[last + 1..] == "b" && line[last..] != "b");
+}
+//= only_read() -> 11111111
+pub fn only_read() u32 {
+  let s = "GET /index 200";
+  let word = "GET";
+  let mut n: u32 = 0;
+  n += as_bit(s[..3] == word && word == s[..3] && s[0..1] == s[0..=0]);
+  n += 10 * as_bit(s[4..].starts_with("/in") && s.ends_with(s[11..]) && s.contains(s[2..6]));
+  n += 100 * as_bit(s[11..].parse().unwrap_or(0) == 200 && u32::from_str_radix(s[11..12], 16).unwrap_or(0) == 2);
+  n += 1000 * as_bit(s[0..1] < "H" && "F" < s[0..1] && s[0..3] >= word && !(s[..2] > word));
+  n += 10000 * as_bit(size(s[4..10]) == 6 && s[3..5].trim().len == 1 && s[4..][1..].len == 9);
+  n += 100000 * as_bit(match s[0..3] { "POST" => false, "GET" => true, t => t.len == 0 } && match s[0..2] { "x" => false, t => t == "GE" });
+  n += 1000000 * as_bit(s[4..].split(" ").collect().len == 2 && s[0..4].to_lowercase() == "get " && s[0..2] + s[2..3] == word);
+  let mut t = "";
+  t += s[0..2];
+  t.push_str(s[2..3]);
+  n += 10000000 * as_bit(t == word);
+  println(s[0..3]);
+  ret n;
+}
+//= changes_itself() -> 1
+pub fn changes_itself() u32 {
+  let mut s = "abc";
+  s += s[1..];
+  s.push_str(s[0..1]);
+  s.push_str(s.trim());
+  let mut rows = ["xy", "z"];
+  rows[1] += rows[0][1..];
+  rows[0].push_str(rows[1][0..1]);
+  s = s[..2] + "-" + s[4..6] + rows[0] + rows[1];
+  ret as_bit(s == "ab-caxyzzy");
+}
+//= in_lists() -> 1
+pub fn in_lists() u32 {
+  let line = "ann;bo;cleo";
+  let mut all: Vec[str] = [line[0..3]];
+  let mut from: usize = 3;
+  while from < line.len {
+    let rest = line[from + 1..];
+    let end = rest.find(";").unwrap_or(rest.len);
+    all.push(rest[..end]);
+    from += 1 + end;
+  }
+  let first = some(line[0..1]);
+  let starts = all.iter().filter(|w| w[0..1] >= "b").map(|w| w[..2]).collect();
+  ret as_bit(all.join("|") == "ann|bo|cleo" && first == some("a") && starts.join("") == "bocl");
+}
+fn next(mut n: usize) usize { n += 1; ret n; }
+//= once_each() -> 2
+pub fn once_each() usize { let mut n: usize = 0; let t = "abcdef"[next(mut n)..next(mut n)]; ret if t == "b" { n } else { 9 }; }
+//= at_compile_time() -> 1
+pub fn at_compile_time() u32 { let s = comptime { half("abcd") }; ret as_bit(KEY == "count" && LAST == "2" && s == "cd"); }
+
+// All of a text is always there, so this is proved.
+@verify(bounds)
+fn all_of(s: str) usize { ret s[..].len; }
+//= proved() -> 6
+pub fn proved() usize { ret all_of(two_bytes()); }

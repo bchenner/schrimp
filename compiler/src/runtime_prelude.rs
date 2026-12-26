@@ -1251,6 +1251,23 @@ fn dense_arena_new<T: Clone>() -> DenseArena<T> { DenseArena::new() }
 // `a + b` of two texts
 fn __smp_join(a: &str, b: &str) -> String { [a, b].concat() }
 
+// `s[a..b]` of a text. No end is cut off or counted from the back, as it is for a list: a part of a number would look
+// like a whole one.
+#[inline]
+fn __smp_text(s: &str, a: Option<i128>, b: Option<i128>, inclusive: bool) -> &str {
+    let (a, b) = (a.unwrap_or(0), b.map_or(s.len() as i128, |b| b + inclusive as i128));
+    if 0 <= a && a <= b && b <= s.len() as i128 {
+        if let Some(part) = s.get(a as usize..b as usize) { return part; }
+    }
+    __smp_no_text(s, a, b)
+}
+#[cold] #[inline(never)]
+fn __smp_no_text(s: &str, a: i128, b: i128) -> ! {
+    if a > b { panic!("cannot take the part {}..{} of a text: it ends before it begins", a, b) }
+    if a < 0 || b > s.len() as i128 { panic!("cannot take the part {}..{} of a text: it has {} bytes", a, b, s.len()) }
+    panic!("cannot take the part {}..{} of a text: byte {} is inside of a character", a, b, if s.is_char_boundary(a as usize) { b } else { a })
+}
+
 // Zero-copy multidimensional StridedView + Broadcasting
 fn __smp_norm_idx(x: isize, len: isize) -> isize { if x < 0 { len + x } else { x } }
 #[inline(always)]

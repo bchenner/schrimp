@@ -1,0 +1,149 @@
+mod for_each_lent;
+// `for x in xs` over elements that do not copy by themselves. `x` only looks at the element, as a read parameter does.
+
+struct Point { x: f32, y: f32 }
+struct Order { name: str, counts: Vec[u32], tags: Vec[str], note: str? }
+struct Log { names: Vec[str], size: usize }
+enum Part { Word(str), Number(u32), Rest }
+
+fn names() Vec[str] { ret ["ann", "bo", "cleo"]; }
+fn rows() Vec[Vec[u32]] { ret [[1, 2], [], [3, 4, 5]]; }
+fn orders() Vec[Order] {
+  ret [Order { name: "a", counts: [1, 2], tags: ["x", "yy"], note: None }, Order { name: "bcd", counts: [3], tags: [], note: some("later") }];
+}
+fn size(s: str) usize { ret s.len(); }
+fn total(xs: []u32) u32 { let mut n: u32 = 0; for x in xs { n += x; } ret n; }
+fn joined(xs: []str) str { let mut t = ""; for x in xs { if t.len > 0 { t += ","; } t += x; } ret t; }
+
+//= of_a_variable() -> 324
+pub fn of_a_variable() usize { let all = names(); let mut n: usize = 0; for s in all { n = 10 * n + s.len(); } ret n; }
+//= of_a_call() -> 324
+pub fn of_a_call() usize { let mut n: usize = 0; for s in names() { n = 10 * n + size(s); } ret n; }
+//= of_a_parameter() -> 1
+pub fn of_a_parameter() u32 { ret if joined(names()) == "ann,bo,cleo" { 1 } else { 0 }; }
+//= of_a_part() -> 24
+pub fn of_a_part() usize { let all = names(); let mut n: usize = 0; for s in all[1..] { n = 10 * n + s.len; } ret n; }
+//= of_an_array() -> 13
+pub fn of_an_array() usize { let all: [str; 2] = ["a", "bcd"]; let mut n: usize = 0; for s in all { n = 10 * n + s.len; } ret n; }
+//= of_a_literal() -> 12
+pub fn of_a_literal() usize { let mut n: usize = 0; for s in ["x", "yz"] { n = 10 * n + s.len; } ret n; }
+//= of_a_chain() -> 123
+pub fn of_a_chain() usize { let line = "3,14,159"; let mut n: usize = 0; for p in line.split(",").collect() { n = 10 * n + p.len; } ret n; }
+//= of_nothing() -> 0
+pub fn of_nothing() usize { let all: Vec[str] = vec_new(); let mut n: usize = 0; for s in all { n += 1 + s.len; } ret n; }
+//= of_fields() -> 166
+pub fn of_fields() usize {
+  let mut n: usize = 0;
+  for o in orders() {
+    for c in o.counts { n = 10 * n + c as usize; }
+    for t in o.tags { n += t.len; }
+    n += o.name.len;
+  }
+  ret n;
+}
+//= of_rows() -> 15323
+pub fn of_rows() u32 {
+  let all = rows();
+  let mut n: u32 = 0;
+  for r in all { for x in r { n += x; } }
+  for r in all { for i in 0..r.len { n += 100 * r[i]; } n += total(r) * 900; }
+  for r in all { if r.is_empty() { n += 300; } else { n += r[r.len - 1] - r[0] + r.len as u32; } }
+  ret n;
+}
+//= of_an_element() -> 5
+pub fn of_an_element() usize { let all = [["a", "bb"], ["cc"]]; let mut n: usize = 0; for i in 0..all.len { for s in all[i] { n += s.len; } } ret n; }
+//= short_row(1) -> 10
+//= short_row(2) -> trap
+pub fn short_row(i: usize) u32 { let all: Vec[Vec[u32]] = [[1, 2], [3, 4, 5], [6, 4]]; let mut n: u32 = 0; for r in all { n += r[i]; } ret n; }
+
+//= compared() -> 11111
+pub fn compared() u32 {
+  let mut n: u32 = 0;
+  let other = "bo";
+  for s in names() {
+    if s == "ann" { n += 1; }
+    if s == other { n += 10; }
+    if s > "bz" { n += 100; }
+    if s != "bo" && s <= "ann" { n += 1000; }
+    if ["x", "cleo"].contains(s) { n += 10000; }
+  }
+  ret n;
+}
+//= made_from_it() -> 1
+pub fn made_from_it() u32 {
+  let mut all: Vec[str] = vec_new();
+  let mut t = "";
+  for s in names() {
+    let same = s;
+    all.push(copy(s));
+    all.push(same + "!");
+    t.push_str(s);
+    t += same;
+  }
+  ret if joined(all) == "ann,ann!,bo,bo!,cleo,cleo!" && t == "annannbobocleocleo" { 1 } else { 0 };
+}
+//= matched() -> 1246
+pub fn matched() usize {
+  let mut n: usize = 0;
+  for s in names() { n = 10 * n + match s { "ann" => 1, "bo" => 2, t => t.len }; }
+  for o in orders() { n = n + match o.note { Some(t) => t.len, None => 1 }; }
+  let parts = [Part::Word("abc"), Part::Number(1000), Part::Rest];
+  for p in parts { n += match p { Part::Word(w) => w.len, Part::Number(k) => k as usize, Part::Rest => 113 }; }
+  ret n;
+}
+//= options() -> 13
+pub fn options() usize { let all: Vec[str?] = [some("abc"), None]; let mut n: usize = 0; for o in all { n += match o { Some(s) => s.len, None => 10 }; } ret n; }
+//= pairs() -> 1122
+pub fn pairs() usize { let all: Vec[[str; 2]] = [["a", "b"], ["cc", "dd"]]; let mut n: usize = 0; for p in all { for s in p { n = 10 * n + s.len; } } ret n; }
+//= plain_structs() -> 10
+pub fn plain_structs() f32 { let all = [Point { x: 1.0, y: 2.0 }, Point { x: 3.0, y: 4.0 }]; let mut s: f32 = 0.0; for p in all { s += p.x + p.y; } ret s; }
+
+fn first_long(xs: []str, n: usize) str? { for x in xs { if x.len < n { cont; } ret some(copy(x)); } ret None; }
+fn sum_of(xs: []str) i32!str { let mut s: i32 = 0; for x in xs { s += x.parse().ok_or("no number: " + x)?; } ret ok(s); }
+//= left_early() -> 1
+pub fn left_early() u32 {
+  let mut n: usize = 0;
+  for s in names() { if s == "cleo" { break; } n += s.len; }
+  let bad = match sum_of(["1", "x", "3"]) { Ok(_) => "", Err(e) => e };
+  ret if n == 5 && first_long(names(), 4) == some("cleo") && first_long(names(), 9) == None && sum_of(["1", "22"]) == ok(23) && bad == "no number: x" { 1 } else { 0 };
+}
+
+// Nothing goes over the list any more when it changes, and other fields are free all the time.
+//= found_and_changed() -> 42
+pub fn found_and_changed() usize { let mut v = names(); for s in v { if s.len == 2 { v.push("new"); break; } } ret 10 * v.len + v[1].len; }
+fn measure(mut l: Log) { for n in l.names { l.size += n.len; } }
+//= other_field() -> 9
+pub fn other_field() usize { let mut l = Log { names: names(), size: 0 }; measure(mut l); ret l.size; }
+//= after_the_loop() -> 4
+pub fn after_the_loop() usize { let mut v = names(); for s in v { println(s); } v.push("d"); ret v.len; }
+//= over_a_copy() -> 7
+pub fn over_a_copy() usize { let mut v = names(); for s in copy(v) { if s.len > 2 { v.push(s + s); v.push("e"); } } ret v.len; }
+
+//= one_name() -> 312
+pub fn one_name() usize { let mut n: usize = 0; for s in names() { for s in ["x", "yy"] { n += s.len; } let s = s.len; n = 4 * n + s; } ret n; }
+//= in_closures() -> 34
+pub fn in_closures() usize {
+  let words = names();
+  let mut n: usize = 0;
+  for s in ["b", "clown"] {
+    let times = |k| k * s.len;
+    n += times(3) + times(2);
+    n += words.iter().filter(|w| w > s).count();
+    n += words.iter().map(|w| w + s).filter(|w| w.len > 8).count();
+  }
+  ret n + 1;
+}
+//= loops_in_closures() -> 27
+pub fn loops_in_closures() usize { let all = names(); ret [1, 2].iter().map(|k| { let mut n: usize = 0; for s in all { n += k * s.len; } n }).sum(); }
+//= bytes() -> 98
+pub fn bytes() u32 { let mut top: u32 = 0; for s in ["ab", "", "b"] { for b in s.as_bytes() { top = max_u32(top, b as u32); } } ret top; }
+
+fn same_as[T: Eq](xs: []T, y: T) usize { let mut n: usize = 0; for x in xs { if x == y { n += 1; } } ret n; }
+fn copies_of[T: Clone](xs: []T) Vec[T] { let mut v: Vec[T] = vec_new(); for x in xs { v.push(copy(x)); v.push(copy(x)); } ret v; }
+//= generic() -> 23
+pub fn generic() usize { ret 10 * same_as(["a", "b", "a"], "a") + same_as(copies_of(names()), "bo") + same_as([1, 2], 1); }
+
+@verify(bounds, arith)
+fn longest(all: []Vec[u32]) usize { let mut n: usize = 0; for r in all { if r.len > n { n = r.len; } } ret n; }
+//= proved() -> 3
+pub fn proved() usize { ret longest(rows()); }

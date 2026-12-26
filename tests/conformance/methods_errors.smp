@@ -36,7 +36,8 @@ pub fn parsed_text(s: str) str? { ret s.parse(); } //! TYP013 only the integer a
 pub fn pushed(mut s: str) { s.push("a"); } //! NAM003 `push_str("a")` adds text
 pub fn found(s: str) usize { ret s.find("a"); } //! TYP001 found `usize?`
 pub fn found_number(s: str) usize? { ret s.find(3); } //! TYP001 argument
-pub fn halves_of_text(s: str) usize { ret s.split_once("=").len; } //! NAM003 take a text apart
+pub fn halves_of_text(s: str) usize { ret s.split_once("=").len; } //! NAM003 `s[a..b]` is a part of a text
+pub fn a_part_of_text(s: str) str { ret s.substring(1, 2); } //! NAM003 `s[a..b]` is a part of a text
 pub fn characters(s: str) str { ret s.chars().nth(0).unwrap_or("a"); } //! TYP001 found `str`
 
 // Numbers.

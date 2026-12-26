@@ -1,0 +1,50 @@
+mod for_each_lent_errors;
+// What a loop over elements that do not copy by themselves cannot do with them, and with their list.
+
+struct P { name: str, all: Vec[str] }
+struct Log { names: Vec[str], size: usize }
+
+fn names() Vec[str] { ret ["ann", "bo"]; }
+fn takes(move s: str) usize { ret s.len; }
+fn gone(move v: Vec[str]) usize { ret v.len; }
+fn grows(mut v: Vec[str]) { v.push("a"); }
+fn same[T](move v: T) T { ret v; }
+
+pub fn into_a_list(xs: []str) Vec[str] { let mut v: Vec[str] = vec_new(); for x in xs { v.push(x); } ret v; } //! OWN007 write `copy(x)`
+pub fn into_a_struct(xs: []str) usize { let mut n: usize = 0; for x in xs { let p = P { name: x, all: vec_new() }; n += p.name.len; } ret n; } //! OWN007 write `copy(x)`
+pub fn into_a_variable(xs: []str) str { let mut last = ""; for x in xs { last = x; } ret last; } //! OWN007 the loop only looks at the elements
+pub fn into_a_let(xs: []str) usize { let mut n: usize = 0; for x in xs { let own: str = x; n += own.len; } ret n; } //! OWN007 write `copy(x)`
+pub fn into_a_call(xs: []str) usize { let mut n: usize = 0; for x in xs { n += takes(x); } ret n; } //! OWN007 write `copy(x)`
+pub fn into_a_generic_call(xs: []str) usize { let mut n: usize = 0; for x in xs { n += same(x).len; } ret n; } //! OWN007 write `copy(x)`
+pub fn returned(xs: []str) str { for x in xs { ret x; } ret ""; } //! OWN007 write `copy(x)`
+pub fn a_field(ps: []P) Vec[str] { let mut v: Vec[str] = vec_new(); for p in ps { v.push(p.name); } ret v; } //! OWN007 write `copy(p.name)`
+pub fn an_element(ps: []P) Vec[str] { let mut v: Vec[str] = vec_new(); for p in ps { v.push(p.all[0]); } ret v; } //! OWN007 write `copy(..)`
+pub fn another_name(xs: []str) str { for x in xs { let y = x; ret y; } ret ""; } //! OWN007 write `copy(y)`
+
+pub fn pushed(mut v: Vec[str]) { for x in v { v.push("a"); } } //! OWN008 `v` changes while a loop still goes over it
+pub fn cleared(mut v: Vec[str]) { for x in v { if x.len > 2 { v.clear(); } } } //! OWN008 go over `copy(v)`
+pub fn set(mut v: Vec[str]) { for x in v { v[0] = "a"; } } //! OWN008 `v[..]` changes while a loop still goes over it
+pub fn replaced(mut v: Vec[str]) { for x in v { v = names(); } } //! OWN008 change it after the loop
+pub fn lent_as_mut(mut v: Vec[str]) { for x in v { grows(mut v); } } //! OWN008 go over `copy(v)`
+pub fn a_field_of(mut l: Log) { for n in l.names { l.names.push("x"); } } //! OWN008 go over `copy(l.names)`
+pub fn a_row(mut all: Vec[Vec[str]]) { for x in all[0] { all[1].push("a"); } } //! OWN008 `all[..]` changes while a loop still goes over it
+pub fn moved() usize { let v = names(); let mut n: usize = 0; for x in v { n += gone(move v); } ret n; } //! OWN008 while a loop still goes over it
+pub fn kept_part() usize { let mut part: []u8 = [1]; for x in names() { part = x.as_bytes(); } ret part.len; } //! OWN009 give the value a name first
+
+pub fn changed(xs: []str) { for x in xs { x.push_str("a"); } } //! OWN003 `let mut own = copy(x);`
+pub fn a_changed_row(mut rows: Vec[Vec[u32]]) { for r in rows { r[0] = 1; } } //! OWN003 change `xs[i]` in `for i in 0..xs.len { .. }`
+pub fn a_changed_field(mut ps: Vec[P]) { for p in ps { p.name = "a"; } } //! OWN003 `let mut own = copy(p);`
+pub fn a_number(mut xs: Vec[u32]) { for x in xs { x += 1; } } //! OWN003 change `xs[i]` in `for i in 0..xs.len { .. }`
+
+// A job may run longer than the function, and one of `cpu_scope` runs longer than what is made in the closure.
+pub fn a_job(xs: []str, cap io: Io) usize { let mut n: usize = 0; for x in xs { let t = io.spawn(|| x.len); n += io.join(move t); } ret n; } //! OWN009 the job cannot borrow from `xs`
+pub fn a_job_of_a_parameter(s: str, cap io: Io) usize { let t = io.spawn(|| s.len); ret io.join(move t); } //! OWN009 `let own = copy(..);` before the closure
+pub fn a_job_of_a_part(cap io: Io) u32 { let v: Vec[u32] = [1, 2]; let part = v[1..]; let t = io.spawn(|| part[0]); ret io.join(move t); } //! OWN009 the job cannot borrow from `v`
+pub fn in_a_scope(cap cpu: CpuPool) usize { ret cpu_scope(cpu, |sc| { let own = names(); let mut n: usize = 0; for s in own { let h = sc.spawn(|| s.len); n += h.join(); } n }); } //! OWN009 which ends before the job does
+
+pub fn fine(xs: []str, cap io: Io, cap cpu: CpuPool) usize {
+  let mut n: usize = 0;
+  for x in xs { let own = copy(x); let t = io.spawn(|| own.len); n += io.join(move t); }
+  n += cpu_scope(cpu, |sc| { let mut k: usize = 0; for x in xs { let h = sc.spawn(|| x.len); k += h.join(); } k });
+  ret n;
+}

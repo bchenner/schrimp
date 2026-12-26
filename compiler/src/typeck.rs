@@ -3118,6 +3118,9 @@ impl<'w> Checker<'w> {
                     let msg = "`rev()` cannot find the end of this chain".to_string();
                     self.report(LOOSE_ITERATOR, msg, span, "write `rev()` right after `iter()` and the like, before the steps that count or leave out; `split(..)` only goes forward");
                 }
+                if seen == Ty::Str && matches!(receiver.kind, ExprKind::SliceIndex { .. }) && builtins::self_use("str", name) == builtins::SelfUse::Change {
+                    self.changes(receiver, false);
+                }
                 let mut sizes = Vec::new();
                 let map = self.receiver_map(&t, &groups, &mut sizes);
                 let element = match &seen {
@@ -3281,6 +3284,10 @@ impl<'w> Checker<'w> {
                     }
                     base
                 }
+                ExprKind::SliceIndex { base, .. } if self.type_of(base) == Ty::Str => {
+                    let label = "`s[a..b]` is a text of its own: make a new one, as in `s = s[..a] + new + s[b..];`";
+                    return self.report(NOT_A_PLACE, "a part of a text cannot be changed".to_string(), at.span, label);
+                }
                 ExprKind::SliceIndex { .. } if assigned && outermost => {
                     return self.report(NOT_A_PLACE, "a part of a list cannot be assigned".to_string(), at.span, "write `xs[a..b].copy_from_slice(ys)` or `xs[a..b].fill(x)`");
                 }
@@ -3360,14 +3367,23 @@ impl<'w> Checker<'w> {
 
     fn slice(&mut self, base: &Expr, args: &[SliceArg], span: Span) -> Ty {
         let t = self.infer(base);
-        for x in slice_arg_exprs(args) {
-            self.index_value(x, "isize");
-        }
         let seen = self.seen(&t);
+        // A negative end counts from the back of a list. A text has no such ends.
+        let as_type = if seen == Ty::Str { "usize" } else { "isize" };
+        for x in slice_arg_exprs(args) {
+            self.index_value(x, as_type);
+        }
+        let seen = self.seen(&seen);
         let view = |n: &str, t: &Ty| Ty::Named(n.to_string(), vec![t.clone()]);
         match (&seen, args) {
             // Without a step it is a slice itself: codegen writes `__smp_part`.
             (Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _), [SliceArg::Range { step: None, .. }]) => Ty::Slice(t.clone()),
+            // A text of its own: codegen writes `__smp_text`.
+            (Ty::Str, [SliceArg::Range { step: None, .. }]) => Ty::Str,
+            (Ty::Str, _) => {
+                self.report(BAD_OPERAND, "a part of a text is `s[a..b]`, without a step".to_string(), span, "`s.as_bytes()` gives its bytes as a slice, which can have one");
+                Ty::Unknown
+            }
             (Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _), [SliceArg::Range { .. }]) => {
                 self.need(span, t, Can::Copy, "in a slice with a step");
                 view("StridedView1", t)
@@ -3379,7 +3395,7 @@ impl<'w> Checker<'w> {
                 (_, SliceArg::Range { .. }) => seen,
                 _ => Ty::Unknown,
             },
-            (t, _) if is_number(t) || self.is_user_type(t) || self.is_param(t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Option(_) | Ty::Result(..)) => {
+            (t, _) if is_number(t) || self.is_user_type(t) || self.is_param(t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Option(_) | Ty::Result(..)) => {
                 self.report(BAD_OPERAND, format!("cannot slice `{}`", self.deep(t)), span, "only a slice or a `Vec` has elements");
                 Ty::Unknown
             }

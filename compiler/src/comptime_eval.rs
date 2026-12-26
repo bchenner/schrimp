@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{Visit, walk_block};
+use crate::ast_walk::{Visit, plain_range, walk_block};
 use crate::builtins::VECTORS;
 use crate::check::type_size_align_by_name;
 use crate::lane_sums::{LANES, lane_sums};
@@ -586,6 +586,8 @@ impl<'a> EvalCtx<'a> {
             ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Repeat(x, _) => self.has_value(x),
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => self.has_value(l) && self.has_value(r),
             ExprKind::ArrayLit(es) => es.iter().all(|x| self.has_value(x)),
+            // Rust has no text of its own in a constant, so a part of one must be worked out here.
+            ExprKind::SliceIndex { base, .. } => self.ty(base) == Some(Ty::Str),
             ExprKind::StructLit { fields, rest, .. } => rest.is_none() && fields.iter().all(|(_, x)| self.has_value(x)),
             ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Path(p) if simd_type(&p[0]).is_some()) => {
                 args.iter().all(|a| self.has_value(&a.expr))
@@ -992,6 +994,7 @@ impl<'a> EvalCtx<'a> {
                     _ => self.cannot(&format!("`.{}`", field), expr.span),
                 }
             }
+            ExprKind::SliceIndex { base, args } if self.ty(base) == Some(Ty::Str) => self.eval_text_part(base, args, expr.span, env),
             ExprKind::IfExpr { cond, then_blk, else_blk } => {
                 let yes = self.eval_bool(cond, env)?;
                 self.eval_inner_block(if yes { then_blk } else { else_blk }, env)
@@ -1052,6 +1055,27 @@ impl<'a> EvalCtx<'a> {
                 "comptime blocks must be pure deterministic computations",
             ),
         }
+    }
+
+    /// `s[a..b]` of a text
+    fn eval_text_part(&mut self, text: &Expr, args: &[SliceArg], span: Span, env: &mut Env) -> Option<ComptimeVal> {
+        let ComptimeVal::Str(s) = self.eval_expr(text, env)? else { return self.cannot("this part", span) };
+        let (start, end, inclusive) = plain_range(args)?;
+        let mut at = |e: Option<&Expr>, or: i128| match e {
+            None => Some(or),
+            Some(e) => match self.eval_expr(e, env)? {
+                ComptimeVal::Int(i) => Some(i),
+                _ => self.cannot("this part", e.span),
+            },
+        };
+        let (from, to) = (at(start, 0)?, at(end, s.len() as i128 - i128::from(inclusive))? + i128::from(inclusive));
+        let range = usize::try_from(from).ok().zip(usize::try_from(to).ok());
+        let Some(part) = range.and_then(|(from, to)| s.get(from..to)) else {
+            let msg = format!("the text of {} bytes has no part {}..{} at compile time", s.len(), from, to);
+            return self.fail("CMP005", msg, span, "the same code traps at run time");
+        };
+        self.charge_alloc(part.len() + 24, span)?;
+        Some(ComptimeVal::Str(part.to_string()))
     }
 
     fn eval_name(&mut self, n: &str, span: Span, env: &Env) -> Option<ComptimeVal> {
@@ -1157,7 +1181,7 @@ impl<'a> EvalCtx<'a> {
     }
 
     fn call_method(&mut self, receiver: &Expr, method: &str, mut vals: Vec<ComptimeVal>, e: &Expr, env: &mut Env) -> Option<ComptimeVal> {
-        use ComptimeVal::{Array, Bool, Float, Int, Void};
+        use ComptimeVal::{Array, Bool, Float, Int, Str, Void};
         let what = format!("`.{}(..)`", method);
         if matches!(method, "push" | "clear" | "swap") {
             self.charge_alloc(vals.iter().map(|v| v.byte_cost()).sum(), e.span)?;
@@ -1183,6 +1207,8 @@ impl<'a> EvalCtx<'a> {
         let v = match (method, vals.as_slice()) {
             ("len", [Array(vs)]) => Some(Int(vs.len() as i128)),
             ("is_empty", [Array(vs)]) => Some(Bool(vs.is_empty())),
+            ("len", [Str(s)]) => Some(Int(s.len() as i128)),
+            ("is_empty", [Str(s)]) => Some(Bool(s.is_empty())),
             ("clone", [v]) => Some(v.clone()),
             ("wrapping_add", [Int(a), Int(b)]) => wrapped(a + b, ty.as_ref()),
             ("wrapping_sub", [Int(a), Int(b)]) => wrapped(a - b, ty.as_ref()),
