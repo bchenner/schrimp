@@ -1,0 +1,74 @@
+mod files;
+
+// Random work on files. The disk of every system and the memory of a test must give the same log:
+//   files <folder> <seed> <steps>
+
+fn below(mut state: u64, n: usize) usize {
+  state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+  ret ((state >> 33) % (n as u64)) as usize;
+}
+
+// Errors without the folder, which has another name in every run.
+fn shown(move r: void!str, root: str) str {
+  match r { Ok(_) => { ret "ok"; }, Err(e) => { ret e.replace(root, ""); } }
+}
+fn number(move r: u64!str, root: str) str {
+  match r { Ok(n) => { ret n.to_string(); }, Err(e) => { ret e.replace(root, ""); } }
+}
+fn text(move r: str!str, root: str) str {
+  match r { Ok(t) => { ret "\"" + t + "\""; }, Err(e) => { ret e.replace(root, ""); } }
+}
+fn bytes(move r: Vec[u8]!str, root: str) str {
+  match r { Ok(b) => { ret text(String::from_utf8(b).ok_or("no text"), root); }, Err(e) => { ret e.replace(root, ""); } }
+}
+fn names(move r: Vec[str]!str, root: str) str {
+  match r { Ok(all) => { ret "[" + all.join(" ") + "]"; }, Err(e) => { ret e.replace(root, ""); } }
+}
+fn yes(b: bool) str { ret if b { "yes" } else { "no" }; }
+
+fn work(cap fs: Fs, cap io: Io, root: str, seed: u64, steps: usize) {
+  let all: Vec[str] = ["a", "b", "dir", "dir/a", "dir/sub", "dir/sub/a", "a/b", "dir/../b", "./a", "none/a", "dir//a"];
+  let mut s = seed;
+  for step in 0..steps {
+    let name = all[below(mut s, all.len)];
+    let other = all[below(mut s, all.len)];
+    let p = root + name;
+    let q = root + other;
+    let data = "xyz".repeat(below(mut s, 4)) + step.to_string();
+    let part = below(mut s, 6);
+    let to = other + ": ";
+    let line = match [0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 9, 11, 12, 12, 14, 15][below(mut s, 16)] {
+      0 => "write_text: " + shown(fs.write_text(p, data), root),
+      2 => "write_bytes: " + shown(fs.write_bytes(p, data.as_bytes()), root),
+      3 => "append_text: " + shown(fs.append_text(p, data), root),
+      4 => "append_bytes: " + shown(fs.append_bytes(p, data.as_bytes()), root),
+      5 => "read_text: " + text(fs.read_text(p), root),
+      6 => "read_bytes: " + bytes(fs.read_bytes(p), root),
+      7 => "read_part: " + bytes(fs.read_part(p, part as u64, below(mut s, 5)), root),
+      8 => "size: " + number(fs.size(p), root),
+      9 => "make_dir: " + shown(fs.make_dir(p), root),
+      11 => "delete: " + shown(fs.delete(p), root),
+      12 => "rename to " + to + shown(fs.rename(p, q), root),
+      14 => "list: " + names(fs.list(p), root),
+      _ => "exists, is_dir, is_link: " + yes(fs.exists(p)) + " " + yes(fs.is_dir(p)) + " " + yes(fs.is_link(p)),
+    };
+    io.println(step.to_string() + " " + name + " " + line);
+  }
+}
+
+fn main(cap fs: Fs, cap io: Io) void!str {
+  let args = io.args();
+  if args.len != 3 { ret err("files <folder> <seed> <steps>"); }
+  let seed: u64 = args[1].parse().ok_or("the seed is a number")?;
+  let steps: usize = args[2].parse().ok_or("the steps are a number")?;
+  fs.make_dir(args[0])?;
+  work(fs, io, args[0] + "/", seed, steps);
+  ret ok();
+}
+
+test in_memory {
+  let seed = dst_seed().to_string();
+  dst_args(["work", seed, "400"]);
+  assert(main(dst_fs(), dst_io()).is_ok());
+  println("LOG\n" + dst_output() + "END");
+}

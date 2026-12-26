@@ -124,6 +124,10 @@ jobs:
         shell: bash
         run: node scripts/test-conformance.mjs 2>&1 | tee out/ci/conformance.txt
 
+      - name: Whole programs with real files, arguments and input
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-programs.mjs
+
       - name: Every library target used by its host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-targets.mjs

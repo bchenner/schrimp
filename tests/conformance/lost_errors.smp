@@ -1,0 +1,19 @@
+mod lost_errors;
+
+fn half(x: u32) u32!str { if x % 2 == 0 { ret ok(x / 2); } ret err("odd"); }
+fn save(x: u32) void!str { half(x)?; ret ok(); }
+fn plain(x: u32) { half(x); } //! TYP017 nobody looks at this `u32!str`
+fn nothing_in_it(x: u32) { save(x); } //! TYP017 hand it on with `?`
+fn of_a_method(xs: []u32) { for i in 0..xs.len { xs.binary_search(i as u32); } } //! TYP017 `let _ = ..;`
+fn in_a_match(x: u32) { match x { 0 => save(1), _ => save(2) }; } //! TYP017 lost
+fn in_a_closure(x: u32) u32 { let f = |y| { save(y); y + 1 }; ret f(x); } //! TYP017 lost
+
+pub fn looked_at(x: u32) u32!str {
+  let _ = save(x);
+  save(x)?;
+  match save(x) { Ok(_) => {} Err(e) => { ret err(e); } }
+  if save(x).is_err() { ret err("no"); }
+  let mut v: Vec[u32] = [1];
+  v.pop();
+  half(x)
+}

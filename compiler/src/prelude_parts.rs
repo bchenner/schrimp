@@ -341,12 +341,20 @@ fn names_inside<'a>(t: &[Tok<'a>]) -> HashSet<&'a str> {
     names
 }
 
-/// For a program that never runs under `--dst`: of `{ if __smp_dst_on() { a } else { b } }` on one line only
-/// `b` stays, so that what `a` needs is not kept.
+/// For a program that never runs under `--dst`: what only that needs is not kept.
 pub fn without_dst(prelude: &str) -> String {
+    answered(prelude, "__smp_dst_on()", false)
+}
+
+/// Of `{ if question { a } else { b } }` on one line only `a` stays, or only `b`.
+pub fn answered(prelude: &str, question: &str, yes: bool) -> String {
+    let ask = format!("{{ if {} {{ ", question);
     let short = |l: &str| {
-        let (head, rest) = l.split_once("{ if __smp_dst_on() { ")?;
-        Some(format!("{}{{ {}", head, rest.split_once(" } else { ")?.1.strip_suffix(" }")?))
+        let (head, rest) = l.split_once(&ask)?;
+        let (a, b) = rest.split_once(" } else { ")?;
+        let b = b.strip_suffix(" }")?;
+        let ends = &b[b.trim_end_matches(" }").len()..];
+        Some(if yes { format!("{}{{ {}{}", head, a, ends) } else { format!("{}{{ {}", head, b) })
     };
     prelude.lines().map(|l| short(l).unwrap_or_else(|| l.to_string()) + "\n").collect()
 }
@@ -423,6 +431,25 @@ type M = inner::M;
     fn only_a_test_needs_what_dst_takes() {
         assert!(prelude_for(P, "wave(1.0)").contains("fn root"));
         assert_eq!(prelude_for(&without_dst(P), "wave(1.0)"), "fn wave(x: f32) -> f32 { x.sin() }\n");
+        let with = answered(P, "__smp_dst_on()", true);
+        assert!(prelude_for(&with, "wave(1.0)").starts_with("fn root") && with.contains("fn wave(x: f32) -> f32 { root(x) }\n"));
+        let inner = "impl V { fn f() { if q() { g(a) } else { h({ b }) } } }";
+        assert_eq!(answered(inner, "q()", true), "impl V { fn f() { g(a) } }\n");
+        assert_eq!(answered(inner, "q()", false), "impl V { fn f() { h({ b }) } }\n");
+    }
+
+    /// The files of a test are in memory: neither a program nor a test has the other half.
+    #[test]
+    fn a_test_never_touches_the_disk() {
+        let user = "Fs.write_text(p, t); Fs.rename(p, q); Fs.list(p); Fs.delete(p); Io.read_line(); Io.print(p); Io.args()";
+        let of = |test: bool| prelude_for(&answered(&without_dst(crate::runtime_prelude::CORE_RUNTIME_PRELUDE), "__smp_in_test()", test), user);
+        let (test, program) = (of(true), of(false));
+        for name in ["std::fs", "std::env", "stdin", "stdout", "std::path"] {
+            assert!(!test.contains(name) && program.contains(name), "{}", name);
+        }
+        for name in ["SmpWorld", "__smp_mem", "dst_"] {
+            assert!(test.contains(name) != program.contains(name) || name == "dst_", "{}", name);
+        }
     }
 
     /// The math on vectors is long: a program gets only the functions it calls.

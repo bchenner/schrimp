@@ -8,6 +8,7 @@ use crate::codegen_wgsl::{constants_in, name_is_in_the_way, wgsl_const};
 use crate::kernel_ir::{NOT_FOR_GPU, is_wgsl_name, lower_kernels};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Severity, Span, json_str};
+use crate::capabilities::check_capabilities;
 use crate::declarations::check_declarations;
 use crate::ownership::{check_ownership, item_reads};
 use crate::parser::is_loop_item;
@@ -71,6 +72,7 @@ pub fn check_program_with_options(
     }
 
     check_declarations(prog, &mut diags);
+    check_capabilities(prog, &mut diags);
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
     check_target_attrs(prog, &mut diags);
@@ -644,6 +646,7 @@ pub fn check_program_with_options(
             test_caps.insert("Io".to_string());
             test_caps.insert("Gpu".to_string());
             test_caps.insert("CpuPool".to_string());
+            test_caps.insert("Fs".to_string());
             check_block(&t.body, false, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
         }
     }

@@ -1,0 +1,55 @@
+mod talk;
+
+// Arguments, input, output and exit codes: `talk <what> [..]`.
+fn main(cap io: Io, cap rng: Rng) i32!str {
+  let args = io.args();
+  let what = if args.is_empty() { "" } else { copy(args[0]) };
+  match what.as_str() {
+    "args" => { for i in 0..args.len { io.println(i.to_string() + "=" + args[i]); } }
+    "lines" => {
+      let mut n: usize = 0;
+      while true {
+        io.print("> ");
+        match io.read_line()? {
+          Some(line) => { n += 1; io.println(n.to_string() + "[" + line + "]"); }
+          None => { io.println("end"); break; }
+        }
+      }
+    }
+    "first" => {
+      let first = io.read_line()?.unwrap_or("nothing");
+      io.println(first + "|" + io.read_all()?);
+    }
+    "both" => { io.eprint("to "); io.eprintln("the error output"); io.println("to the output"); }
+    "values" => { println("a text"); print("no "); print("quotes"); println(); println(some("quotes")); println(5); }
+    "code" => { ret ok(args[1].parse().ok_or("a code")?); }
+    "fail" => { ret err("it went wrong"); }
+    "trap" => { let i: usize = args.len + 5; println(args[i]); }
+    "random" => { io.println(rng.next_u64().to_string()); }
+    "endless" => { while true { io.println("line"); } }
+    _ => { ret err("talk <what>"); }
+  }
+  ret ok(0);
+}
+
+test hears_and_says {
+  dst_args(["lines"]);
+  dst_input("one\r\ntwo\n\nlast");
+  assert(main(dst_io(), dst_rng()) == ok(0));
+  assert(dst_output() == "> 1[one]\n> 2[two]\n> 3[]\n> 4[last]\n> end\n");
+  dst_args(["first"]);
+  dst_input("a\nb\nc\n");
+  assert(main(dst_io(), dst_rng()) == ok(0));
+  assert(dst_output().ends_with("a|b\nc\n\n"));
+  dst_args(["both"]);
+  assert(main(dst_io(), dst_rng()) == ok(0));
+  assert(dst_errors() == "to the error output\n");
+}
+
+// Every test begins without files, arguments and input.
+test begins_empty {
+  assert(dst_io().args().is_empty());
+  assert(dst_io().read_line() == ok(None));
+  assert(dst_output().is_empty() && dst_errors().is_empty());
+  assert(dst_fs().list(".").unwrap().is_empty());
+}
