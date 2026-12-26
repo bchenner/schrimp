@@ -586,6 +586,11 @@ __smp_shift_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] const fn shl_i64(x: i64, s: u32) -> i64 { x.wrapping_shl(__smp_shift_by(s, 64)) }
 #[inline(always)] const fn shr_i64(x: i64, s: u32) -> i64 { x.wrapping_shr(__smp_shift_by(s, 64)) }
 // === @smp-bits-end ===
+// Two guards against faults of LLVM. A loop with a fence in it does not become vectors:
+// https://github.com/llvm/llvm-project/issues/244178. In WebAssembly a value between two shifts goes through memory:
+// https://github.com/llvm/llvm-project/issues/236748.
+#[inline(always)] fn __smp_alone<T>(x: T) -> T { std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::Acquire); x }
+#[inline(always)] fn __smp_apart<T>(x: T) -> T { if cfg!(target_family = "wasm") { std::hint::black_box(x) } else { x } }
 // Rounding in steps that LLVM makes vectors of. Rust calls a function for each number where the CPU has no instruction:
 // x86-64 has them since SSE4.1 only, and WebAssembly has none for `round`.
 const SMP_ROUNDS_BY_CALL: bool = cfg!(all(target_arch = "x86_64", not(target_feature = "sse4.1")));

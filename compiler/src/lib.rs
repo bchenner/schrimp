@@ -25,6 +25,7 @@ mod fmt;
 mod grammar;
 mod harmless;
 mod hoist;
+mod kept_apart;
 mod kernel_ir;
 mod kernel_rust;
 mod lane_sums;

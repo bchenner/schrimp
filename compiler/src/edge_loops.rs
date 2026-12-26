@@ -362,15 +362,40 @@ impl VisitMut for Edges<'_, '_> {
             *e = new;
         } else if let Some(new) = shorter(e) {
             // In `if x > 0 { a[x] } else { 2 }` the other answer says what the `2` is.
-            let ty = match self.pass.facts.type_of(self.pass.of, e.span) {
-                _ if !is_untyped(&new) => None,
-                Ty::Int(n) | Ty::Float(n) => Some(TypeExpr::Named(n.to_string(), Vec::new())),
+            let (span, ty) = (e.span, self.pass.facts.type_of(self.pass.of, e.span));
+            let of = |n: &str| TypeExpr::Named(n.to_string(), Vec::new());
+            *e = match ty {
+                _ if self.tells_its_type(&new) => new,
+                Ty::Int(n) | Ty::Float(n) if literal(&new).is_some() => Expr { span, kind: ExprKind::Cast(Box::new(new), of(n)) },
+                Ty::Int(n) | Ty::Float(n) => {
+                    let name = "__answer".to_string();
+                    let answer = Stmt::Let { is_mut: false, is_ghost: false, name: name.clone(), name_span: span, ty: Some(of(n)), value: new, span };
+                    Expr { span, kind: ExprKind::Block(Block { stmts: vec![answer], tail: Some(Box::new(Expr { span, kind: ExprKind::Ident(name) })), span }) }
+                }
+                Ty::Bool | Ty::Unit | Ty::Str => new,
+                Ty::Named(_, args) if args.is_empty() => new,
                 _ => return,
             };
-            *e = match ty {
-                Some(ty) => Expr { span: e.span, kind: ExprKind::Cast(Box::new(new), ty) },
-                None => new,
-            };
+        }
+    }
+}
+
+impl Edges<'_, '_> {
+    /// rustc finds the type of the expression without looking at where it goes.
+    fn tells_its_type(&self, e: &Expr) -> bool {
+        let of = |x: &Expr| self.tells_its_type(x);
+        let block = |b: &Block| b.stmts.is_empty() && b.tail.as_ref().is_some_and(|x| of(x));
+        match &e.kind {
+            ExprKind::Ident(_) | ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::SliceIndex { .. } | ExprKind::Cast(..) | ExprKind::Bool(_) => true,
+            ExprKind::Unary(_, x) => of(x),
+            ExprKind::Binary(op, l, r) => mirrored(*op).is_some() || of(l) || of(r) && !op.is_shift(),
+            ExprKind::MethodCall { receiver, .. } => of(receiver),
+            // A built-in one like `min(0, 1)` may take any numbers.
+            ExprKind::Call { callee, args } => matches!(&callee.kind, ExprKind::Ident(n) if self.pass.uses.contains_key(n)) || args.iter().any(|a| of(&a.expr)),
+            ExprKind::IfExpr { then_blk, else_blk, .. } => block(then_blk) || block(else_blk),
+            ExprKind::Match { arms, .. } => arms.iter().any(|a| of(&a.body)),
+            ExprKind::Block(b) => block(b),
+            _ => false,
         }
     }
 }
@@ -381,20 +406,6 @@ fn literal(e: &Expr) -> Option<i128> {
         ExprKind::Int(n) => Some(*n),
         ExprKind::Cast(x, _) => literal(x),
         _ => None,
-    }
-}
-
-/// Made of literals alone, so that nothing in it tells the type.
-fn is_untyped(e: &Expr) -> bool {
-    let of = |b: &Block| b.tail.as_ref().is_some_and(|x| is_untyped(x));
-    match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) => true,
-        ExprKind::Unary(_, x) => is_untyped(x),
-        ExprKind::Binary(op, l, r) => mirrored(*op).is_none() && is_untyped(l) && is_untyped(r),
-        ExprKind::IfExpr { then_blk, else_blk, .. } => of(then_blk) && of(else_blk),
-        ExprKind::Match { arms, .. } => arms.iter().all(|a| is_untyped(&a.body)),
-        ExprKind::Block(b) => of(b),
-        _ => false,
     }
 }
 

@@ -484,6 +484,9 @@ pub trait VisitMut: Sized {
     fn expr(&mut self, e: &mut Expr) {
         walk_expr_mut(self, e);
     }
+    fn stmt(&mut self, st: &mut Stmt) {
+        walk_stmt_mut(self, st);
+    }
     /// The fields are in scope in the invariants.
     fn invariants(&mut self, _fields: &[FieldDecl], cs: &mut [Contract]) {
         walk_contracts_mut(self, cs);
@@ -605,13 +608,13 @@ pub fn walk_type_mut(v: &mut impl VisitMut, t: &mut TypeExpr, at: Span) {
 }
 
 pub fn walk_block_mut(v: &mut impl VisitMut, b: &mut Block) {
-    b.stmts.iter_mut().for_each(|st| walk_stmt_mut(v, st));
+    b.stmts.iter_mut().for_each(|st| v.stmt(st));
     if let Some(e) = &mut b.tail {
         v.expr(e);
     }
 }
 
-fn walk_stmt_mut(v: &mut impl VisitMut, st: &mut Stmt) {
+pub fn walk_stmt_mut(v: &mut impl VisitMut, st: &mut Stmt) {
     match st {
         Stmt::Let { name, ty, value, name_span, .. } => {
             v.name(name);

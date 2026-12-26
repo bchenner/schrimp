@@ -25,6 +25,8 @@ pub struct Facts {
     complete: HashSet<String>,
     /// Loops of a few rounds. Tests before such a loop would take longer than those in it.
     pub short_loops: HashSet<(usize, usize)>,
+    /// Divisions that LLVM must not make vectors of. See `kept_apart`.
+    pub alone: HashSet<(usize, usize)>,
 }
 
 impl Facts {
@@ -127,7 +129,7 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
             Types { of, complete, own: &own, fields: &fields, lent: info.as_slices.get(&name) }.block(body);
         }
     }
-    (prog, Facts { types: info, ownership, consts, copy_types, complete: all_known, short_loops: HashSet::new() })
+    (prog, Facts { types: info, ownership, consts, copy_types, complete: all_known, short_loops: HashSet::new(), alone: HashSet::new() })
 }
 
 /// Numbers, `bool`s and vectors, and arrays of them: Rust copies those.
