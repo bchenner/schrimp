@@ -20,3 +20,14 @@ pub fn builtin_still_there(x: i64) i64 { ret max_i64(x, 3); }
 fn clamp_u8(x: u8, lo: u8, hi: u8) u8 { ret 200; }
 pub fn own_clamp(x: u8) u8 { ret clamp_u8(x, 0, 10) * 2; }
 //= own_clamp(3) -> trap
+// The calls that the compiler writes itself, if the program has no function of that name.
+fn some(x: i32) i32 { ret x + 1; }
+fn ok(mut x: i32) void { x *= 10; }
+fn err(x: i32, y: i32) i32 { ret x - y; }
+fn assert(x: bool) i32 { ret if x { 2 } else { 3 }; }
+fn println(x: i32) i32 { ret x * 2; }
+fn inspect(x: i32) i32 { ret x * 3; }
+fn vec_filled(x: i32, n: i32) i32 { ret x * 100 + n; }
+fn view_mut(x: i32) i32 { ret x + 4; }
+pub fn own_calls(x: i32) i32 { let mut y = some(x); ok(mut y); ret err(y, assert(false)) + println(inspect(1)) + vec_filled(3, 4) + view_mut(0); }
+//= own_calls(1) -> 331

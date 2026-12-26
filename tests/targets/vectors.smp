@@ -8,6 +8,7 @@ pub fn bytes(mut out: []u8, x: []f32) void { for i in 0..out.len { out[i] = (x[i
 //~ i32x4.trunc_sat_f32x4_s i16x8.narrow_i32x4_s|i8x16.shuffle
 //~ x86-64 cvttps2dq
 pub fn samples(mut out: []i16, x: []f32) void { for i in 0..out.len { out[i] = (x[i].clamp(-1.0, 1.0) * 32767.0) as i16; } }
+//~ f64x2.trunc f64x2.add
 //~ x86-64 cvttpd2dq
 pub fn bytes_of_f64(mut out: []u8, x: []f64) void { for i in 0..out.len { out[i] = (x[i] * 255.0 + 0.5) as u8; } }
 //~ i32x4.trunc_sat_f32x4_s
@@ -25,3 +26,24 @@ pub fn rounds(mut out: []f32, x: []f32) void { for i in 0..out.len { out[i] = (x
 //~ f64x2.trunc
 //~ x86-64 cmpltpd
 pub fn rounds_of_f64(mut out: []f64, x: []f64) void { for i in 0..out.len { out[i] = round_f64(x[i]); } }
+// What a round reads at the edges is another place than in the middle.
+//~ f32x4.add
+//~ x86-64 addps
+pub fn neighbours(mut out: []f32, a: []f32, w: usize) void { for x in 0..w { let l = if x > 0 { x - 1 } else { 0 }; let r = if x + 1 < w { x + 1 } else { x }; out[x] = a[l] + a[x] * 2.0 + a[r]; } }
+//~ f32x4.sub
+//~ x86-64 subps
+pub fn slope_of_a_tile(mut out: []f32, a: []f32, w: usize) void { for x in 0..w { out[x] = a[(x + 1) % w] - a[(x + w - 1) % w]; } }
+//~ i16x8.add|i8x16.avgr_u|i16x8.shr_u
+//~ x86-64 psrlw|pavgb
+pub fn soft_rows(mut out: []u8, a: []u8, w: usize) void { for y in 0..out.len / w { for x in 0..w { let l = x.saturating_sub(1); let r = (x + 1).min(w - 1); out[y * w + x] = ((a[y * w + l] as u32 + a[y * w + x] as u32 * 2 + a[y * w + r] as u32) / 4) as u8; } } }
+//~ f32x4.add
+//~ x86-64 addps
+pub fn grow(mut out: []f32, h: []f32, w: usize, r: usize) void { for x in 0..w { let mut s = h[x]; if x >= r { s += h[x - r]; } if x + r < w { s += h[x + r]; } out[x] = s; } }
+//~ f32x4.add
+//~ x86-64 addps
+pub fn wear(mut out: []f32, h: []f32, w: usize) void {
+  let rows = out.len / w;
+  for y in 0..rows { for x in 0..w { let i = y * w + x; let mut s: f32 = h[i];
+    if x > 0 { s += h[i - 1]; } if x + 1 < w { s += h[i + 1]; } if y > 0 { s += h[i - w]; } if y + 1 < rows { s += h[i + w]; }
+    out[i] = s; } }
+}

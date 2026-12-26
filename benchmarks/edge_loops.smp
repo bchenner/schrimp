@@ -1,0 +1,20 @@
+mod edge_loops;
+// Rows whose first and last pixels have no neighbour on one side, as they are written without a second thought.
+
+pub fn blur(mut out: []f32, a: []f32, w: usize) void req w >= 1 { for y in 0..out.len / w { for x in 0..w { let l = if x > 0 { x - 1 } else { 0 }; let r = if x + 1 < w { x + 1 } else { w - 1 }; out[y * w + x] = (a[y * w + l] + a[y * w + x] * 2.0 + a[y * w + r]) * 0.25; } } }
+pub fn blur_bytes(mut out: []u8, a: []u8, w: usize) void req w >= 1 { for y in 0..out.len / w { for x in 0..w { let l = x.saturating_sub(1); let r = (x + 1).min(w - 1); out[y * w + x] = ((a[y * w + l] as u32 + a[y * w + x] as u32 * 2 + a[y * w + r] as u32 + 2) / 4) as u8; } } }
+// The slope of a tile that repeats.
+pub fn slope(mut out: []f32, a: []f32, w: usize) void req w >= 1 {
+  let h = out.len / w;
+  for y in 0..h { let up = (y + h - 1) % h; let down = (y + 1) % h; for x in 0..w {
+    let across = a[y * w + (x + 1) % w] - a[y * w + (x + w - 1) % w]; let along = a[down * w + x] - a[up * w + x];
+    out[y * w + x] = 1.0 / sqrt_f32(across * across + along * along + 0.25);
+  } }
+}
+// The difference to each neighbour there is.
+pub fn wear(mut out: []f32, h: []f32, w: usize) void req w >= 1 {
+  let rows = out.len / w;
+  for y in 0..rows { for x in 0..w { let i = y * w + x; let c = h[i]; let mut s: f32 = 0.0;
+    if x > 0 { s += h[i - 1] - c; } if x + 1 < w { s += h[i + 1] - c; } if y > 0 { s += h[i - w] - c; } if y + 1 < rows { s += h[i + w] - c; }
+    out[i] = c + s * 0.2; } }
+}

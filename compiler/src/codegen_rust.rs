@@ -15,6 +15,7 @@ use crate::check::type_size_align_by_name;
 use crate::codegen_wheel::DLPACK_RUST_FFI_SHIM;
 use crate::chain_loops::sums_to_loops;
 use crate::counted_loops::count_while_loops;
+use crate::edge_loops::cut_at_edges;
 use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears, OfType, Poly, plan_loop};
 use crate::kernel_ir::{Kernels, lower_kernels};
@@ -83,6 +84,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
     if release {
         sums_to_loops(&mut prog, &mut facts);
         count_while_loops(&mut prog, &facts);
+        cut_at_edges(&mut prog, &mut facts);
     }
     small_vecs_to_arrays(&mut prog);
     let prog = &prog;
@@ -1671,6 +1673,7 @@ impl RustGen {
                 end,
                 inclusive,
                 body,
+                span,
                 ..
             } => {
                 let sums = if lanes.is_some() { lane_sums(body, &|e| self.float_type(e)) } else { Vec::new() };
@@ -1680,7 +1683,11 @@ impl RustGen {
                 let names = self.names.clone();
                 self.nums.bind_for(var, start, end, *inclusive);
                 self.names.hide(var);
-                self.emit_for(&head, body);
+                if self.facts.short_loops.contains(&(span.start, span.end)) {
+                    self.emit_rounds(&head, &head.from, &head.to, body);
+                } else {
+                    self.emit_for(&head, body);
+                }
                 self.nums.leave(scope);
                 self.names = names;
             }
@@ -2533,7 +2540,9 @@ impl RustGen {
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(name) = &callee.kind {
-                    if name == "inspect" {
+                    // A function of the program goes before a built-in one with its name.
+                    let built_in = if self.fn_params.contains_key(name) { "" } else { name.as_str() };
+                    if built_in == "inspect" {
                         let val_str = args
                             .first()
                             .map(|a| self.expr_str(&a.expr))
@@ -2551,10 +2560,10 @@ impl RustGen {
                             return format!("__smp_inspect_check({:?}, {}, {}, false, &({}), \"\")", file.path, ins, ins, val_str);
                         }
                     }
-                    if (name == "buggify" || name == "dst_fault") && self.release && self.kind != EmitKind::TestRunner {
+                    if (built_in == "buggify" || built_in == "dst_fault") && self.release && self.kind != EmitKind::TestRunner {
                         return "false".to_string();
                     }
-                    if name == "buggify" || name == "dst_fault" {
+                    if built_in == "buggify" || built_in == "dst_fault" {
                         let tag = args
                             .first()
                             .map(|a| match &a.expr.kind {
@@ -2564,20 +2573,20 @@ impl RustGen {
                             .unwrap_or_else(|| "\"\"".to_string());
                         return format!("{}({})", name, tag);
                     }
-                    if name == "cpu_parallel_chunks_mut" && args.len() == 3 {
+                    if built_in == "cpu_parallel_chunks_mut" && args.len() == 3 {
                         let c0 = self.expr_str(&args[0].expr);
                         let buf = self.expr_str_raw_ident(&args[1].expr);
                         let target = if self.names.mut_params.contains(&buf) { buf } else { format!("&mut {}", buf) };
                         let cl = self.chunk_closure(&args[2].expr);
                         return format!("cpu_parallel_chunks_mut({}, {}, {})", c0, target, cl);
                     }
-                    if name == "view_mut" && args.len() == 1 {
+                    if built_in == "view_mut" && args.len() == 1 {
                         let named = self.name_indexes(&args[0].expr, false);
                         let list = self.part_mut(&args[0].expr).unwrap_or_else(|| format!("&mut {}[..]", self.place_str(&args[0].expr)));
                         self.unname(&named);
                         return format!("view_mut({})", named.before(list));
                     }
-                    if matches!(name.as_str(), "tex_sample_2d" | "tex_sample_3d" | "tex_load_2d" | "tex_load_3d" | "tex_load_storage_2d" | "tex_dims_2d" | "tex_dims_3d") && !args.is_empty() {
+                    if matches!(built_in, "tex_sample_2d" | "tex_sample_3d" | "tex_load_2d" | "tex_load_3d" | "tex_load_storage_2d" | "tex_dims_2d" | "tex_dims_3d") && !args.is_empty() {
                         let a0 = self.expr_str_raw_ident(&args[0].expr);
                         let rest: Vec<String> = args.iter().skip(1).map(|a| self.expr_str(&a.expr)).collect();
                         if rest.is_empty() {
@@ -2585,12 +2594,12 @@ impl RustGen {
                         }
                         return format!("{}(&{}, {})", name, a0, rest.join(", "));
                     }
-                    if name == "tex_store_2d" && args.len() == 3 {
+                    if built_in == "tex_store_2d" && args.len() == 3 {
                         let a0 = self.expr_str_raw_ident(&args[0].expr);
                         let target = if self.names.mut_params.contains(&a0) { a0 } else { format!("&mut {}", a0) };
                         return format!("tex_store_2d({}, {}, {})", target, self.expr_str(&args[1].expr), self.expr_str(&args[2].expr));
                     }
-                    if name == "view_1d" || name == "view_2d" || name == "broadcast_2d" {
+                    if built_in == "view_1d" || built_in == "view_2d" || built_in == "broadcast_2d" {
                         let a0 = args.first().map(|a| self.expr_str_raw_ident(&a.expr)).unwrap_or_default();
                         let rest_args: Vec<String> = args
                             .iter()
@@ -2602,7 +2611,7 @@ impl RustGen {
                         }
                         return format!("{}(&{}, {})", name, a0, rest_args.join(", "));
                     }
-                    if name == "assert" {
+                    if built_in == "assert" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "false".to_string());
                         let msg = args
                             .get(1)
@@ -2610,35 +2619,35 @@ impl RustGen {
                             .unwrap_or_else(|| "\"assert\"".to_string());
                         return format!("schrimp_assert({}, &{})", a0, msg);
                     }
-                    if name == "print" || name == "println" {
+                    if built_in == "print" || built_in == "println" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "\"\"".to_string());
                         return format!("println!(\"{{:?}}\", {})", a0);
                     }
-                    if name == "copy" && args.len() == 1 && !self.fn_params.contains_key("copy") {
+                    if built_in == "copy" && args.len() == 1 {
                         // A slice gives an owned `Vec`; everything else gives its own type.
                         return format!("({}).to_owned()", self.expr_str_raw_ident(&args[0].expr));
                     }
-                    if name == "vec_new" {
+                    if built_in == "vec_new" {
                         return format!("{}::new()", self.vec_path(expr));
                     }
-                    if name == "vec_with_cap" {
+                    if built_in == "vec_with_cap" {
                         let cap = args.first().map(|a| self.usize_str(&a.expr)).unwrap_or_else(|| "0".to_string());
                         return format!("{}::with_capacity({})", self.vec_path(expr), cap);
                     }
-                    if name == "vec_filled" {
+                    if built_in == "vec_filled" {
                         let val = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "0".to_string());
                         let n = args.get(1).map(|a| self.usize_str(&a.expr)).unwrap_or_else(|| "0".to_string());
                         return format!("vec![{}; {}]", val, n);
                     }
-                    if name == "some" {
+                    if built_in == "some" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "()".to_string());
                         return format!("Some({})", a0);
                     }
-                    if name == "ok" {
+                    if built_in == "ok" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "()".to_string());
                         return format!("Ok({})", a0);
                     }
-                    if name == "err" {
+                    if built_in == "err" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "()".to_string());
                         return format!("Err({})", a0);
                     }

@@ -19,6 +19,7 @@ mod comptime_eval;
 mod counted_loops;
 mod db;
 mod declarations;
+mod edge_loops;
 mod float_limits;
 mod fmt;
 mod grammar;

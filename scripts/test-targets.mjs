@@ -737,8 +737,8 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'pixels/pixels.rs'), 'utf8');
     const reads = (name) => text.match(new RegExp(`${name}\\.__smp_get_unchecked\\(`, 'g'))?.length ?? 0;
-    // The test for `xs[i + 1]` fails in every call, so a loop without it would never run.
-    assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
+    // The test for `xs[i + 1]` fails for the last round, which has a loop of its own. The rounds before it need no test.
+    assert.deepEqual([reads('rgb'), reads('xs')], [3, 1], text);
   },
 
   'hoist: a loop that must get to every access has one copy'() {
