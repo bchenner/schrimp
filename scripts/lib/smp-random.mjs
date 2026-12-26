@@ -842,7 +842,8 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     let end = others.length && R.chance(0.2) ? v(R.pick(others)) : bound(sc);
     const start = end.ty !== 'usize' || R.chance(0.75) ? num(end.ty, R.chance(0.8) ? 0 : R.range(1, 3)) : bound(sc);
     const t = R.int(10);
-    if (t < 2 && end.k !== 'lit') end = bin('+-'[t], end, num(end.ty, 1));
+    // Not `0..i - 1` for an `i` without a type: it is an `i32`, for which `i - 1` is -1 where a `usize` traps.
+    if (t < 2 && end.k !== 'lit') end = bin(t === 1 && typed(end) ? '-' : '+', end, num(end.ty, 1));
     else if (t === 2 && end.k !== 'lit') end = bin('/', end, num(end.ty, R.range(2, 4)));
     const x = { name: fresh('i'), ty: end.ty, kind: 'loop', loose: !typed(start) && !typed(end) };
     return { k: 'for', v: x.name, ty: x.ty, lo: start, hi: end, incl: R.chance(0.12), body: block([...sc, x], depth - 1, loops + 1, R.range(1, 3)) };
