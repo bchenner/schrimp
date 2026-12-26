@@ -224,7 +224,8 @@ impl Visit for Rounds<'_> {
             }
             Stmt::ForRange { var, start, end, body, .. } => {
                 walk_expr(self, start);
-                walk_expr(self, end);
+                // The end is only compared with, and `start` is the first index.
+                self.no_place(end);
                 let short = self.is_short(start, end);
                 self.lets.remove(var);
                 self.rounds(!short, body);
@@ -645,6 +646,7 @@ mod tests {
             ("for i in 0..m { if c[i] > 5 { for j in i..i + 4 { out[i] = xs[j % n]; } } }", vec!["j % n"]),
             ("for i in 0..m { if c[i] > 5 { let e = 3; for j in 0..e { out[i] = xs[j % n]; } } }", vec!["j % n"]),
             ("for i in 0..m { if c[i] > 5 { for j in k..(k + 4).min(m) { out[i] = xs[j % n]; } } }", vec!["j % n"]),
+            ("for j in k / n..m { out[j] = 0; }", vec!["k / n"]),
             // The function may become a part of a loop.
             ("out[0] = xs[k % n];", vec!["k % n"]),
         ] {
@@ -659,6 +661,7 @@ mod tests {
             "for i in 0..m { if c[i] > 5 { for j in 0..m { out[j] = xs[j % n]; } } }",
             "let mut i: usize = 0; while i < m { out[i] = xs[i % n]; i += 1; }",
             "for i in 0..m { if c[i] > 5 { out[i] = xs[i % 16] + xs[i / 4]; } }",
+            "for j in 0..m / n { out[j] = xs[j]; }",
             "for i in 0..m { if i % n == 0 { out[i] = 1; } }",
             "for i in 0..m { if c[i] > 5 && i % n == 0 { out[i] = 1; } }",
             "for i in 0..m { if c[i] > 5 { out[i] = ((c[i] as f32) / (n as f32)) as u32; } }",
