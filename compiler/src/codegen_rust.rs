@@ -2510,7 +2510,11 @@ impl RustGen {
                 _ => self.plain_str(inner),
             },
             ExprKind::Cast(inner, ty) => {
-                format!("(({}) as {})", self.expr_str(inner), rust_type(ty, ParamMode::Move))
+                let (x, to) = (self.expr_str(inner), rust_type(ty, ParamMode::Move));
+                if matches!(self.ty(inner), Ty::Float(_)) && matches!(to.as_str(), "u8" | "i8" | "u16" | "i16" | "i32") {
+                    return format!("SmpTo::<{}>::__smp_to({})", to, x);
+                }
+                format!("(({}) as {})", x, to)
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(name) = &callee.kind {
@@ -3042,6 +3046,8 @@ impl RustGen {
                 format!("__smp_sort_by_float(&mut {}[..], {})", r, list)
             }
             ("Vec" | "[]", "copy_within") if a.len() == 3 => format!("{}.copy_within({}..{}, {})", r, a[0], a[1], a[2]),
+            (_, "floor" | "ceil" | "round" | "trunc" | "round_ties_even") if matches!(on, Ty::Float(_)) => format!("{}.__smp_{}()", r, method),
+            (_, "fract") if matches!(on, Ty::Float(_)) => format!("({{ let __x = {}; __x - __x.__smp_trunc() }})", r),
             ("DetMap", "iter") => format!("{}.iter().map(|(k, v)| (k.clone(), v.clone()))", r),
             ("Iter", "sum" | "product") => format!("__smp_{}({})", method, r),
             ("Iter", "min") if is_float(element) => format!("__smp_least({})", r),

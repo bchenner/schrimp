@@ -160,7 +160,7 @@ Deterministic compile-time checks multiply AI-agent reliability: a compiler that
 ---
 
 ## References
-- **MLIR GPU Dialects:** [GPU](https://mlir.llvm.org/docs/Dialects/GPU/), [NVGPU](https://mlir.llvm.org/docs/Dialects/NVGPU/), [AMDGPU](https://mlir.llvm.org/docs/Dialects/AMDGPU/), [SPIR-V](https://mlir.llvm.org/docs/Dialects/SPIRV/)
+- **MLIR GPU Dialects:** [GPU](https://mlir.llvm.org/docs/Dialects/GPU/), [NVGPU](https://mlir.llvm.org/docs/Dialects/NVGPU/), [AMDGPU](https://mlir.llvm.org/docs/Dialects/AMDGPU/), [SPIR-V](https://mlir.llvm.org/docs/Dialects/SPIR-V/)
 - **NVIDIA Stack:** [CUDA Tile Portal](https://developer.nvidia.com/cuda/tile), [NVIDIA/cuda-tile](https://github.com/NVIDIA/cuda-tile), [NVIDIA/cutlass (CuTe DSL)](https://github.com/NVIDIA/cutlass)
 - **Rust & Multi-Target GPU Ecosystems:** [tracel-ai/cubecl](https://github.com/tracel-ai/cubecl), [Rust-GPU/rust-gpu](https://github.com/Rust-GPU/rust-gpu), [gfx-rs/wgpu (Naga)](https://github.com/gfx-rs/wgpu), [shader-slang/slang](https://github.com/shader-slang/slang)
 - **Tile DSLs & Compilers:** [triton-lang/triton](https://github.com/triton-lang/triton), [tile-ai/tilelang](https://github.com/tile-ai/tilelang)

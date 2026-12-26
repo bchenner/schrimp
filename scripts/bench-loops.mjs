@@ -199,6 +199,17 @@ const FILES = {
     ['rows_of_9', u8(N), u8(N), u8(N), 9, 17],
     ['rows_of_40', u8(N), u8(N), u8(N), 40, 17],
   ],
+  float_to_small: [
+    ['bytes', new Uint8Array(N), f32(N)],
+    ['bytes_of_f64', new Uint8Array(N), Float64Array.from(f32(N))],
+    ['samples', new Int16Array(N), f32(N)],
+    ['cells', new Int32Array(N), f32(N)],
+    ['wave', new Float32Array(N), f32(N)],
+    ['steps', new Float32Array(N), f32(N)],
+    ['floors', new Float64Array(N), Float64Array.from(f32(N))],
+    ['curve', new Uint8Array(N), f32(N), u8(256)],
+    ['lattice', new Float32Array(N), f32(N), f32(256)],
+  ],
   float_limits: [
     ['peak', f32(N)],
     ['top', f32(N)],
