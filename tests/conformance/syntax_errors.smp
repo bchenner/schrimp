@@ -1,4 +1,4 @@
-//! reject SYN001 x6
+//! reject SYN001 x7
 //! reject SYN002 x2
 //! reject SYN003 x2
 //! reject SYN004 x7
@@ -19,6 +19,7 @@ fn words(n: usize) usize { for i in 0 to n { println("x"); } ret n; }
 fn star(p: *f32) f32 { ret p; }
 const K = 3;
 fn list() usize { let v = vec![1, 2, 3]; ret v.len; }
+fn changes_each(xs: []f32) { for mut x in xs { x += 1.0; } }
 fn bracket(xs: []f32) f32 { ret xs[0 + xs[1]; }
 fn dereference(x: f32) f32 { ret *x; }
 fn right(x: f32) f32 { ret x; }

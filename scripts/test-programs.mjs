@@ -45,7 +45,7 @@ const refused = (file) => {
 
 const tests = {
   'the examples and programs pass their own tests, also under --dst'() {
-    for (const f of ['examples/dupes.smp', 'tests/programs/talk.smp', 'tests/programs/files.smp']) {
+    for (const f of ['examples/dupes.smp', 'tests/programs/talk.smp', 'tests/programs/files.smp', 'tests/programs/entries.smp']) {
       for (const args of [[], ['--dst', '--seed=7', '--runs=3']]) {
         const r = runSmp(['test', path.join(ROOT, f), ...args]);
         assert.equal(r.status, 0, `${f} ${args}\n${r.stdout}\n${r.stderr}`);
@@ -93,6 +93,17 @@ const tests = {
       }
       const trap = run(talk, ['trap']);
       assert.ok(trap.code !== 0 && trap.err.includes('index out of bounds'), trap.err);
+    }
+  },
+
+  'entries: loops over text, parts of a text, and the message for a part that is not there'() {
+    for (const args of [[], ['--release']]) {
+      const entries = build('tests/programs/entries.smp', ...args);
+      assert.deepEqual(run(entries, ['a=one', ' b = two']), { code: 0, out: 'a\non\nfalse ne\nb\ntw\ntrue wo\n406\n', err: '' });
+      for (const [arg, why] of [['b=äö', '1..4 of a text: byte 1 is inside of a character'], ['b=1', '0..2 of a text: it has 1 bytes']]) {
+        const trap = run(entries, [arg]);
+        assert.ok(trap.code !== 0 && trap.err.includes(`cannot take the part ${why}`), trap.err);
+      }
     }
   },
 

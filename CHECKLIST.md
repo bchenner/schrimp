@@ -28,7 +28,8 @@
 - [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`) *(tests/conformance/moved_values.smp, not_mut.smp)*
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
 - [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
-- [x] **`for x in xs`** over slices, lists and arrays *(tests/conformance/for_each.smp)*
+- [x] **`for x in xs`** over slices, lists and arrays, also of text, lists and structs, which the loop only looks at *(tests/conformance/for_each.smp, for_each_lent.smp, for_each_lent_errors.smp; random typed programs)*
+- [x] **A part of a text, `s[a..b]`** *(tests/conformance/text_parts.smp, text_parts_errors.smp; random typed programs)*
 - [x] **`min_T`, `max_T` and `clamp_T` for every integer type**, also at compile time and in shaders; proofs and overflow checks know the limits *(tests/conformance/integer_limits.smp, verify_proved.smp, verify_false_methods.smp; random programs)*
 - [x] **A type may have the name of a runtime type**: `struct Net`, `struct Vec3`, `enum Result` *(tests/conformance/names_of_types.smp)*
 - [x] **What `smp check` accepts, rustc accepts, with rare exceptions:** random typed programs in CI, and programs with one mistake made on purpose *(scripts/fuzz-check-rustc.mjs; in the last long run rustc refused 4 of 9,520 programs with 8 functions each: a `let` whose number type nothing tells rustc, and a borrow in a loop)*

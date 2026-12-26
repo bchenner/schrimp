@@ -43,13 +43,14 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TYP014` | `break` or `cont` with no loop around it, also in a closure that is called in a loop | `ret` leaves a function or a closure |
 | `TYP015` | An iterator in a variable, a result or a `for` | End the chain: `collect()` makes a `Vec`. `for x in xs`, not `for x in xs.iter()` |
 | `TYP016` | A change that no variable keeps: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys`, `f(mut v.xy)` | `let mut v = ..;` first; `xs.truncate(n)`; `xs[a..b].copy_from_slice(ys)`; `let mut p = v.xy; f(mut p); v.xy = p;` |
+| `TYP002` on `s[i]` | A text has no element `i` | `s.as_bytes()[i]` is a byte, `s[i..i + 1]` a text of one byte |
 | `TYP002` on `?` | The function has no room for the `None` or the error | Result `U?` or `U!E` with the same `E`; or `x.ok_or(e)?`, `x.ok()?`, `x.map_err(\|e\| ..)?` |
 | `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
-| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `for s in names` over text) | `copy(x)`, or declare the parameter `move x`; `for i in 0..names.len { .. names[i] .. }`. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
-| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later | Use the slice before that, or keep `copy(xs[a..b])`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
-| `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name | Return `Vec[T]`; give the value a name first |
+| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `v.push(s)` in `for s in names` over text) | `copy(x)`, or declare the parameter `move x`. `for x in xs` over `str`, lists or structs only looks at the elements. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
+| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later or a loop goes over it | Use the slice before that, or keep `copy(xs[a..b])`. Change the list after the loop, or go over `copy(v)`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
+| `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name; a `spawn` that uses what is only borrowed | Return `Vec[T]`; give the value a name first; `let own = copy(x);` before the `spawn` |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
 | `OWN006` | A returned slice that not exactly one parameter can own | Return `Vec[T]`; call a `comptime fn` that makes a table in a `const` or `comptime` block |
 | `CMP001` | Code that cannot run in the compiler (I/O, `sin`/`pow`/`exp`, a function that is not `comptime fn`) | Mark the callee `comptime fn`, or write the values out |
@@ -166,7 +167,8 @@ pub fn peak(xs: []f32) f32 {
 ## 5. Methods (all types: `SPEC.md` section 2, or `smp query methods`)
 There are no others, whatever Rust has. Names with one signature stand together; `Fn[A, R]` is a closure `|a| ..`, written in the call.
 - Chains: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. Closures get values, so no `&`, `*`, `.copied()` or `.cloned()`. `min max find nth` give a `T?`: end with `.unwrap_or(0)`. `sum` and `product` trap on overflow.
-- `iter()` works on elements that copy when used and on `str`. For lists and structs write `for i in 0..xs.len { .. xs[i] .. }`.
+- `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`.
+- Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
 - Part of a slice into a number: `u32::from_le_bytes(xs[at..at + 4])`. Text into a number: `s.trim().parse().unwrap_or(0)`.
 
 <!-- methods: `smp query methods` -->
