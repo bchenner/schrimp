@@ -1909,7 +1909,7 @@ impl<'w> Checker<'w> {
                 true
             }
             (ExprKind::Call { callee, args }, Ty::Vec(of)) => match (&callee.kind, &args[..]) {
-                (ExprKind::Ident(f), [x, n]) if f == "vec_filled" && matches!(self.shallow(&of), Ty::Array(..)) => {
+                (ExprKind::Ident(f), [x, n]) if f == "vec_filled" && !self.w.fns.contains_key(f) && matches!(self.shallow(&of), Ty::Array(..)) => {
                     self.check(&x.expr, &of, Site::Elem);
                     self.infer(&n.expr);
                     true
@@ -1918,7 +1918,7 @@ impl<'w> Checker<'w> {
             },
             // `ret some([x, y])`
             (ExprKind::Call { callee, args }, Ty::Option(of) | Ty::Result(of, _)) => match (&callee.kind, &args[..]) {
-                (ExprKind::Ident(f), [a]) if matches!(f.as_str(), "some" | "Some" | "ok" | "Ok") => {
+                (ExprKind::Ident(f), [a]) if matches!(f.as_str(), "some" | "Some" | "ok" | "Ok") && !self.w.fns.contains_key(f) => {
                     let has_parts = matches!(&a.expr.kind, ExprKind::ArrayLit(_) | ExprKind::StructLit { .. } | ExprKind::Block(_) | ExprKind::IfExpr { .. } | ExprKind::Match { .. });
                     let fits = has_parts && self.has_array(&of);
                     if fits {

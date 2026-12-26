@@ -751,7 +751,7 @@ ${renderTopbar('home', false)}
         <li class="rail-item current"><span class="rail-ver">v0.8.0</span><div><strong>Kernels for other programs</strong><p>A release build does what a debug build does, one plain Rust module for another crate, errors found by <code>smp check</code> in place of rustc, SIMD vectors on every system, and fast loops that keep their tests.</p></div><span class="pill pill-ok">Current</span></li>
       </ol>
       <div class="section-actions">
-        <a class="btn btn-primary" href="/docs/checklist/">View the 100% checklist <span class="arrow" aria-hidden="true">→</span></a>
+        <a class="btn btn-primary" href="/docs/checklist/">View the checklist <span class="arrow" aria-hidden="true">→</span></a>
         <a class="btn btn-secondary" href="/docs/evla/">Explore EVLA + EVLA-Verify</a>
         <a class="btn btn-ghost" href="/docs/research/">Browse all ${trackCount} research tracks</a>
       </div>
@@ -1032,7 +1032,7 @@ ${SEARCH_MODAL}
 - [Core Concepts](https://schrimp.pages.dev/docs/concepts/)
 - [PatchWork Proving Ground](https://schrimp.pages.dev/docs/patchwork/)
 - [EVLA 60-Task Benchmark](https://schrimp.pages.dev/docs/evla/)
-- [Master Research-to-Execution Checklist (100% Complete)](https://schrimp.pages.dev/docs/checklist/)
+- [Master Research-to-Execution Checklist](https://schrimp.pages.dev/docs/checklist/)
 - [Master Plan & Roadmap](https://schrimp.pages.dev/docs/roadmap/)
 
 ## Research Dossier

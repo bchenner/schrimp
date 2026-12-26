@@ -1,10 +1,12 @@
-//! reject NAM005 x8
+//! reject NAM005 x9
 mod undefined_type;
 
 struct Point { x: flaot }
 enum Shape { Dot, Circle(Pont) }
 
 pub fn parameter(x: int) i32 { ret 0; }
+// Nothing gives a program its environment yet.
+fn environment(cap env: Env) i32 { ret 0; }
 pub fn local() i32 { let v: Vec[strng] = vec_new(); ret 0; }
 pub fn literal() i32 { let p = Poimt { x: 1.0 }; ret 0; }
 pub fn path() i32 { let p = Colour::Red; ret 0; }

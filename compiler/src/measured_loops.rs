@@ -177,7 +177,8 @@ pub fn measured_loop<'a>(inp: &MeasuredInput<'_, 'a>) -> Option<MeasuredLoop<'a>
     if w.fits.is_empty() {
         return None;
     }
-    let outside = w.fx.written.iter().filter(|n| inp.env.knows(n) || !w.fx.binds(n));
+    // With a name inside that hides one that never changes, the writes are to the one inside.
+    let outside = w.fx.written.iter().filter(|n| inp.env.can_change(n) || !w.fx.binds(n));
     let written: Option<BTreeSet<String>> = outside.map(|n| inp.env.plain_number(n).map(String::from)).collect();
     let only_writes = written.map(|w| w.into_iter().collect());
     let (steps, fits) = (needed(w.steps), w.fits);

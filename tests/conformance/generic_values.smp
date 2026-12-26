@@ -23,3 +23,16 @@ pub fn of_a_list(mut xs: []i32, i: usize, j: usize) i32 { ratios(mut xs, i, j); 
 fn added[T: Num](mut a: T, b: T) T { a += b; ret a; }
 //= reads_what_it_changes(3) -> 6
 pub fn reads_what_it_changes(x: u32) u32 { let mut n = x; ret added(mut n, n); }
+
+// `x /= f(..)` tells the type that `f` gives, where nothing in the call does.
+fn first_or[T: Copy + Default](xs: Vec[T], x: T?) T { ret if xs.len > 0 { xs[0] } else { x.unwrap_or(T::default()) }; }
+pub fn divided_told(x: f32) f32 { let mut n = x; n /= first_or(vec_new(), None); ret n; }
+//= divided_told(2.0) -> Infinity
+pub fn plus_told(x: u32) u32 { let mut n = x; n += first_or(vec_new(), None); ret n; }
+//= plus_told(2) -> 2
+pub fn chosen_told(x: f64) f64 { let mut n = x; n -= if x > 1.0 { first_or(vec_new(), None) } else { 1.0 }; ret n; }
+//= chosen_told(2.0) -> 2
+//= chosen_told(1.0) -> 0
+pub fn in_a_list_told(k: usize) f32 { let mut xs: Vec[f32] = [1.5, 2.5]; xs[k] += first_or(vec_new(), None); ret xs[k]; }
+//= in_a_list_told(1) -> 2.5
+//= in_a_list_told(2) -> trap

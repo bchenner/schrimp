@@ -234,7 +234,7 @@ pub const VECTORS: &[VectorType] = &[
 
 /// Names that are types for rustc or in the docs, but that the type checker knows nothing about.
 pub const OPAQUE_TYPES: &[&str] = &[
-    "Self", "Box", "char", "i128", "u128", "Dual", "View", "StridedView", "Buf", "Env", "StorageTex3D", "Host", "Dev",
+    "Self", "Box", "char", "i128", "u128", "Dual", "View", "StridedView", "Buf", "StorageTex3D", "Host", "Dev",
     "Tile", "SharedTile", "Shared", "Cap", "Scope", "Fence", "atomic", "AtomicU32", "AtomicI32",
 ];
 

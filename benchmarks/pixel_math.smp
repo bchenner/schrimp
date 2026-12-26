@@ -29,10 +29,10 @@ pub fn average(mut out: []u8, a: []u8, w: usize) void req w <= 65536 req out.len
 // These are as fast in 32 bits.
 pub fn levels(mut px: []u16, low: u32, k: u32) void req low <= 1023 req k <= 32 { for i in 0..px.len { let v = px[i] as u32 & 1023; px[i] = ((if v > low { v - low } else { 0 }) * k >> 4) as u16; } }
 pub fn gray(mut out: []u8, r: []u8, g: []u8, b: []u8) void { for i in 0..out.len { out[i] = ((r[i] as u32 * 77 + g[i] as u32 * 150 + b[i] as u32 * 29 + 128) >> 8) as u8; } }
-// These keep their 32 bits.
 pub fn rgba_mix(mut out: []u8, a: []u8, b: []u8, t: u32) void req t <= 256 {
   for i in 0..out.len / 4 { for c in 0..4 { out[4 * i + c] = ((a[4 * i + c] as u32 * (256 - t) + b[4 * i + c] as u32 * t + 128) >> 8) as u8; } }
 }
+// These keep their 32 bits.
 pub fn blocks_of_16(mut out: []u8, a: []u8, b: []u8, t: u32) void req t <= 64 {
   for y in 0..out.len / 16 { for x in 0..16 { out[16 * y + x] = ((a[16 * y + x] as u32 * (64 - t) + b[16 * y + x] as u32 * t + 32) >> 6) as u8; } }
 }
