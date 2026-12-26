@@ -1772,7 +1772,26 @@ impl RustGen {
     }
 
     /// `target op= value;`, where `v` is the value written out.
+    /// A part of `e` calls a function whose result has a type that the caller chooses.
+    fn asks_for_type(&self, e: &Expr) -> bool {
+        struct V<'a>(&'a HashMap<String, HashSet<String>>, bool);
+        impl Visit for V<'_> {
+            fn expr(&mut self, e: &Expr) -> bool {
+                self.1 |= matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if self.0.get(n).is_some_and(|t| !t.is_empty())));
+                !self.1
+            }
+        }
+        let mut v = V(&self.fn_type_params, false);
+        walk_expr(&mut v, e);
+        v.1
+    }
+
     fn emit_assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span, v: String) {
+        // `x /= f(vec_new())`: a number can be divided by itself and by a reference, so Rust does not choose.
+        let v = match self.ty(target) {
+            Ty::Int(n) | Ty::Float(n) if op != AssignOp::Set && self.asks_for_type(value) => format!("{{ let __v: {} = {}; __v }}", n, v),
+            _ => v,
+        };
         if self.facts.alone.contains(&(span.start, span.end)) {
             self.line("__smp_alone(());");
         }
