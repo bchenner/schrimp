@@ -60,7 +60,6 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` (`N` is a constant or a parameter) is a `usize`. As a parameter of a function with `@verify` it is a contract: `i < N`. Verified callers prove it, all others are stopped at the entry. In a function without `@verify` it promises nothing, and `xs[i]` keeps its check.
-  - `View[T, [M, K], RowMajor]` / `Buf[T, Space, Shape]` carry compile-time dimensions and strides.
 - **Rules enforcing `<50ms` incremental checks & local reasoning:**
   1. Top-level `fn`, `gpu fn`, `struct`, and `enum` signatures **must** declare explicit types.
   2. Type inference is **strictly local** (bidirectional inside function bodies only).
@@ -74,7 +73,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **No traits and no methods of your own:** `trait` and `impl` are `SYN003`. Write a `fn` that takes the value.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded; `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, an iterator outside of a chain is `TYP015`, and a change of something that no variable holds is `TYP016`. Only certain errors are reported: types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name; a function of the program may have the name of a built-in one, and then it is the one that is called) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, an iterator outside of a chain is `TYP015`, and a change of something that no variable holds is `TYP016`. Only certain errors are reported: types in proof code are not checked here.
   8. **Bounds of a type parameter:** `Ord` gives `<`, `Eq` gives `==`, `Num` gives `+ - * / %` between two values of the type, and `Copy`, `Clone`, `Debug` and `Default` are as in Rust. Without a bound such an operator on a `T` is `TYP002`. A type that cannot do what a call, a map key, `sort` or `println` asks of it is `TYP013`: a float is no map key and `sort` does not take floats (a `Vec[f64]` has `sort_f64`), and structs and enums have no order.
 
 ### Arrays
@@ -320,7 +319,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 Schrimp has **zero ambient authority**: there are no global functions for time, random numbers, threads or the GPU, and a call like `fs_read` is `CAP001`.
 
 - What a program does outside of its own numbers goes through a `cap` parameter: `Clock` (the time), `Rng` (random numbers, the same ones in every run), `Io` (`sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `CpuPool` (threads) and `Gpu`. Their methods are in section 2.
-- **Not built yet:** files, the network, the arguments and the environment of a program, input from the keyboard, other programs. `Fs` and `Net` are only names: they have no methods. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
+- **Not built yet:** files, the network, the arguments and the environment of a program, input from the keyboard, other programs, windows and any other UI. `Fs` and `Net` are only names: they have no methods. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
 - Package manifests (`Schrimp.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
 - **No `async`/`await` coloring and no `Send`/`Sync`:** The same function with a `cap io: Io` runs on threads of the system, or under `smp test --dst --seed=N` in a **simulation on one thread**, where time, random numbers, delays and lost messages come from the seed and each run can be repeated.
 - **Race-free concurrency by construction:** Because MVS forbids shared mutable state, moving a value or `Arena` into a `cpu.scope` or `gpu.graph` is statically data-race-free.
@@ -383,12 +382,12 @@ Not built, though earlier versions of this section said so: residency in types (
 ## 7. Interop & Agent-Native CLI (ACI)
 
 - **Native Interop & Stable Plugins:**
-  - `extern "c" "header.h"` (bundled C parser, zero `libclang`), `@py_export` / `@torch_op` (`abi3` + `STABLE_TORCH_LIBRARY` + zero-copy DLPack wheel), `@rust_export` (`.h` + safe Rust wrapper), and OpenAPI/JSON-Schema client codegen.
-  - `plugin interface Name { ... }` compiles to a **stable, capability-sandboxed Wasm Component (WIT)** boundary—solving Rust's unstable ABI so plugins/skills load dynamically across compiler versions.
-- **App-Layer Polyglot Superpowers (Avoiding Rust's GUI/Script Friction):**
-  - **Reactive UI & Graphs:** Built-in `signal[T]` (fine-grained reactivity) + `Arena[T]` generational handles (`g[id].field`) + hybrid native GPU viewport / OS WebView / `--target=wasm` output.
+  - `extern "c" "header.h"` (bundled C parser, zero `libclang`), `@py_export` / `@torch_op` (`abi3` + `torch.library.custom_op` + zero-copy DLPack wheel), and `@rust_export` (`.h` + safe Rust wrapper).
+  - `plugin interface Name { ... }` and `--target=wit` write the interface as a WIT file, for the tools of the WebAssembly Component Model. A function in it takes no capability. Schrimp itself does not build a component from it and does not load plugins while a program runs.
+- **For programs above the kernels:**
+  - **State and graphs:** `signal(v)` is a value that counts its changes (`get`, `set`, `version`), and `Arena[T]` holds graphs through handles (`g[id].field`). There is no UI yet, neither windows nor a WebView (section 4).
   - **Fluid JSON & Tensor Slicing:** Structural open records (`struct Msg{role:str,..rest}`) for shifting AI API payloads; zero-copy stride slicing (`a[1..5,::2]`) & broadcasting lowering to SIMD/GPU.
-  - **Fault Isolation:** `supervise { ... }` (Elixir-style crash isolation & auto-restart for flaky cloud AI calls, codecs, and plugins; not on wasm, where a trap ends the instance) + thin register-friendly Error ABI.
+  - **Fault isolation:** `supervise { .. } on_err { .. }` gives the value of the second block if the first one traps, and without `on_err` an optional. It tries once and does not start the block again. Not on wasm, where a trap ends the instance.
 - **CLI (`schrimp` / 3-letter alias `smp` — zero-dependency Rust binary, embedded `QF_UFLIA` SMT solver, Salsa incremental DB + Typed Mid-IR + Register VM):**
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
