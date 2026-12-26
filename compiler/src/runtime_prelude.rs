@@ -586,16 +586,61 @@ __smp_shift_int!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 #[inline(always)] const fn shl_i64(x: i64, s: u32) -> i64 { x.wrapping_shl(__smp_shift_by(s, 64)) }
 #[inline(always)] const fn shr_i64(x: i64, s: u32) -> i64 { x.wrapping_shr(__smp_shift_by(s, 64)) }
 // === @smp-bits-end ===
-fn floor_f32(x: f32) -> f32 { x.floor() }
-fn ceil_f32(x: f32) -> f32 { x.ceil() }
-fn round_f32(x: f32) -> f32 { x.round() }
-fn trunc_f32(x: f32) -> f32 { x.trunc() }
-fn fract_f32(x: f32) -> f32 { x - x.floor() }
-fn floor_f64(x: f64) -> f64 { x.floor() }
-fn ceil_f64(x: f64) -> f64 { x.ceil() }
-fn round_f64(x: f64) -> f64 { x.round() }
-fn trunc_f64(x: f64) -> f64 { x.trunc() }
-fn fract_f64(x: f64) -> f64 { x - x.floor() }
+// Rounding in steps that LLVM makes vectors of. Rust calls a function for each number where the CPU has no instruction:
+// x86-64 has them since SSE4.1 only, and WebAssembly has none for `round`.
+const SMP_ROUNDS_BY_CALL: bool = cfg!(all(target_arch = "x86_64", not(target_feature = "sse4.1")));
+trait SmpRound: Copy { fn __smp_round_ties_even(self) -> Self; fn __smp_floor(self) -> Self; fn __smp_ceil(self) -> Self; fn __smp_trunc(self) -> Self; fn __smp_round(self) -> Self; }
+macro_rules! __smp_rounding { ($($t:ident $big:literal $half:literal;)*) => { $(impl SmpRound for $t {
+    // Adding 2^23 (f32) or 2^52 (f64) leaves no room for a fraction, so the sum is a whole number, ties to even.
+    // Larger numbers are whole already, and NaN fails the comparison.
+    #[inline(always)] fn __smp_round_ties_even(self) -> $t {
+        if !SMP_ROUNDS_BY_CALL { return self.round_ties_even(); }
+        let a = self.abs();
+        if a < $big { (a + $big - $big).copysign(self) } else { self }
+    }
+    #[inline(always)] fn __smp_floor(self) -> $t {
+        if !SMP_ROUNDS_BY_CALL { return self.floor(); }
+        let t = self.__smp_round_ties_even();
+        t - if t > self { 1.0 } else { 0.0 }
+    }
+    #[inline(always)] fn __smp_ceil(self) -> $t { if SMP_ROUNDS_BY_CALL { -(-self).__smp_floor() } else { self.ceil() } }
+    #[inline(always)] fn __smp_trunc(self) -> $t { if SMP_ROUNDS_BY_CALL { self.abs().__smp_floor().copysign(self) } else { self.trunc() } }
+    // Half less one bit: with 0.5 the number before 0.5 would become 1.
+    #[inline(always)] fn __smp_round(self) -> $t {
+        if !SMP_ROUNDS_BY_CALL && !cfg!(target_family = "wasm") { return self.round(); }
+        let half: $t = $half;
+        (self + half.copysign(self)).__smp_trunc()
+    }
+})* } }
+__smp_rounding! { f32 8388608.0 0.49999997; f64 4503599627370496.0 0.49999999999999994; }
+// `x as T` for a float, with the value that `as` has, also in steps that LLVM makes vectors of. ARM needs none of this.
+trait SmpTo<T> { fn __smp_to(self) -> T; }
+macro_rules! __smp_to_small { ($($f:ident: $($t:ident)*;)*) => { $($(impl SmpTo<$t> for $f { #[inline(always)] fn __smp_to(self) -> $t {
+    if cfg!(target_family = "wasm") && std::mem::size_of::<$f>() == 4 { return (self as i32).clamp($t::MIN as i32, $t::MAX as i32) as $t; }
+    if !cfg!(target_arch = "x86_64") { return self as $t; }
+    let x = if $t::MIN == 0 || self == self { self } else { 0.0 };
+    let x = if x > $t::MIN as $f { x } else { $t::MIN as $f };
+    let x = if x < $t::MAX as $f { x } else { $t::MAX as $f };
+    // SAFETY: `x` is a number from `MIN` to `MAX`.
+    (unsafe { x.to_int_unchecked::<i32>() }) as $t
+} })*)* } }
+__smp_to_small! { f32: u8 i8 u16 i16; f64: u8 i8 u16 i16; }
+macro_rules! __smp_to_i32 { ($($f:ident)*) => { $(impl SmpTo<i32> for $f { #[inline(always)] fn __smp_to(self) -> i32 {
+    if !cfg!(target_arch = "x86_64") { return self as i32; }
+    // SAFETY: without its fraction the number is an `i32`. As an `f32` the lower limit is -2147483648 itself.
+    if self > -2147483649.0 && self < 2147483648.0 { unsafe { self.to_int_unchecked::<i32>() } } else if self > 0.0 { i32::MAX } else if self < 0.0 { i32::MIN } else { 0 }
+} })* } }
+__smp_to_i32! { f32 f64 }
+fn floor_f32(x: f32) -> f32 { x.__smp_floor() }
+fn ceil_f32(x: f32) -> f32 { x.__smp_ceil() }
+fn round_f32(x: f32) -> f32 { x.__smp_round() }
+fn trunc_f32(x: f32) -> f32 { x.__smp_trunc() }
+fn fract_f32(x: f32) -> f32 { x - x.__smp_floor() }
+fn floor_f64(x: f64) -> f64 { x.__smp_floor() }
+fn ceil_f64(x: f64) -> f64 { x.__smp_ceil() }
+fn round_f64(x: f64) -> f64 { x.__smp_round() }
+fn trunc_f64(x: f64) -> f64 { x.__smp_trunc() }
+fn fract_f64(x: f64) -> f64 { x - x.__smp_floor() }
 fn sqrt_f64(x: f64) -> f64 { x.sqrt() }
 fn sin_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).sin()) } else { x.sin() } }
 fn cos_f32(x: f32) -> f32 { if __smp_dst_on() { __smp_det_f32(F32x4::splat(x).cos()) } else { x.cos() } }

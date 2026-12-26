@@ -1,0 +1,27 @@
+mod vectors;
+// Plain loops that must come out as vectors in `--release`. `//~` names what the wasm code of the function has to hold
+// (`a|b`: one of them), `//~ x86-64` what the assembler text of the Rust module has to hold.
+
+//~ i32x4.trunc_sat_f32x4_s i8x16.narrow_i16x8_u|i8x16.shuffle
+//~ x86-64 cvttps2dq packuswb
+pub fn bytes(mut out: []u8, x: []f32) void { for i in 0..out.len { out[i] = (x[i] * 255.0 + 0.5) as u8; } }
+//~ i32x4.trunc_sat_f32x4_s i16x8.narrow_i32x4_s|i8x16.shuffle
+//~ x86-64 cvttps2dq
+pub fn samples(mut out: []i16, x: []f32) void { for i in 0..out.len { out[i] = (x[i].clamp(-1.0, 1.0) * 32767.0) as i16; } }
+//~ x86-64 cvttpd2dq
+pub fn bytes_of_f64(mut out: []u8, x: []f64) void { for i in 0..out.len { out[i] = (x[i] * 255.0 + 0.5) as u8; } }
+//~ i32x4.trunc_sat_f32x4_s
+//~ x86-64 cvttps2dq
+pub fn cells(mut out: []i32, x: []f32) void { for i in 0..out.len { out[i] = (x[i] * 16.0) as i32; } }
+//~ f32x4.floor
+//~ x86-64 cmpltps
+pub fn floors(mut out: []f32, x: []f32) void { for i in 0..out.len { let t = x[i] - floor_f32(x[i]); out[i] = t * t * (3.0 - 2.0 * t); } }
+//~ f64x2.floor
+//~ x86-64 cmpltpd
+pub fn floors_of_f64(mut out: []f64, x: []f64) void { for i in 0..out.len { out[i] = x[i].floor(); } }
+//~ f32x4.trunc
+//~ x86-64 cmpltps
+pub fn rounds(mut out: []f32, x: []f32) void { for i in 0..out.len { out[i] = (x[i] * 8.0).round() / 8.0; } }
+//~ f64x2.trunc
+//~ x86-64 cmpltpd
+pub fn rounds_of_f64(mut out: []f64, x: []f64) void { for i in 0..out.len { out[i] = round_f64(x[i]); } }
