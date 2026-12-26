@@ -58,7 +58,7 @@ impl RustGen {
             let of = format!("&{}[..], {}", self.expr_str_raw_ident(&t.from.list), self.block_start(&t.from));
             self.line(&format!("let {} = __smp_table::<{}, {}, {}>({});", t.name, t.from.element, p.lanes, size, of));
         }
-        self.line(&format!("while __smp_upto - __smp_at >= {} {{", PIXELS));
+        self.line(&format!("while __smp_upto - __smp_at >= {} {{", p.pixels()));
         self.indent += 1;
         self.line(&format!("let {} = __smp_at;", head.var));
         for t in blocks {
@@ -88,7 +88,7 @@ impl RustGen {
         self.nums.leave(scope);
         self.indent -= 1;
         self.line("}");
-        self.line(&format!("__smp_at += {};", PIXELS));
+        self.line(&format!("__smp_at += {};", p.pixels()));
         self.indent -= 1;
         self.line("}");
     }

@@ -1,5 +1,5 @@
 mod pixel_blocks;
-// Release code does loops over pixels in blocks of 16, with one loop over the numbers of all channels. Each test here
+// Release code does loops over pixels in blocks of 16 or 32, with one loop over the numbers of all channels. Each test here
 // compares such a loop with the same formula for one number at a time, in 64 bits and in a function of its own. The
 // answer is how many numbers differ.
 
@@ -303,6 +303,9 @@ fn mix_steps(mut out: []u8, a: []u8, n: usize, step: usize, t: u32) void req t <
 //= steps(2, 40, 0) -> 0
 //= steps(3, 40, 0) -> 0
 //= steps(3, 41, 1) -> 0
+//= steps(3, 31, 0) -> 0
+//= steps(3, 32, 0) -> 0
+//= steps(3, 32, 2) -> 0
 //= steps(4, 40, 0) -> 0
 //= steps(4, 47, 3) -> 0
 //= steps(5, 40, 0) -> 0
@@ -327,6 +330,9 @@ pub fn steps(step: usize, n: usize, more: usize) u32 req step <= 5000 req n <= 5
 //= too_few(3, 30, 90, 90) -> 0
 //= too_few(3, 30, 89, 90) -> trap
 //= too_few(3, 30, 90, 89) -> trap
+//= too_few(3, 32, 96, 96) -> 0
+//= too_few(3, 32, 95, 96) -> trap
+//= too_few(3, 32, 96, 95) -> trap
 //= too_few(1000, 2, 100, 100) -> trap
 //= too_few(4294967295, 3, 100, 100) -> trap
 //= too_few(4294967295, 0, 0, 0) -> 0

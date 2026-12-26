@@ -161,7 +161,7 @@ const calls = { returned: 0, trapped: 0, skipped: 0 };
 // indexes that come from the data, how many test the counts in one, how many totals are kept in a narrow
 // number, how many keep the largest and smallest floats in lanes, how many add up the parts of `@lanes` in vectors,
 // how many functions go over pixels in 32 or 64 bits, how many of these a release build has written in 16, and how many
-// loops do the channels of 16 pixels at once.
+// loops do the channels of a block of pixels at once.
 const loops = { counted: 0, hoisted: 0, measured: 0, blocks: 0, fields: 0, near: 0, cut: 0, tables: 0, counts: 0, narrow: 0, limits: 0, lanes: 0, pixels: 0, in_16_bits: 0, channels: 0 };
 const functions = (text) => text.split(/\bpub fn /).slice(1);
 // A narrow total is good for thousands of rounds, more than these lists have elements. In the modules it starts over after 5.

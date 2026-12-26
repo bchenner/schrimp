@@ -5,7 +5,8 @@
 //! ```
 //!
 //! LLVM takes the channels of 16 pixels apart, computes each one, and puts them together again. But the formula is the
-//! same for all of them, so a vector can go over the bytes as they lie there. Release code does blocks of 16 pixels:
+//! same for all of them, so a vector can go over the bytes as they lie there. Release code does blocks
+//! of 16 pixels, or of 32 if they have fewer than four channels:
 //!
 //! ```text
 //! let a0: &[u8; 64] = the pixels of `a`;  let a1: [u8; 64] = the fourth byte of each, four times;
@@ -33,6 +34,7 @@ use crate::narrow_math::{NarrowInput, is_free, never_traps, small_body, value_of
 use crate::num_ranges::{ArithOp, Num, NumEnv, Range};
 use crate::span::Span;
 
+/// The smallest block.
 pub const PIXELS: usize = 16;
 /// The variable of the inner loop, and the block that it writes.
 pub const ELEMENT: &str = "__smp_j";
@@ -102,8 +104,14 @@ pub struct Table {
 }
 
 impl Plan {
+    /// How many pixels a block has. LLVM writes a loop over fewer than 64 elements out before it looks for vectors, and
+    /// with AVX2 then finds none in a mix of two channels.
+    pub fn pixels(&self) -> usize {
+        if self.lanes == 4 { PIXELS } else { 2 * PIXELS }
+    }
+
     pub fn size(&self) -> usize {
-        self.lanes * PIXELS
+        self.lanes * self.pixels()
     }
 
     /// The names that `body` uses.
@@ -908,7 +916,7 @@ mod tests {
     }
 
     fn has_blocks(body: &str) -> bool {
-        code(body, true).contains("while __smp_upto - __smp_at >= 16 {")
+        code(body, true).contains("while __smp_upto - __smp_at >= ")
     }
 
     const MIX: &str = "let p = 4 * i; for k in 0..3 { out[p + k] = ((out[p + k] as u32 * (256 - t) + a[p + k] as u32 * t) >> 8) as u8; }";
@@ -972,6 +980,7 @@ mod tests {
     fn a_step_from_the_caller() {
         let all = code(&MIX.replace("4 * i", "i * step"), true);
         assert!(all.contains("&& step == 4 {") && all.contains("&& step == 3 {"), "{all}");
+        assert!(all.contains("__smp_block_mut::<u8, 64>") && all.contains("__smp_block_mut::<u8, 96>"), "{all}");
         // The fourth channel is not there in both.
         let four = code(&format!("{} out[p + 3] = 255;", MIX.replace("4 * i", "i * step")), true);
         assert!(four.contains("&& step == 4 {") && !four.contains("&& step == 3 {"), "{four}");

@@ -1,5 +1,5 @@
 mod pixel_channels;
-// Pixels with their channels side by side. A release build does the ones above the line in blocks of 16 pixels.
+// Pixels with their channels side by side. A release build does the ones above the line in blocks of 16 or 32 pixels.
 
 pub fn over(mut out: []u8, a: []u8, t: u32) void req t <= 256 {
   for i in 0..out.len / 4 {
