@@ -1460,7 +1460,7 @@ impl RustGen {
             self.line("}");
         }
         // The memory of what a test gave its program belongs to no test.
-        let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
+        let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input(", "dst_set_env("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
         self.line("pub fn __smp_run_tests() {");
         self.indent += 1;
         // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines

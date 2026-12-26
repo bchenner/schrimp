@@ -96,7 +96,8 @@ impl Visit for OutsideOfTests<'_> {
                     "dst_rng" => "rng: Rng",
                     "dst_cpu" => "cpu: CpuPool",
                     "dst_gpu" => "gpu: Gpu",
-                    "dst_fs" => "fs: Fs",
+                    "dst_fs" | "dst_disk_room" => "fs: Fs",
+                    "dst_env" | "dst_set_env" => "env: Env",
                     _ => "io: Io",
                 };
                 let hint = format!("take it as a parameter, `cap {}`: only `main` and a test have one to give", cap);

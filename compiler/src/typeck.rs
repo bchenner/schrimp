@@ -507,7 +507,8 @@ struct World {
     /// Functions that are declared somewhere, but not as a Schrimp function in this program.
     loose_fns: HashSet<String>,
     /// A C header is imported: its functions are not in the program.
-    has_c: bool,
+    /// The functions and types of the C headers: only the constants of a header are items here.
+    of_c: HashSet<String>,
 }
 
 fn has_attr(attrs: &[Attr], name: &str) -> bool {
@@ -543,7 +544,7 @@ impl World {
             lemmas: HashSet::new(),
             diff_fns: HashSet::new(),
             loose_fns: HashSet::new(),
-            has_c: false,
+            of_c: HashSet::new(),
         };
         // A `declare` outline counts until the definition is there.
         for item in &prog.items {
@@ -589,7 +590,7 @@ impl World {
                 }
                 Item::Const(c) => drop(w.consts.insert(c.name.clone(), lower(&c.ty, &[], &w.names))),
                 Item::PluginInterface(p) => w.loose_fns.extend(p.sigs.iter().map(|s| s.name.clone())),
-                Item::ExternC { .. } => w.has_c = true,
+                Item::ExternC { others, .. } => w.of_c.extend(others.iter().cloned()),
                 Item::Declare(_) | Item::Spec(_) | Item::Test(_) => {}
             }
         }
@@ -597,7 +598,7 @@ impl World {
     }
 
     fn from_outside(&self, name: &str) -> bool {
-        self.names.open || self.has_c || self.names.outside.contains(name) || self.loose_fns.contains(name)
+        self.names.open || self.names.outside.contains(name) || self.loose_fns.contains(name)
     }
 }
 
@@ -766,8 +767,6 @@ struct Checker<'w> {
     loops: usize,
     /// The code after this point is not reached.
     diverged: bool,
-    /// A Rust function that may not return was called: do not say that a value is missing.
-    maybe_diverged: bool,
     reported: HashSet<(String, String)>,
 }
 
@@ -809,7 +808,6 @@ impl<'w> Checker<'w> {
             gpu: false,
             loops: 0,
             diverged: false,
-            maybe_diverged: false,
             reported: HashSet::new(),
         }
     }
@@ -1147,6 +1145,8 @@ impl<'w> Checker<'w> {
         // The exact name in a file that is imported from says more than one that looks like it.
         let is_item = matches!(code, UNDEFINED_VARIABLE | UNDEFINED_FUNCTION | UNDEFINED_TYPE);
         let import = w.files.how_to_import(span, name).filter(|_| is_item);
+        let of_c = (is_item && w.of_c.contains(name)).then(|| "it is in the C header, and only the constants of a header can be used".to_string());
+        let import = import.or(of_c);
         let near = closest(name, others.filter_map(|n| w.files.seen_from(span, n))).filter(|_| import.is_none());
         let label = match (&near, import.or(hint)) {
             (Some(n), _) => format!("did you mean `{}`?", n),
@@ -1416,9 +1416,7 @@ impl<'w> Checker<'w> {
             || ix.functions.contains_key(n)
             || ix.names.contains(n)
             || self.is_autodiff(n)
-            || matches!(n, "Some" | "Ok" | "Err" | "drop")
-            // Only the compiler may go past the `req` of a function.
-            || ["__smp", "SCHRIMP_", "SMP_"].iter().any(|p| n.starts_with(p)) && !n.starts_with("__smp_unchecked_");
+            || matches!(n, "Some" | "Ok" | "Err" | "drop");
         known.then_some(Ty::Unknown)
     }
 
@@ -1648,9 +1646,6 @@ impl<'w> Checker<'w> {
 
     /// The end of a block without a value is reached.
     fn no_value(&mut self, b: &Block, want: Option<(&Ty, Site)>) -> Ty {
-        if self.maybe_diverged {
-            return Ty::Unknown;
-        }
         let Some((want, site)) = want else { return Ty::Unit };
         if self.fits(want, &Ty::Unit) {
             return Ty::Unit;
@@ -2933,7 +2928,13 @@ impl<'w> Checker<'w> {
     /// `Foo::bar` where `Foo` is not a type. In lower case it looks like the name of a file.
     fn path_root(&mut self, segs: &[String], span: Span) {
         let [name, .., last] = segs else { return };
-        if is_known_type(name, &self.tps, &self.w.names) || self.w.from_outside(name) || matches!(name.as_str(), "std" | "core" | "alloc") {
+        if matches!(name.as_str(), "std" | "core" | "alloc" | "crate" | "super" | "self") {
+            // Files, the network and other programs would be a call away, past every `cap` parameter.
+            let hint = "of Rust's own library a program has only `std::mem::swap`, `replace` and `take`";
+            self.report(NOT_GIVEN, format!("`{}` is not part of Schrimp", segs.join("::")), span, hint);
+            return;
+        }
+        if is_known_type(name, &self.tps, &self.w.names) || self.w.from_outside(name) {
             return;
         }
         if name.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -3010,13 +3011,9 @@ impl<'w> Checker<'w> {
             }
         }
         self.infer_args(args);
-        let std = matches!(segs[0].as_str(), "std" | "core" | "alloc");
-        if std && matches!(segs[segs.len() - 1].as_str(), "exit" | "abort" | "panic_any") {
-            self.diverged = true;
-            return Ty::Never;
+        if !matches!(segs, [a, b, c] if a == "std" && b == "mem" && matches!(c.as_str(), "swap" | "replace" | "take")) {
+            self.path_root(segs, path_span);
         }
-        self.maybe_diverged |= std;
-        self.path_root(segs, path_span);
         Ty::Unknown
     }
 

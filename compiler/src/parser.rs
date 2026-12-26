@@ -362,7 +362,7 @@ impl Parser {
                     _ => (String::new(), start),
                 };
                 self.eat(&TokenKind::Semi);
-                Some(Item::ExternC { header, span: start.merge(end) })
+                Some(Item::ExternC { header, others: vec![], span: start.merge(end) })
             }
             _ => {
                 let tok = self.peek().clone();

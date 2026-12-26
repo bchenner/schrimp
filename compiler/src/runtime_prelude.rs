@@ -283,20 +283,23 @@ struct SmpWorld {
     // A folder has no content. The top folder has the empty name.
     files: std::collections::BTreeMap<String, Option<(Vec<u8>, u64)>>,
     room: usize,
+    env: std::collections::BTreeMap<String, String>,
     args: Vec<String>,
     input: std::io::Cursor<Vec<u8>>,
     out: String,
     err: String,
 }
 static SMP_WORLD: std::sync::Mutex<SmpWorld> = std::sync::Mutex::new(SmpWorld {
-    files: std::collections::BTreeMap::new(), room: usize::MAX, args: Vec::new(), input: std::io::Cursor::new(Vec::new()), out: String::new(), err: String::new(),
+    files: std::collections::BTreeMap::new(), room: usize::MAX, env: std::collections::BTreeMap::new(), args: Vec::new(), input: std::io::Cursor::new(Vec::new()), out: String::new(), err: String::new(),
 });
 fn __smp_world() -> std::sync::MutexGuard<'static, SmpWorld> { SMP_WORLD.lock().unwrap_or_else(|e| e.into_inner()) }
 fn __smp_reset_world() {
     let mut w = __smp_world();
-    *w = SmpWorld { files: Default::default(), room: usize::MAX, args: Vec::new(), input: Default::default(), out: String::new(), err: String::new() };
+    *w = SmpWorld { files: Default::default(), room: usize::MAX, env: Default::default(), args: Vec::new(), input: Default::default(), out: String::new(), err: String::new() };
 }
 fn dst_fs() -> Fs { Fs }
+fn dst_env() -> Env { Env }
+fn dst_set_env(name: &str, value: &str) { __smp_world().env.insert(name.to_string(), value.to_string()); }
 fn dst_disk_room(bytes: usize) { __smp_world().room = bytes; }
 fn dst_args(args: &[String]) { __smp_world().args = args.to_vec(); }
 fn dst_input(text: &str) { __smp_world().input = std::io::Cursor::new(text.as_bytes().to_vec()); }
@@ -410,6 +413,10 @@ fn __smp_mem_rename(from: &str, to: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+// The variables of the system hold keys and passwords, so they are no part of `Io`.
+#[derive(Clone, Copy, Debug)] pub struct Env;
+impl Env { pub fn var(&self, name: &str) -> Option<String> { if __smp_in_test() { __smp_world().env.get(name).cloned() } else { std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()) } } }
 
 // Arguments, input and output.
 impl Io { pub fn args(&self) -> Vec<String> { if __smp_in_test() { __smp_world().args.clone() } else { std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect() } } }

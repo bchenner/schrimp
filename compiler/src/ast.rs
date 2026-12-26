@@ -46,6 +46,8 @@ pub enum Item {
     Declare(DeclareItem),
     ExternC {
         header: String,
+        /// The functions and types of the header. Its constants become items of the file.
+        others: Vec<String>,
         span: Span,
     },
 }

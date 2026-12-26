@@ -58,6 +58,9 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `OWN005` | `@copy` type with a field that cannot copy (`Vec`, `str`, a struct without `@copy`) | Drop `@copy` and use `copy(x)`, or mark the inner struct `@copy` |
 | `LIN001–004` | `@linear` leak / branch / `?` | Call `consume(move x)` on every exit path before returning or using `?` |
 | `CAP001–003` | Ambient I/O or manifest cap ceiling | Pass explicit `cap io: Io` / `cap c: Clock` / `cap r: Rng` within `Schrimp.toml` |
+| `CAP004` | A capability that nobody gave: `let f = Fs;`, `dst_fs()` outside of a `test`, a parameter `fs: Fs` without `cap`, a path into Rust's library (`std::fs::read`) | Take it as a parameter, `cap fs: Fs`, all the way down from `main` |
+| `CAP005` | A `main` that takes something else than capabilities, or gives something else than an exit code | `fn main(cap io: Io, ..)` with nothing, `i32`, `void!str` or `i32!str` as result; arguments are in `io.args()` |
+| `TYP017` | A call that gives a `T!E` and stands alone: its error would be lost | `f()?;`, a `match`, or `let _ = f();` if it does not matter |
 | `SPEC001–006` | `sealed spec` mismatch | Fix implementation to match `sealed spec` — NEVER edit the sealed spec |
 | `BND001` | Unproved array/slice index under `@verify(bounds)` | Add `req idx < xs.len`, `while inv hi <= xs.len`, `for i in 0..xs.len`, or `if idx < xs.len` |
 | `OVF001` | Possible integer overflow/underflow (`@verify(arith)`) | Use `lo + (hi - lo) / 2` instead of `(lo + hi) / 2`, or bound inputs via `req` |
@@ -209,8 +212,32 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
 - A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
 - A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
 
-## 7. Multi-Target Build Cheat Sheet
-- Native executable: `smp build app.smp --target=native --release -o out`
+## 7. Whole Programs: Files, Arguments, Input (full text: `SPEC.md` section 4)
+```schrimp
+fn main(cap fs: Fs, cap io: Io) void!str {
+  let args = io.args();
+  if args.is_empty() { ret err("usage: count <file>"); }     // prints `error: usage..`, exit code 1
+  let text = fs.read_text(args[0])?;
+  io.println(text.lines().count().to_string() + " lines");
+  ret ok();
+}
+test counts {
+  dst_fs().write_text("a.txt", "one\ntwo\n").unwrap();       // in memory: a test never touches the disk
+  dst_args(["a.txt"]);
+  assert(main(dst_fs(), dst_io()) == ok());
+  assert(dst_output() == "2 lines\n");
+}
+```
+- `Fs`: `read_text read_bytes read_part(path, from, most) write_text write_bytes append_text append_bytes exists is_dir is_link size modified_ms list make_dir delete rename`. Paths use `/` everywhere. All but the questions with a `bool` give a `T!str` whose text ends with the path: hand it on with `?`.
+- `Io`: `args() read_line()? read_all()? print(text) println(text) eprint(text) eprintln(text)`. `read_line()` gives `ok(None)` at the end. Much output: build one `str` and print it once.
+- `Env`: `env.var("HOME")` gives a `str?`. `Clock`, `Rng` and `CpuPool` as before; `Rng` gives other numbers in every run of a program and is not for keys.
+- Tests: `dst_args([..]) dst_input(text) dst_set_env(name, value) dst_disk_room(bytes)` prepare, `dst_output()` and `dst_errors()` look. Test the errors too: a missing file, a full disk, an empty input.
+- Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
+- `println(x)` without `io` is for looking at a value while you work; a test cannot see it.
+- Not there yet: network, other programs, windows.
+
+## 8. Multi-Target Build Cheat Sheet
+- Native executable: `smp build app.smp --target=native --release -o out`. Build and start: `smp run app.smp -- <arguments>`
 - Browser/Node Wasm (`+simd128`): `smp build mod.smp --target=wasm --release -o out`
 - Rust module for another crate (safe functions over slices, no allocator, no `main`): `smp build mod.smp --target=rust-module [--extern-c] -o src`, then `mod mod_name;`
 - Python zero-dep native DLL/dylib/so: `smp build mod.smp --target=py --release --native-cpu -o out`
@@ -221,5 +248,5 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
   - Python: a struct is a class with the fields (`Hit(at=(0, 1, 0), id=7)`); a dict or tuple is fine as an argument, except for `mut`.
   - C, or `extern "C"` from Rust: `hit(&ret, &p, xs, len)`. A small result is a pointer in front. Null, misaligned and overlapping pointers trap.
 - `--target=llvm|mlir` is unfinished and its output is wrong for most programs; it needs `--experimental`. Do not use it.
-- C99 header FFI import: `smp import-c header.h --json`
+- Constants of a C header: `extern "c" "header.h";`. Its functions cannot be called. `smp import-c header.h --json` lists what is in one
 - Reproducible lockfile: `smp lock app.smp` then `smp check app.smp --locked --json`

@@ -1,0 +1,24 @@
+mod outside_of_schrimp;
+extern "c" "../../examples/sample_codec.h";
+use std::fs::{read_to_string}; //! MOD002 leave the line out
+// What is not Schrimp's own is an error here, not in rustc, and no way around the `cap` parameters.
+
+fn a_file() usize { let t = std::fs::read("x").unwrap(); ret t.len; } //! CAP004 `std::fs::read` is not part of Schrimp
+fn a_program() { std::process::exit(3); } //! CAP004 `std::process::exit` is not part of Schrimp
+fn a_variable() bool { ret std::env::var("PATH").is_ok(); } //! CAP004 is not part of Schrimp
+fn a_value() f64 { ret core::f64::consts::PI; } //! CAP004 is not part of Schrimp
+fn by_super() u64 { ret super::Rng.next_u64(); } //! CAP004 `super::Rng` is not part of Schrimp
+fn by_crate() { crate::smp_user::a_program(); } //! CAP004 is not part of Schrimp
+fn a_reset() { __smp_reset_dst_state(1); } //! NAM002 __smp_reset_dst_state
+fn a_seed() u64 { ret SCHRIMP_DST_SEED; } //! NAM001 SCHRIMP_DST_SEED
+
+fn of_c() u32 { let c = codec_open(1, 2); ret 1; } //! NAM002 only the constants of a header can be used
+fn type_of_c(h: FrameHeader) u32 { ret 1; } //! NAM005 only the constants of a header can be used
+fn not_there() u32 { ret codec_opened(1); } //! NAM002 codec_opened
+
+fn swapped() u32 {
+  let mut a: u32 = 1; let mut b: u32 = 2;
+  std::mem::swap(mut a, mut b);
+  let old = std::mem::replace(mut a, 7);
+  ret old * 10 + std::mem::take(mut b) + SMP_MAX_PLANES as u32 + PIXEL_FP16 as u32;
+}

@@ -639,12 +639,7 @@ pub fn check_program_with_options(
         } else if let Item::Test(t) = item {
             let mut env: HashMap<String, BindingInfo> = HashMap::new();
             let mut test_caps = HashSet::new();
-            test_caps.insert("Clock".to_string());
-            test_caps.insert("Rng".to_string());
-            test_caps.insert("Io".to_string());
-            test_caps.insert("Gpu".to_string());
-            test_caps.insert("CpuPool".to_string());
-            test_caps.insert("Fs".to_string());
+            test_caps.extend(crate::builtins::CAPABILITIES.iter().filter(|c| **c != "Net").map(|c| c.to_string()));
             check_block(&t.body, false, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
         }
     }
