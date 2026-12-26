@@ -2433,8 +2433,19 @@ impl RustGen {
         }
     }
 
-    /// `s.trim()` as the `&str` that Rust makes, for where the text is only looked at.
+    /// `s[a..b]` of a text as a `&str`.
+    fn text_slice(&self, e: &Expr) -> Option<String> {
+        let ExprKind::SliceIndex { base, args } = &e.kind else { return None };
+        let (start, end, inclusive) = plain_range(args).filter(|_| *self.ty(base) == Ty::Str)?;
+        let at = |e: Option<&Expr>| e.map_or("None".to_string(), |e| format!("Some(({}) as i128)", self.expr_str(e)));
+        Some(format!("__smp_text({}, {}, {}, {})", self.text(base), at(start), at(end), inclusive))
+    }
+
+    /// `s[a..b]` and `s.trim()` as the `&str` that Rust makes, for where the text is only looked at.
     fn part_of_text(&self, e: &Expr) -> Option<String> {
+        if let ExprKind::SliceIndex { .. } = e.kind {
+            return self.text_slice(e);
+        }
         let ExprKind::MethodCall { receiver, method, args } = &e.kind else { return None };
         if !matches!(method.as_str(), "trim" | "trim_start" | "trim_end" | "as_str") || !args.is_empty() || *self.ty(receiver) != Ty::Str {
             return None;
@@ -2477,7 +2488,7 @@ impl RustGen {
             ExprKind::Str(s) if equal => format!("{:?}", s),
             ExprKind::Ident(n) if self.names.refs.contains(n) => format!("(*{})", n),
             ExprKind::Ident(n) if equal && self.str_consts.contains(n) => n.clone(),
-            _ => self.expr_str(e),
+            _ => self.text_slice(e).filter(|_| equal).unwrap_or_else(|| self.expr_str(e)),
         }
     }
 
@@ -2560,6 +2571,9 @@ impl RustGen {
             ExprKind::Binary(BinOp::Add, l, r) if *self.ty(l) == Ty::Str => format!("__smp_join({}, {})", self.text(l), self.text(r)),
             ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), l, r) => {
                 let equal = matches!(op, BinOp::Eq | BinOp::Ne);
+                if !equal && [l, r].into_iter().any(|x| matches!(x.kind, ExprKind::SliceIndex { .. }) && *self.ty(x) == Ty::Str) {
+                    return format!("({} {} {})", self.text(l), op.as_str(), self.text(r));
+                }
                 format!("({} {} {})", self.compared(l, equal), op.as_str(), self.compared(r, equal))
             }
             ExprKind::Binary(op, l, r) => {
@@ -2667,7 +2681,8 @@ impl RustGen {
                         return format!("schrimp_assert({}, &{})", a0, msg);
                     }
                     if built_in == "print" || built_in == "println" {
-                        let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "\"\"".to_string());
+                        let shown = |a: &CallArg| self.text_slice(&a.expr).unwrap_or_else(|| self.expr_str(&a.expr));
+                        let a0 = args.first().map(shown).unwrap_or_else(|| "\"\"".to_string());
                         return format!("println!(\"{{:?}}\", {})", a0);
                     }
                     if built_in == "copy" && args.len() == 1 {
@@ -2802,8 +2817,10 @@ impl RustGen {
                 let mut first = String::new();
                 if !special && self.args_before_receiver(receiver, class, method, args) {
                     for (i, x) in a.iter_mut().enumerate().filter(|(i, _)| !matches!(args[*i].expr.kind, ExprKind::Closure { .. })) {
-                        first.push_str(&format!("let __a{} = {}; ", i, x));
-                        *x = format!("__a{}", i);
+                        // `t.push_str(t[1..3])` changes the text that its argument is a part of.
+                        let own = changes && self.part_of_text(&args[i].expr).is_some_and(|part| part == *x);
+                        first.push_str(&format!("let __a{} = {}{}; ", i, x, if own { ".to_string()" } else { "" }));
+                        *x = format!("{}__a{}", if own { "&" } else { "" }, i);
                     }
                 }
                 first.push_str(&named.lets);
@@ -2856,7 +2873,7 @@ impl RustGen {
                 if first.is_empty() { call } else { format!("{{ {}{} }}", first, call) }
             }
             ExprKind::Field(base, f) => {
-                let b = self.expr_str_raw_ident(base);
+                let b = self.text_slice(base).unwrap_or_else(|| self.expr_str_raw_ident(base));
                 let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf") || self.structs_with_len_field.contains(n);
                 if f == "len" && matches!(self.ty(base), Ty::Named(n, _) if has_field(n)) {
                     format!("{}.len", b)
@@ -2900,6 +2917,9 @@ impl RustGen {
                 format!("{}[{}]", b, self.usize_str(idx))
             }
             ExprKind::SliceIndex { base, args } => {
+                if let Some(part) = self.text_slice(expr) {
+                    return format!("{}.to_string()", part);
+                }
                 let b = self.expr_str_raw_ident(base);
                 let opt_isize = |e: &Option<Box<Expr>>| self.slice_end(e.as_deref());
                 if let Some((start, end, inclusive)) = plain_range(args) {
@@ -3265,6 +3285,7 @@ impl RustGen {
                         usize::from(reads && is(receiver)) + texts.count()
                     }
                     ExprKind::Field(x, f) => usize::from(f == "len" && is(x)),
+                    ExprKind::SliceIndex { base, .. } => usize::from(is(base)),
                     ExprKind::Binary(BinOp::Add | BinOp::Eq | BinOp::Ne, l, r) => usize::from(is(l)) + usize::from(is(r)),
                     _ => 0,
                 };

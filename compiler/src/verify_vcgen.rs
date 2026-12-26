@@ -1571,6 +1571,12 @@ impl<'a> VcGen<'a> {
             let view = V { ty: b.ty.clone(), val: Val::Other };
             self.check_index(&view, &Term::int(0), e, base, env, m, false);
         }
+        // A text has no model, so nothing shows that it has this part. All of it is always there.
+        if !ends.is_empty() && m == Mode::Run && self.idx.text_parts.contains(&(self.f.sig.name.clone(), e.span)) {
+            let (text, goal) = (self.text(e.span), self.no_proof());
+            let hint = "nothing proves that a text has these bytes, or that they are whole characters: take the part in a function without `@verify(bounds)`";
+            self.oblige(env, ObligationKind::Bounds, "bounds_text".to_string(), e.span, text, goal, hint, None);
+        }
         let elem = elem_type(&self.norm(&b.ty)).cloned();
         let (Some(elem), Val::Seq(_, len), Some((start, end, inclusive))) = (elem, &b.val, plain_range(args)) else {
             return V { ty: self.opaque_type(), val: Val::Other };

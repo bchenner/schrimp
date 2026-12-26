@@ -7,6 +7,7 @@ use crate::ast::*;
 use crate::ast_walk::{Visit, walk_block, walk_expr};
 use crate::sources::Sources;
 use crate::span::Span;
+use crate::typeck::{Ty, check_types};
 use crate::verify_cert::{CertObligation, emit_fn_lean4, emit_fn_smt2};
 use crate::verify_smt::{SmtStatus, SolverBackend};
 use crate::verify_vcgen::run_fn;
@@ -234,6 +235,8 @@ pub struct ProgramIndex<'a> {
     pub pure_fns: HashSet<String>,
     /// Functions without `@total` that may run forever or stop the program.
     pub diverges: HashSet<String>,
+    /// Where a verified function takes a part of a text: the name of the function and the place.
+    pub text_parts: HashSet<(String, Span)>,
 }
 
 impl<'a> ProgramIndex<'a> {
@@ -279,6 +282,7 @@ impl<'a> ProgramIndex<'a> {
             scc_recursive,
             pure_fns,
             diverges,
+            text_parts: text_parts(prog),
         }
     }
 
@@ -435,6 +439,34 @@ fn diverging(fns: &HashMap<String, &FnDecl>, calls: &BTreeMap<String, Calls>, re
         }
         out.extend(more);
     }
+}
+
+/// Only the type checker knows whether `x[a..b]` is a text, and it runs only if there is such an expression.
+fn text_parts(prog: &Program) -> HashSet<(String, Span)> {
+    struct Parts(Vec<Span>);
+    impl Visit for Parts {
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::SliceIndex { .. } = e.kind {
+                self.0.push(e.span);
+            }
+            true
+        }
+    }
+    let mut found = Vec::new();
+    for item in &prog.items {
+        if let Item::Fn(f) = item {
+            let mut parts = Parts(Vec::new());
+            if fn_wants_bounds(f) {
+                walk_block(&mut parts, &f.body);
+            }
+            found.extend(parts.0.into_iter().map(|s| (f.sig.name.clone(), s)));
+        }
+    }
+    if found.is_empty() {
+        return HashSet::new();
+    }
+    let types = check_types(prog);
+    found.into_iter().filter(|(f, s)| types.type_at(f, *s) == Some(&Ty::Str)).collect()
 }
 
 /// Functions whose result depends on nothing but their arguments.
