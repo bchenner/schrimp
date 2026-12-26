@@ -39,3 +39,11 @@ pub fn soft_rows(mut out: []u8, a: []u8, w: usize) void { for y in 0..out.len / 
 //~ f32x4.add
 //~ x86-64 addps
 pub fn grow(mut out: []f32, h: []f32, w: usize, r: usize) void { for x in 0..w { let mut s = h[x]; if x >= r { s += h[x - r]; } if x + r < w { s += h[x + r]; } out[x] = s; } }
+//~ f32x4.add
+//~ x86-64 addps
+pub fn wear(mut out: []f32, h: []f32, w: usize) void {
+  let rows = out.len / w;
+  for y in 0..rows { for x in 0..w { let i = y * w + x; let mut s: f32 = h[i];
+    if x > 0 { s += h[i - 1]; } if x + 1 < w { s += h[i + 1]; } if y > 0 { s += h[i - w]; } if y + 1 < rows { s += h[i + w]; }
+    out[i] = s; } }
+}

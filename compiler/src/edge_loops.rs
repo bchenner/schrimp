@@ -19,10 +19,16 @@
 //! for x in __out_x..__end_x { as it was }
 //! ```
 //!
+//! With `x > 0` and `x + 1 < w` alone, the loops at the edges have a round or two. Then they have no tests before them,
+//! and a fourth loop does all the rounds where there is no middle.
+//!
 //! Every round runs once, in the old order, so a sum of floats keeps its bits. What makes it safe is that the
 //! limits are never too wide: they saturate, and where `w - 1` or `x + 1` would leave its type, and so stop the
 //! program, the middle is empty and the round runs in a loop that still computes it. In the middle neither the
 //! question nor the arithmetic in it is left, so there is nothing that could stop.
+//!
+//! A loop over rows is cut in the same way if the loop inside it asks about the row, as in `if y > 0 { s += a[i - w]; }`.
+//! Then the loop inside is cut only in the middle rows.
 
 use std::collections::{HashMap, HashSet};
 
@@ -37,8 +43,12 @@ use crate::typed::Facts;
 
 /// A larger body is not worth a second and a third copy.
 const MAX_SIZE: usize = 400;
+/// The same for a loop with loops inside.
+const MAX_ROW_SIZE: usize = 250;
 /// The middle has to have this many rounds. With fewer the whole loop runs as it was.
 const MIN_ROUNDS: i128 = 8;
+/// So many rounds at an edge need no tests before their loop.
+const FEW: i128 = 4;
 
 /// Runs after `count_while_loops`.
 pub fn cut_at_edges(prog: &mut Program, facts: &mut Facts) {
@@ -78,10 +88,11 @@ impl Pass<'_> {
                     else_blk.iter_mut().for_each(|b| self.block(b));
                 }
                 Stmt::While { body, .. } => self.block(body),
-                Stmt::ForRange { body, .. } => {
-                    self.block(body);
+                Stmt::ForRange { .. } => {
                     if let Some(new) = self.cut(st) {
                         *st = new;
+                    } else if let Stmt::ForRange { body, .. } = st {
+                        self.block(body);
                     }
                 }
                 Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) => self.block(b),
@@ -95,8 +106,9 @@ impl Pass<'_> {
         if matches!((&start.kind, &end.kind), (ExprKind::Int(a), ExprKind::Int(b)) if b - a < 2 * MIN_ROUNDS) {
             return None;
         }
-        let size = Size::of(body);
-        if Exits::of(body).breaks || size.loops || size.nodes > MAX_SIZE || !size.indexes {
+        let (size, exits) = (Size::of(body), Exits::of(body));
+        // A loop that may end early never becomes vectors.
+        if exits.breaks || exits.returns || size.nodes > if size.loops { MAX_ROW_SIZE } else { MAX_SIZE } || !size.indexes {
             return None;
         }
         let fx = name_effects(body, &|f, i| self.uses.get(f)?.get(i).copied());
@@ -104,13 +116,21 @@ impl Pass<'_> {
             return None;
         }
         let mut middle = body.clone();
-        let mut edges = Edges { var, end, ends: self.names_in(end), fx: &fx, pass: self, ty: None, limits: Vec::new() };
+        let mut edges = Edges { var, end, ends: self.names_in(end), fx: &fx, pass: self, ty: None, limits: Vec::new(), loops: 0, inside: false };
         edges.block(&mut middle);
-        let (ty, limits) = (edges.ty?, edges.limits);
-        (!limits.is_empty()).then(|| self.three_loops(var, [start, end], [body, &middle], &limits, ty, *span))
+        let (ty, limits, inside) = (edges.ty?, edges.limits, edges.inside);
+        if limits.is_empty() || size.loops && !inside {
+            return None;
+        }
+        if size.loops {
+            self.block(&mut middle);
+        }
+        Some(self.three_loops(var, [start, end], [body, &middle], &limits, ty, size.loops, *span))
     }
 
-    fn three_loops(&mut self, var: &str, [start, end]: [&Expr; 2], [body, middle]: [&Block; 2], limits: &[Limit], ty: &'static str, span: Span) -> Stmt {
+    fn three_loops(&mut self, var: &str, [start, end]: [&Expr; 2], [body, middle]: [&Block; 2], limits: &[Limit], ty: &'static str, rows: bool, span: Span) -> Stmt {
+        let has = |side| limits.iter().any(|l| l.side == side);
+        let few = !rows && limits.iter().all(|l| self.is_close(l, start, end));
         let mut m = Numbers { m: Maker::at(body.span), of: self.of, facts: self.facts, ty };
         let named = |what: &str| format!("__{what}_{var}");
         let bind = |name: String, ty: &str, value: Expr| Stmt::Let {
@@ -150,10 +170,34 @@ impl Pass<'_> {
         }
         stmts.push(bind(named("low"), ty, low));
         stmts.push(bind(named("high"), ty, high));
-        let few = m.new(ExprKind::Int(MIN_ROUNDS));
+        // The loops inside a row have the many rounds.
+        let enough = m.new(ExprKind::Int(if rows { 1 } else { MIN_ROUNDS }));
         let (low, high) = (m.name(&named("low")), m.name(&named("high")));
-        let far = m.call(low, "saturating_add", few);
+        let far = m.call(low, "saturating_add", enough);
         stmts.push(bind(named("cut"), "bool", Expr { kind: ExprKind::Binary(BinOp::Le, Box::new(far), Box::new(high)), span }));
+        if few {
+            let mut rounds = |k: usize, from: &str, to: &str, body: &Block| {
+                let (start, end) = (m.name(&named(from)), m.name(&named(to)));
+                // Not a place in the text, so that no loop of the program has it.
+                let place = Span::new(span.end + k, span.start);
+                if k > 0 {
+                    m.facts.short_loops.insert((place.start, place.end));
+                }
+                Stmt::ForRange { lanes: None, var: var.to_string(), start, end, inclusive: false, invariants: Vec::new(), body: body.clone(), span: if k > 0 { place } else { span } }
+            };
+            let mut cut = vec![rounds(0, "low", "high", middle)];
+            if has(Side::Low) {
+                cut.insert(0, rounds(1, "start", "low", body));
+            }
+            if has(Side::High) {
+                cut.push(rounds(2, "high", "end", body));
+            }
+            let whole = vec![rounds(0, "start", "end", body)];
+            let block = |stmts| Block { stmts, tail: None, span };
+            let cond = Expr { kind: ExprKind::Ident(named("cut")), span };
+            stmts.push(Stmt::If { cond, then_blk: block(cut), else_blk: Some(block(whole)), span });
+            return Stmt::Expr(m.m.new(ExprKind::Block(block(stmts))));
+        }
         for (name, limit) in [("in", "low"), ("out", "high")] {
             let cond = Box::new(Expr { kind: ExprKind::Ident(named("cut")), span });
             let mut of = |what: &str| Block { stmts: Vec::new(), tail: Some(Box::new(m.name(&named(what)))), span };
@@ -161,10 +205,34 @@ impl Pass<'_> {
             stmts.push(bind(named(name), ty, m.new(kind)));
         }
         for (from, to, rounds) in [("start", "in", body), ("in", "out", middle), ("out", "end", body)] {
+            if from == "out" && !has(Side::High) {
+                break;
+            }
             let (start, end) = (m.name(&named(from)), m.name(&named(to)));
             stmts.push(Stmt::ForRange { lanes: None, var: var.to_string(), start, end, inclusive: false, invariants: Vec::new(), body: rounds.clone(), span });
         }
         Stmt::Expr(m.m.new(ExprKind::Block(Block { stmts, tail: None, span })))
+    }
+
+    /// The limit is a few rounds from the start or the end of the loop.
+    fn is_close(&self, l: &Limit, start: &Expr, end: &Expr) -> bool {
+        let value = |e: &Expr| if let ExprKind::Ident(n) = &e.kind { self.lets.get(n).unwrap_or(e).clone() } else { e.clone() };
+        let to = text_of(&value(end));
+        let is_end = |e: &Expr| !to.is_empty() && text_of(&value(e)) == to;
+        // `w - 1` for a loop up to `w`.
+        let before_end = |e: &Expr| match &e.kind {
+            ExprKind::Binary(BinOp::Sub, w, k) => is_end(w) && matches!(k.kind, ExprKind::Int(..=FEW)),
+            ExprKind::MethodCall { receiver: w, method, args } if method == "saturating_sub" => {
+                is_end(w) && matches!(args[..], [CallArg { expr: Expr { kind: ExprKind::Int(..=FEW), .. }, .. }])
+            }
+            _ => false,
+        };
+        let Some(base) = &l.base else { return false };
+        l.less.is_empty() && match (l.side, &base.kind, &start.kind) {
+            (Side::Low, ExprKind::Int(n), ExprKind::Int(from)) => n + l.more - from <= FEW,
+            (Side::High, ..) => l.more >= -FEW && (is_end(base) || before_end(&value(base))),
+            _ => false,
+        }
     }
 
     /// The names in a number, and in the values that these names stand for.
@@ -283,6 +351,9 @@ struct Edges<'a, 'b> {
     /// The type of `x`, once a question about it was answered.
     ty: Option<&'static str>,
     limits: Vec<Limit>,
+    /// In how many loops of the body this is, and whether one of them asked something.
+    loops: usize,
+    inside: bool,
 }
 
 impl VisitMut for Edges<'_, '_> {
@@ -335,6 +406,13 @@ impl Edges<'_, '_> {
                         let taken = if yes { then_blk.clone() } else { else_blk.clone().unwrap_or(none) };
                         *st = Stmt::Expr(Expr { kind: ExprKind::Block(taken), span: *span });
                     }
+                }
+                Stmt::ForRange { lanes: None, start, end, body, .. } => {
+                    self.expr(start);
+                    self.expr(end);
+                    self.loops += 1;
+                    self.block(body);
+                    self.loops -= 1;
                 }
                 _ => {}
             }
@@ -472,6 +550,7 @@ impl Edges<'_, '_> {
 
     fn limit(&mut self, side: Side, base: Option<Expr>, more: i128, less: Vec<Expr>) {
         let text = |l: &Limit| (l.side == Side::Low, l.base.as_ref().map(text_of), l.more, l.less.iter().map(text_of).collect::<Vec<_>>());
+        self.inside |= self.loops > 0;
         let new = Limit { side, base, more, less };
         if !self.limits.iter().any(|l| text(l) == text(&new)) {
             self.limits.push(new);
@@ -599,7 +678,7 @@ mod tests {
         impl Visit for V {
             fn stmt(&mut self, st: &Stmt) -> bool {
                 match st {
-                    Stmt::ForRange { start: Expr { kind: ExprKind::Ident(n), .. }, body, .. } if n == "__in_x" => self.0 = Some(body.clone()),
+                    Stmt::ForRange { start: Expr { kind: ExprKind::Ident(n), .. }, body, .. } if n == "__in_x" || n == "__low_x" => self.0 = Some(body.clone()),
                     _ => {}
                 }
                 true
@@ -657,6 +736,16 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_over_rows_is_cut_for_the_loop_inside() {
+        let row = "let i = x * w + y; let mut s = a[i]; if x > 0 { s += a[i - w]; } if x + 1 < r { s += a[i + w]; } if y > 0 { s += a[i - 1]; } out[i] = s;";
+        let m = middle(&format!("for x in 0..r {{ for y in 0..w {{ {row} }} }}")).expect("cut");
+        let Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) = &m.stmts[0] else { panic!("the loop inside is not cut: {m:?}") };
+        let asks = |b: &Block| b.stmts.iter().filter_map(|st| if let Stmt::ForRange { body, .. } = st { Some(chooses(body)) } else { None }).collect::<Vec<_>>();
+        let Some(Stmt::If { then_blk, else_blk: Some(whole), .. }) = b.stmts.last() else { panic!("the edges are not short: {b:?}") };
+        assert_eq!((asks(then_blk), asks(whole)), (vec![true, false], vec![true]));
+    }
+
+    #[test]
     fn a_loop_without_an_edge_stays_as_it_is() {
         for body in [
             "out[x] = a[x];",
@@ -666,6 +755,7 @@ mod tests {
             "out[x] = a[x % 3];",
             // The rounds after a `break` must not run.
             "if x > 0 { out[x] = a[x - 1]; } if a[x] > 0.5 { break; }",
+            "if x > 0 { out[x] = a[x - 1]; } if a[x] > 0.5 { ret; }",
             // These may stop the program, so nothing works them out before their time.
             "if x < r + w { out[x] = a[x]; }",
             "if x > r * 2 { out[x] = a[x]; }",
@@ -676,7 +766,9 @@ mod tests {
         ] {
             assert!(middle(&format!("for x in 0..w {{ {body} }}")).is_none(), "cut: {body}");
         }
-        assert!(middle("for x in 0..9 { if x > 0 { out[x] = a[x - 1]; } }").is_none());
-        assert!(middle("for x in 0..90 { if x > 0 { out[x] = a[x - 1]; } }").is_some());
+        // The loop inside reads another row, but it never asks for it, so it can become vectors as it is.
+        assert!(middle("for x in 0..w { let l = if x > 0 { x - 1 } else { 0 }; for y in 0..w { out[y] = a[l * w + y]; } }").is_none());
+        assert!(middle("for x in 0..9 { if x >= r { out[x] = a[x - r]; } }").is_none());
+        assert!(middle("for x in 0..90 { if x >= r { out[x] = a[x - r]; } }").is_some());
     }
 }

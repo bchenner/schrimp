@@ -49,7 +49,7 @@ function swarm(R) {
   return {
     ints: R.pick([['u32', 'usize'], ['i32', 'i64', 'u8'], ['u8', 'i16', 'u32', 'i64', 'usize'], ['i8', 'u16', 'i32', 'u64'], Object.keys(INT)]),
     floats: on(0.5), whiles: on(0.5), nested: on(0.7), breaks: on(0.5), early: on(0.3), calls: on(0.5), shadow: on(0.4),
-    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), totals: on(0.5), limits: on(0.4), lanes: on(0.4), near: on(0.5), chains: on(0.4), pixels: on(0.5),
+    ifExpr: on(0.5), match: on(0.4), vecs: on(0.3), arrays: on(0.4), rows: on(0.3), structs: on(0.5), methods: on(0.4), wrapping: on(0.4), minus: on(0.6), compound: on(0.8), logic: on(0.6), parts: on(0.4), shifts: on(0.5), comptime: on(0.5), borders: on(0.5), totals: on(0.5), limits: on(0.4), lanes: on(0.4), near: on(0.5), chains: on(0.4), pixels: on(0.5),
     edge: R.pick([0.02, 0.05, 0.25]), offByOne: R.pick([0, 0.03, 0.15]), guard: R.pick([0, 0.3, 0.7]), tightParens: on(0.5),
   };
 }
@@ -151,7 +151,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
   const bin = (op, l, r) => ({ k: 'bin', op, l, r, ty: l.ty });
   const len = (a) => ({ k: 'len', arr: a.name, ty: 'usize' });
   // Its type follows from its parts, without a hint from the place it stands in.
-  const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), shift: () => typed(e.l), wrap: () => typed(e.l) || typed(e.r), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
+  const typed = (e) => ({ lit: () => false, var: () => !e.loose, bin: () => typed(e.l) || typed(e.r), shift: () => typed(e.l), wrap: () => typed(e.l) || typed(e.r), sat: () => typed(e.l), ifx: () => typed(e.a) || typed(e.b), match: () => typed(e.d) })[e.k]?.() ?? true;
 
   // A number that is no element of an array is an error of the compiler, not a trap.
   function index(sc, arr) {
@@ -743,6 +743,94 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     return [...starts, loops, ...shown(sc, sums)];
   }
 
+  // A loop that asks whether its round is at the edge: for the place it reads, or for what it does there.
+  function borders(sc) {
+    const arrs = vars(sc, isArray);
+    if (!arrs.length || !vars(sc, (y) => y.kind === 'mut').length) return [loop(sc, 1, 0)];
+    const a = R.pick(arrs);
+    const ty = R.pick(['usize', 'usize', ...cfg.ints]);
+    const name = (p, kind) => ({ name: fresh(p), ty, kind });
+    const r = name('r', 'val');
+    // One loop, or rows and what is in a row. `x` in `0..w` is the one that a question is about.
+    const dims = Array.from({ length: R.chance(0.4) ? 2 : 1 }, () => [name('i', 'loop'), name('e', 'val')]);
+    let [x, w] = dims[0];
+    const turn = () => { [x, w] = R.pick(dims); };
+    const [[x0, w0], [y0, h0] = []] = dims;
+    const as = (e) => (e.ty === ty ? e : cast(e, ty));
+    const some = scalars(sc, ty);
+    const wide = num('usize', R.range(1, 20));
+    const starts = [
+      { k: 'let', name: w0.name, mut: false, ty, e: y0 ? as(wide) : as(R.chance(0.8) ? len(a) : bound(sc)) },
+      ...(y0 ? [{ k: 'let', name: h0.name, mut: false, ty, e: as(bin('/', len(a), wide)) }] : []),
+      { k: 'let', name: r.name, mut: false, ty, e: some.length && R.chance(0.3) ? bin('%', v(R.pick(some)), num(ty, 20)) : num(ty, R.pick([0, 1, 1, 2, 5, 12])) },
+    ];
+    const [one, zero] = [num(ty, 1), num(ty, 0)];
+    const last = () => bin('-', v(w), one);
+    const step = () => (R.chance(0.7) ? num(ty, R.pick([1, 1, 1, 2, 3])) : v(r));
+    const cmp = (op, l, y) => (R.chance(0.15) ? { k: 'cmp', op: { '<': '>', '>': '<', '<=': '>=', '>=': '<=' }[op] ?? op, l: y, r: l, ty: 'bool' } : { k: 'cmp', op, l, r: y, ty: 'bool' });
+    // `inside`: the answer of the rounds that are not at the edge.
+    const low = (k) => R.pick([() => [cmp('>=', v(x), k), true], () => [cmp('<', v(x), k), false], () => [cmp('>', v(x), zero), true], () => [cmp('==', v(x), zero), false], () => [cmp('!=', v(x), zero), true]])();
+    const high = (k) => R.pick([
+      () => [cmp('<', bin('+', v(x), k), v(w)), true], () => [cmp('>=', bin('+', v(x), k), v(w)), false], () => [cmp('<', v(x), bin('-', v(w), k)), true],
+      () => [cmp('==', v(x), last()), false], () => [cmp('!=', bin('+', v(x), one), v(w)), true], () => [cmp('<=', v(x), last()), true],
+    ])();
+    const choose = ([c, inside], far, near) => ({ k: 'ifx', c, a: inside ? far : near, b: inside ? near : far, ty });
+    const limit = (what, ...args) => ({ k: 'limit', what, args, ty });
+    const part = () => {
+      const k = step();
+      const near = R.pick([zero, v(x), last()]);
+      return R.pick([
+        () => choose(low(k), bin('-', v(x), k), near), () => choose(high(k), bin('+', v(x), k), near),
+        () => ({ k: 'sat', l: v(x), r: k, ty }), () => limit('min', bin('+', v(x), k), last()), () => limit('min', v(w), v(x)),
+        () => limit('clamp', bin(INT[ty][0] ? R.pick(['+', '-']) : '+', v(x), k), zero, last()), () => limit('max', INT[ty][0] ? bin('-', v(x), k) : v(x), R.pick([zero, v(r)])),
+        () => bin('%', bin('+', v(x), k), v(w)), () => bin('%', bin('-', bin('+', v(x), v(w)), k), v(w)), () => v(x),
+      ])();
+    };
+    const spot = (row, column) => (y0 ? bin('+', bin('*', row, v(w0)), column) : column);
+    const here = () => spot(y0 && v(y0), v(x0));
+    const place = () => {
+      const row = y0 && ([x, w] = dims[1], part());
+      [x, w] = dims[0];
+      return spot(row, part());
+    };
+    const seen = [...sc, r, ...dims.flat()];
+    const sums = vars(sc, (y) => y.kind === 'mut');
+    const outs = vars(sc, (y) => y.kind !== 'slice' && isArray(y));
+    const read = (to, i) => { const e = { k: 'idx', arr: a.name, i: i ?? place(), ty: a.ty }; return to === a.ty ? e : cast(e, to); };
+    const act = (at) => {
+      const o = R.pick(outs.length && R.chance(0.5) ? outs : sums);
+      if (isArray(o)) return { k: 'put', arr: o.name, i: R.chance(0.8) ? here() : place(), op: R.chance(0.7) ? '=' : isInt(o.ty) ? '^=' : '+=', e: read(o.ty, at) };
+      if (!isInt(o.ty) || R.chance(0.3)) return { k: 'set', name: o.name, op: isInt(o.ty) ? '^=' : '+=', e: read(o.ty, at) };
+      // Another order of the rounds gives another number.
+      return { k: 'set', name: o.name, op: '=', e: { k: 'wrap', op: '+', l: { k: 'wrap', op: '*', l: v(o), r: num(o.ty, 3), ty: o.ty }, r: read(o.ty, at), ty: o.ty } };
+    };
+    // `if x > 0 { .. a[i - 1] .. }`, or the row above.
+    const beside = () => {
+      turn();
+      const [k, down] = [step(), R.chance(0.5)];
+      const [c, inside] = down ? low(k) : high(k);
+      const s = [act(bin(down ? '-' : '+', here(), y0 && x === y0 ? bin('*', k, v(w0)) : k))];
+      return { k: 'if', c: inside ? c : { k: 'not', x: c, ty: 'bool' }, t: s, e: null };
+    };
+    const body = Array.from({ length: R.range(1, 3) }, () => {
+      if (R.chance(0.3)) return beside();
+      const s = act();
+      if (R.chance(0.5)) return s;
+      turn();
+      const [c, d] = [low(step())[0], high(step())[0]];
+      const ask = R.pick([() => c, () => d, () => ({ k: 'logic', op: R.pick(['&&', '||']), l: c, r: d, ty: 'bool' }), () => ({ k: 'not', x: d, ty: 'bool' })])();
+      return { k: 'if', c: ask, t: [R.chance(0.1) ? { k: 'cnt' } : s], e: R.chance(0.3) ? [act()] : null };
+    });
+    if (R.chance(0.2)) body.push(...stmt(seen, R.int(2), 1));
+    const over = (dim, body) => {
+      [x, w] = dim;
+      const far = y0 ? v(w) : as(len(a));
+      return { k: 'for', v: x.name, ty, lo: R.pick([zero, zero, zero, one, v(r)]), hi: R.pick([v(w), v(w), v(w), last(), far]), incl: R.chance(0.05), body };
+    };
+    const columns = over(dims[0], body);
+    return [...starts, y0 ? over(dims[1], [columns]) : columns];
+  }
+
   const bound = (sc) => {
     const as = vars(sc, isArray);
     const us = scalars(sc, 'usize');
@@ -768,7 +856,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
   if (R.chance(0.5)) body.push(...stmt(sc, 0, 0));
   if (cfg.arrays || cfg.rows) for (let i = R.int(3); i > 0; i--) body.push(newList(sc));
   if (cfg.structs) body.push(structStmt(sc));
-  for (let i = R.range(1, 2); i > 0; i--) body.push(...(cfg.limits && R.chance(0.4) ? limits(sc) : cfg.lanes && R.chance(0.4) ? laneSums(sc) : [cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0)]));
+  for (let i = R.range(1, 2); i > 0; i--) body.push(...(cfg.borders && R.chance(0.4) ? borders(sc) : cfg.limits && R.chance(0.4) ? limits(sc) : cfg.lanes && R.chance(0.4) ? laneSums(sc) : [cfg.totals && R.chance(0.5) ? total(sc) : loop(sc, 2, 0)]));
   body.push({ k: 'ret', e: scalars(sc, ret).some((x) => x.name === acc.name) && R.chance(0.7) ? v(acc) : expr(sc, ret, 1) });
   return { name, params, ret, body, pub: true };
 }
@@ -833,6 +921,7 @@ export function printProgram(prog) {
       case 'whole': return e.arr;
       case 'ifx': return `(${choice(e)})`;
       case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
+      case 'sat': return `${ex(e.l, 23)}.saturating_sub(${ex(e.r)})`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
       case 'abs': return `${ex(e.x, 23)}.abs()`;
       case 'limit': return `${e.what}_${e.ty}(${e.args.map((a) => ex(a)).join(', ')})`;
@@ -979,6 +1068,7 @@ export function interpreter(prog) {
         case 'var': return find(e.name, e.ty, false).box.v;
         case 'bin': return arith(e.op, ev(e.l), ev(e.r), e.ty);
         case 'shift': return shift(e.op, ev(e.l), ev(e.r), e.ty);
+        case 'sat': { const n = ev(e.l) - ev(e.r); return n < lo(e.ty) ? lo(e.ty) : n > hi(e.ty) ? hi(e.ty) : n; }
         case 'wrap': { const a = ev(e.l); const b = ev(e.r); return wrap(e.ty, e.op === '+' ? a + b : e.op === '-' ? a - b : a * b); }
         case 'limit': {
           const [x, lo, hi] = e.args.map(ev);
