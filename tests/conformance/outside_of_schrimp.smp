@@ -1,6 +1,6 @@
 mod outside_of_schrimp;
-extern "c" "../../examples/sample_codec.h";
 use std::fs::{read_to_string}; //! MOD002 leave the line out
+extern "c" "../../examples/sample_codec.h";
 // What is not Schrimp's own is an error here, not in rustc, and no way around the `cap` parameters.
 
 fn a_file() usize { let t = std::fs::read("x").unwrap(); ret t.len; } //! CAP004 `std::fs::read` is not part of Schrimp

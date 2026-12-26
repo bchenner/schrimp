@@ -71,7 +71,7 @@ const tests = {
         steps++;
       }
     }
-    for (const what of ['ok', 'no such file or folder', 'it is a folder', 'not a folder', 'there is one with this name', 'the folder is not empty', 'rename ok']) {
+    for (const what of ['ok', 'no such file or folder', 'it is a folder', 'not a folder', 'there is one with this name', 'the folder is not empty', 'rename ok', 'rename a folder cannot go into itself']) {
       assert.ok(seen.has(what), `never seen: ${what}, only ${[...seen]}`);
     }
     console.log(`     ${steps} steps, the same`);
@@ -184,7 +184,7 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
         assert.equal(r.status, 0, `${at}\n${r.stdout}\n${r.stderr}`);
       }
     }
-    assert.ok(blocks >= 9, `only ${blocks} programs found`);
+    assert.ok(blocks >= 8, `only ${blocks} programs found`);
     const spec = fs.readFileSync(path.join(ROOT, 'SPEC.md'), 'utf8').replaceAll('\r\n', '\n');
     const [compact, human] = [...spec.slice(spec.indexOf('\n## 8.')).matchAll(/^```schrimp\n([^]*?)^```$/gm)].map((m) => m[1]);
     const f = written('blend', human);

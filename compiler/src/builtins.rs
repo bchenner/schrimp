@@ -180,7 +180,7 @@ pub const GPU_VARS: &[&str] =
 
 /// Runtime types with the fields user code can read. A type without fields here has private ones.
 pub const TYPES: &[&str] = &[
-    "struct Fs {}", "struct Net {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
+    "struct Fs {}", "struct Env {}", "struct Net {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
     "struct Task[T] {}", "struct SmpScopeHandle[T] {}", "struct SmpCpuScope {}",
     "struct Vec2 { x: f32, y: f32 }", "struct Vec3 { x: f32, y: f32, z: f32 }",
     "struct Vec4 { x: f32, y: f32, z: f32, w: f32 }",

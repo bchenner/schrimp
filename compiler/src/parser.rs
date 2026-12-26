@@ -1268,26 +1268,26 @@ impl Parser {
         self.parse_bp(0, allow_struct)
     }
 
-    fn infix_bp(kind: &TokenKind) -> Option<(u8, u8, BinOp)> {
+    fn infix_op(kind: &TokenKind) -> Option<BinOp> {
         match kind {
-            TokenKind::OrOr => Some((1, 2, BinOp::Or)),
-            TokenKind::AndAnd => Some((3, 4, BinOp::And)),
-            TokenKind::Pipe => Some((5, 6, BinOp::BitOr)),
-            TokenKind::Caret => Some((7, 8, BinOp::BitXor)),
-            TokenKind::Amp => Some((9, 10, BinOp::BitAnd)),
-            TokenKind::EqEq => Some((11, 12, BinOp::Eq)),
-            TokenKind::BangEq => Some((11, 12, BinOp::Ne)),
-            TokenKind::Lt => Some((13, 14, BinOp::Lt)),
-            TokenKind::LtEq => Some((13, 14, BinOp::Le)),
-            TokenKind::Gt => Some((13, 14, BinOp::Gt)),
-            TokenKind::GtEq => Some((13, 14, BinOp::Ge)),
-            TokenKind::Shl => Some((15, 16, BinOp::Shl)),
-            TokenKind::Shr => Some((15, 16, BinOp::Shr)),
-            TokenKind::Plus => Some((17, 18, BinOp::Add)),
-            TokenKind::Minus => Some((17, 18, BinOp::Sub)),
-            TokenKind::Star => Some((19, 20, BinOp::Mul)),
-            TokenKind::Slash => Some((19, 20, BinOp::Div)),
-            TokenKind::Percent => Some((19, 20, BinOp::Mod)),
+            TokenKind::OrOr => Some(BinOp::Or),
+            TokenKind::AndAnd => Some(BinOp::And),
+            TokenKind::Pipe => Some(BinOp::BitOr),
+            TokenKind::Caret => Some(BinOp::BitXor),
+            TokenKind::Amp => Some(BinOp::BitAnd),
+            TokenKind::EqEq => Some(BinOp::Eq),
+            TokenKind::BangEq => Some(BinOp::Ne),
+            TokenKind::Lt => Some(BinOp::Lt),
+            TokenKind::LtEq => Some(BinOp::Le),
+            TokenKind::Gt => Some(BinOp::Gt),
+            TokenKind::GtEq => Some(BinOp::Ge),
+            TokenKind::Shl => Some(BinOp::Shl),
+            TokenKind::Shr => Some(BinOp::Shr),
+            TokenKind::Plus => Some(BinOp::Add),
+            TokenKind::Minus => Some(BinOp::Sub),
+            TokenKind::Star => Some(BinOp::Mul),
+            TokenKind::Slash => Some(BinOp::Div),
+            TokenKind::Percent => Some(BinOp::Mod),
             _ => None,
         }
     }
@@ -1409,12 +1409,12 @@ impl Parser {
                 continue;
             }
 
-            if let Some((l_bp, r_bp, op)) = Self::infix_bp(&self.peek().kind) {
-                if l_bp < min_bp {
+            if let Some(op) = Self::infix_op(&self.peek().kind) {
+                if op.binds() < min_bp {
                     break;
                 }
                 self.advance();
-                let rhs = self.parse_bp(r_bp, allow_struct);
+                let rhs = self.parse_bp(op.binds() + 1, allow_struct);
                 let span = lhs.span.merge(rhs.span);
                 lhs = Expr {
                     kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
@@ -2016,6 +2016,28 @@ mod tests {
         assert!(errors.is_empty());
         assert_eq!(format_source(&prog, src, FmtMode::Human), want);
         assert_eq!(format_source(&prog, src, FmtMode::Compact), "mod a;@total fn f(x:u32)u32{let y=(x+1) as u8;if y>3{ret -(x-1).max(2)}g(x);ret match x{0=>1,1=>2,_=>3}}");
+    }
+
+    #[test]
+    fn brackets_stand_where_they_say_something() {
+        let line = |x: &str| format!("fn f() {{\n  let x = {};\n}}\n", x);
+        for (text, want) in [
+            ("((a + (b * c)) - (d / 2))", "a + b * c - d / 2"),
+            ("((a < (b + 1)) && ((c != (d - 1)) && e))", "a < b + 1 && (c != d - 1 && e)"),
+            ("a & b == 0", "a & (b == 0)"),
+            ("a << 2 + b", "a << (2 + b)"),
+            ("a && b || c", "(a && b) || c"),
+        ] {
+            let (prog, _) = parse(lex(&line(text)).0);
+            assert_eq!(format_source(&prog, &line(text), FmtMode::Human), line(want));
+        }
+        for text in [
+            "a - b - c", "a - (b - c)", "(a + b) * c", "a * (b / c)", "a * b % c", "a && b && c", "a || b || c", "(a & b) == 0", "(a >> 3) & 7",
+            "(a + b) >> 8", "(a << 2) + b", "a ^ b ^ c", "(a ^ b) | c", "(a << b) << c", "(a < b) == c", "-(a + b) * c", "!(a && b)", "(a + 1) as u8 * b",
+        ] {
+            let (prog, _) = parse(lex(&line(text)).0);
+            assert_eq!(format_source(&prog, &line(text), FmtMode::Human), line(text));
+        }
     }
 
     #[test]

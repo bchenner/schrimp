@@ -348,7 +348,7 @@ test counts {
 
 - **`main`** takes only capabilities, and gives nothing, an `i32`, a `void!str` or an `i32!str` (`CAP005`). An `i32` is the exit code; one that is not in 0 to 255 becomes 255, on every system. With an `err(e)` the program prints `error: e` to the error output and ends with 1. A trap prints where it was and ends with 101.
 - **Files:** a path is a `str` with `/`, also on Windows. `list` gives the names in a folder, sorted. `write_text` replaces the file, `append_text` adds to it, and both make the file but not its folder; `make_dir` makes all folders of a path, and is fine with one that is there. `rename` replaces a file, never a folder. `delete` takes a file, a link or an empty folder. `read_part(path, from, most)` reads a part of a large file and gives fewer bytes at the end. `is_dir` and `size` look through a link, `is_link` does not: a program that goes through folders asks `is_link` first, because a link can lead back.
-- **Errors** are texts that begin with what is wrong and end with the path, the same on every system: `no such file or folder`, `it is a folder`, `not a folder`, `there is one with this name`, `the folder is not empty`, `no permission`, `the disk is full`, `not a text in UTF-8`. Anything else is in the words of the system.
+- **Errors** are texts that begin with what is wrong and end with the path, the same on every system: `no such file or folder`, `it is a folder`, `not a folder`, `there is one with this name`, `a folder cannot go into itself`, `the folder is not empty`, `no permission`, `the disk is full`, `not a text in UTF-8`. Anything else is in the words of the system.
 - **An error cannot get lost:** a call that gives a `T!E` and stands alone is `TYP017`. Hand it on with `?`, look at it with `match`, or write `let _ = f();`.
 - **Input and output:** `read_line()` gives the next line without its end, and `ok(None)` when there is no more. `read_all()` gives the rest. `print` writes at once, so a question is there before the answer. If the reader of the output is gone, as in `tool | head`, the program ends with 0.
 - **In a test all of this is in memory**, in every `smp test`, with or without `--dst`. A test begins with no files, arguments, input and variables. `dst_args([..])`, `dst_input(text)` and `dst_set_env(name, value)` set them, `dst_output()` and `dst_errors()` give what the program printed with `io`, and `dst_disk_room(n)` makes a disk that is full after `n` more bytes: a write that does not fit keeps its first part, as on a real one. Links and permissions are not there.
@@ -461,9 +461,9 @@ A program that blends two images: a sealed interface, a kernel that is proved, f
 ### Compact Wire Mode (What AI Agents Read & Write)
 
 ```schrimp
-mod blend;sealed spec Blend{pub fn blend(a:[]u8,b:[]u8,mut out:[]u8,t:u32) req ((t<=256)&&(a.len==b.len))&&(a.len==out.len)}
-@verify(bounds,arith)pub fn blend(a:[]u8,b:[]u8,mut out:[]u8,t:u32) req ((t<=256)&&(a.len==b.len))&&(a.len==out.len){for i in 0..out.len{out[i]=((((a[i] as u32*(256-t))+(b[i] as u32*t))+128)>>8) as u8}}
-fn main(cap fs:Fs,cap io:Io)void!str{let args=io.args();if args.len!=4{ret err("usage: blend <a> <b> <out> <0 to 256>")}let a=fs.read_bytes(args[0])?;let b=fs.read_bytes(args[1])?;let t:u32=args[3].parse().ok_or("the share is not a number")?;if (t>256)||(a.len!=b.len){ret err("the images have different sizes, or the share is above 256")}let mut out=a.clone();blend(a,b,mut out,t);ret fs.write_bytes(args[2],out)}
+mod blend;sealed spec Blend{pub fn blend(a:[]u8,b:[]u8,mut out:[]u8,t:u32) req t<=256&&a.len==b.len&&a.len==out.len}
+@verify(bounds,arith)pub fn blend(a:[]u8,b:[]u8,mut out:[]u8,t:u32) req t<=256&&a.len==b.len&&a.len==out.len{for i in 0..out.len{out[i]=((a[i] as u32*(256-t)+b[i] as u32*t+128)>>8) as u8}}
+fn main(cap fs:Fs,cap io:Io)void!str{let args=io.args();if args.len!=4{ret err("usage: blend <a> <b> <out> <0 to 256>")}let a=fs.read_bytes(args[0])?;let b=fs.read_bytes(args[1])?;let t:u32=args[3].parse().ok_or("the share is not a number")?;if t>256||a.len!=b.len{ret err("the images have different sizes, or the share is above 256")}let mut out=a.clone();blend(a,b,mut out,t);ret fs.write_bytes(args[2],out)}
 test half_of_each{let fs=dst_fs();fs.write_bytes("a",[0,100,255]).unwrap();fs.write_bytes("b",[100,100,0]).unwrap();dst_args(["a","b","out","128"]);assert(main(fs,dst_io()).is_ok());assert(fs.read_bytes("out").unwrap()==[50,100,128]);}
 ```
 
@@ -473,13 +473,13 @@ test half_of_each{let fs=dst_fs();fs.write_bytes("a",[0,100,255]).unwrap();fs.wr
 mod blend;
 
 sealed spec Blend {
-  pub fn blend(a: []u8, b: []u8, mut out: []u8, t: u32) req ((t <= 256) && (a.len == b.len)) && (a.len == out.len)
+  pub fn blend(a: []u8, b: []u8, mut out: []u8, t: u32) req t <= 256 && a.len == b.len && a.len == out.len
 }
 
 @verify(bounds, arith)
-pub fn blend(a: []u8, b: []u8, mut out: []u8, t: u32) req ((t <= 256) && (a.len == b.len)) && (a.len == out.len) {
+pub fn blend(a: []u8, b: []u8, mut out: []u8, t: u32) req t <= 256 && a.len == b.len && a.len == out.len {
   for i in 0..out.len {
-    out[i] = ((((a[i] as u32 * (256 - t)) + (b[i] as u32 * t)) + 128) >> 8) as u8;
+    out[i] = ((a[i] as u32 * (256 - t) + b[i] as u32 * t + 128) >> 8) as u8;
   }
 }
 
@@ -491,7 +491,7 @@ fn main(cap fs: Fs, cap io: Io) void!str {
   let a = fs.read_bytes(args[0])?;
   let b = fs.read_bytes(args[1])?;
   let t: u32 = args[3].parse().ok_or("the share is not a number")?;
-  if (t > 256) || (a.len != b.len) {
+  if t > 256 || a.len != b.len {
     ret err("the images have different sizes, or the share is above 256");
   }
   let mut out = a.clone();
