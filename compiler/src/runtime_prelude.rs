@@ -299,12 +299,13 @@ fn __smp_disk_rename(from: &str, to: &str) -> Result<(), String> {
     if std::fs::symlink_metadata(to).is_ok_and(|t| t.is_dir() || m.is_dir()) {
         return __smp_file_fail("AlreadyExists", to);
     }
-    let Err(e) = std::fs::rename(from, to) else { return Ok(()) };
-    if e.kind() != std::io::ErrorKind::InvalidInput { return __smp_disk(to, false, Err(e)); }
-    let folder = std::path::Path::new(to).parent().filter(|f| *f != std::path::Path::new("")).unwrap_or(std::path::Path::new("."));
-    let into_itself = m.is_dir() && matches!((folder.canonicalize(), std::path::Path::new(from).canonicalize()), (Ok(f), Ok(d)) if f.starts_with(&d));
-    // Otherwise the path goes through the file that is to get the new name.
-    __smp_file_fail(if into_itself { "IntoItself" } else { "NotFound" }, to)
+    std::fs::rename(from, to).or_else(|e| {
+        // Every system has other words for these two.
+        let folder = std::path::Path::new(to).parent().filter(|f| *f != std::path::Path::new("")).unwrap_or(std::path::Path::new("."));
+        if !folder.is_dir() { return __smp_file_fail("NotFound", to); }
+        let into_itself = m.is_dir() && matches!((folder.canonicalize(), std::path::Path::new(from).canonicalize()), (Ok(f), Ok(d)) if f.starts_with(&d));
+        if into_itself { __smp_file_fail("IntoItself", to) } else { __smp_disk(to, false, Err(e)) }
+    })
 }
 
 // What a test gives a program: files, arguments and input. And what the program printed.

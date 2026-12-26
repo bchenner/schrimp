@@ -1466,6 +1466,8 @@ impl RustGen {
         self.indent += 1;
         // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines
         self.line("let _ = __smp_io_q();");
+        // On macOS a lock takes memory when it is first used, and keeps it.
+        self.line(&format!("{}let _ = __smp_io_q().lock();", world));
         self.line("let _ = std::env::var(\"RUST_BACKTRACE\");");
         self.line("{ use std::io::Write; let _ = std::io::stdout().flush(); let _ = std::io::stderr().write_all(b\"\"); let _ = std::io::stderr().flush(); }");
         self.line("__smp_install_supervise_hook();");
