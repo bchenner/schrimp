@@ -4,6 +4,13 @@
 
 import { hi, lo } from './smp-random.mjs';
 
+const lit = (ty, n) => ({ k: 'lit', ty, v: BigInt(n) });
+const v = (x) => ({ k: 'var', name: x.name, ty: x.ty });
+const bin = (op, l, r) => ({ k: 'bin', op, l, r, ty: l.ty });
+const cmp = (op, l, r) => ({ k: 'cmp', op, l, r, ty: 'bool' });
+const cast = (x, ty) => ({ k: 'cast', x, ty });
+const limit = (what, ...args) => ({ k: 'limit', what, args, ty: args[0].ty });
+
 export function genPixels(R, name) {
   let uid = 0;
   const fresh = (p) => `${p}${uid++}`;
@@ -13,12 +20,6 @@ export function genPixels(R, name) {
   const signed = W[0] === 'i';
   const small = () => (plain ? 'u8' : R.pick(['u8', 'u8', 'u8', 'u8', 'i8', 'u16', 'i16']));
 
-  const lit = (ty, n) => ({ k: 'lit', ty, v: BigInt(n) });
-  const v = (x) => ({ k: 'var', name: x.name, ty: x.ty });
-  const bin = (op, l, r) => ({ k: 'bin', op, l, r, ty: l.ty });
-  const cmp = (op, l, r) => ({ k: 'cmp', op, l, r, ty: 'bool' });
-  const cast = (x, ty) => ({ k: 'cast', x, ty });
-  const limit = (what, ...args) => ({ k: 'limit', what, args, ty: args[0].ty });
   const either = (op, l, r) => (R.chance(0.5) ? bin(op, l, r) : bin(op, r, l));
 
   const out = { name: fresh('out'), slice: true, mut: true, ty: small(), full: true };
@@ -117,9 +118,91 @@ export function genPixels(R, name) {
   return { name, params, ret: 'u32', body, pub: true };
 }
 
+/// A loop over pixels whose channels lie side by side. Most of them have the same formula, written out or in a loop of
+/// their own, so that a release build can do blocks of pixels. Now and then a formula reads another channel or pixel.
+export function genChannels(R, name) {
+  const W = R.pick(['u32', 'u32', 'u32', 'i32', 'i32', 'u64', 'usize']);
+  const small = () => (R.chance(0.85) ? 'u8' : R.pick(['i8', 'u16', 'i16']));
+  const stepped = R.chance(0.3);
+  const S = stepped ? 5 : R.pick([4, 4, 4, 4, 3, 3, 2, 5]);
+  const list = (name, mut) => ({ name, slice: true, mut, ty: small(), full: true, per: S });
+  const [out, xs, ys] = [list('out', true), list('xs', false), list('ys', false)];
+  const n = { name: 'n', ty: 'usize' };
+  const step = { name: 'step', ty: 'usize', step: true };
+  const off = { name: 'off', ty: 'usize' };
+  const C = R.pick([16, 128, 255, 256, 256, 256, 257]);
+  const t = { name: 't', ty: W, near: C };
+  const body = [];
+  const below = cmp('<', v(t), lit(W, 0));
+  const above = cmp('>', v(t), lit(W, C));
+  if (R.chance(0.7)) body.push({ k: 'if', c: W === 'i32' ? { k: 'logic', op: '||', l: below, r: above, ty: 'bool' } : above, t: [{ k: 'ret', e: lit('u32', 1) }], e: null });
+  const i = { name: 'i', ty: 'usize' };
+  const p = { name: 'p', ty: 'usize' };
+  const alpha = { name: 'al', ty: W };
+  const idx = (a, at) => ({ k: 'idx', arr: a.name, i: at, ty: a.ty });
+  const start = stepped ? bin('*', v(i), v(step)) : R.chance(0.5) ? bin('*', v(i), lit('usize', S)) : bin('*', lit('usize', S), v(i));
+  const steps = [{ k: 'let', name: p.name, mut: false, ty: p.ty, bare: R.chance(0.5), e: R.chance(0.1) ? bin('+', start, v(off)) : start }];
+  const channel = (c) => (c === 0 ? v(p) : bin('+', v(p), typeof c === 'number' ? lit('usize', c) : c));
+  const shared = R.chance(0.5);
+  if (shared) steps.push({ k: 'let', name: alpha.name, mut: false, ty: W, bare: R.chance(0.5), e: cast(idx(R.pick([xs, xs, out]), channel(R.pick([3, 3, 3, 0, 1]) % S)), W) });
+
+  const op = R.pick(['<', '<=', '>', '==']);
+  const same = R.chance(0.7);
+  // Every formula is made once, and written for each channel `c`, which is a number or a name.
+  const element = () => {
+    const a = R.pick([out, xs, xs, ys]);
+    const more = R.chance(0.08) ? R.pick([1, S, 2 * S]) : 0;
+    return (c) => cast(idx(a, more === 0 ? channel(c) : typeof c === 'number' ? channel(c + more) : bin('+', channel(c), lit('usize', more))), W);
+  };
+  const leaf = () => (shared && R.chance(0.2) ? () => v(alpha) : element());
+  const number = () => {
+    const each = Array.from({ length: S }, () => R.int(256));
+    const one = (c) => lit(W, typeof c === 'number' && !same ? each[c] : each[0]);
+    return R.chance(0.3) ? (c) => bin('+', v(t), one(c)) : one;
+  };
+  const formula = () => {
+    const [x, y, k] = [leaf(), leaf(), number()];
+    const kind = R.int(10);
+    let e;
+    if (kind < 5) {
+      const [a, b] = shared && R.chance(0.6) ? [() => bin('-', lit(W, 255), v(alpha)), () => v(alpha)] : [() => bin('-', lit(W, C), v(t)), () => v(t)];
+      const add = R.pick([0, 0, 127, 128]);
+      const sum = (c) => bin('+', bin('*', x(c), a()), bin('*', y(c), b()));
+      e = add ? (c) => bin('+', sum(c), lit(W, add)) : sum;
+    } else if (kind < 7) e = (c) => bin('+', bin('*', x(c), k(c)), y(c));
+    else if (kind < 8) e = (c) => limit('min', bin('+', x(c), y(c)), k(c));
+    else if (kind < 9) e = (c) => ({ k: 'ifx', c: cmp(op, x(c), k(c)), a: y(c), b: x(c), ty: W });
+    else return (c) => cast(x(c), out.ty);
+    const by = R.pick([null, 6, 8, 8, 8, 100, 255, 255]);
+    const down = by === null ? e : by < 10 ? (c) => ({ k: 'shift', op: '>>', l: e(c), r: lit('u32', by), ty: W }) : (c) => bin('/', e(c), lit(W, by));
+    return (c) => cast(down(c), out.ty);
+  };
+  const R0 = R.pick(['<', '<=', '>', '==']);
+  const put = (c, f) => ({ k: 'put', arr: out.name, i: channel(c), op: '=', e: f(c) });
+  const f = formula();
+  const last = R.pick([null, null, () => lit(out.ty, 100), (c) => cast(idx(xs, channel(c)), out.ty), formula()]);
+  const most = Math.min(S, 4);
+  if (R.chance(0.5)) {
+    const k = { name: 'k', ty: 'usize' };
+    const [from, to] = R.pick([[0, most], [0, most - 1], [0, most - 1], [1, most]]);
+    steps.push({ k: 'for', v: k.name, ty: k.ty, lo: lit('usize', from), hi: lit('usize', to), incl: false, body: [put(v(k), f)] });
+    if (last && to < most) steps.push(put(to, last));
+  } else {
+    const all = Array.from({ length: most }, (_, c) => c).filter(() => R.chance(0.85));
+    if (R.chance(0.2)) all.reverse();
+    all.forEach((c, at) => steps.push(put(c, last && at === all.length - 1 ? last : f)));
+  }
+  const end = stepped || R.chance(0.4) ? v(n) : bin('/', { k: 'len', arr: out.name, ty: 'usize' }, lit('usize', S));
+  body.push({ k: 'for', v: i.name, ty: 'usize', lo: lit('usize', R.chance(0.9) ? 0 : 1), hi: end, incl: false, body: steps });
+  body.push({ k: 'ret', e: lit('u32', 0) });
+  return { name, params: [out, xs, ys, n, off, step, t], ret: 'u32', body, pub: true };
+}
+
 /// The numbers a pixel can have, with its ends often, and a weight at the ends of its range and next to them.
 export function pixelArg(R, p, len) {
   const some = (all) => R.pick(all.filter((x) => x >= lo(p.ty) && x <= hi(p.ty)));
+  if (p.step) return R.pick([4n, 4n, 4n, 3n, 3n, 5n, 2n, 1n, 0n, 4294967295n]);
+  if (p.per) len = Math.min(len, 100) * p.per + R.pick([0, 0, 0, 1, p.per - 1]);
   if (p.full) {
     const kind = R.int(3);
     const ends = [lo(p.ty), 0n, 255n, hi(p.ty)];

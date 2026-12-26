@@ -18,6 +18,8 @@ Schrimp asks a different question: **what should a language look like when off-t
 - **Built-In Trust & Permissions:** Because humans don't hand-read generated code, Schrimp enforces explicit capability permissions (no hidden filesystem, network, or secret access), sealed behavior specs, deterministic replay, and automated multi-tier verification.
 - **Real-World Interop:** Designed to call existing C, OS, CUDA/Vulkan, and Python/PyTorch libraries directly rather than living on an isolated island.
 
+**What you can write in it today:** the parts of a program that compute (CPU and WebAssembly kernels, parsers, codecs, GPU compute shaders), as libraries for Rust, C, Python and JavaScript, and command-line programs that only compute and print. **Not yet:** whole applications. A program cannot read files or its arguments, use the network, start another program or open a window ([section 11 of the checklist](CHECKLIST.md)).
+
 ---
 
 ## Proving Ground
@@ -37,7 +39,7 @@ Rather than stopping at toy algorithm benchmarks, Schrimp's first real-world pro
 - [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) / [`skills/`](skills/) — Turnkey AI agent operating manual & modular skills (`smp init --agent`)
 - [`stdlib/verified/`](stdlib/verified/) — Formally verified standard library modules (`search_sort.smp`, `checked_math.smp`, `ring_buffer.smp`, `gpu_verified.smp`) discharged by Schrimp's embedded SMT solver, Microsoft Z3, and zero-Mathlib Lean 4
 - [`scripts/verify-cert.py`](scripts/verify-cert.py) & [`scripts/verify-oracle.mjs`](scripts/verify-oracle.mjs) — Zero-Schrimp independent Proof-Carrying Bundle verifier (SHA-256 chain + Z3 + `TCB001`) and Native-vs-Wasm32 differential equivalence oracle
-- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist (**100% complete** across 17 research tracks + live engineering discoveries)
+- [`CHECKLIST.md`](CHECKLIST.md) — Living master research-to-execution checklist: what is built, with the test that shows it, and what is not
 - [`benchmarks/evla/`](benchmarks/evla/) — Reproducible 60-task `EVLA` + 20-task `EVLA-Verify` harnesses, `Rust-Alpha`/`CUDA-Alpha`/Rattle controls & 240-mutant anti-reward-hacking / anti-weakening audits
 - [`MASTER-PLAN.md`](MASTER-PLAN.md) — Synthesized architecture, phased roadmap, evaluation arena (EVLA), and core guardrails
 - [`site/`](site/) & [`scripts/build-site.mjs`](scripts/build-site.mjs) — Zero-dependency static landing page & searchable docs generator

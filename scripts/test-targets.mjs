@@ -11,7 +11,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { runRustc, runSmp } from './lib/smp-wasm.mjs';
+import { buildWasm, runRustc, runSmp } from './lib/smp-wasm.mjs';
+import { simdInstructions } from './lib/wasm-simd-ops.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SRC = path.join(ROOT, 'tests/targets/kernels.smp');
@@ -736,8 +737,8 @@ pub fn next(xs: []f32, n: usize, mut out: []f32) { for i in 0..n { if i + 1 < n 
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const text = fs.readFileSync(path.join(tmp, 'pixels/pixels.rs'), 'utf8');
     const reads = (name) => text.match(new RegExp(`${name}\\.__smp_get_unchecked\\(`, 'g'))?.length ?? 0;
-    // The test for `xs[i + 1]` fails in every call, so a loop without it would never run.
-    assert.deepEqual([reads('rgb'), reads('xs')], [3, 0], text);
+    // The test for `xs[i + 1]` fails for the last round, which has a loop of its own. The rounds before it need no test.
+    assert.deepEqual([reads('rgb'), reads('xs')], [3, 1], text);
   },
 
   'hoist: a loop that must get to every access has one copy'() {
@@ -886,6 +887,68 @@ pub fn prefix(xs: []u32, mut out: []u32) { let mut s: u32 = 0; for i in 0..xs.le
       assert.ok(wide.some((n) => n.includes(`__smp_avx2_${f}17h`) || new RegExp(`__smp_avx2_${f}(?![a-z_0-9])`).test(n)), `${f}: only in ${wide.join(' ')}`);
     }
     assert.deepEqual(wide.filter((n) => !n.includes('__smp_avx2_')), []);
+  },
+
+  'plain loops come out as vectors: tests/targets/vectors.smp'() {
+    const src = path.join(ROOT, 'tests/targets/vectors.smp');
+    const wanted = (mark) => [...fs.readFileSync(src, 'utf8').matchAll(/((?:^\/\/~ .*\n)+)pub fn (\w+)/gm)]
+      .map(([, notes, name]) => [name, notes.trim().split('\n').map((l) => l.slice(4).split(' ')).filter((l) => (l[0] === 'x86-64') === mark).flat().filter((w) => w !== 'x86-64')])
+      .filter(([, ops]) => ops.length);
+    const missing = [];
+    const look = (list, opsOf) => {
+      assert.ok(list.length > 3);
+      for (const [name, ops] of list) {
+        const has = opsOf(name);
+        for (const op of ops) if (!op.split('|').some((o) => has.has(o))) missing.push(`${name}: no ${op}, only ${[...has].join(' ')}`);
+      }
+    };
+    const out = path.join(tmp, 'vectors');
+    const wasm = buildWasm(src, out, true);
+    assert.ok(wasm.ok, wasm.log);
+    const code = simdInstructions(fs.readFileSync(wasm.wasm));
+    look(wanted(false), (name) => code.get(name).simd());
+    if (process.arch === 'x64') {
+      assert.equal(runSmp(['build', src, '--target=rust-module', '-o', out]).status, 0);
+      rustc('--edition=2021', '--crate-type=lib', '-O', '-Ccodegen-units=1', '--emit=asm', path.join(out, 'vectors.rs'), '-o', path.join(out, 'vectors.s'));
+      const functions = fs.readFileSync(path.join(out, 'vectors.s'), 'utf8').split(/^(?=_[ZR]\w+:)/m);
+      look(wanted(true), (name) => {
+        const f = functions.find((t) => t.slice(0, t.indexOf(':')).includes(`smp_user${name.length}${name}`));
+        assert.ok(f, name);
+        return new Set([...f.matchAll(/^\s+([a-z]\w+)/gm)].map((m) => m[1]));
+      });
+    }
+    assert.deepEqual(missing, []);
+  },
+
+  'conversions and rounding: the numbers of a loop on this machine are those of Rust'() {
+    const { out, run } = program('exact', { 'exact.smp': `mod exact;
+${['u8', 'i8', 'u16', 'i16', 'i32'].flatMap((t) => ['f32', 'f64'].map((f) => `pub fn ${f}_${t}(mut out: []${t}, x: []${f}) void { for i in 0..out.len { out[i] = x[i] as ${t}; } }`)).join('\n')}
+${['floor', 'ceil', 'trunc', 'round', 'round_ties_even'].flatMap((r) => ['f32', 'f64'].map((f) => `pub fn ${f}_${r}(mut out: []${f}, x: []${f}) void { for i in 0..out.len { out[i] = x[i].${r}(); } }`)).join('\n')}
+` });
+    run('build', '--target=rust-module', '-o', out);
+    fs.writeFileSync(path.join(out, 'main.rs'), `mod exact;
+macro_rules! to { ($x:ident $f:ident: $($name:ident $t:ident)*) => { $({ let mut o = vec![0 as $t; $x.len()]; exact::$name(&mut o, &$x); for (a, b) in o.iter().zip(&$x) { assert_eq!(*a, *b as $t, "{} {:?}", stringify!($name), b); } })* } }
+macro_rules! whole { ($x:ident $f:ident: $($name:ident $m:ident)*) => { $({ let mut o = vec![0 as $f; $x.len()]; exact::$name(&mut o, &$x); for (a, b) in o.iter().zip(&$x) { let w = b.$m(); assert!(a.to_bits() == w.to_bits() || w.is_nan() && a.is_nan(), "{} {:?}: {:?}", stringify!($name), b, a); } })* } }
+fn main() {
+    // Bit patterns from all over, and the numbers around each limit and each half.
+    let near = |v: f64| (-3i64..4).flat_map(move |k| [v, -v].map(|v| f64::from_bits((v.to_bits() as i64 + k) as u64)));
+    let edges: Vec<f64> = [0.5, 1.0, 1.5, 2.5, 127.0, 128.0, 129.0, 255.0, 256.0, 32767.0, 32768.0, 32769.0, 65535.0, 65536.0, 8388607.5, 8388608.0, 16777216.0, 2147483647.0, 2147483648.0, 2147483649.0, 4503599627370495.5, 4503599627370496.0, 9007199254740992.0]
+        .into_iter().flat_map(near).chain([0.0, -0.0, f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 5e-324, 1e300]).collect();
+    let mut x: Vec<f32> = (0..1 << 19).map(|i: u32| f32::from_bits(i.wrapping_mul(2654435761))).collect();
+    for e in &edges { let b = (*e as f32).to_bits(); for k in 0..7 { x.push(f32::from_bits(b.wrapping_add(k).wrapping_sub(3))); } }
+    let mut y: Vec<f64> = (0..1u64 << 19).map(|i| f64::from_bits(i.wrapping_mul(0x9E3779B97F4A7C15))).collect();
+    y.extend(x.iter().map(|v| *v as f64)); y.extend(edges);
+    to!(x f32: f32_u8 u8 f32_i8 i8 f32_u16 u16 f32_i16 i16 f32_i32 i32);
+    to!(y f64: f64_u8 u8 f64_i8 i8 f64_u16 u16 f64_i16 i16 f64_i32 i32);
+    whole!(x f32: f32_floor floor f32_ceil ceil f32_trunc trunc f32_round round f32_round_ties_even round_ties_even);
+    whole!(y f64: f64_floor floor f64_ceil ceil f64_trunc trunc f64_round round f64_round_ties_even round_ties_even);
+}
+`);
+    for (const more of [[], ['-Ctarget-cpu=native']]) {
+      rustc('--edition=2021', '-O', ...more, path.join(out, 'main.rs'), '-o', path.join(out, `main${exe}`));
+      const r = spawnSync(path.join(out, `main${exe}`), { encoding: 'utf8', timeout: 60000 });
+      assert.equal(r.status, 0, r.stderr);
+    }
   },
 
   '@target(avx2): the text, on every target'() {

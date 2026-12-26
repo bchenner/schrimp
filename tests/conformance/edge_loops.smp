@@ -1,0 +1,129 @@
+mod edge_loops;
+// Loops that ask whether a round is at the edge are cut there in release code. Every size from no number to more than
+// a few vectors has to give what one round alone gives, and to stop where that stops.
+
+const MOST: usize = 45;
+fn numbers(n: usize) Vec[f32] { let mut v: Vec[f32] = vec_new(); for i in 0..n { v.push(((i * 37 + 11) % 101) as f32); } ret v; }
+
+fn round_left(a: []f32, x: usize, w: usize) f32 { let l = if x > 0 { x - 1 } else { 0 }; ret a[l] * 2.0 + a[x]; }
+fn left(a: []f32, mut out: []f32, w: usize) void { for x in 0..w { let l = if x > 0 { x - 1 } else { 0 }; out[x] = a[l] * 2.0 + a[x]; } }
+fn round_both(a: []f32, x: usize, w: usize) f32 { ret a[x.saturating_sub(1)] + a[x] * 2.0 + a[(x + 1).min(w - 1)]; }
+fn both(a: []f32, mut out: []f32, w: usize) void { for x in 0..w { out[x] = a[x.saturating_sub(1)] + a[x] * 2.0 + a[(x + 1).min(w - 1)]; } }
+fn round_wrap(a: []f32, x: usize, w: usize) f32 { ret a[(x + w - 1) % w] - a[(x + 1) % w] * 3.0 + a[(x + 2) % w]; }
+fn wrap(a: []f32, mut out: []f32, w: usize) void { for x in 0..w { out[x] = a[(x + w - 1) % w] - a[(x + 1) % w] * 3.0 + a[(x + 2) % w]; } }
+fn round_far(a: []f32, x: usize, w: usize, r: usize) f32 { ret if x >= r && x + r < w { a[x - r] - a[x + r] } else if x < r { a[x] } else { 0.0 - a[x] }; }
+fn far(a: []f32, mut out: []f32, w: usize, r: usize) void { for x in 0..w { out[x] = if x >= r && x + r < w { a[x - r] - a[x + r] } else if x < r { a[x] } else { 0.0 - a[x] }; } }
+fn round_some(a: []f32, x: usize, w: usize) f32 { let mut s = a[x]; let mut n: f32 = 1.0; if x != 0 { s += a[x - 1]; n += 1.0; } if !(x == w - 1) { s += a[x + 1]; n += 1.0; } ret s / n; }
+fn some(a: []f32, mut out: []f32, w: usize) void { for x in 0..w { let mut s = a[x]; let mut n: f32 = 1.0; if x != 0 { s += a[x - 1]; n += 1.0; } if !(x == w - 1) { s += a[x + 1]; n += 1.0; } out[x] = s / n; } }
+fn round_signed(a: []f32, x: i32, w: i32) f32 { ret a[clamp_i32(x - 1, 0, w - 1) as usize] + a[clamp_i32(x + 2, 0, w - 1) as usize] * 5.0 + a[max_i32(x - 3, 0) as usize]; }
+fn signed(a: []f32, mut out: []f32, w: i32) void { for x in 0..w { out[x as usize] = a[clamp_i32(x - 1, 0, w - 1) as usize] + a[clamp_i32(x + 2, 0, w - 1) as usize] * 5.0 + a[max_i32(x - 3, 0) as usize]; } }
+fn counting(a: []f32, mut out: []f32, w: usize) void { let last = w.saturating_sub(1); let mut x: usize = 0; while x < w { out[x] = a[if x > 1 { x - 2 } else { 0 }] + a[if x < last { x + 1 } else { last }]; x += 1; } }
+fn round_counting(a: []f32, x: usize, w: usize) f32 { let last = w.saturating_sub(1); ret a[if x > 1 { x - 2 } else { 0 }] + a[if x < last { x + 1 } else { last }]; }
+
+//= different() -> 0
+pub fn different() u32 {
+  let mut bad: u32 = 0;
+  for w in 0..MOST {
+    let a = numbers(w);
+    let mut out = vec_filled(-1.0 as f32, w);
+    left(a, mut out, w); for x in 0..w { if out[x] != round_left(a, x, w) { bad += 1; } }
+    both(a, mut out, w); for x in 0..w { if out[x] != round_both(a, x, w) { bad += 1; } }
+    wrap(a, mut out, w); for x in 0..w { if out[x] != round_wrap(a, x, w) { bad += 1; } }
+    some(a, mut out, w); for x in 0..w { if out[x] != round_some(a, x, w) { bad += 1; } }
+    counting(a, mut out, w); for x in 0..w { if out[x] != round_counting(a, x, w) { bad += 1; } }
+    signed(a, mut out, w as i32); for x in 0..w { if out[x] != round_signed(a, x as i32, w as i32) { bad += 1; } }
+    for r in 0..MOST + 2 { far(a, mut out, w, r); for x in 0..w { if out[x] != round_far(a, x, w, r) { bad += 1; } } }
+  }
+  ret bad;
+}
+
+// Rows: the loop inside asks about the row as well.
+fn cell(a: []f32, x: usize, y: usize, w: usize, h: usize) f32 {
+  let i = y * w + x; let mut s: f32 = a[i];
+  if x > 0 { s += a[i - 1] * 2.0; } if x + 1 < w { s += a[i + 1] * 3.0; } if y > 0 { s += a[i - w] * 5.0; } if y + 1 < h { s += a[i + w] * 7.0; }
+  ret s;
+}
+fn cells(a: []f32, mut out: []f32, w: usize, h: usize) void {
+  for y in 0..h { for x in 0..w {
+    let i = y * w + x; let mut s: f32 = a[i];
+    if x > 0 { s += a[i - 1] * 2.0; } if x + 1 < w { s += a[i + 1] * 3.0; } if y > 0 { s += a[i - w] * 5.0; } if y + 1 < h { s += a[i + w] * 7.0; }
+    out[i] = s;
+  } }
+}
+fn cube(a: []f32, mut out: []f32, n: i32) void {
+  for z in 0..n { for y in 0..n { for x in 0..n {
+    let i = (z * n + y) * n + x; let mut s: f32 = a[i];
+    if z > 0 { s += a[i - n * n]; } if y == 0 { s = s * 2.0; } else { s += a[i - n]; } if y < n - 1 { s += a[i + n]; } if x != n - 1 { s += a[i + 1]; }
+    out[i] = s;
+  } } }
+}
+fn round_cube(a: []f32, x: i32, y: i32, z: i32, n: i32) f32 {
+  let i = (z * n + y) * n + x; let mut s: f32 = a[i];
+  if z > 0 { s += a[i - n * n]; } if y == 0 { s = s * 2.0; } else { s += a[i - n]; } if y < n - 1 { s += a[i + n]; } if x != n - 1 { s += a[i + 1]; }
+  ret s;
+}
+//= rows_different() -> 0
+pub fn rows_different() u32 {
+  let mut bad: u32 = 0;
+  for w in 0..14 { for h in 0..6 {
+    let a = numbers(w * h); let mut out = vec_filled(-1.0 as f32, w * h);
+    cells(a, mut out, w, h);
+    for y in 0..h { for x in 0..w { if out[y * w + x] != cell(a, x, y, w, h) { bad += 1; } } }
+  } }
+  for n in 0..12 {
+    let a = numbers(n * n * n); let mut out = vec_filled(-1.0 as f32, n * n * n);
+    cube(a, mut out, n as i32);
+    for z in 0..n { for y in 0..n { for x in 0..n { if out[(z * n + y) * n + x] != round_cube(a, x as i32, y as i32, z as i32, n as i32) { bad += 1; } } } }
+  }
+  ret bad;
+}
+
+// The sum keeps its order, so it keeps its bits.
+//= total(Array.from({ length: 40 }, (_, i) => 1 / (i + 3))) -> Array.from({ length: 40 }, (_, i) => Math.fround(1 / (i + 3))).reduce((s, x, i, a) => Math.fround(s + Math.fround(x * a[i > 0 ? i - 1 : 39])), 0)
+pub fn total(a: []f32) f32 { let mut s: f32 = 0.0; for i in 0..a.len { s += a[i] * a[if i > 0 { i - 1 } else { a.len - 1 }]; } ret s; }
+
+// `w - 1` stops the program where it did, and only there.
+//= empty_rows(0, 20) -> trap
+//= empty_rows(1, 20) -> 20
+//= empty_rows(0, 0) -> 0
+pub fn empty_rows(w: usize, n: usize) f32 { let a = vec_filled(1.0 as f32, 32); let mut s: f32 = 0.0; for x in 0..n { s += a[min_usize(x, w - 1)]; } ret s; }
+//= late(0, 3) -> 3
+//= late(0, 30) -> trap
+pub fn late(w: usize, n: usize) f32 { let a = vec_filled(1.0 as f32, 32); let mut s: f32 = 0.0; for x in 0..n { if x < 10 { s += a[x]; } else { s += a[if x < w - 1 { x } else { 0 }]; } } ret s; }
+// An index that is too large, in the middle and at the end.
+//= reads(Array(30).fill(1), 40) -> trap
+//= reads(Array(39).fill(1), 40) -> trap
+//= reads(Array(40).fill(1), 40) -> 80
+pub fn reads(a: []f32, w: usize) f32 { let mut s: f32 = 0.0; for x in 0..w { s += a[if x > 0 { x - 1 } else { 0 }] + a[if x + 1 < w { x + 1 } else { x }]; } ret s; }
+// Questions close to the largest number. `x + w` does not fit there, and stops.
+//= at_the_top(20) -> 20
+//= at_the_top(0) -> 0
+pub fn at_the_top(n: u32) u32 { let from: u32 = 4294967295 - n; let a = vec_filled(1 as u32, 32); let mut s: u32 = 0; for x in from..4294967295 { s += a[if x < 4294967290 { (x - from) as usize } else { 0 }]; } ret s; }
+//= wraps_over(20) -> trap
+pub fn wraps_over(n: u32) u32 { let w: u32 = 4294967295; let a = vec_filled(1 as u32, 32); let mut s: u32 = 0; for x in w - n..w { s += a[((x + w - 1) % w % 32) as usize]; } ret s; }
+// Below zero.
+//= around_zero(-20, 20) -> 40
+//= around_zero(-2147483648, -2147483610) -> 38
+pub fn around_zero(from: i32, to: i32) i32 { let a = vec_filled(1 as i32, 8); let mut s: i32 = 0; for x in from..to { s += a[if x > 3 { 1 } else if x < -3 { 2 } else { 3 }]; } ret s; }
+// A round that ends early, and one that leaves the function.
+//= early(40) -> 38
+//= early(3) -> 1
+pub fn early(n: usize) u32 { let a = vec_filled(1 as u32, 64); let mut s: u32 = 0; for x in 0..n { if x == 0 { cont; } if x + 1 == n { cont; } s += a[x]; } ret s; }
+//= leaves([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], 15) -> 14
+//= leaves([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], 1) -> 0
+//= leaves([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], 20) -> 19
+//= leaves([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], 21) -> 99
+pub fn leaves(a: []u32, what: u32) usize { for x in 0..a.len { let before = if x > 0 { a[x - 1] } else { 0 }; if a[x] == what && before + 1 == what { ret x; } } ret 99; }
+// Too short for a middle: the whole loop runs as it was written, with a `%` in one of its answers.
+//= last_first([1, 5, 4, 8, 48, 1, 8, 7, 3], [0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0]) -> 1; out=[3, 1, 5, 4, 8, 48, 1, 8, 7]; other=[0, 0, 0, 0, 0, 0, 0, 0, 0]
+//= last_first([7, 1, 2, 9], [0, 0, 0, 0], [0, 0, 0, 0]) -> 1; out=[9, 7, 1, 2]; other=[0, 0, 0, 0]
+//= last_first([1, 2, 3, 4, 5, 6, 7, 8], [0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]) -> 1; out=[8, 1, 2, 3, 4, 5, 6, 7]; other=[0, 0, 0, 0, 0, 0, 0, 0]
+//= last_first([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) -> 1; out=[14, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]; other=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+//= last_first([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) -> 1; out=[30, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]; other=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+pub fn last_first(xs: []u32, mut out: []u32, mut other: []u32) u32 { let n = xs.len; for i in 0..xs.len { if i < n { out[i] = xs[(i + n - 1) % n]; } else { other[i] = xs[clamp_usize(i + 1, 0, n - 1)]; } } ret 1; }
+// The answer of the middle is a `2`, and only the other answer says that it is a `u32`.
+//= literal_answer([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]) -> 59
+//= literal_answer([4, 1]) -> 11
+pub fn literal_answer(a: []u32) u32 { let mut s: u32 = 0; for x in 0..a.len { s += (if x > 0 { 2 } else { a[x] }).wrapping_add(a[x]); } ret s; }
+//= literal_block([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]) -> 0.5
+pub fn literal_block(a: []u32) f32 { let mut s: f32 = 0.0; for x in 0..a.len { s = (if x == 0 { a[x] as f32 } else { let k = a[x] > 9; if k { 1.5 } else { -0.5 } }).abs(); } ret s; }

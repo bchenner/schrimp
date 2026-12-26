@@ -132,7 +132,7 @@ fn start_value(st: &Stmt, var: &str) -> Option<i128> {
 }
 
 /// The value is the same in every round, and to compute it does nothing else.
-fn is_fixed(e: &Expr, fx: &NameEffects) -> bool {
+pub fn is_fixed(e: &Expr, fx: &NameEffects) -> bool {
     match &e.kind {
         ExprKind::Int(_) => true,
         ExprKind::Ident(n) => fx.keeps(n),

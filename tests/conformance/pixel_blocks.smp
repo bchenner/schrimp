@@ -1,0 +1,507 @@
+mod pixel_blocks;
+// Release code does loops over pixels in blocks of 16 or 32, with one loop over the numbers of all channels. Each test here
+// compares such a loop with the same formula for one number at a time, in 64 bits and in a function of its own. The
+// answer is how many numbers differ.
+
+// So many that the first three channels have all pairs of bytes in `first` and `second`.
+const PIXELS: usize = 21846;
+
+fn first(n: usize, s: usize) Vec[u8] {
+  let mut v = vec_filled(0 as u8, n * s);
+  for j in 0..v.len { let i = j / s; let k = j % s; v[j] = ((if k == 3 { i * 7 } else { 3 * i + k }) & 255) as u8; }
+  ret v;
+}
+fn second(n: usize, s: usize) Vec[u8] {
+  let mut v = vec_filled(0 as u8, n * s);
+  for j in 0..v.len { let i = j / s; let k = j % s; v[j] = ((if k == 3 { i * 13 } else { (3 * i + k) >> 8 }) & 255) as u8; }
+  ret v;
+}
+fn third(len: usize) Vec[u8] { let mut v = vec_filled(0 as u8, len); for j in 0..len { v[j] = ((j * 89 + 31) & 255) as u8; } ret v; }
+fn mixed(x: u8, y: u8, t: u64) u8 { ret ((x as u64 * (256 - t) + y as u64 * t) >> 8) as u8; }
+fn covered(x: u8, y: u8, t: u8) u8 { ret ((x as u64 * (255 - t as u64) + y as u64 * t as u64 + 128) / 255) as u8; }
+fn part_of(x: u8, t: u8) u8 { ret ((x as u64 * t as u64 + 127) / 255) as u8; }
+
+// ---- the fourth channel stays -----------------------------------------------------------------
+
+fn over_into(mut out: []u8, a: []u8, t: u32) void req t <= 256 {
+  for i in 0..out.len / 4 {
+    let p = 4 * i;
+    out[p] = ((out[p] as u32 * (256 - t) + a[p] as u32 * t) >> 8) as u8;
+    out[p + 1] = ((out[p + 1] as u32 * (256 - t) + a[p + 1] as u32 * t) >> 8) as u8;
+    out[p + 2] = ((out[p + 2] as u32 * (256 - t) + a[p + 2] as u32 * t) >> 8) as u8;
+  }
+}
+//= over(0) -> 0
+//= over(77) -> 0
+//= over(128) -> 0
+//= over(255) -> 0
+//= over(256) -> 0
+pub fn over(t: u32) u32 req t <= 256 {
+  let old = first(PIXELS, 4); let a = second(PIXELS, 4);
+  let mut out = first(PIXELS, 4);
+  over_into(mut out, a, t);
+  let mut wrong: u32 = 0;
+  for j in 0..out.len { if out[j] != (if j % 4 == 3 { old[j] } else { mixed(old[j], a[j], t as u64) }) { wrong += 1; } }
+  ret wrong;
+}
+
+// The other way around, and only two of four.
+//= last_three(100) -> 0
+//= last_three(256) -> 0
+pub fn last_three(t: u32) u32 req t <= 256 {
+  let old = first(PIXELS, 4); let a = second(PIXELS, 4);
+  let mut out = first(PIXELS, 4); let mut two = first(PIXELS, 4);
+  for i in 0..out.len / 4 { for k in 1..4 { out[4 * i + k] = ((out[4 * i + k] as u32 * (256 - t) + a[4 * i + k] as u32 * t) >> 8) as u8; } }
+  for i in 0..two.len / 4 { let p = 4 * i; two[p] = 255 - a[p]; two[p + 2] = 255 - a[p + 2]; }
+  let mut wrong: u32 = 0;
+  for j in 0..out.len {
+    if out[j] != (if j % 4 == 0 { old[j] } else { mixed(old[j], a[j], t as u64) }) { wrong += 1; }
+    if two[j] != (if j % 2 == 1 { old[j] } else { 255 - a[j] }) { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// ---- a channel for all others -----------------------------------------------------------------
+
+//= alpha_over() -> 0
+pub fn alpha_over() u32 {
+  let old = first(PIXELS, 4); let a = second(PIXELS, 4);
+  let mut out = first(PIXELS, 4);
+  for i in 0..out.len / 4 {
+    let p = 4 * i; let t = a[p + 3] as u32;
+    for k in 0..3 { let v = out[p + k] as u32 * (255 - t) + a[p + k] as u32 * t + 128; out[p + k] = (v / 255) as u8; }
+  }
+  let mut wrong: u32 = 0;
+  for j in 0..out.len { if out[j] != (if j % 4 == 3 { old[j] } else { covered(old[j], a[j], a[j - j % 4 + 3]) }) { wrong += 1; } }
+  ret wrong;
+}
+// The list that is written has it. It may be the first channel, or that of the next pixel.
+//= own_alpha() -> 0
+pub fn own_alpha() u32 {
+  let old = first(PIXELS, 4);
+  let mut last = first(PIXELS, 4); let mut front = first(PIXELS, 4); let mut next = first(PIXELS, 4);
+  for i in 0..last.len / 4 { let p = 4 * i; let t = last[p + 3] as u32; for k in 0..3 { last[p + k] = ((last[p + k] as u32 * t + 127) / 255) as u8; } }
+  for i in 0..front.len / 4 { let p = 4 * i; let t = front[p] as u32; for k in 1..4 { front[p + k] = ((front[p + k] as u32 * t + 127) / 255) as u8; } }
+  for i in 0..next.len / 4 - 1 { let p = 4 * i; for k in 0..3 { next[p + k] = ((next[p + k] as u32 * next[p + 7] as u32 + 127) / 255) as u8; } }
+  let mut wrong: u32 = 0;
+  for j in 0..old.len {
+    let p = j - j % 4;
+    if last[j] != (if j % 4 == 3 { old[j] } else { part_of(old[j], old[p + 3]) }) { wrong += 1; }
+    if front[j] != (if j % 4 == 0 { old[j] } else { part_of(old[j], old[p]) }) { wrong += 1; }
+    if next[j] != (if j % 4 == 3 || p + 4 == old.len { old[j] } else { part_of(old[j], old[p + 7]) }) { wrong += 1; }
+  }
+  ret wrong;
+}
+// A channel that the round writes itself: before that, and after.
+//= written_too() -> 0
+pub fn written_too() u32 {
+  let old = first(PIXELS, 4);
+  let mut before = first(PIXELS, 4); let mut after = first(PIXELS, 4); let mut middle = first(PIXELS, 4);
+  for i in 0..before.len / 4 { let p = 4 * i; let t = before[p + 1] as u32; for k in 0..3 { before[p + k] = ((before[p + k] as u32 * t + 127) / 255) as u8; } }
+  for i in 0..after.len / 4 { let p = 4 * i; for k in 0..3 { after[p + k] = ((after[p + k] as u32 * after[p] as u32 + 127) / 255) as u8; } }
+  for i in 0..middle.len / 4 {
+    let p = 4 * i;
+    middle[p] = ((middle[p] as u32 * middle[p + 3] as u32 + 127) / 255) as u8;
+    let t = middle[p] as u32;
+    middle[p + 1] = ((middle[p + 1] as u32 * t + 127) / 255) as u8;
+    middle[p + 2] = ((middle[p + 2] as u32 * t + 127) / 255) as u8;
+  }
+  let mut wrong: u32 = 0;
+  for j in 0..old.len {
+    let p = j - j % 4; let k = j % 4;
+    if before[j] != (if k == 3 { old[j] } else { part_of(old[j], old[p + 1]) }) { wrong += 1; }
+    if after[j] != (if k == 3 { old[j] } else if k == 0 { part_of(old[p], old[p]) } else { part_of(old[j], part_of(old[p], old[p])) }) { wrong += 1; }
+    if middle[j] != (if k == 3 { old[j] } else if k == 0 { part_of(old[p], old[p + 3]) } else { part_of(old[j], part_of(old[p], old[p + 3])) }) { wrong += 1; }
+  }
+  ret wrong;
+}
+// Pixels that depend on the one before, or read the next one.
+//= neighbours() -> 0
+pub fn neighbours() u32 {
+  let old = first(PIXELS, 4);
+  let mut back = first(PIXELS, 4); let mut on = first(PIXELS, 4); let mut one = first(PIXELS, 4);
+  for i in 0..back.len / 4 - 1 { let p = 4 * i; for k in 0..4 { back[p + 4 + k] = ((back[p + 4 + k] as u32 * 100 + back[p + k] as u32 * 155 + 127) / 255) as u8; } }
+  for i in 0..on.len / 4 - 1 { let p = 4 * i; for k in 0..4 { on[p + k] = ((on[p + k] as u32 * 100 + on[p + 4 + k] as u32 * 155 + 127) / 255) as u8; } }
+  for i in 0..one.len / 4 { let p = 4 * i; for k in 0..3 { one[p + k] = ((one[p + k] as u32 * 100 + one[p + k + 1] as u32 * 155 + 127) / 255) as u8; } }
+  let mut want = first(PIXELS, 4);
+  let mut wrong: u32 = 0;
+  for j in 4..old.len { want[j] = covered(want[j], want[j - 4], 155); }
+  for j in 0..old.len {
+    if back[j] != want[j] { wrong += 1; }
+    if on[j] != (if j + 4 >= old.len { old[j] } else { covered_(old[j], old[j + 4]) }) { wrong += 1; }
+    if one[j] != (if j % 4 == 3 { old[j] } else { covered_(old[j], old[j + 1]) }) { wrong += 1; }
+  }
+  ret wrong;
+}
+fn covered_(x: u8, y: u8) u8 { ret ((x as u64 * 100 + y as u64 * 155 + 127) / 255) as u8; }
+
+// ---- more than one formula --------------------------------------------------------------------
+
+fn lighter(x: u8, c: i64, l: i64) u8 { ret clamp_i64((x as i64 - 128) * c / 64 + 128 + l, 0, 255) as u8; }
+//= bright(0, 0) -> 0
+//= bright(64, 0) -> 0
+//= bright(100, -30) -> 0
+//= bright(256, 255) -> 0
+//= bright(256, -255) -> 0
+pub fn bright(c: i32, l: i32) u32 req c >= 0 req c <= 256 req l >= -255 req l <= 255 {
+  let a = first(PIXELS, 4);
+  let mut copied = second(PIXELS, 4); let mut full = second(PIXELS, 4);
+  for i in 0..copied.len / 4 { let p = 4 * i; for k in 0..3 { copied[p + k] = ((a[p + k] as i32 - 128) * c / 64 + 128 + l).clamp(0, 255) as u8; } copied[p + 3] = a[p + 3]; }
+  for i in 0..full.len / 4 {
+    let p = 4 * i; full[p + 3] = 255;
+    for k in 0..3 { let v = (a[p + k] as i32 - 128) * c / 64 + 128 + l; full[p + k] = (if v < 0 { 0 } else if v > 255 { 255 } else { v }) as u8; }
+  }
+  let mut wrong: u32 = 0;
+  for j in 0..a.len {
+    let x = lighter(a[j], c as i64, l as i64);
+    if copied[j] != (if j % 4 == 3 { a[j] } else { x }) { wrong += 1; }
+    if full[j] != (if j % 4 == 3 { 255 } else { x }) { wrong += 1; }
+  }
+  ret wrong;
+}
+// Two channels each, three formulas, and numbers that are not of the same channel.
+//= other_channels(90) -> 0
+pub fn other_channels(t: u32) u32 req t <= 256 {
+  let a = first(PIXELS, 4); let b = second(PIXELS, 4);
+  let mut pairs = first(PIXELS, 4); let mut three = second(PIXELS, 4); let mut turned = first(PIXELS, 4);
+  for i in 0..pairs.len / 4 {
+    let p = 4 * i;
+    pairs[p] = ((a[p] as u32 * (256 - t) + b[p] as u32 * t) >> 8) as u8; pairs[p + 1] = ((a[p + 1] as u32 * (256 - t) + b[p + 1] as u32 * t) >> 8) as u8;
+    pairs[p + 2] = 255 - a[p + 2]; pairs[p + 3] = 255 - a[p + 3];
+  }
+  for i in 0..three.len / 4 { let p = 4 * i; three[p] = a[p]; three[p + 1] = a[p + 1]; three[p + 2] = b[p]; three[p + 3] = 9; }
+  for i in 0..turned.len / 4 {
+    let p = 4 * i;
+    turned[p + 2] = ((a[p] as u32 * (256 - t) + b[p] as u32 * t) >> 8) as u8;
+    turned[p + 1] = ((a[p + 1] as u32 * (256 - t) + b[p + 1] as u32 * t) >> 8) as u8;
+    turned[p] = ((a[p + 2] as u32 * (256 - t) + b[p + 2] as u32 * t) >> 8) as u8;
+    turned[p + 3] = ((a[p] as u32 * (256 - t) + b[p + 1] as u32 * t) >> 8) as u8;
+  }
+  let mut wrong: u32 = 0;
+  for i in 0..PIXELS {
+    let p = 4 * i; let w = t as u64;
+    for k in 0..4 {
+      if pairs[p + k] != (if k < 2 { mixed(a[p + k], b[p + k], w) } else { 255 - a[p + k] }) { wrong += 1; }
+      if three[p + k] != (if k < 2 { a[p + k] } else if k == 2 { b[p] } else { 9 }) { wrong += 1; }
+      if turned[p + k] != (if k < 3 { mixed(a[p + 2 - k], b[p + 2 - k], w) } else { mixed(a[p], b[p + 1], w) }) { wrong += 1; }
+    }
+  }
+  ret wrong;
+}
+// A number for each channel: names, numbers in the text, a list, and the variable of the small loop.
+//= gains(256, 0, 100) -> 0
+//= gains(1, 255, 256) -> 0
+pub fn gains(r: u32, g: u32, b: u32) u32 req r <= 256 req g <= 256 req b <= 256 {
+  let a = first(PIXELS, 4); let c = second(PIXELS, 4);
+  let by = [r, g, b, 0]; let few = [(r & 255) as u8, (g & 255) as u8, (b & 255) as u8];
+  let mut named = first(PIXELS, 4); let mut text = first(PIXELS, 4); let mut listed = first(PIXELS, 4); let mut round = first(PIXELS, 4);
+  for i in 0..named.len / 4 { let p = 4 * i; named[p] = ((a[p] as u32 * r) >> 8) as u8; named[p + 1] = ((a[p + 1] as u32 * g) >> 8) as u8; named[p + 2] = ((a[p + 2] as u32 * b) >> 8) as u8; }
+  for i in 0..text.len / 4 { let p = 4 * i; text[p] = ((a[p] as u32 * 200 + 7) >> 8) as u8; text[p + 1] = ((a[p + 1] as u32 * 100 + 7) >> 8) as u8; text[p + 2] = ((a[p + 2] as u32 * 50 + 300) >> 8) as u8; }
+  for i in 0..listed.len / 4 { let p = 4 * i; for k in 0..3 { listed[p + k] = ((a[p + k] as u32 * few[k] as u32 + c[p + k] as u32 * (255 - few[k] as u32) + 127) / 255) as u8; } }
+  for i in 0..round.len / 4 { let p = 4 * i; for k in 0..4 { round[p + k] = ((a[p + k] as u32 * (k as u32 * 80 + 10) + 5) >> 8) as u8; } }
+  let mut wrong: u32 = 0;
+  for i in 0..PIXELS {
+    let p = 4 * i;
+    for k in 0..4 {
+      let x = a[p + k] as u64;
+      if named[p + k] as u64 != (if k == 3 { x } else { (x * by[k] as u64) >> 8 }) { wrong += 1; }
+      if text[p + k] as u64 != (if k == 0 { (x * 200 + 7) >> 8 } else if k == 1 { (x * 100 + 7) >> 8 } else if k == 2 { (x * 50 + 300) >> 8 } else { x }) { wrong += 1; }
+      if listed[p + k] != (if k == 3 { a[p + k] } else { ((x * few[k] as u64 + c[p + k] as u64 * (255 - few[k] as u64) + 127) / 255) as u8 }) { wrong += 1; }
+      if round[p + k] as u64 != (x * (k as u64 * 80 + 10) + 5) >> 8 { wrong += 1; }
+    }
+  }
+  ret wrong;
+}
+// A factor that differs in one part for a channel, and as a whole for another.
+//= factors(0) -> 0
+//= factors(16) -> 0
+pub fn factors(t: u32) u32 req t <= 100 {
+  let a = first(PIXELS, 4);
+  let mut sums = second(PIXELS, 4); let mut round = second(PIXELS, 4); let mut last = second(PIXELS, 4); let mut named = second(PIXELS, 4);
+  for i in 0..sums.len / 4 { let p = 4 * i; sums[p] = ((a[p] as u32 * (t + 121)) / 255) as u8; sums[p + 1] = ((a[p + 1] as u32 * (t + 77)) / 255) as u8; sums[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; }
+  for i in 0..round.len / 4 { let p = 4 * i; for k in 0..2 { let f = k as u32 * 80 + 10; round[p + k] = ((a[p + k] as u32 * f) / 255) as u8; } round[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; }
+  for i in 0..last.len / 4 { let p = 4 * i; last[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; last[p] = ((a[p] as u32 * (t + 121)) / 255) as u8; last[p + 1] = ((a[p + 1] as u32 * (t + 77)) / 255) as u8; }
+  for i in 0..named.len / 4 { let p = 4 * i; let f = t / 2; let h = t / 3; named[p] = ((a[p] as u32 * (f + 121)) / 255) as u8; named[p + 1] = ((a[p + 1] as u32 * (h + 121)) / 255) as u8; named[p + 3] = ((a[p + 3] as u32 * 250) / 255) as u8; }
+  let mut wrong: u32 = 0;
+  for j in 0..a.len {
+    let k = j % 4; let x = a[j] as u64;
+    if k != 2 {
+      let of_name = if k == 0 { t as u64 / 2 + 121 } else if k == 1 { t as u64 / 3 + 121 } else { 250 };
+      if named[j] as u64 != x * of_name / 255 { wrong += 1; }
+      let of_sum = if k == 0 { t as u64 + 121 } else if k == 1 { t as u64 + 77 } else { 250 };
+      let of_round: u64 = if k == 0 { 10 } else if k == 1 { 90 } else { 250 };
+      if sums[j] as u64 != x * of_sum / 255 { wrong += 1; }
+      if last[j] as u64 != x * of_sum / 255 { wrong += 1; }
+      if round[j] as u64 != x * of_round / 255 { wrong += 1; }
+    }
+  }
+  ret wrong;
+}
+// Conditions and limits, with what fits in 16 bits and what does not.
+//= limits(40) -> 0
+//= limits(300) -> 0
+//= limits(70000) -> 0
+pub fn limits(t: u32) u32 req t <= 100000 {
+  let a = first(PIXELS, 4); let b = second(PIXELS, 4);
+  let mut cut = first(PIXELS, 4); let mut far = first(PIXELS, 4); let mut sum = first(PIXELS, 4); let mut wide = first(PIXELS, 4);
+  for i in 0..cut.len / 4 { let p = 4 * i; for k in 0..3 { let v = a[p + k]; cut[p + k] = if v as u32 * 3 > t { 255 } else { v }; } }
+  for i in 0..far.len / 4 { let p = 4 * i; for k in 0..3 { far[p + k] = (a[p + k] as i32 - b[p + k] as i32).abs() as u8; } }
+  for i in 0..sum.len / 4 { let p = 4 * i; for k in 0..3 { sum[p + k] = min_u32(sum[p + k] as u32 + b[p + k] as u32, 255) as u8; } }
+  for i in 0..wide.len / 4 { let p = 4 * i; for k in 0..3 { wide[p + k] = ((a[p + k] as u32 * t + 65535) >> 16) as u8; } }
+  let mut wrong: u32 = 0;
+  for j in 0..a.len {
+    let x = a[j] as i64; let y = b[j] as i64; let kept = j % 4 == 3;
+    if cut[j] as i64 != (if !kept && x * 3 > t as i64 { 255 } else { x }) { wrong += 1; }
+    if far[j] as i64 != (if kept { x } else { max_i64(x - y, y - x) }) { wrong += 1; }
+    if sum[j] as i64 != (if kept { x } else { min_i64(x + y, 255) }) { wrong += 1; }
+    if wide[j] as i64 != (if kept { x } else { (x * t as i64 + 65535) >> 16 & 255 }) { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// ---- other sizes ------------------------------------------------------------------------------
+
+//= three_and_two(200) -> 0
+pub fn three_and_two(t: u32) u32 req t <= 256 {
+  let a = first(PIXELS, 3); let b = second(PIXELS, 3);
+  let mut three = first(PIXELS, 3); let mut two = first(PIXELS, 3); let mut part = first(PIXELS, 3);
+  for i in 0..three.len / 3 { for k in 0..3 { let p = 3 * i + k; three[p] = ((three[p] as u32 * (256 - t) + b[p] as u32 * t) >> 8) as u8; } }
+  for i in 0..two.len / 2 { let p = 2 * i; two[p] = ((two[p] as u32 * (256 - t) + b[p] as u32 * t) >> 8) as u8; two[p + 1] = ((two[p + 1] as u32 * (256 - t) + b[p + 1] as u32 * t) >> 8) as u8; }
+  for i in 0..part.len / 3 { let p = 3 * i; part[p] = ((part[p] as u32 * (256 - t) + b[p] as u32 * t) >> 8) as u8; part[p + 2] = ((part[p + 2] as u32 * (256 - t) + b[p + 2] as u32 * t) >> 8) as u8; }
+  let mut wrong: u32 = 0;
+  for j in 0..a.len {
+    let x = mixed(a[j], b[j], t as u64);
+    if three[j] != x { wrong += 1; }
+    if two[j] != x { wrong += 1; }
+    if part[j] != (if j % 3 == 1 { a[j] } else { x }) { wrong += 1; }
+  }
+  ret wrong;
+}
+//= wide_channels() -> 0
+pub fn wide_channels() u32 {
+  let a = first(PIXELS, 4); let b = second(PIXELS, 4);
+  let mut far = vec_filled(-5 as i16, 4 * PIXELS); let mut back = vec_filled(7 as u16, 4 * PIXELS);
+  for i in 0..far.len / 4 { let p = 4 * i; for k in 0..3 { far[p + k] = ((a[p + k] as i32 - b[p + k] as i32) * 64 >> 3) as i16; } }
+  for i in 0..back.len / 4 { let p = 4 * i; for k in 0..3 { back[p + k] = ((far[p + k] as i32 & 1023) * 5 + b[p + k] as i32) as u16; } back[p + 3] = 65535; }
+  let mut wrong: u32 = 0;
+  for j in 0..a.len {
+    let v = (a[j] as i64 - b[j] as i64) * 8; let kept = j % 4 == 3;
+    if far[j] as i64 != (if kept { -5 } else { v }) { wrong += 1; }
+    if back[j] as i64 != (if kept { 65535 } else { (v & 1023) * 5 + b[j] as i64 }) { wrong += 1; }
+  }
+  ret wrong;
+}
+// Pixels of the large image that are not side by side.
+//= halved(64, 10) -> 0
+//= halved(66, 4) -> 0
+//= halved(35, 5) -> 0
+//= halved(30, 6) -> 0
+//= halved(1, 2) -> 0
+pub fn halved(w: usize, h: usize) u32 req w <= 100 req h <= 100 {
+  let a = first(w * h, 4);
+  let half = w / 2;
+  let mut out = vec_filled(9 as u8, 4 * half * (h / 2)); let mut row = vec_filled(9 as u8, 4 * h);
+  for y in 0..h / 2 { for x in 0..half { for k in 0..4 {
+    let p = 4 * (2 * y * w + 2 * x) + k;
+    out[4 * (y * half + x) + k] = ((a[p] as u32 + a[p + 4] as u32 + a[p + 4 * w] as u32 + a[p + 4 * w + 4] as u32 + 2) / 4) as u8;
+  } } }
+  let line = 4 * w;
+  for y in 0..h { for k in 0..4 { row[4 * y + k] = ((a[y * line + k] as u32 * 200 + 99) >> 8) as u8; } }
+  let mut wrong: u32 = 0;
+  for y in 0..h / 2 { for x in 0..half { for k in 0..4 {
+    let mut sum: u64 = 2;
+    for dy in 0..2 { for dx in 0..2 { sum += a[4 * ((2 * y + dy) * w + 2 * x + dx) + k] as u64; } }
+    if out[4 * (y * half + x) + k] as u64 != sum / 4 { wrong += 1; }
+  } } }
+  for j in 0..row.len { if row[j] as u64 != (a[(j / 4) * line + j % 4] as u64 * 200 + 99) >> 8 { wrong += 1; } }
+  ret wrong;
+}
+
+// ---- a step that only the caller knows --------------------------------------------------------
+
+fn mix_steps(mut out: []u8, a: []u8, n: usize, step: usize, t: u32) void req t <= 256 {
+  for i in 0..n { let p = i * step; for k in 0..3 { out[p + k] = ((out[p + k] as u32 * (256 - t) + a[p + k] as u32 * t) >> 8) as u8; } }
+}
+// With a step of 0, 1 or 2 a pixel reads what the one before it wrote.
+//= steps(0, 40, 0) -> 0
+//= steps(1, 40, 0) -> 0
+//= steps(2, 40, 0) -> 0
+//= steps(3, 40, 0) -> 0
+//= steps(3, 41, 1) -> 0
+//= steps(3, 31, 0) -> 0
+//= steps(3, 32, 0) -> 0
+//= steps(3, 32, 2) -> 0
+//= steps(4, 40, 0) -> 0
+//= steps(4, 47, 3) -> 0
+//= steps(5, 40, 0) -> 0
+//= steps(1000, 20, 0) -> 0
+//= steps(4, 16, 0) -> 0
+//= steps(4, 0, 0) -> 0
+//= steps(5000, 0, 0) -> 0
+pub fn steps(step: usize, n: usize, more: usize) u32 req step <= 5000 req n <= 50 req more <= 10 {
+  let len = if n == 0 { more } else { (n - 1) * step + 3 + more };
+  let b = third(len);
+  let mut out = first(len, 1); let mut want = first(len, 1);
+  mix_steps(mut out, b, n, step, 100);
+  for i in 0..n { for k in 0..3 { want[i * step + k] = mixed(want[i * step + k], b[i * step + k], 100); } }
+  let mut wrong: u32 = 0;
+  for j in 0..len { if out[j] != want[j] { wrong += 1; } }
+  ret wrong;
+}
+// One element too few in one of the lists.
+//= too_few(4, 30, 119, 119) -> 0
+//= too_few(4, 30, 118, 119) -> trap
+//= too_few(4, 30, 119, 118) -> trap
+//= too_few(3, 30, 90, 90) -> 0
+//= too_few(3, 30, 89, 90) -> trap
+//= too_few(3, 30, 90, 89) -> trap
+//= too_few(3, 32, 96, 96) -> 0
+//= too_few(3, 32, 95, 96) -> trap
+//= too_few(3, 32, 96, 95) -> trap
+//= too_few(1000, 2, 100, 100) -> trap
+//= too_few(4294967295, 3, 100, 100) -> trap
+//= too_few(4294967295, 0, 0, 0) -> 0
+pub fn too_few(step: usize, n: usize, len: usize, len_a: usize) u32 {
+  let mut out = first(len, 1); let a = third(len_a);
+  mix_steps(mut out, a, n, step, 9);
+  ret 0;
+}
+
+// ---- ends and traps ---------------------------------------------------------------------------
+
+// Every length up to four blocks, with up to three numbers more than whole pixels.
+//= lengths() -> 0
+pub fn lengths() u32 {
+  let mut wrong: u32 = 0;
+  for n in 0..260 {
+    let old = first(n, 1); let a = third(n);
+    let mut out = first(n, 1); let mut walk = first(n, 1); let mut late = first(n, 1);
+    over_into(mut out, a, 99);
+    let mut p: usize = 0;
+    while p + 4 <= n { for k in 0..3 { walk[p + k] = ((walk[p + k] as u32 * 157 + a[p + k] as u32 * 99) >> 8) as u8; } p += 4; }
+    for i in 3..n / 4 { let q = 4 * i; for k in 0..3 { late[q + k] = ((late[q + k] as u32 * 157 + a[q + k] as u32 * 99) >> 8) as u8; } }
+    for j in 0..n {
+      let x = if j % 4 == 3 || j / 4 >= n / 4 { old[j] } else { mixed(old[j], a[j], 99) };
+      if out[j] != x { wrong += 1; }
+      if walk[j] != x { wrong += 1; }
+      if late[j] != (if j < 12 { old[j] } else { x }) { wrong += 1; }
+    }
+  }
+  ret wrong;
+}
+// The answer is how many numbers were written.
+//= part(0, 40, 160, 160) -> 120
+//= part(0, 16, 160, 160) -> 48
+//= part(0, 15, 160, 160) -> 45
+//= part(7, 40, 160, 160) -> 99
+//= part(39, 40, 160, 160) -> 3
+//= part(20, 3, 160, 160) -> 0
+//= part(0, 40, 159, 159) -> 120
+//= part(0, 40, 158, 160) -> trap
+//= part(0, 40, 160, 158) -> trap
+//= part(0, 41, 160, 160) -> trap
+//= part(41, 40, 160, 160) -> 0
+//= part(4294967295, 40, 0, 0) -> 0
+pub fn part(from: usize, to: usize, len: usize, len_a: usize) u32 {
+  let mut out = vec_filled(7 as u8, len); let a = vec_filled(200 as u8, len_a);
+  for i in from..to { let p = 4 * i; for k in 0..3 { out[p + k] = ((out[p + k] as u32 * 128 + a[p + k] as u32 * 128 + 1) >> 8) as u8; } }
+  let mut n: u32 = 0;
+  for x in out { if x == 103 { n += 1; } }
+  ret n;
+}
+// Nothing says how large `t` is.
+//= loose(40, 256) -> 200
+//= loose(40, 0) -> 7
+//= loose(40, 257) -> trap
+//= loose(40, 4294967295) -> trap
+//= loose(0, 257) -> 1000
+pub fn loose(n: usize, t: u32) u32 {
+  let mut out = vec_filled(7 as u8, 4 * n); let a = vec_filled(200 as u8, 4 * n);
+  for i in 0..n { let p = 4 * i; for k in 0..3 { out[p + k] = ((out[p + k] as u32 * (256 - t) + a[p + k] as u32 * t) >> 8) as u8; } }
+  ret if n == 0 { 1000 } else { out[4 * n - 2] as u32 };
+}
+// Below zero for one number of one pixel.
+//= below(0) -> 90
+//= below(1) -> trap
+pub fn below(less: u8) u32 {
+  let mut px = vec_filled(100 as u8, 160); let mut a = vec_filled(10 as u8, 160);
+  px[130] = 10 - less;
+  for i in 0..px.len / 4 { let p = 4 * i; for k in 0..3 { px[p + k] = px[p + k] - a[p + k]; } }
+  a[0] = 0;
+  ret px[0] as u32 + px[130] as u32;
+}
+// What a branch may compute only there.
+//= in_a_branch(5) -> 0
+//= in_a_branch(100) -> 0
+pub fn in_a_branch(t: u32) u32 {
+  let a = first(PIXELS, 4); let old = second(PIXELS, 4);
+  let mut out = second(PIXELS, 4);
+  for i in 0..out.len / 4 {
+    let p = 4 * i;
+    out[p] = (if t > 50 { min_u32(a[p] as u32, t - 50) } else { a[p] as u32 }) as u8;
+    out[p + 1] = (if t > 50 { min_u32(a[p + 1] as u32, t - 49) } else { a[p + 1] as u32 }) as u8;
+    out[p + 2] = (if t > 50 { min_u32(a[p + 2] as u32, t - 48) } else { a[p + 2] as u32 }) as u8;
+  }
+  let mut wrong: u32 = 0;
+  for j in 0..a.len {
+    let x = a[j] as u64;
+    if out[j] as u64 != (if j % 4 == 3 { old[j] as u64 } else if t > 50 { min_u64(x, t as u64 - 50 + (j % 4) as u64) } else { x }) { wrong += 1; }
+  }
+  ret wrong;
+}
+
+// ---- other places and types -------------------------------------------------------------------
+
+struct Image { px: Vec[u8], n: usize, step: usize }
+fn darken(mut img: Image, by: Image, t: u32) void req t <= 255 {
+  for i in 0..img.n { let p = i * img.step; for k in 0..3 { img.px[p + k] = ((img.px[p + k] as u32 * (255 - t) + by.px[p + k] as u32 * t + 128) / 255) as u8; } }
+}
+//= in_structs(4) -> 0
+//= in_structs(3) -> 0
+//= in_structs(6) -> 0
+pub fn in_structs(step: usize) u32 req step >= 3 req step <= 10 {
+  let n: usize = 50; let len = n * step;
+  let old = first(len, 1); let new = third(len);
+  let mut img = Image { px: first(len, 1), n: n, step: step };
+  let by = Image { px: third(len), n: n, step: step };
+  darken(mut img, by, 60);
+  let mut wrong: u32 = 0;
+  for j in 0..len { if img.px[j] != (if j % step > 2 { old[j] } else { covered(old[j], new[j], 60) }) { wrong += 1; } }
+  ret wrong;
+}
+//= signed_index(40) -> 0
+//= signed_index(-3) -> 0
+pub fn signed_index(n: i32) u32 req n <= 40 {
+  let old = first(160, 1); let a = third(160);
+  let mut out = first(160, 1); let mut small = first(160, 1);
+  for i in 0..n { let p = 4 * i; for k in 0..3 { let q = (p + k) as usize; out[q] = ((out[q] as u32 * 156 + a[q] as u32 * 100) >> 8) as u8; } }
+  for i in 0..max_i32(n, 0) as u32 { let p = i * 4; for k in 0..3 { small[(p + k) as usize] = ((small[(p + k) as usize] as u32 * 156 + a[(p + k) as usize] as u32 * 100) >> 8) as u8; } }
+  let mut wrong: u32 = 0;
+  for j in 0..160 {
+    let x = if j % 4 == 3 || j as i32 >= 4 * n { old[j] } else { mixed(old[j], a[j], 100) };
+    if out[j] != x { wrong += 1; }
+    if small[j] != x { wrong += 1; }
+  }
+  ret wrong;
+}
+// The index is made in 8 bits, and stops the program at the 64th pixel.
+//= narrow_index(64) -> 192
+//= narrow_index(65) -> trap
+pub fn narrow_index(n: usize) u32 {
+  let mut out = vec_filled(1 as u8, 400);
+  for i in 0..n { let p = i as u8 * 4; for k in 0..3 { out[p as usize + k] = 200 - out[p as usize + k]; } }
+  let mut all: u32 = 0;
+  for x in out { if x == 199 { all += 1; } }
+  ret all;
+}
+// These start again at the first pixel.
+//= round_again(70) -> 0
+pub fn round_again(n: usize) u32 req n <= 100 {
+  let mut out = first(256, 1); let mut want = first(256, 1);
+  for i in 0..n { let p = (4 * i) as u8 as usize; for k in 0..3 { out[p + k] = 255 - out[p + k]; } }
+  let mut i: usize = 0;
+  while i < n { let mut k: usize = 0; while k < 3 { let q = (4 * i + k) & 255; want[q] = 255 - want[q]; k += 1; } i += 1; }
+  let mut wrong: u32 = 0;
+  for j in 0..256 { if out[j] != want[j] { wrong += 1; } }
+  ret wrong;
+}
