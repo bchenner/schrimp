@@ -18,6 +18,7 @@ use crate::counted_loops::count_while_loops;
 use crate::edge_loops::cut_at_edges;
 use crate::harmless::Harmless;
 use crate::hoist::{HoistCheck, HoistInput, HoistPlan, LoopTest, NearTest, Nears, OfType, Poly, plan_loop};
+use crate::kept_apart::{APART, is_division, keep_apart};
 use crate::kernel_ir::{Kernels, lower_kernels};
 use crate::kernel_rust::{helper, kernel_body};
 use crate::measured_loops::{MeasuredInput, MeasuredLoop, QuietFns, Val, What, measured_loop, quiet_fns};
@@ -80,6 +81,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
     let has_kernels = prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.sig.is_gpu));
     let kernels = if has_kernels { lower_kernels(prog, &check_types(prog)) } else { Kernels::default() };
     let (mut prog, mut facts) = with_number_types(prog);
+    keep_apart(&mut prog, &mut facts);
     if release {
         sums_to_loops(&mut prog, &mut facts);
         count_while_loops(&mut prog, &facts);
@@ -1750,6 +1752,9 @@ impl RustGen {
 
     /// `target op= value;`, where `v` is the value written out.
     fn emit_assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, span: Span, v: String) {
+        if self.facts.alone.contains(&(span.start, span.end)) {
+            self.line("__smp_alone(());");
+        }
         if let Some(place) = self.lane_steps.get(&(span.start, span.end)) {
             let line = place.step(op, &v);
             return self.line(&line);
@@ -2454,6 +2459,12 @@ impl RustGen {
 
     /// The value itself, also where a `Vec` is used as a slice.
     fn plain_str(&self, expr: &Expr) -> String {
+        let s = self.unguarded_str(expr);
+        // The type that `typed.rs` writes around a number has the same place.
+        if self.facts.alone.contains(&(expr.span.start, expr.span.end)) && is_division(expr) { format!("__smp_alone({s})") } else { s }
+    }
+
+    fn unguarded_str(&self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Int(v) => v.to_string(),
             ExprKind::Float(v) => {
@@ -2635,6 +2646,9 @@ impl RustGen {
                     if built_in == "err" {
                         let a0 = args.first().map(|a| self.expr_str(&a.expr)).unwrap_or_else(|| "()".to_string());
                         return format!("Err({})", a0);
+                    }
+                    if name == APART {
+                        return format!("{}({})", APART, self.expr_str(&args[0].expr));
                     }
                     let call_span = (expr.span.start, expr.span.end);
                     let fast_witness = self
