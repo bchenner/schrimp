@@ -1,0 +1,10 @@
+mod for_move_syntax_errors;
+// Where `move` and `mut` do not stand in a loop.
+
+pub fn numbers(n: usize) { for i in move 0..n { } } //! SYN001 numbers are not in a list
+pub fn to_the_last(n: usize) { for i in move 0..=n { } } //! SYN001 leave `move` out
+pub fn in_eight_parts(move xs: Vec[f32]) f32 { let mut s: f32 = 0.0; @lanes for x in move xs { s += x; } ret s; } //! SYN001 a loop with `@lanes` only reads its list
+pub fn a_mut_index(move xs: Vec[u32]) { for mut i, x in move xs { } } //! SYN001 the variable of a `for` loop cannot be `mut`
+pub fn mut_without_move(xs: []u32) { for i, mut x in xs { } } //! SYN001 To change the list, go over its indexes
+pub fn numbers_with_mut(n: usize) { for mut i in 0..n { } } //! SYN001 the variable of a `for` loop cannot be `mut`
+pub fn no_name(move xs: Vec[u32]) { for _, x in move xs { } } //! SYN001 leave it out: `for x in xs { .. }`

@@ -2,7 +2,7 @@
 // 1. Outline-first `declare` skeletons
 // 2. Inline snapshot `inspect(...)` + `--update`
 // 3. Pure sandboxed `comptime` functions & blocks
-// 4. Structural open records (`..rest`) with lossless JSON round-trip
+// 4. Structural open records (`..rest`) that keep unknown fields from JSON and back
 // 5. Zero-copy multidimensional strided slicing (`[1..5, ::2]`, `[.., ::-1]`) & broadcasting
 // 6. DenseArena[T] contiguous swap-remove + cross-arena ID guard
 // 7. Full DST suite: DetMap, FastDetMap, strict FP, buggify(), SmpDebugAllocator leak check

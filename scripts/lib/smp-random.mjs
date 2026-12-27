@@ -896,6 +896,7 @@ export function printTraps(prog) {
 export function printProgram(prog) {
   const tight = prog.cfg.tightParens;
   const literal = (e) => {
+    if (e.ty === 'u8' && e.v >= 32n && e.v < 127n && e.v % 3n) return `b'${String.fromCharCode(Number(e.v)).replace(/['\\]/, '\\$&')}'`;
     if (isInt(e.ty)) return e.v < 0n ? `(-${-e.v})` : String(e.v);
     const s = String(Math.abs(e.v));
     const f = /[.e]/.test(s) ? s : `${s}.0`;

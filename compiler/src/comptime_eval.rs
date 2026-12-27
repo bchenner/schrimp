@@ -11,6 +11,7 @@ use crate::ast_walk::{Visit, plain_range, walk_block};
 use crate::builtins::VECTORS;
 use crate::check::type_size_align_by_name;
 use crate::lane_sums::{LANES, lane_sums};
+use crate::parser::taken_from;
 use crate::span::{Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, check_types};
 
@@ -1005,6 +1006,7 @@ impl<'a> EvalCtx<'a> {
                     let hit = match (&a.pattern, &on) {
                         (Pattern::Wildcard, _) => true,
                         (Pattern::Int(n), ComptimeVal::Int(v)) => n == v,
+                        (Pattern::Byte(b), ComptimeVal::Int(v)) => i128::from(*b) == *v,
                         (Pattern::Bool(b), ComptimeVal::Bool(v)) => b == v,
                         (Pattern::Str(s), ComptimeVal::Str(v)) => s == v,
                         (Pattern::Ident(n), _) if self.decls.contains_key(n.as_str()) => self.eval_name(n, a.span, env)? == on,
@@ -1183,13 +1185,16 @@ impl<'a> EvalCtx<'a> {
     fn call_method(&mut self, receiver: &Expr, method: &str, mut vals: Vec<ComptimeVal>, e: &Expr, env: &mut Env) -> Option<ComptimeVal> {
         use ComptimeVal::{Array, Bool, Float, Int, Str, Void};
         let what = format!("`.{}(..)`", method);
-        if matches!(method, "push" | "clear" | "swap") {
+        let taken = taken_from(e);
+        if taken.is_some() || matches!(method, "push" | "clear" | "swap" | "reverse") {
             self.charge_alloc(vals.iter().map(|v| v.byte_cost()).sum(), e.span)?;
-            let (name, steps) = self.place(receiver, env)?;
+            let (name, steps) = self.place(taken.unwrap_or(receiver), env)?;
             let Array(vs) = self.reach(env.get_mut(&name)?, &steps, e.span)? else { return self.cannot(&what, e.span) };
             match (method, vals.as_slice()) {
                 ("push", [_]) => vs.push(vals.swap_remove(0)),
                 ("clear", []) => vs.clear(),
+                ("reverse", []) => vs.reverse(),
+                ("unwrap", []) => return vs.pop(),
                 ("swap", [Int(a), Int(b)]) => {
                     let len = vs.len();
                     match [a, b].map(|i| usize::try_from(*i).ok().filter(|i| *i < len)) {

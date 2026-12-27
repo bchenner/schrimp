@@ -43,12 +43,13 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `TYP014` | `break` or `cont` with no loop around it, also in a closure that is called in a loop | `ret` leaves a function or a closure |
 | `TYP015` | An iterator in a variable, a result or a `for` | End the chain: `collect()` makes a `Vec`. `for x in xs`, not `for x in xs.iter()` |
 | `TYP016` | A change that no variable keeps: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys`, `f(mut v.xy)` | `let mut v = ..;` first; `xs.truncate(n)`; `xs[a..b].copy_from_slice(ys)`; `let mut p = v.xy; f(mut p); v.xy = p;` |
+| `LEX006` | `'a'`, or a byte literal that is not one byte | `b'a'` is a `u8`, `"a"` a text; there is no type for one character |
 | `TYP002` on `s[i]` | A text has no element `i` | `s.as_bytes()[i]` is a byte, `s[i..i + 1]` a text of one byte |
 | `TYP002` on `?` | The function has no room for the `None` or the error | Result `U?` or `U!E` with the same `E`; or `x.ok_or(e)?`, `x.ok()?`, `x.map_err(\|e\| ..)?` |
 | `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
-| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `v.push(s)` in `for s in names` over text) | `copy(x)`, or declare the parameter `move x`. `for x in xs` over `str`, lists or structs only looks at the elements. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
+| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `v.push(s)` in `for s in names` over text) | `copy(x)`, or declare the parameter `move x`. `for x in xs` over `str`, lists or structs only looks at the elements; `for x in move xs` takes them out of a `Vec` that is yours. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
 | `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later or a loop goes over it | Use the slice before that, or keep `copy(xs[a..b])`. Change the list after the loop, or go over `copy(v)`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
 | `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name; a `spawn` that uses what is only borrowed | Return `Vec[T]`; give the value a name first; `let own = copy(x);` before the `spawn` |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
@@ -170,30 +171,34 @@ pub fn peak(xs: []f32) f32 {
 ## 5. Methods (all types: `SPEC.md` section 2, or `smp query methods`)
 There are no others, whatever Rust has. Names with one signature stand together; `Fn[A, R]` is a closure `|a| ..`, written in the call.
 - Chains: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. Closures get values, so no `&`, `*`, `.copied()` or `.cloned()`. `min max find nth` give a `T?`: end with `.unwrap_or(0)`. `sum` and `product` trap on overflow.
-- `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`.
+- `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`. With the index, a `usize`: `for i, x in xs { out[i] = x * 2.0; }`. To keep the elements, or to join jobs in order: `for job in move jobs { total += io.join(job); }`; `jobs` is gone then.
+- A `DetMap` in the order of its keys, without copies: `for name, price in prices { .. }`.
+- One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };`. No `&&` beside such a `let`. All cases: `match`.
 - Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
+- Numbers in a table: `x.to_fixed(2).pad_left(10, " ")`, `name.pad_right(20, " ")`, `n.to_string().pad_left(4, "0")`. The width counts characters. A longer text is not cut.
+- Bytes of a text: `let b = s.as_bytes();`, then `b[i] == b'='`, `match b[i] { b'\n' => .., b'\'' => .., _ => .. }`, `(b[i] - b'0') as u32`.
 - Part of a slice into a number: `u32::from_le_bytes(xs[at..at + 4])`. Text into a number: `s.trim().parse().unwrap_or(0)`.
 
 <!-- methods: `smp query methods` -->
-- every type but slices: `clone[Self: Clone]() Self`; functions `default[Self: Default]() Self`
+- every type but slices: `clone[Self: Clone]() Self`, `to_json[Self: Json]() str`; functions `default[Self: Default]() Self`, `from_json[Self: Json](s: str) Self!str`
 - `int`: `wrapping_add wrapping_sub wrapping_mul wrapping_div wrapping_rem saturating_add saturating_sub saturating_mul saturating_div div_euclid rem_euclid min max(o: Self) Self`, `wrapping_neg swap_bytes reverse_bits isqrt() Self`, `wrapping_shl wrapping_shr rotate_left rotate_right(k: u32) Self`, `wrapping_pow saturating_pow pow(e: u32) Self`, `checked_add checked_sub checked_mul checked_div checked_rem(o: Self) Self?`, `checked_neg() Self?`, `checked_shl checked_shr(k: u32) Self?`, `checked_pow(e: u32) Self?`, `count_ones count_zeros leading_zeros leading_ones trailing_zeros trailing_ones ilog2 ilog10() u32`, `ilog(base: Self) u32`, `abs_diff(o: Self) Unsigned`, `clamp(lo: Self, hi: Self) Self`, `to_string() str`; functions `from_str_radix(s: str, radix: u32) Self?`
 - `int` and `float` but `usize` and `isize`: `to_le_bytes to_be_bytes() Bytes`; functions `from_le_bytes from_be_bytes(b: []u8) Self`
 - `signed`: `abs signum wrapping_abs saturating_abs saturating_neg() Self`, `checked_abs() Self?`, `unsigned_abs() Unsigned`, `is_negative is_positive() bool`
 - `unsigned`: `is_power_of_two() bool`, `next_power_of_two() Self`, `checked_next_power_of_two() Self?`, `div_ceil next_multiple_of(o: Self) Self`
 - `u8`: `is_ascii is_ascii_alphabetic is_ascii_alphanumeric is_ascii_control is_ascii_digit is_ascii_graphic is_ascii_hexdigit is_ascii_lowercase is_ascii_punctuation is_ascii_uppercase is_ascii_whitespace() bool`, `to_ascii_lowercase to_ascii_uppercase() Self`
-- `float`: `floor ceil round trunc fract abs round_ties_even signum sqrt cbrt recip exp exp2 exp_m1 ln ln_1p log2 log10 sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh to_degrees to_radians flush() Self`, `log(base: Self) Self`, `atan2 hypot copysign min max div_euclid rem_euclid(o: Self) Self`, `powi(n: i32) Self`, `powf(n: Self) Self`, `mul_add(a: Self, b: Self) Self`, `clamp(lo: Self, hi: Self) Self`, `is_nan is_finite is_infinite is_normal is_sign_negative is_sign_positive() bool`, `to_string() str`
+- `float`: `floor ceil round trunc fract abs round_ties_even signum sqrt cbrt recip exp exp2 exp_m1 ln ln_1p log2 log10 sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh to_degrees to_radians flush() Self`, `log(base: Self) Self`, `atan2 hypot copysign min max div_euclid rem_euclid(o: Self) Self`, `powi(n: i32) Self`, `powf(n: Self) Self`, `mul_add(a: Self, b: Self) Self`, `clamp(lo: Self, hi: Self) Self`, `is_nan is_finite is_infinite is_normal is_sign_negative is_sign_positive() bool`, `to_string() str`, `to_fixed(decimals: usize) str`
 - `f32`: `to_bits() u32`; functions `from_bits(b: u32) f32`
 - `f64`: `to_bits() u64`; functions `from_bits(b: u64) f64`
 - `bool`: `to_string() str`
-- `str`: `len() usize`, `is_empty() bool`, `to_string as_str to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
+- `str`: `len() usize`, `is_empty() bool`, `to_string as_str url_encode to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `pad_left pad_right(width: usize, fill: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
 - `Vec[T]`: `push(x: T)`, `pop() T?`, `insert(i: usize, x: T)`, `remove swap_remove(i: usize) T`, `truncate reserve(n: usize)`, `clear()`, `capacity() usize`, `resize[T: Clone](n: usize, x: T)`, `extend_from_slice[T: Clone](o: []T)`, `split_off(n: usize) Self`, `dedup[T: Eq]()`, `retain(f: Fn[T, bool])`, `as_slice as_mut_slice() []T`; functions `new() Vec[T]`, `with_capacity(n: usize) Vec[T]`
-- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`
+- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`, `to_json[T: Json]() str`
 - `[]f32`: `sort_f32()`
 - `[]f64`: `sort_f64()`
 - `[]str`: `join(sep: str) str`
 - `Iter[T]`: `map[U](f: Fn[T, U]) Iter[U]`, `filter(f: Fn[T, bool]) Iter[T]`, `enumerate() Pairs[usize, T]`, `zip[U](o: Iter[U]) Pairs[T, U]`, `rev() Iter[T]`, `take skip step_by(n: usize) Iter[T]`, `sum product[T: Num]() T`, `min max[T: Key]() T?`, `count() usize`, `any all(f: Fn[T, bool]) bool`, `fold[A](init: A, f: Fn[A, T, A]) A`, `position(f: Fn[T, bool]) usize?`, `find(f: Fn[T, bool]) T?`, `nth(n: usize) T?`, `collect() Vec[T]`
 - `Pairs[K, V]`: `map[U](f: Fn[K, V, U]) Iter[U]`, `filter(f: Fn[K, V, bool]) Pairs[K, V]`, `rev() Pairs[K, V]`, `take skip step_by(n: usize) Pairs[K, V]`, `count() usize`, `any all(f: Fn[K, V, bool]) bool`, `fold[A](init: A, f: Fn[A, K, V, A]) A`
-- `Option[T]`: `is_some is_none() bool`, `is_some_and(f: Fn[T, bool]) bool`, `unwrap() T`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[T]) T`, `expect(msg: str) T`, `ok_or[E](e: E) T!E`, `or xor(o: Self) Self`, `map[U](f: Fn[T, U]) U?`, `and_then[U](f: Fn[T, Option[U]]) U?`, `take() Self`, `replace(x: T) Self`
+- `Option[T]`: `is_some is_none() bool`, `is_some_and(f: Fn[T, bool]) bool`, `unwrap() T`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[T]) T`, `expect(msg: str) T`, `ok_or[E](e: E) T!E`, `or xor(o: Self) Self`, `map[U](f: Fn[T, U]) U?`, `and_then[U](f: Fn[T, Option[U]]) U?`, `filter(f: Fn[T, bool]) Self`, `take() Self`, `replace(x: T) Self`
 - `Result[T, E]`: `is_ok is_err() bool`, `unwrap[E: Debug]() T`, `unwrap_err[T: Debug]() E`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[E, T]) T`, `expect[E: Debug](msg: str) T`, `ok() T?`, `err() E?`, `map[U](f: Fn[T, U]) U!E`, `map_err[F](f: Fn[E, F]) T!F`, `and_then[U](f: Fn[T, Result[U, E]]) U!E`
 <!-- end of methods -->
 
@@ -214,7 +219,7 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
 - A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
 - A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
 
-## 7. Whole Programs: Files, Arguments, Input (full text: `SPEC.md` section 4)
+## 7. Whole Programs: Files, Input, Other Programs, Network (full text: `SPEC.md` section 4)
 ```schrimp
 fn main(cap fs: Fs, cap io: Io) void!str {
   let args = io.args();
@@ -233,10 +238,41 @@ test counts {
 - `Fs`: `read_text read_bytes read_part(path, from, most) write_text write_bytes append_text append_bytes exists is_dir is_link size modified_ms list make_dir delete rename`. Paths use `/` everywhere. All but the questions with a `bool` give a `T!str` whose text ends with the path: hand it on with `?`.
 - `Io`: `args() read_line()? read_all()? print(text) println(text) eprint(text) eprintln(text)`. `read_line()` gives `ok(None)` at the end. Much output: build one `str` and print it once.
 - `Env`: `env.var("HOME")` gives a `str?`. `Clock`, `Rng` and `CpuPool` as before; `Rng` gives other numbers in every run of a program and is not for keys.
+- `Exec`: `exec.run("git", ["log", "-1"])?` gives the output; an exit code other than 0 is an error. `exec.show(program, args)?` uses the terminal. For a folder, variables, input or the exit code: `let mut c = Command::new("npm", ["test"]); c.folder = "site"; c.env.push("CI=1"); c.seconds = 300; let o = exec.outcome(c)?;` gives `o.code`, `o.text()?` and `o.err`. The arguments are a list and no shell reads them.
+- `Net`: `net.get(url)?` gives the text of a 2xx answer. For the rest:
+  ```schrimp
+  let mut r = HttpRequest::post("https://a.test/items", body);
+  r.headers.push("Authorization: Bearer " + key);       // `r.seconds = 10; r.most = 5_000_000;`
+  let reply = net.send(r)?;                              // an `ok` with any code: look at `reply.code`
+  if reply.code != 201 { ret err("no: " + reply.text()?); }
+  ```
+  `reply.header("Location")` gives a `str?`. Write parts of an address with `name.url_encode()`. An error never shows what follows the `?`, so do not print addresses with keys yourself.
+- Both need `allow = ["Exec"]` or `["Net"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
+- Tests ask nobody: `dst_reply(url, HttpReply::new(200, "text"))`, `dst_no_reply(url, "no answer in time")` and `dst_program("git log", ExecOutcome::new(0, "..", ""))` say what comes back, `dst_requests()` and `dst_ran()` what was asked. Several answers for one address come one after the other: test the second try.
 - Tests: `dst_args([..]) dst_input(text) dst_set_env(name, value) dst_disk_room(bytes)` prepare, `dst_output()` and `dst_errors()` look. Test the errors too: a missing file, a full disk, an empty input.
 - Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
 - `println(x)` without `io` is for looking at a value while you work; a test cannot see it.
-- Not there yet: network, other programs, windows.
+- Not there yet: windows, servers.
+
+JSON needs no code of its own (full text: `SPEC.md` section 4, *JSON*):
+```schrimp
+struct User { name: str, age: u32?, tags: Vec[str], ..rest }
+
+fn older(text: str) str!str {
+  let mut u = User::from_json(text)?;                        // err("field `tags`: missing in the object at line 1, column 1")
+  u.age = u.age.map(|a| a + 1);
+  ret ok(u.to_json());
+}
+fn first(text: str) i64? { ret JsonVal::from_json(text).ok()?.get("ids")?.at(0)?.as_i64(); }
+test reads_and_writes {
+  assert(older("{\"id\": 7, \"name\": \"ann\", \"tags\": []}") == ok("{\"name\":\"ann\",\"tags\":[],\"id\":7}"));
+  assert(first("{\"ids\": [5]}") == some(5) && first("[]").is_none());
+}
+```
+- Numbers, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal` and structs of them have it: `let xs: Vec[User] = Vec::from_json(text)?;`. An enum has none (`TYP013`): keep it as a `str` in the struct for JSON.
+- `T?` for a field that can be missing or `null`; `..rest` keeps fields without a name here, and without it they are read over. An integer field does not take `5.0`.
+- A NaN or an infinity in `to_json()` stops the program: ask `is_finite()` first.
+- `JsonVal` for anything: `Null Bool(bool) Int(i64) UInt(u64) Float(f64) Str(str) List(Vec[JsonVal]) Object(Vec[JsonField])`. `get at as_list as_object` copy: go through a large value with `match` and `for f in fields { .. f.name .. f.value }`.
 
 ## 8. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`. Build and start: `smp run app.smp -- <arguments>`

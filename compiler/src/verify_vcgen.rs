@@ -14,6 +14,7 @@ use crate::ast::*;
 use crate::ast_walk::{Visit, place_root, plain_range, vector_gather, walk_block, walk_expr};
 use crate::builtins::on_a_number;
 use crate::num_ranges::builtin_rets;
+use crate::parser::for_each;
 use crate::sha256::sha256_hex;
 use crate::span::Span;
 use crate::verify_arith::{ExactInt, Interval};
@@ -237,6 +238,30 @@ fn add_field_inv(inv: &Expr, param: &str, d: &StructDecl, add: &mut impl FnMut(E
     if let Some(e) = of_fields(inv, param, d) {
         add(e);
     }
+}
+
+/// The `inv` clauses of a struct on its new value `p`, which is made from a text. `None` if testing one of them could
+/// stop the program: a text with wrong numbers is an `err`.
+pub fn json_inv(d: &StructDecl, p: &str) -> Option<Vec<Expr>> {
+    fn never_stops(e: &Expr, d: &StructDecl) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Ident(_) => true,
+            ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+            // The length of a list, or a field with this name. Deeper inside nothing says which one it is.
+            ExprKind::Field(x, len) if len == "len" => match &x.kind {
+                ExprKind::Field(of, list) if matches!(of.kind, ExprKind::Ident(_)) => d.fields.iter().any(|f| {
+                    f.name == *list && (matches!(&f.ty, TypeExpr::Array(..)) || matches!(&f.ty, TypeExpr::Named(n, _) if n == "Vec" || n == "str"))
+                }),
+                x => matches!(x, ExprKind::Ident(_)),
+            },
+            ExprKind::Unary(UnOp::Not, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => never_stops(x, d),
+            ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or, l, r) => {
+                never_stops(l, d) && never_stops(r, d)
+            }
+            _ => false,
+        }
+    }
+    d.invariants.iter().map(|c| of_fields(&c.expr, p, d).filter(|e| never_stops(e, d))).collect()
 }
 
 /// `inv` with the field names read from the parameter `p`. `None` for code that may bind names itself.
@@ -489,7 +514,7 @@ fn only_reads(method: &str) -> bool {
             | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits" | "capacity" | "is_sorted" | "starts_with" | "ends_with"
             | "binary_search" | "partition_point" | "windows" | "chunks" | "chunks_exact" | "join" | "repeat" | "as_str" | "as_bytes" | "bytes"
             | "chars" | "lines" | "split" | "split_whitespace" | "find" | "rfind" | "strip_prefix" | "strip_suffix" | "parse" | "trim"
-            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase"
+            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase" | "to_fixed" | "pad_left" | "pad_right" | "to_json"
     )
 }
 
@@ -2293,6 +2318,12 @@ impl<'a> VcGen<'a> {
         self.join(env, vec![(t, tv), (e, ev)], Some(&c))
     }
 
+    fn is_number(&mut self, v: &V, n: i128) -> Formula {
+        let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(n))) };
+        self.unify(&lit.ty, &v.ty);
+        self.compare(BinOp::Eq, v, &lit)
+    }
+
     fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &mut Env, m: Mode) -> V {
         let s = self.eval(scrutinee, env, m);
         if env.dead {
@@ -2307,11 +2338,8 @@ impl<'a> VcGen<'a> {
             let mut bound = None;
             let test = match &a.pattern {
                 Pattern::Wildcard => Formula::True,
-                Pattern::Int(n) => {
-                    let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(*n))) };
-                    self.unify(&lit.ty, &s.ty);
-                    self.compare(BinOp::Eq, &s, &lit)
-                }
+                Pattern::Int(n) => self.is_number(&s, *n),
+                Pattern::Byte(b) => self.is_number(&s, i128::from(*b)),
                 Pattern::Bool(b) => {
                     let f = self.as_bool(&s);
                     if *b { f } else { Formula::not(f) }
@@ -3272,6 +3300,9 @@ impl<'a> VcGen<'a> {
                 self.while_loop(cond, invariants, decreases, body, *span, env, m);
             }
             // A sum of `@lanes` is any number after the loop, as is everything the loop changes.
+            Stmt::ForRange { var, invariants, body, span, .. } if for_each(st).is_some_and(|e| e.index.is_some() && !self.is_list(e.list, env, m)) => {
+                self.map_loop(var, invariants, body, *span, env, m);
+            }
             Stmt::ForRange { lanes: _, var, start, end, inclusive, invariants, body, span } => {
                 self.for_loop(var, (start, end, *inclusive), invariants, body, *span, env, m);
             }
@@ -3454,6 +3485,58 @@ impl<'a> VcGen<'a> {
         let mut arms = vec![(done, void())];
         arms.extend(frame.into_iter().flat_map(|f| f.breaks).map(|e| (e, void())));
         self.join(env, arms, None);
+    }
+
+    fn is_list(&mut self, e: &Expr, env: &mut Env, m: Mode) -> bool {
+        // The loop proves the list itself.
+        let dry = std::mem::replace(&mut self.dry, true);
+        let is = matches!(self.eval(e, &mut env.clone(), m).val, Val::Seq(..));
+        self.dry = dry;
+        is
+    }
+
+    /// `for k, v in m` over a `DetMap`: of a key and a value nothing is known but the type, and no `inv` speaks of them.
+    fn map_loop(&mut self, var: &str, invs: &[Contract], body: &Block, span: Span, env: &mut Env, m: Mode) {
+        let Some((Stmt::Let { name, value: Expr { kind: ExprKind::Index(list, _), .. }, .. }, rest)) = body.stmts.split_first() else { return };
+        let list = self.eval(list, env, m);
+        if env.dead {
+            return;
+        }
+        let types = match self.norm(&list.ty) {
+            TypeExpr::Named(n, args) if n == "DetMap" && args.len() == 2 => [args[0].clone(), args[1].clone()],
+            _ => [self.opaque_type(), self.opaque_type()],
+        };
+        let ghost = m == Mode::Ghost;
+        self.check_entry(invs, "for", "for-loop invariant does not hold at the start", &mut env.clone());
+        let ws = self.writes(|w| walk_block(w, body));
+        self.havoc(&ws, env);
+        self.assume_invs(invs, "for", env);
+        let mut inside = env.clone();
+        let outer = inside.slots.len();
+        self.frames.push(Frame {
+            invariants: invs.to_vec(),
+            decreases: Vec::new(),
+            measures: Vec::new(),
+            breaks: Vec::new(),
+            depth: outer,
+            outer,
+            next: None,
+            erased: self.erased,
+        });
+        for (name, ty) in [var, name.as_str()].into_iter().zip(&types) {
+            let v = self.unknown(name, ty, ghost);
+            inside.slots.push(Slot { ghost, ..Slot::new(name, v) });
+        }
+        self.block(&Block { stmts: rest.to_vec(), tail: body.tail.clone(), span: body.span }, &mut inside, m);
+        if !inside.dead {
+            self.latch(&inside, span);
+        }
+        let breaks = self.frames.pop().map_or_else(Vec::new, |f| f.breaks);
+        if !invs.is_empty() {
+            let mut arms = vec![(env.clone(), void())];
+            arms.extend(breaks.into_iter().map(|e| (e, void())));
+            self.join(env, arms, None);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

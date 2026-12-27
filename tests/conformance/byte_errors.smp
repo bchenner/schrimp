@@ -1,0 +1,14 @@
+mod byte_errors;
+// What is not one byte. Text between two `'` is said once, and what follows is still read.
+
+pub fn nothing() u8 { ret b''; } //! LEX006 one ASCII character or an escape
+pub fn two() u8 { ret b'ab'; } //! LEX006 this is not one byte
+pub fn not_ascii() u8 { ret b'ä'; } //! LEX006 compare it as a text, `"ä"`
+pub fn unknown_escape() u8 { ret b'\q'; } //! LEX006 this is not one byte
+pub fn short_hex() u8 { ret b'\x1'; } //! LEX006 this is not one byte
+pub fn a_tab() u8 { ret b'	'; } //! LEX006 this is not one byte
+pub fn no_end() u8 { ret b'a; } //! LEX006 a byte without its closing
+pub fn only_a_backslash() u8 { ret b'\'; } //! LEX006 a byte without its closing
+pub fn no_b() u8 { ret 'a'; } //! LEX006 a byte is `b'a'`, a text is `"a"`
+pub fn a_text() str { ret 'some text'; } //! LEX006 a byte is `b'a'`, a text is `"a"`
+pub fn a_lone_quote() u8 { ret '; } //! LEX003 unexpected character

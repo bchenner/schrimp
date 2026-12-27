@@ -1,0 +1,71 @@
+mod for_move;
+// `for x in move xs` takes the elements out of the list, from the first to the last. The list is gone then.
+
+struct Order { name: str, tags: Vec[str] }
+fn names() Vec[str] { ret ["ann", "bo", "cleo"]; }
+fn and_y(move s: str) Vec[str] { ret [s, "y"]; }
+fn ends(move s: str) str { ret s + "."; }
+
+//= in_order() -> true
+pub fn in_order() bool {
+  let xs = names();
+  let mut out: Vec[str] = [];
+  for x in move xs { out.push(x); }
+  ret out == names();
+}
+//= with_the_index() -> true
+pub fn with_the_index() bool { let mut t = ""; for i, x in move names() { t += i.to_string() + ends(x); } ret t == "0ann.1bo.2cleo."; }
+//= changed() -> true
+pub fn changed() bool { let mut t = ""; for mut x in move names() { x += "!"; t += x; } for i, mut x in move names() { if i == 1 { x.clear(); } t += x; } ret t == "ann!bo!cleo!anncleo"; }
+//= numbers([5, 6, 7]) -> 567
+//= numbers([]) -> 0
+pub fn numbers(xs: []u32) u32 { let mut n: u32 = 0; for x in move copy(xs) { n = 10 * n + x; } ret n; }
+//= left_early() -> 5
+pub fn left_early() usize { let mut n: usize = 0; for i, x in move names() { if x == "ann" { cont; } n += x.len + i; if i == 1 { break; } } ret n + first(names()).len - 1; }
+fn first(move xs: Vec[str]) str { for x in move xs { ret x; } ret ""; }
+//= of_a_field() -> true
+pub fn of_a_field() bool { let o = Order { name: "n", tags: names() }; let mut t = ""; for x in move o.tags { t += x; } ret o.name + t == "nannbocleo"; }
+//= rows() -> true
+pub fn rows() bool {
+  let all: Vec[Vec[str]] = [names(), [], ["d"]];
+  let mut t = "";
+  for y, row in move all { for x, s in move row { t += y.to_string() + x.to_string() + s; } }
+  ret t == "00ann01bo02cleo20d";
+}
+//= structs() -> true
+pub fn structs() bool {
+  let mut all: Vec[Order] = [];
+  for i, x in move names() { all.push(Order { name: x, tags: vec_filled("t", i) }); }
+  let mut out: Vec[str] = [];
+  for o in move all { out.push(o.name); for t in move o.tags { out.push(t); } }
+  ret out.join(" ") == "ann bo t cleo t t";
+}
+//= options() -> 1
+pub fn options() usize { let xs: Vec[str?] = [None, some("a"), None]; let mut n: usize = 0; for x in move xs { if let Some(s) = x { n += ends(s).len - 1; } } ret n; }
+//= in_a_match() -> 12
+pub fn in_a_match() usize { let r: Vec[str]!str = ok(names()); let mut n: usize = 0; match r { Ok(xs) => { for x in move xs { n += ends(x).len; } } Err(_) => {} } ret n; }
+//= written_out() -> 6
+pub fn written_out() usize { let mut n: usize = 0; for i, mut x in move [names(), ["d"]] { x.push("e"); n += x.len * (i + 1) - i; } ret n - 1; }
+@verify(bounds, arith)
+fn each_in_its_place(move xs: Vec[u32], mut out: []u32) req out.len >= xs.len { for i, x in move xs { out[i] = x; } }
+//= placed([7, 8], [0, 0, 5]) -> void; out=[7, 8, 5]
+//= placed([7, 8], [0]) -> trap
+pub fn placed(xs: []u32, mut out: []u32) { each_in_its_place(copy(xs), mut out); }
+//= one_name() -> 12
+pub fn one_name() usize { let mut n: usize = 0; for x in move names() { for x in move and_y(x) { n += x.len; } } ret n; }
+@verify(bounds, arith)
+fn small(move xs: Vec[u8]) u32 { let mut s: u32 = 0; for x in move xs inv s < 1000 { s = (s + x as u32) % 1000; } ret s; }
+//= proved([200, 250, 250, 250, 100]) -> 50
+pub fn proved(xs: []u8) u32 { ret small(copy(xs)); }
+//= the_list_again() -> 4
+pub fn the_list_again() usize { let mut xs = names(); let mut n: usize = 0; for x in move xs { n += 1; } xs = ["new"]; ret n + xs.len; }
+comptime fn squares(n: u32) u32 {
+  let mut all: Vec[u32] = vec_new();
+  for i in 0..n { all.push(i * i); }
+  let mut s: u32 = 0;
+  for i, x in move all { s = 10 * s + x + i as u32; }
+  ret s;
+}
+const SQUARES: u32 = squares(4);
+//= at_compile_time() -> 272
+pub fn at_compile_time() u32 { ret SQUARES; }

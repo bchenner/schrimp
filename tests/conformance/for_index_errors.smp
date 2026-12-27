@@ -1,0 +1,12 @@
+mod for_index_errors;
+// How the index beside the element is not written.
+
+pub fn in_brackets(xs: []u32) { for (i, x) in xs { } } //! SYN001 stand without brackets: `for i, x in xs { .. }`
+pub fn over_numbers(n: usize) { for i, x in 0..n { } } //! SYN001 numbers have no index
+pub fn to_the_last(n: usize) { for i, x in 0..=n { } } //! SYN001 numbers have no index
+pub fn one_name(xs: []u32) { for x, x in xs { } } //! SYN001 the index needs a name of its own
+pub fn name_of_the_list(xs: []u32) { for xs, x in xs { } } //! SYN001 the index needs a name of its own
+pub fn no_name(xs: []u32) { for _, x in xs { } } //! SYN001 leave it out: `for x in xs { .. }`
+pub fn a_mut_index(xs: []u32) { for mut i, x in xs { } } //! SYN001 the variable of a `for` loop cannot be `mut`
+pub fn a_mut_element(xs: []u32) { for i, mut x in xs { } } //! SYN001 the variable of a `for` loop cannot be `mut`
+pub fn three(xs: []u32) { for i, x, y in xs { } } //! SYN001 expected `in`

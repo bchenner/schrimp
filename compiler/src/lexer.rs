@@ -51,6 +51,7 @@ pub enum TokenKind {
     Int(i128),
     Float(f64),
     Str(String),
+    Byte(u8),
 
     // Delimiters
     LParen,
@@ -115,6 +116,7 @@ impl TokenKind {
             Int(n) => return format!("`{}`", n),
             Float(x) => return format!("`{:?}`", x),
             Str(_) => return "a text".to_string(),
+            Byte(b) => return format!("`{}`", byte_text(*b)),
             Eof => return "the end of the file".to_string(),
             Mod => "mod", Use => "use", Pub => "pub", Type => "type", Struct => "struct", Enum => "enum", Trait => "trait",
             Impl => "impl", Fn => "fn", Gpu => "gpu", Spec => "spec", Sealed => "sealed", Cap => "cap", Let => "let",
@@ -173,6 +175,61 @@ fn float_literal(text: &str, span: Span, diags: &mut Vec<Diagnostic>) -> f64 {
             0.0
         }
     }
+}
+
+/// `b'a'`, the way the formatter writes it.
+pub fn byte_text(b: u8) -> String {
+    match b {
+        b'"' => "b'\"'".to_string(),
+        b'\0' => "b'\\0'".to_string(),
+        _ => format!("b'{}'", b.escape_ascii()),
+    }
+}
+
+/// The byte between the quotes of `b'a'`.
+fn byte_between(text: &[u8]) -> Option<u8> {
+    match text {
+        [b @ b' '..=b'~'] if *b != b'\\' => Some(*b),
+        [b'\\', b'n'] => Some(b'\n'),
+        [b'\\', b'r'] => Some(b'\r'),
+        [b'\\', b't'] => Some(b'\t'),
+        [b'\\', b'0'] => Some(b'\0'),
+        [b'\\', b @ (b'\\' | b'\'' | b'"')] => Some(*b),
+        [b'\\', b'x', high, low] => {
+            let digit = |c: &u8| char::from(*c).to_digit(16);
+            u8::try_from(digit(high)? * 16 + digit(low)?).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Reads what begins with the quote at `quote`, up to the closing one in the same line. `None` if there is none.
+fn quoted_byte(src: &str, start: usize, quote: usize, diags: &mut Vec<Diagnostic>) -> Option<(TokenKind, usize)> {
+    let bytes = src.as_bytes();
+    let mut end = quote + 1;
+    while *bytes.get(end)? != b'\'' {
+        if bytes[end] == b'\n' {
+            return None;
+        }
+        end += if bytes[end] == b'\\' && bytes.get(end + 1) != Some(&b'\n') { 2 } else { 1 };
+    }
+    let text = &src[quote + 1..end];
+    let byte = byte_between(text.as_bytes());
+    let span = Span::new(start, end + 1);
+    if start == quote {
+        let hint = "a byte is `b'a'`, a text is `\"a\"`";
+        diags.push(Diagnostic::error("LEX006", "nothing stands between two `'` alone", span, hint));
+        return Some((byte.map_or(TokenKind::Str(text.to_string()), TokenKind::Byte), end + 1));
+    }
+    if byte.is_none() {
+        let hint = if text.chars().count() == 1 && !text.is_ascii() {
+            format!("such a character has {} bytes: compare it as a text, `\"{}\"`", text.len(), text)
+        } else {
+            "one ASCII character or an escape: `b'a'`, `b'\\n'`, `b'\\\\'`, `b'\\''`, `b'\\0'`, `b'\\xff'`".to_string()
+        };
+        diags.push(Diagnostic::error("LEX006", "this is not one byte", span, hint));
+    }
+    Some((TokenKind::Byte(byte.unwrap_or(0)), end + 1))
 }
 
 pub struct Lexed {
@@ -287,6 +344,25 @@ pub fn lex_all(src: &str) -> Lexed {
                 span: Span::new(start, i),
             });
             continue;
+        }
+
+        // Byte literal
+        let quote = i + usize::from(b == b'b');
+        if bytes.get(quote) == Some(&b'\'') {
+            if let Some((kind, end)) = quoted_byte(src, start, quote, &mut diags) {
+                i = end;
+                tokens.push(Token { kind, span: Span::new(start, i) });
+                continue;
+            }
+            if quote > start {
+                i = quote + 1;
+                let held = if bytes.get(i) == Some(&b'\\') { 2 } else { 1 };
+                i += src[i..].chars().take(held).take_while(|c| !matches!(c, '\n' | '\r')).map(char::len_utf8).sum::<usize>();
+                let hint = "a byte is `b'a'`, a quote is `b'\\''`";
+                diags.push(Diagnostic::error("LEX006", "a byte without its closing `'`", Span::new(start, i), hint));
+                tokens.push(Token { kind: TokenKind::Byte(0), span: Span::new(start, i) });
+                continue;
+            }
         }
 
         // Number literal (int or float; supports 0x hex and _ separators)
@@ -463,7 +539,7 @@ pub fn lex_all(src: &str) -> Lexed {
                     "LEX003",
                     format!("unexpected character `{}`", b as char),
                     Span::new(start, i + 1),
-                    "invalid token",
+                    if b == b'#' { "a comment begins with `//`" } else { "invalid token" },
                 ));
                 i += 1;
                 continue;

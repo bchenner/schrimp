@@ -12,45 +12,74 @@ pub struct Parser {
 }
 
 /// `for x in xs { .. }` is read as `for __at_x in 0..xs.len { let x = xs[__at_x]; .. }`, and a list that is more than a
-/// name gets one first: `{ let __in_x = xs[2..]; for .. }`.
+/// name gets one first: `{ let __in_x = xs[2..]; for .. }`. `for i, x in xs` has `i` in the place of `__at_x`.
+///
+/// `for x in move xs` takes the elements from the end of the list, so it turns the list around first:
+/// `{ let mut __of_x = xs; __of_x.reverse(); for __at_x in 0..__of_x.len { let x = __of_x.pop().unwrap(); .. } }`.
 pub const EACH_AT: &str = "__at_";
 pub const EACH_IN: &str = "__in_";
+pub const EACH_OF: &str = "__of_";
+
+const NO_TUPLES: &str = "there are no tuples: give each value a name of its own, or make a struct for them";
 
 /// The parts of a loop that was written as `for x in xs`.
 pub struct ForEach<'a> {
     pub lanes: Option<Span>,
+    pub index: Option<&'a str>,
+    pub is_mut: bool,
     pub var: &'a str,
+    pub takes: bool,
     pub list: &'a Expr,
     pub invariants: &'a [Contract],
     /// Its first statement is the `let` of `var`.
     pub body: &'a Block,
 }
 
-/// `xs[__at_x]`
+/// `xs[__at_x]`, or the `xs[i]` of `for i, x in xs`: nowhere else does an index stand before its list.
 pub fn is_loop_item(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Index(_, at) if matches!(&at.kind, ExprKind::Ident(n) if n.starts_with(EACH_AT)))
+    match &e.kind {
+        ExprKind::Index(list, at) => matches!(&at.kind, ExprKind::Ident(n) if n.starts_with(EACH_AT) || at.span.start < list.span.start),
+        _ => false,
+    }
+}
+
+/// The list in `__of_x.pop().unwrap()`.
+pub fn taken_from(e: &Expr) -> Option<&Expr> {
+    fn of<'a>(e: &'a Expr, name: &str) -> Option<&'a Expr> {
+        match &e.kind {
+            ExprKind::MethodCall { receiver, method, .. } if method == name => Some(receiver),
+            _ => None,
+        }
+    }
+    let list = of(of(e, "unwrap")?, "pop")?;
+    matches!(&list.kind, ExprKind::Ident(n) if n.starts_with(EACH_OF)).then_some(list)
 }
 
 pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
-    match st {
-        Stmt::ForRange { lanes, var, end, invariants, body, .. } => match &end.kind {
-            ExprKind::Field(list, _) => Some(ForEach { lanes: *lanes, var: var.strip_prefix(EACH_AT)?, list, invariants, body }),
+    fn parts(st: &Stmt, is_item: fn(&Expr) -> bool) -> Option<ForEach<'_>> {
+        let Stmt::ForRange { lanes, var: at, end: Expr { kind: ExprKind::Field(list, _), .. }, invariants, body, .. } = st else { return None };
+        match body.stmts.first()? {
+            Stmt::Let { is_mut, name, value, .. } if is_item(value) => {
+                let index = Some(at.as_str()).filter(|n| !n.starts_with(EACH_AT));
+                Some(ForEach { lanes: *lanes, index, is_mut: *is_mut, var: name, takes: false, list, invariants, body })
+            }
             _ => None,
-        },
-        Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) => match &b.stmts[..] {
-            [Stmt::Let { name, value, .. }, each] if name.starts_with(EACH_IN) => for_each(each).map(|e| ForEach { list: value, ..e }),
-            _ => None,
-        },
+        }
+    }
+    let Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) = st else { return parts(st, is_loop_item) };
+    match &b.stmts[..] {
+        [Stmt::Let { name, value, .. }, each] if name.starts_with(EACH_IN) => parts(each, is_loop_item).map(|e| ForEach { list: value, ..e }),
+        [Stmt::Let { name, value, .. }, _, each] if name.starts_with(EACH_OF) => parts(each, |e| taken_from(e).is_some()).map(|e| ForEach { list: value, takes: true, ..e }),
         _ => None,
     }
 }
 
-/// `xs`, `mesh.points`
-fn is_place(e: &Expr) -> bool {
+/// The name in front of `xs` or `mesh.points`. Any other list has none.
+fn place_name(e: &Expr) -> Option<&str> {
     match &e.kind {
-        ExprKind::Ident(_) => true,
-        ExprKind::Field(of, _) => is_place(of),
-        _ => false,
+        ExprKind::Ident(n) => Some(n),
+        ExprKind::Field(of, _) => place_name(of),
+        _ => None,
     }
 }
 
@@ -146,14 +175,24 @@ impl Parser {
     }
 
     fn expect(&mut self, kind: &TokenKind, expected_msg: &str) -> Span {
+        self.expect_unless(kind, expected_msg, &[])
+    }
+
+    /// With what to write instead of something that other languages have in this place.
+    fn expect_unless(&mut self, kind: &TokenKind, expected_msg: &str, habits: &[(TokenKind, &str)]) -> Span {
         if self.at(kind) {
             self.advance().span
         } else {
             let sp = self.peek().span;
             let msg = format!("expected {}, found {}", expected_msg, self.peek().kind.shown());
-            self.fail(Diagnostic::error("SYN001", msg, sp, format!("expected {}", expected_msg)));
+            let label = self.habit(habits).unwrap_or_else(|| format!("expected {}", expected_msg));
+            self.fail(Diagnostic::error("SYN001", msg, sp, label));
             sp
         }
+    }
+
+    fn habit(&self, habits: &[(TokenKind, &str)]) -> Option<String> {
+        habits.iter().find(|(k, _)| self.at(k)).map(|(_, label)| label.to_string())
     }
 
     fn contextual_ident_name(kind: &TokenKind) -> Option<&'static str> {
@@ -184,6 +223,10 @@ impl Parser {
     }
 
     fn expect_ident(&mut self) -> (String, Span) {
+        self.expect_ident_unless(&[])
+    }
+
+    fn expect_ident_unless(&mut self, habits: &[(TokenKind, &str)]) -> (String, Span) {
         match &self.peek().kind {
             TokenKind::Ident(s) => {
                 let name = s.clone();
@@ -197,7 +240,8 @@ impl Parser {
                 }
                 let sp = self.peek().span;
                 let msg = format!("expected a name, found {}", self.peek().kind.shown());
-                self.fail(Diagnostic::error("SYN002", msg, sp, "expected a name"));
+                let label = self.habit(habits).unwrap_or_else(|| "expected a name".to_string());
+                self.fail(Diagnostic::error("SYN002", msg, sp, label));
                 ("<err>".to_string(), sp)
             }
         }
@@ -907,7 +951,10 @@ impl Parser {
                 let label = "a parameter `xs: []f32` borrows as it is, and `mut xs: []f32` may be changed";
                 self.fail(Diagnostic::error("SYN002", format!("expected a type, found {}", tok.kind.shown()), tok.span, label));
             }
-            let (name, _) = self.expect_ident();
+            let (name, _) = self.expect_ident_unless(&[
+                (TokenKind::LParen, NO_TUPLES),
+                (TokenKind::Eq, "`let x = 3;` finds the type itself"),
+            ]);
             if self.at(&TokenKind::Lt) && name.starts_with(|c: char| c.is_ascii_uppercase()) {
                 let sp = self.peek().span;
                 self.fail(Diagnostic::error("SYN001", format!("the types of `{}` stand in square brackets", name), sp, format!("write `{}[T]`", name)));
@@ -964,11 +1011,24 @@ impl Parser {
             if begins_item(&self.peek().kind) && Self::contextual_ident_name(&self.peek().kind).is_none() {
                 let tok = self.peek().clone();
                 let msg = format!("expected `}}` before {}", tok.kind.shown());
-                self.fail(Diagnostic::error("SYN001", msg, tok.span, "this cannot stand in a block").with_secondary(start, "the block begins here"));
+                let label = match tok.kind {
+                    TokenKind::Const => "a `const` stands outside of functions; in here write `let`",
+                    TokenKind::Fn => "a function stands outside of other functions; a small one can be a closure, `let f = |x| x + 1;`",
+                    _ => "this cannot stand in a block",
+                };
+                self.fail(Diagnostic::error("SYN001", msg, tok.span, label).with_secondary(start, "the block begins here"));
                 break;
             }
+            self.other_statement();
             match &self.peek().kind {
                 TokenKind::Let => stmts.push(self.parse_let(false)),
+                TokenKind::Loop if self.peek_at(1).kind == TokenKind::LBrace => {
+                    self.wrong_word("loop", "while true");
+                    let at = self.advance().span;
+                    let body = self.parse_block();
+                    let span = at.merge(body.span);
+                    stmts.push(Stmt::While { cond: Expr { kind: ExprKind::Bool(true), span: at }, invariants: Vec::new(), decreases: Vec::new(), body, span });
+                }
                 TokenKind::Ident(s) if s == "ghost" && matches!(self.peek_at(1).kind, TokenKind::Let) => {
                     self.advance(); // consume contextual `ghost`
                     stmts.push(self.parse_let(true));
@@ -999,6 +1059,14 @@ impl Parser {
                     let sp = self.advance().span;
                     self.eat(&TokenKind::Semi);
                     stmts.push(Stmt::Cont(sp));
+                }
+                TokenKind::If if self.peek_at(1).kind == TokenKind::Let => {
+                    let expr = self.parse_if_let(false);
+                    if self.at(&TokenKind::RBrace) {
+                        tail = Some(Box::new(expr));
+                        break;
+                    }
+                    stmts.push(Stmt::Expr(expr));
                 }
                 TokenKind::If => {
                     let stmt = self.parse_if_stmt();
@@ -1050,16 +1118,126 @@ impl Parser {
         }
     }
 
+    /// A statement of another language: a word that means nothing here, with something behind it that can only follow
+    /// such a word.
+    fn other_statement(&mut self) {
+        let TokenKind::Ident(word) = &self.peek().kind else { return };
+        let word = word.clone();
+        let next = &self.peek_at(1).kind;
+        if !matches!(next, TokenKind::Ident(_) | TokenKind::LBrace | TokenKind::Mut | TokenKind::Int(_) | TokenKind::Str(_)) {
+            return;
+        }
+        let label = match word.as_str() {
+            "var" => "write `let mut`, or `let` if it never changes",
+            "elif" | "elsif" | "elseif" => "write `else if`",
+            "switch" | "when" => "write `match n { 1 => a(), 2 => b(), _ => c() }`",
+            "do" => "write `while true { .. if done { break; } }`",
+            "foreach" => "write `for x in xs { .. }`",
+            "try" if *next != TokenKind::LBrace => "a `?` behind the call hands an error on: `let x = f()?;`",
+            "try" => "an error is a value: hand it on with `f()?`, or look at it with `match f() { Ok(x) => .., Err(e) => .. }`",
+            "throw" | "raise" => "an error is a value: `ret err(\"why\");` in a function that gives a `T!str`",
+            "async" | "await" => "nothing is `async`: `let job = io.spawn(|| f(x));` starts a call beside this one, and `io.join(job)` waits for its value",
+            "static" => "a `const` stands outside of functions; what changes is a variable or a parameter",
+            "echo" | "print" => "write `io.println(text);` with the parameter `cap io: Io`",
+            "import" => "`use name;` stands at the top of the file",
+            _ => return,
+        };
+        let sp = self.peek().span;
+        self.fail(Diagnostic::error("SYN004", format!("there is no `{}`", word), sp, label));
+    }
+
+    /// `P = x` of `if let P = x`, as the first arm of a `match` that still needs its body.
+    fn parse_let_head(&mut self) -> (Pattern, Expr) {
+        self.expect(&TokenKind::Let, "`let`");
+        let pattern = self.parse_pattern();
+        self.expect(&TokenKind::Eq, "`=`");
+        let value = self.parse_expr(false);
+        if let ExprKind::Binary(BinOp::And | BinOp::Or, ..) = &value.kind {
+            let hint = "write the other condition as an `if` inside, or use `match`";
+            self.fail(Diagnostic::error("SYN001", "`let` has no `&&` or `||` beside it", value.span, hint));
+        }
+        (pattern, value)
+    }
+
+    fn two_arms(value: Expr, pattern: Pattern, body: Block, other: Block, form: ArmForm, span: Span) -> Expr {
+        let arm = |pattern, b: Block, form| MatchArm { pattern, span: b.span, body: Expr { span: b.span, kind: ExprKind::Block(b) }, form };
+        let arms = vec![arm(pattern, body, ArmForm::Arm), arm(Pattern::Wildcard, other, form)];
+        Expr { kind: ExprKind::Match { scrutinee: Box::new(value), arms }, span }
+    }
+
+    /// `if let P = x { a } else { b }` is `match x { P => { a } _ => { b } }`. Without a value it needs no `else`.
+    fn parse_if_let(&mut self, gives_value: bool) -> Expr {
+        let start = self.expect(&TokenKind::If, "`if`");
+        let (pattern, value) = self.parse_let_head();
+        let body = self.parse_block();
+        let other = if gives_value || self.at(&TokenKind::Else) {
+            self.expect(&TokenKind::Else, "`else` in if-expression");
+            match (&self.peek().kind, &self.peek_at(1).kind) {
+                (TokenKind::If, TokenKind::Let) => Self::only(self.parse_if_let(gives_value)),
+                (TokenKind::If, _) if gives_value => Self::only(self.parse_if_expr()),
+                (TokenKind::If, _) => {
+                    let nested = self.parse_if_stmt();
+                    let span = if let Stmt::If { span, .. } = &nested { *span } else { body.span };
+                    Block { stmts: vec![nested], tail: None, span }
+                }
+                _ => self.parse_block(),
+            }
+        } else {
+            Block { stmts: Vec::new(), tail: None, span: Self::end_of(body.span) }
+        };
+        let span = start.merge(other.span);
+        Self::two_arms(value, pattern, body, other, ArmForm::IfLet, span)
+    }
+
+    /// The place of something that is not in the text. No other expression has it.
+    fn end_of(span: Span) -> Span {
+        Span::new(span.end, span.end)
+    }
+
+    fn only(e: Expr) -> Block {
+        Block { span: e.span, stmts: Vec::new(), tail: Some(Box::new(e)) }
+    }
+
+    /// `let Some(x) = o else { ret 0; };` is `let x = match o { Some(x) => x, _ => { ret 0; } };`.
+    fn parse_let_else(&mut self, start: Span) -> Stmt {
+        let name_span = self.peek().span;
+        let pattern = self.parse_pattern();
+        let name = match &pattern {
+            Pattern::EnumVariant { bind: Some(name), .. } => name.clone(),
+            _ => {
+                let hint = "`if let`, or `match`";
+                self.fail(Diagnostic::error("SYN001", "this pattern gives no name to a value", name_span, hint));
+                "_".to_string()
+            }
+        };
+        self.expect(&TokenKind::Eq, "`=`");
+        let value = self.parse_expr(true);
+        self.expect(&TokenKind::Else, "`else { .. }`, because the pattern may not fit");
+        let other = self.parse_block();
+        let span = start.merge(other.span);
+        self.eat(&TokenKind::Semi);
+        let taken = Self::only(Expr { kind: ExprKind::Ident(name.clone()), span: name_span });
+        let value = Self::two_arms(value, pattern, taken, other, ArmForm::LetElse, span);
+        Stmt::Let { is_mut: false, is_ghost: false, name, name_span, ty: None, value, span }
+    }
+
     fn parse_let(&mut self, is_ghost: bool) -> Stmt {
         let start = self.expect(&TokenKind::Let, "`let`");
+        if !is_ghost && matches!((&self.peek().kind, &self.peek_at(1).kind), (TokenKind::Ident(_), TokenKind::LParen | TokenKind::ColonColon)) {
+            return self.parse_let_else(start);
+        }
         let is_mut = self.eat(&TokenKind::Mut);
-        let (name, name_span) = self.expect_ident();
+        let (name, name_span) = self.expect_ident_unless(&[(TokenKind::LParen, NO_TUPLES)]);
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type())
         } else {
             None
         };
-        self.expect(&TokenKind::Eq, "`=`");
+        self.expect_unless(&TokenKind::Eq, "`=`", &[
+            (TokenKind::Semi, "a variable has a value from the start: `let mut x: u32 = 0;`"),
+            (TokenKind::Comma, "one `let` for each name"),
+            (TokenKind::LBrace, "take the fields one by one: `let x = p.x;`"),
+        ]);
         let value = self.parse_expr(true);
         let end = value.span;
         self.eat(&TokenKind::Semi);
@@ -1080,7 +1258,11 @@ impl Parser {
         let then_blk = self.parse_block();
         let mut end = then_blk.span;
         let else_blk = if self.eat(&TokenKind::Else) {
-            if self.at(&TokenKind::If) {
+            if self.at(&TokenKind::If) && self.peek_at(1).kind == TokenKind::Let {
+                let b = Self::only(self.parse_if_let(false));
+                end = b.span;
+                Some(b)
+            } else if self.at(&TokenKind::If) {
                 let nested = self.parse_if_stmt();
                 let nspan = match &nested {
                     Stmt::If { span, .. } => *span,
@@ -1110,10 +1292,13 @@ impl Parser {
 
     /// `if a { x } else if b { y } else { z }` as a value: every branch gives one, so `else` is required.
     fn parse_if_expr(&mut self) -> Expr {
+        if self.peek_at(1).kind == TokenKind::Let {
+            return self.parse_if_let(true);
+        }
         let start = self.expect(&TokenKind::If, "`if`");
         let cond = self.parse_expr(false);
         let then_blk = self.parse_block();
-        self.expect(&TokenKind::Else, "`else` in if-expression");
+        self.expect_unless(&TokenKind::Else, "`else` in if-expression", &[(TokenKind::Semi, "an `if` that gives a value needs one for the other case too")]);
         let else_blk = if self.at(&TokenKind::If) {
             let nested = self.parse_if_expr();
             let span = nested.span;
@@ -1127,6 +1312,16 @@ impl Parser {
 
     fn parse_while(&mut self) -> Stmt {
         let start = self.expect(&TokenKind::While, "`while`");
+        if self.at(&TokenKind::Let) {
+            // `while let P = x { a }` is `while true { match x { P => { a } _ => { break; } } }`.
+            let (pattern, value) = self.parse_let_head();
+            let body = self.parse_block();
+            let span = start.merge(body.span);
+            let other = Block { stmts: vec![Stmt::Break(start)], tail: None, span: Self::end_of(body.span) };
+            let cond = Expr { kind: ExprKind::Bool(true), span: start };
+            let body = Self::only(Self::two_arms(value, pattern, body, other, ArmForm::WhileLet, span));
+            return Stmt::While { cond, invariants: Vec::new(), decreases: Vec::new(), body, span };
+        }
         let cond = self.parse_expr(false);
         let mut invariants = Vec::new();
         let mut decreases = Vec::new();
@@ -1178,14 +1373,52 @@ impl Parser {
 
     fn parse_for(&mut self, lanes: Option<Span>) -> Stmt {
         let start = self.expect(&TokenKind::For, "`for`");
-        if self.at(&TokenKind::Mut) {
-            let hint = "leave `mut` out. To change the list, go over its indexes: `for i in 0..xs.len { xs[i] = .. }`";
-            self.fail(Diagnostic::error("SYN001", "the variable of a `for` loop cannot be `mut`", self.peek().span, hint));
+        if self.at(&TokenKind::LParen) {
+            let hint = "the index and the element stand without brackets: `for i, x in xs { .. }`";
+            self.fail(Diagnostic::error("SYN001", "expected a name, found `(`", self.peek().span, hint));
         }
-        let (var, var_span) = self.expect_ident();
+        let place_of = |p: &mut Self, word: TokenKind| p.at(&word).then(|| p.advance().span);
+        let no_mut = |p: &mut Self, at: Span| {
+            let hint = "leave `mut` out. To change the list, go over its indexes: `for i in 0..xs.len { xs[i] = .. }`";
+            p.fail(Diagnostic::error("SYN001", "the variable of a `for` loop cannot be `mut`", at, hint));
+        };
+        let mut is_mut = place_of(self, TokenKind::Mut);
+        let (mut var, mut var_span) = self.expect_ident();
+        let mut index = None;
+        if self.eat(&TokenKind::Comma) {
+            if let Some(at) = is_mut {
+                no_mut(self, at);
+            }
+            index = Some((var, var_span));
+            is_mut = place_of(self, TokenKind::Mut);
+            (var, var_span) = self.expect_ident();
+        }
         let in_span = self.expect(&TokenKind::In, "`in`");
+        let taken = place_of(self, TokenKind::Move);
         let first = self.parse_expr(false);
         let each = matches!(self.peek().kind, TokenKind::LBrace | TokenKind::Inv);
+        let numbers = matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq);
+        if let (Some(at), None) = (is_mut, taken) {
+            no_mut(self, at);
+        }
+        if let Some((name, at)) = &index {
+            let wrong = if numbers {
+                Some(("numbers have no index", "`for i in 0..n { .. }`, or a list: `for i, x in xs { .. }`"))
+            } else if name == "_" {
+                Some(("an index without a name", "leave it out: `for x in xs { .. }`"))
+            } else if *name == var || (taken.is_none() && place_name(&first) == Some(name.as_str())) {
+                Some(("the index needs a name of its own", "`for i, x in xs { .. }`"))
+            } else {
+                None
+            };
+            if let Some((message, hint)) = wrong {
+                self.fail(Diagnostic::error("SYN001", message, *at, hint));
+            }
+        }
+        if let (Some(at), true) = (taken, numbers || lanes.is_some()) {
+            let message = if numbers { "numbers are not in a list" } else { "a loop with `@lanes` only reads its list" };
+            self.fail(Diagnostic::error("SYN001", message, at, "leave `move` out"));
+        }
         let inclusive = self.eat(&TokenKind::DotDotEq);
         if !inclusive && !each {
             self.expect(&TokenKind::DotDot, "`..`, as in `for i in 0..n`, or `{`, as in `for x in xs {`");
@@ -1205,17 +1438,29 @@ impl Parser {
             // Every part gets a place of its own in the text: later stages find the type of a value by it.
             let whole = first.span;
             let name = |n: String, span| Expr { kind: ExprKind::Ident(n), span };
-            let (list, bind) = if is_place(&first) {
-                (first, None)
+            let bind = |is_mut, name: String, name_span, value: Expr, span| Stmt::Let { is_mut, is_ghost: false, name, name_span, ty: None, value, span };
+            let mut before = Vec::new();
+            let (at, at_span) = index.unwrap_or_else(|| (format!("{}{}", EACH_AT, var), in_span));
+            let (list, item) = if let Some(by) = taken {
+                let of = format!("{}{}", EACH_OF, var);
+                let part = |from, to| Span::new(by.start + from, by.start + to);
+                let list = |span| name(of.clone(), span);
+                let call = |of: Expr, method: &str, span| Expr { kind: ExprKind::MethodCall { receiver: Box::new(of), method: method.into(), args: Vec::new() }, span };
+                before.push(bind(true, of.clone(), by, first, by.merge(whole)));
+                before.push(Stmt::Expr(call(list(part(0, 1)), "reverse", part(0, 2))));
+                (list(part(0, 3)), call(call(list(part(1, 2)), "pop", part(1, 3)), "unwrap", part(1, 4)))
             } else {
-                let of = format!("{}{}", EACH_IN, var);
-                let bind = Stmt::Let { is_mut: false, is_ghost: false, name: of.clone(), name_span: in_span, ty: None, value: first, span: in_span.merge(whole) };
-                (name(of, Span::new(in_span.start, in_span.start + 1)), Some(bind))
+                let list = if place_name(&first).is_some() {
+                    first
+                } else {
+                    let of = format!("{}{}", EACH_IN, var);
+                    before.push(bind(false, of.clone(), in_span, first, in_span.merge(whole)));
+                    name(of, Span::new(in_span.start, in_span.start + 1))
+                };
+                let index = Box::new(name(at.clone(), at_span));
+                (list.clone(), Expr { kind: ExprKind::Index(Box::new(list), index), span: in_span.merge(whole) })
             };
-            let at = format!("{}{}", EACH_AT, var);
-            let item = Expr { kind: ExprKind::Index(Box::new(list.clone()), Box::new(name(at.clone(), in_span))), span: in_span.merge(whole) };
-            let first_line = Stmt::Let { is_mut: false, is_ghost: false, name: var, name_span: var_span, ty: None, value: item, span: var_span.merge(whole) };
-            body.stmts.insert(0, first_line);
+            body.stmts.insert(0, bind(is_mut.is_some(), var, var_span, item, var_span.merge(whole)));
             let each = Stmt::ForRange {
                 lanes,
                 var: at,
@@ -1226,10 +1471,11 @@ impl Parser {
                 body,
                 span,
             };
-            return match bind {
-                None => each,
-                Some(bind) => Stmt::Expr(Expr { kind: ExprKind::Block(Block { stmts: vec![bind, each], tail: None, span }), span }),
-            };
+            if before.is_empty() {
+                return each;
+            }
+            before.push(each);
+            return Stmt::Expr(Expr { kind: ExprKind::Block(Block { stmts: before, tail: None, span }), span });
         };
         Stmt::ForRange { lanes, var, start: first, end, inclusive, invariants, body, span }
     }
@@ -1325,6 +1571,20 @@ impl Parser {
     /// What follows the first part of an expression.
     fn parse_rest(&mut self, mut lhs: Expr, min_bp: u8, allow_struct: bool) -> Expr {
         loop {
+            if let TokenKind::Ident(w) = &self.peek().kind {
+                let next = &self.peek_at(1).kind;
+                let sign = match w.as_str() {
+                    "and" => "&&",
+                    "or" => "||",
+                    _ => break,
+                };
+                if !matches!(next, TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::Str(_) | TokenKind::Bang | TokenKind::True | TokenKind::False) {
+                    break;
+                }
+                let (word, sp) = (w.clone(), self.peek().span);
+                self.fail(Diagnostic::error("SYN004", format!("`{}` is written `{}`", word, sign), sp, format!("write `{}`", sign))
+                    .with_suggestion(format!("write `{}`", sign), Applicability::MachineApplicable, sp, sign));
+            }
             // Postfix operators: call, field/method, index, cast `as`, try `?`
             if self.at(&TokenKind::LParen) {
                 let args = self.parse_call_args();
@@ -1340,6 +1600,10 @@ impl Parser {
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
+                if let TokenKind::Int(_) = self.peek().kind {
+                    let sp = self.peek().span;
+                    self.fail(Diagnostic::error("SYN002", format!("expected a name, found {}", self.peek().kind.shown()), sp, NO_TUPLES));
+                }
                 let (name, nsp) = self.expect_ident();
                 if self.at(&TokenKind::LParen) {
                     let args = self.parse_call_args();
@@ -1468,6 +1732,7 @@ impl Parser {
         match tok.kind {
             TokenKind::Int(v) => {
                 self.advance();
+                self.no_suffix(tok.span);
                 Expr {
                     kind: ExprKind::Int(v),
                     span: tok.span,
@@ -1475,6 +1740,7 @@ impl Parser {
             }
             TokenKind::Float(v) => {
                 self.advance();
+                self.no_suffix(tok.span);
                 Expr {
                     kind: ExprKind::Float(v),
                     span: tok.span,
@@ -1501,6 +1767,12 @@ impl Parser {
                     span: tok.span,
                 }
             }
+            // A number that says its type. Both parts have the same place, which no written `as` has.
+            TokenKind::Byte(b) => {
+                self.advance();
+                let number = Expr { kind: ExprKind::Int(b.into()), span: tok.span };
+                Expr { kind: ExprKind::Cast(Box::new(number), TypeExpr::Named("u8".to_string(), Vec::new())), span: tok.span }
+            }
             TokenKind::Minus => {
                 self.advance();
                 let rhs = self.parse_bp(22, allow_struct);
@@ -1522,7 +1794,8 @@ impl Parser {
             TokenKind::LParen => {
                 self.advance();
                 let inner = self.parse_expr(true);
-                let end = self.expect(&TokenKind::RParen, "`)`");
+                let range = "a range has no brackets and no methods. To count down: `for i in 0..n { let k = n - 1 - i; .. }`";
+                let end = self.expect_unless(&TokenKind::RParen, "`)`", &[(TokenKind::Comma, NO_TUPLES), (TokenKind::DotDot, range), (TokenKind::DotDotEq, range)]);
                 Expr {
                     kind: inner.kind,
                     span: tok.span.merge(end),
@@ -1590,13 +1863,17 @@ impl Parser {
                 self.advance();
                 let mut params = Vec::new();
                 while !self.at(&TokenKind::Pipe) && !self.at(&TokenKind::Eof) {
-                    let (pname, _) = self.expect_ident();
+                    let (pname, _) = self.expect_ident_unless(&[
+                        (TokenKind::LParen, "two values stand without brackets: `|i, x| ..`"),
+                        (TokenKind::Amp, "a closure gets the value itself: `|x| ..`"),
+                        (TokenKind::Mut, "a parameter of a closure only reads: `|x| { let mut own = x; .. }`"),
+                    ]);
                     params.push(pname);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
                 }
-                self.expect(&TokenKind::Pipe, "`|`");
+                self.expect_unless(&TokenKind::Pipe, "`|`", &[(TokenKind::Colon, "the parameters of a closure have no types: `|x| ..`")]);
                 let body = if self.at(&TokenKind::LBrace) {
                     let blk = self.parse_block();
                     let sp = blk.span;
@@ -1650,14 +1927,22 @@ impl Parser {
                 let mut span = tok.span;
                 let bang = self.peek().span;
                 if self.at(&TokenKind::Bang) && bang.start == span.end && matches!(self.peek_at(1).kind, TokenKind::LParen | TokenKind::LBracket) {
-                    let label = if name == "vec" { "a list is `[1, 2, 3]`, and `vec_filled(0.0, n)` has `n` equal values" } else { "remove the `!`" };
+                    let label = match name.as_str() {
+                        "vec" => "a list is `[1, 2, 3]`, and `vec_filled(0.0, n)` has `n` equal values",
+                        "format" => "write `f\"{a} and {b}\"`, or `a + \" and \" + b`",
+                        "println" | "print" | "eprintln" | "eprint" => "write `io.println(text)` with the parameter `cap io: Io`, or `println(x)` for a look at a value",
+                        "assert_eq" => "write `assert(a == b, \"why\")`",
+                        "assert_ne" => "write `assert(a != b, \"why\")`",
+                        "panic" | "todo" | "unreachable" | "unimplemented" => "write `assert(false, \"why\")` to stop, or give a `T!str` and `ret err(\"why\")`",
+                        _ => "remove the `!`",
+                    };
                     self.fail(Diagnostic::error("SYN004", format!("there are no macros, so no `{}!`", name), span.merge(bang), label));
                 }
                 // Check for path `A::B`
                 if self.at(&TokenKind::ColonColon) {
                     let mut segs = vec![name];
                     while self.eat(&TokenKind::ColonColon) {
-                        let (seg, sp) = self.expect_ident();
+                        let (seg, sp) = self.expect_ident_unless(&[(TokenKind::Lt, "no types stand here, the use tells them: `let v: Vec[u32] = Vec::new();`")]);
                         segs.push(seg);
                         span = span.merge(sp);
                     }
@@ -1718,8 +2003,19 @@ impl Parser {
             _ => {
                 let label = match tok.kind {
                     TokenKind::Amp | TokenKind::AndAnd => "there is no `&`: pass `xs` as it is, or `mut xs` if the function changes it",
+                    TokenKind::Star if self.is_behind(TokenKind::Star, tok.span) => "a power is `n.pow(2)`, of a float `x.powi(2)` or `x.powf(0.5)`",
                     TokenKind::Star => "there is nothing to dereference: use the name as it is",
                     TokenKind::DotDot => "a range stands in `for i in 0..n` and `xs[a..b]` only",
+                    TokenKind::Plus if self.is_behind(TokenKind::Plus, tok.span) => "write `n += 1;`",
+                    TokenKind::Semi if self.is_behind(TokenKind::Minus, tok.span) && self.pos > 1 && self.tokens[self.pos - 2].kind == TokenKind::Minus => {
+                        "write `n -= 1;`"
+                    }
+                    TokenKind::Colon if self.peek_at(1).kind == TokenKind::Eq => "a new variable is `let x = 3;`",
+                    TokenKind::Colon => "to choose between two values: `if c { a } else { b }`",
+                    TokenKind::Fn => "a closure is `|x| x + 1`; `fn` begins a function of its own, outside of this one",
+                    TokenKind::Let => "write the other condition as an `if` inside, or use `match`",
+                    TokenKind::Unsafe => "no code is `unsafe` here",
+                    TokenKind::Use => "`use name;` stands at the top of the file",
                     _ => "a value is missing here",
                 };
                 self.fail(Diagnostic::error("SYN004", format!("expected a value, found {}", tok.kind.shown()), tok.span, label));
@@ -1729,6 +2025,29 @@ impl Parser {
                 }
             }
         }
+    }
+
+    fn is_behind(&self, kind: TokenKind, span: Span) -> bool {
+        self.pos.checked_sub(1).is_some_and(|i| self.tokens[i].kind == kind && self.tokens[i].span.end == span.start)
+    }
+
+    /// `3u8` and `0b11` would be read as two values.
+    fn no_suffix(&mut self, number: Span) {
+        let TokenKind::Ident(word) = &self.peek().kind else { return };
+        let at = self.peek().span;
+        if at.start != number.end {
+            return;
+        }
+        let (message, label) = if number.end - number.start == 1 && word.starts_with(['b', 'o']) {
+            ("a number is decimal or begins with `0x`".to_string(), "write `0xff`".to_string())
+        } else {
+            let label = match word.strip_prefix(['u', 'i', 'f']) {
+                Some("8" | "16" | "32" | "64" | "size") => format!("write `3 as {0}`, or the type at the name: `let x: {0} = 3;`", word),
+                _ => "leave it out: `3` is any number, and `3.0` a float".to_string(),
+            };
+            (format!("a number has no `{}` at its end", word), label)
+        };
+        self.fail(Diagnostic::error("SYN004", message, at, label));
     }
 
     fn parse_slice_arg(&mut self) -> SliceArg {
@@ -1850,7 +2169,13 @@ impl Parser {
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
             let astart = self.peek().span;
             let pattern = self.parse_pattern();
-            self.expect(&TokenKind::FatArrow, "`=>`");
+            let range = "a pattern is one value: `_ => if n <= 5 { .. } else { .. }`";
+            self.expect_unless(&TokenKind::FatArrow, "`=>`", &[
+                (TokenKind::Pipe, "an arm has one pattern: `1 => f(), 2 => f(),`"),
+                (TokenKind::DotDot, range),
+                (TokenKind::DotDotEq, range),
+                (TokenKind::If, "a condition stands inside of the arm: `n => if n > 3 { .. } else { .. }`"),
+            ]);
             let body = self.parse_statement_expr();
             let aend = body.span;
             self.eat(&TokenKind::Comma);
@@ -1858,6 +2183,7 @@ impl Parser {
                 pattern,
                 body,
                 span: astart.merge(aend),
+                form: ArmForm::Arm,
             });
         }
         let end = self.expect(&TokenKind::RBrace, "`}`");
@@ -1868,6 +2194,27 @@ impl Parser {
             },
             span: start.merge(end),
         }
+    }
+
+    /// The `x)` of `Some(x)`.
+    fn parse_content_name(&mut self) -> String {
+        const ONE_STEP: &str = "a pattern goes one step deep: `Some(r) => match r { Ok(x) => .., Err(e) => .. }`";
+        const NO_VALUE: &str = "a name stands here: `Some(n) => if n == 3 { .. } else { .. }`";
+        if let TokenKind::Int(_) | TokenKind::Str(_) | TokenKind::Byte(_) | TokenKind::True | TokenKind::False | TokenKind::Minus = self.peek().kind {
+            let tok = self.peek().clone();
+            self.fail(Diagnostic::error("SYN002", format!("expected a name, found {}", tok.kind.shown()), tok.span, NO_VALUE));
+        }
+        let (name, _) = self.expect_ident_unless(&[
+            (TokenKind::Mut, "the name only reads: write `let mut own = x;` first in the arm"),
+            (TokenKind::LParen, NO_TUPLES),
+        ]);
+        self.expect_unless(&TokenKind::RParen, "`)`", &[
+            (TokenKind::LParen, ONE_STEP),
+            (TokenKind::ColonColon, ONE_STEP),
+            (TokenKind::LBrace, "a pattern gives the whole value: `Some(p) => f(p.x, p.y)`"),
+            (TokenKind::Comma, "a variant holds one value: put several into a struct"),
+        ]);
+        name
     }
 
     fn parse_pattern(&mut self) -> Pattern {
@@ -1884,14 +2231,13 @@ impl Parser {
             TokenKind::True => Pattern::Bool(true),
             TokenKind::False => Pattern::Bool(false),
             TokenKind::Str(s) => Pattern::Str(s),
+            TokenKind::Byte(b) => Pattern::Byte(b),
             TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
             TokenKind::Ident(name) => {
                 if self.eat(&TokenKind::ColonColon) {
                     let (variant, _) = self.expect_ident();
                     let bind = if self.eat(&TokenKind::LParen) {
-                        let (b, _) = self.expect_ident();
-                        self.expect(&TokenKind::RParen, "`)`");
-                        Some(b)
+                        Some(self.parse_content_name())
                     } else {
                         None
                     };
@@ -1901,12 +2247,10 @@ impl Parser {
                         bind,
                     }
                 } else if self.eat(&TokenKind::LParen) {
-                    let (b, _) = self.expect_ident();
-                    self.expect(&TokenKind::RParen, "`)`");
                     Pattern::EnumVariant {
                         enum_name: None,
                         variant: name,
-                        bind: Some(b),
+                        bind: Some(self.parse_content_name()),
                     }
                 } else {
                     Pattern::Ident(name)
@@ -1914,7 +2258,7 @@ impl Parser {
             }
             other => {
                 let msg = format!("expected a pattern, found {}", other.shown());
-                self.fail(Diagnostic::error("SYN002", msg, tok.span, "a number, text, `true`, `false`, a variant, a name or `_`"));
+                self.fail(Diagnostic::error("SYN002", msg, tok.span, "a number, a byte, text, `true`, `false`, a variant, a name or `_`"));
                 Pattern::Wildcard
             }
         }
@@ -2018,6 +2362,37 @@ mod tests {
     }
 
     #[test]
+    fn the_index_beside_the_element_is_the_loop_over_the_indexes() {
+        let read = |body: &str| {
+            let (prog, errors) = parse(lex(&format!("fn f(xs: []u32, mut out: []u32) {{ {} }}", body)).0);
+            assert!(errors.is_empty(), "{}", errors[0].message);
+            tree(&prog)
+        };
+        assert_eq!(read("for i, x in xs { out[i] = x; }"), read("for i in 0..xs.len { let x = xs[i]; out[i] = x; }"));
+    }
+
+    #[test]
+    fn a_loop_that_takes_a_list_goes_from_its_first_element_to_the_last() {
+        let read = |body: &str| {
+            let (prog, errors) = parse(lex(&format!("fn f(move xs: Vec[str]) {{ {} ret; }}", body)).0);
+            assert!(errors.is_empty(), "{}", errors[0].message);
+            tree(&prog)
+        };
+        let by_hand = "{ let mut __of_x = xs; __of_x.reverse(); for i in 0..__of_x.len { let mut x = __of_x.pop().unwrap(); g(move x); } }";
+        assert_eq!(read("for i, mut x in move xs { g(move x); }"), read(by_hand));
+    }
+
+    #[test]
+    fn a_byte_stays_a_byte() {
+        for body in ["(97) as u8", "b'a'", "b'\\''", "b'\"'", "b'\\x07'", "-b'a'", "b'\\n'.max(b' ')", "match x{b'\\0'=>1,_=>b'z'}", "b'9'-b'0' as u8"] {
+            let src = format!("fn f(x:u8)u8{{ret {}}}", body);
+            let (prog, errors) = parse(lex(&src).0);
+            assert!(errors.is_empty(), "{}", errors[0].message);
+            assert_eq!(format_source(&prog, &src, FmtMode::Compact), src.replace("(97)", "97"));
+        }
+    }
+
+    #[test]
     fn the_human_form_keeps_comments_and_empty_lines() {
         let src = "// what it is\nmod a; // name\n\n// first\n// second\n\n@total\nfn f(x: u32) u32 { // why\n  let y = (x + 1) as u8; // small\n\n\n  // then\n  if y > 3 { ret -(x - 1).max(2); /* early */ }\n  g(x);\n  ret match x { 0 => 1, /* odd */ 1 => 2, _ => 3 };\n  // last\n}\n// end\n";
         let want = "// what it is\nmod a; // name\n\n// first\n// second\n\n@total\nfn f(x: u32) u32 { // why\n  let y = (x + 1) as u8; // small\n\n  // then\n  if y > 3 {\n    ret -(x - 1).max(2); /* early */\n  }\n  g(x);\n  ret match x {\n    0 => 1, /* odd */\n    1 => 2,\n    _ => 3,\n  };\n  // last\n}\n// end\n";
@@ -2073,6 +2448,37 @@ mod tests {
             ("fn f() { @lanes while g() { } }", "SYN001", "expected a `for` loop after `@lanes`, found `while`", lanes),
             ("fn f(xs: []f32) { @simd for x in xs { } }", "SYN001", "a loop has no attribute `@simd`", lanes),
             ("fn f() { g(); @total fn h() { }", "SYN001", "expected `}` before `@`", "this cannot stand in a block"),
+            // Habits from other languages.
+            ("fn f() { let a = [0u8; 4]; }", "SYN004", "a number has no `u8` at its end", "write `3 as u8`, or the type at the name: `let x: u8 = 3;`"),
+            ("fn f() { let a = 1.5f; }", "SYN004", "a number has no `f` at its end", "leave it out: `3` is any number, and `3.0` a float"),
+            ("fn f() { let a = 0b11; }", "SYN004", "a number is decimal or begins with `0x`", "write `0xff`"),
+            ("fn f() { let (a, b) = g(); }", "SYN002", "expected a name, found `(`", NO_TUPLES),
+            ("fn f() { let a = (1, 2); }", "SYN001", "expected `)`, found `,`", NO_TUPLES),
+            ("fn f() (u32, u32) { }", "SYN002", "expected a name, found `(`", NO_TUPLES),
+            ("fn f() { let a = b.0; }", "SYN002", "expected a name, found `0`", NO_TUPLES),
+            ("fn f() { let P { a, b } = p; }", "SYN001", "expected `=`, found `{`", "take the fields one by one: `let x = p.x;`"),
+            ("fn f() { let x: u32; }", "SYN001", "expected `=`, found `;`", "a variable has a value from the start: `let mut x: u32 = 0;`"),
+            ("fn f() { x := 3; }", "SYN004", "expected a value, found `:`", "a new variable is `let x = 3;`"),
+            ("fn f() { let a = c ? 1 : 2; }", "SYN004", "expected a value, found `:`", "to choose between two values: `if c { a } else { b }`"),
+            ("fn f() { let a = if c { 1 }; }", "SYN001", "expected `else` in if-expression, found `;`", "an `if` that gives a value needs one for the other case too"),
+            ("fn f() { n++; }", "SYN004", "expected a value, found `+`", "write `n += 1;`"),
+            ("fn f() { n--; }", "SYN004", "expected a value, found `;`", "write `n -= 1;`"),
+            ("fn f() { let a = n ** 2; }", "SYN004", "expected a value, found `*`", "a power is `n.pow(2)`, of a float `x.powi(2)` or `x.powf(0.5)`"),
+            ("fn f() { let a = b and c; }", "SYN004", "`and` is written `&&`", "write `&&`"),
+            ("fn f() { switch n { } }", "SYN004", "there is no `switch`", "write `match n { 1 => a(), 2 => b(), _ => c() }`"),
+            ("fn f() { try g(); }", "SYN004", "there is no `try`", "a `?` behind the call hands an error on: `let x = f()?;`"),
+            ("fn f() { loop { break; } }", "SYN004", "`loop` is written `while true`", "write `while true`"),
+            ("fn f() { let g = |x: u32| x; }", "SYN001", "expected `|`, found `:`", "the parameters of a closure have no types: `|x| ..`"),
+            ("fn f() { let g = xs.iter().map(|(i, x)| x); }", "SYN002", "expected a name, found `(`", "two values stand without brackets: `|i, x| ..`"),
+            ("fn f() { let v = Vec::<u32>::new(); }", "SYN002", "expected a name, found `<`", "no types stand here, the use tells them: `let v: Vec[u32] = Vec::new();`"),
+            ("fn f() { for i in (0..n).rev() { } }", "SYN001", "expected `)`, found `..`", "a range has no brackets and no methods. To count down: `for i in 0..n { let k = n - 1 - i; .. }`"),
+            ("fn f() { match n { 1 | 2 => 3, _ => 0 }; }", "SYN001", "expected `=>`, found `|`", "an arm has one pattern: `1 => f(), 2 => f(),`"),
+            ("fn f() { match n { 1..=5 => 3, _ => 0 }; }", "SYN001", "expected `=>`, found `..=`", "a pattern is one value: `_ => if n <= 5 { .. } else { .. }`"),
+            ("fn f() { match n { x if x > 3 => 1, _ => 0 }; }", "SYN001", "expected `=>`, found `if`", "a condition stands inside of the arm: `n => if n > 3 { .. } else { .. }`"),
+            ("fn f() { if let Some(Ok(x)) = o { } }", "SYN001", "expected `)`, found `(`", "a pattern goes one step deep: `Some(r) => match r { Ok(x) => .., Err(e) => .. }`"),
+            ("fn f() { match o { Some(3) => 1, _ => 0 }; }", "SYN002", "expected a name, found `3`", "a name stands here: `Some(n) => if n == 3 { .. } else { .. }`"),
+            ("fn f() { const N: u32 = 3; }", "SYN001", "expected `}` before `const`", "a `const` stands outside of functions; in here write `let`"),
+            ("fn f() { let a = format!(\"{}\", n); }", "SYN004", "there are no macros, so no `format!`", "write `f\"{a} and {b}\"`, or `a + \" and \" + b`"),
         ] {
             let (_, errors) = parse(lex(src).0);
             let e = &errors[0];

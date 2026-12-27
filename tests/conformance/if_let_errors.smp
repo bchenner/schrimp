@@ -1,0 +1,11 @@
+mod if_let_errors;
+// What `if let`, `while let` and `let .. else` cannot do.
+
+fn half(x: i32) i32? { ret if x % 2 == 0 { some(x / 2) } else { None }; }
+
+pub fn goes_on(x: i32) i32 { let Some(h) = half(x) else { }; ret h; } //! TYP001 the block has no value
+pub fn another_type(x: i32) i32 { let r = if let Some(h) = half(x) { h } else { "none" }; ret r; } //! TYP001 found `str`
+pub fn no_option(x: i32) i32 { if let Some(h) = x { ret h; } ret 0; } //! TYP001 a `Option` pattern on a value of type `i32`
+pub fn only_inside(x: i32) i32 { if let Some(h) = half(x) { consume(h); } ret h; } //! NAM001 undefined variable `h`
+pub fn only_borrowed(o: str?) usize { let Some(s) = o else { ret 0; }; ret s.len; } //! OWN007 write `copy(..)` around that value
+pub fn gone_after(move o: str?) usize { let Some(s) = o else { ret 0; }; let t = s; ret s.len + t.len; } //! OWN002 use of moved value `s`

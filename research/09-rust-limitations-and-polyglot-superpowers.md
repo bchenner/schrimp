@@ -97,20 +97,20 @@ No language gets a free lunch. Schrimp must explicitly accept five physical engi
 
 ## 4. Verified References & Post-Mortems
 1. LogLog Games, *"Leaving Rust gamedev after 3 years"* (2024): https://loglog.games/blog/leaving-rust-gamedev/
-2. Raph Levien, *"Towards a unified theory of reactive UI"* (2019): https://raphlinus.github.io/ui/2019/11/22/reactive-ui.html
-3. Raph Levien, *"Xilem: an architecture for UI in Rust"* (2022): https://raphlinus.github.io/rust/gui/2022/05/07/xilem.html
+2. Raph Levien, *"Towards a unified theory of reactive UI"* (2019): https://raphlinus.github.io/ui/druid/2019/11/22/reactive-ui.html
+3. Raph Levien, *"Xilem: an architecture for UI in Rust"* (2022): https://raphlinus.github.io/rust/gui/2022/05/07/ui-architecture.html
 4. Iced GUI Library (Elm Architecture in Rust, foundation of System76 `libcosmic`): https://iced.rs/
 5. Alexis Beingessner, *"Learning Rust With Entirely Too Many Linked Lists"*: https://rust-unofficial.github.io/too-many-lists/
 6. Rust Survey Team, *"2024 State of Rust Survey Results"* (Feb 2025): https://blog.rust-lang.org/2025/02/13/2024-State-Of-Rust-Survey-results/
 7. Rust Survey Team, *"2025 State of Rust Survey Results"* (Mar 2026): https://blog.rust-lang.org/2026/03/02/2025-State-Of-Rust-Survey-results/
-8. Inside Rust Blog, *"Using `rustc_codegen_cranelift` for debug builds"*: https://blog.rust-lang.org/inside-rust/2020/11/15/Cranelift.html
-9. Dioxus Labs, *"Dioxus 0.7 Release & Subsecond Hotpatching"*: https://dioxuslabs.com/blog/dioxus-07/ & https://docs.rs/subsecond/
+8. Inside Rust Blog, *"Using `rustc_codegen_cranelift` for debug builds"*: https://blog.rust-lang.org/inside-rust/2020/11/15/Using-rustc_codegen_cranelift/
+9. Dioxus Labs, *"Dioxus 0.7 Release & Subsecond Hotpatching"*: https://dioxuslabs.com/blog/release-070/ & https://docs.rs/subsecond/
 10. Vite Documentation, *"Hot Module Replacement (HMR) Architecture"*: https://vite.dev/guide/api-hmr
 11. Aria Beingessner, *"C Isn't A Programming Language Anymore"* (2022): https://faultlore.com/blah/c-isnt-a-language/
-12. Zed Engineering Blog, *"Life of a Zed Extension: Rust, WIT, Wasm"*: https://zed.dev/blog/life-of-a-zed-extension-rust-wit-wasm
-13. Zed Engineering Blog, *"Extensible Language Support in Zed (Part 1)"*: https://zed.dev/blog/extensible-language-support-in-zed-part-1
+12. Zed Engineering Blog, *"Life of a Zed Extension: Rust, WIT, Wasm"*: https://zed.dev/blog/zed-decoded-extensions
+13. Zed Engineering Blog, *"Extensible Language Support in Zed (Part 1)"*: https://zed.dev/blog/language-extensions-part-1
 14. withoutboats, *"Why Async Rust?"* (2023): https://without.boats/blog/why-async-rust/
-15. Aleksey Klabukin (matklad), *"Error ABI"* (2025): https://matklad.github.io/2025/11/09/error-abi.html
+15. Aleksey Klabukin (matklad), *"Error ABI"* (2025): https://matklad.github.io/2025/11/09/error-ABI.html
 16. Modular Rust Browser Engines: Blitz (https://blitz.is/) & Servo (https://servo.org/)
 17. Microsoft Learn, *".NET Native AOT Deployment Overview"*: https://learn.microsoft.com/dotnet/core/deploying/native-aot/
 18. Swift.org Blog, *"ABI Stability and More"* (Swift 5): https://swift.org/blog/abi-stability-and-more/

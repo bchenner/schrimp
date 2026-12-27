@@ -17,7 +17,8 @@
 - [x] **Outline-first `declare` spec skeletons** for multi-agent planning (`--outline` mode + `DEC001–008`) *(verified in v0.5 Wave 1)*
 - [x] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** with reverse byte-order surgical patching, FNV-1a staleness guard & `TST001–002` *(verified in v0.5 Wave 1)*
 - [x] **Pure sandboxed `comptime`** (fuel-bounded interpreter, zero I/O, `CMP001–006`, `sizeof`/`alignof`): integers and `f32` behave as at run time, and constants can be tables (`const T: []u32 = table();`) *(tests/conformance/comptime_tables.smp, comptime_numbers.smp, comptime_rejected.smp; random calls in scripts/fuzz-release-diff.mjs)*
-- [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with lossless JSON round-trip & `GPU005` POD guard *(verified in v0.5 Wave 1)*
+- [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with `GPU005` POD guard *(v0.5 Wave 1)*. The JSON of that wave was called lossless and was not: letters outside of ASCII, nested values and numbers like `1e5` came out wrong, and broken texts were taken.
+- [x] **JSON after RFC 8259** for `JsonVal`, structs, lists and maps *(round 13)*: the values, the order of the names in a `JsonVal`, whole numbers of 64 bits and the bits of floats stay the same (`tests/conformance/json_*.smp`, `scripts/fuzz-json.mjs` against Node). Not kept: spaces, the spelling of numbers and escapes, and where the fields of a `..rest` stood.
 - [x] **Zero-copy multidimensional stride slicing (`a[1..5, ::2]`, `[::-1]`)** & broadcasting (`StridedView1`/`StridedView2`, `SLC001–003`) *(verified in v0.5 Wave 1)*
 - [x] **XGrammar 2 / Semantics- & Type-Aware Token Pruning (`schrimp query grammar --ebnf --tag-dispatch --cursor=N`)** pruning out-of-scope & capability-blocked symbols *(verified in v0.5 Wave 1)*
 
@@ -28,7 +29,14 @@
 - [x] **Move invalidation (`OWN002`)** & immutable mutation guard (`OWN003`) *(tests/conformance/moved_values.smp, not_mut.smp)*
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
 - [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
+- [x] **Words and signs of other languages** (`elif`, `loop`, `and`, `++`, `0u8`, tuples, `#` comments, macros and others) get an error that says what to write here *(40 cases in the unit test `an_error_says_what_to_write`)*
 - [x] **`for x in xs`** over slices, lists and arrays, also of text, lists and structs, which the loop only looks at *(tests/conformance/for_each.smp, for_each_lent.smp, for_each_lent_errors.smp; random typed programs)*
+- [x] **`for i, x in xs`** with the index beside the element. It is read as the loop over the indexes, so it is as fast *(a unit test compares the two; tests/conformance/for_index.smp, for_index_errors.smp, for_index_use_errors.smp; random typed programs)*
+- [x] **`for x in move xs`**, a loop that takes the elements out of a `Vec` from the first to the last, also those that cannot be copied, such as jobs *(tests/conformance/for_move.smp, for_move_errors.smp, for_move_syntax_errors.smp, tests/programs/outside/links.smp; random typed programs)*
+- [x] **`for k, v in m`** over a `DetMap`, in the order of its keys; the loop copies nothing. A proof knows the types of the key and the value and nothing else *(tests/conformance/for_map.smp, for_map_errors.smp, verify_false_map_keys.smp, tests/programs/outside/outdated.smp; random typed programs)*
+- [x] **`[1, 2]` beside an array is an array too**, `a == [1, 2]` and `o == some([1, 2])` *(tests/conformance/options.smp, arrays_rejected.smp)*
+- [x] **A literal for a byte, `b'='`, a `u8`** *(tests/conformance/bytes.smp, byte_errors.smp, byte_type_errors.smp; random programs)*
+- [x] **Numbers with a fixed number of decimals, `x.to_fixed(2)`, and text filled up to a width, `s.pad_left(8, " ")`** *(tests/conformance/text_width.smp, whose numbers come from exact decimal arithmetic; text_width_errors.smp)*
 - [x] **A part of a text, `s[a..b]`** *(tests/conformance/text_parts.smp, text_parts_errors.smp; random typed programs)*
 - [x] **`min_T`, `max_T` and `clamp_T` for every integer type**, also at compile time and in shaders; proofs and overflow checks know the limits *(tests/conformance/integer_limits.smp, verify_proved.smp, verify_false_methods.smp; random programs)*
 - [x] **A type may have the name of a runtime type**: `struct Net`, `struct Vec3`, `enum Result` *(tests/conformance/names_of_types.smp)*
@@ -200,9 +208,13 @@ Deep engineering closure of every high-ROI formal verification & TCB gap against
 ---
 
 ## 11. Whole Programs
-The aim is a language for whole programs. `Net` is still a name without methods.
+The aim is a language for whole programs.
 - [x] **Files, arguments, environment, keyboard input, exit codes and text for errors**, each behind its `cap` and with a stand-in in memory that every `smp test` uses (`Fs`, `Env`, `Io`). *(verified: `scripts/test-programs.mjs` runs 10,000 random file operations on the disk of each CI system and in the memory of a test, and both must give the same log; `examples/dupes.smp`, a finder of duplicate files with SHA-256, is written in Schrimp alone and runs there on real folders)*
 - [x] **Random numbers that differ from run to run** in a program; a test keeps its seed. *(verified: `scripts/test-programs.mjs`)*
 - [x] **Nothing but `main`, a `test` and the host gives a capability.** Up to 0.8.0 this was said here and was not true: `Rng::default()`, `Rng {}`, `dst_rng()` in any function, a parameter without the word `cap`, and a path into Rust's library such as `std::fs::read("x")` got around the manifest. *(verified: `tests/conformance/capabilities.smp`, `outside_of_schrimp.smp`)*
-- [ ] **The network, HTTP and other programs.**
+- [x] **Other programs** behind `Exec`: arguments that no shell reads, a folder, variables, input, both outputs, exit codes, a time limit. A test starts none, it says what they answer. *(verified: `scripts/test-programs.mjs` starts programs on each CI system, with 3 MB through all three pipes at once, odd arguments, signals, and programs that are not there)*
+- [x] **HTTP and HTTPS** behind `Net`, through the library of the system (WinHTTP, libcurl), with a limit for time and size. A test asks nobody. *(verified: `scripts/test-programs.mjs` asks a server on the same computer that answers late, in parts, too much, not at all, or with another address, and one with a certificate that nobody vouches for, which must be refused; a Rust crate uses both in `scripts/test-targets.mjs`. Real servers are asked only by hand, with `SMP_TEST_INTERNET=1`)*
+- [x] **A tool that uses all of it:** `tests/programs/outside/links.smp` finds dead links in a git repository, several at a time. *(verified: its own tests, and `scripts/test-programs.mjs` with a real repository and a server; it found nine dead links in `research/`)*
+- [x] **`if let`, `while let` and `let .. else`**, short forms of a `match`. *(verified: `tests/conformance/if_let.smp`, `if_let_errors.smp`, and random programs with `if let` in `scripts/fuzz-check-rustc.mjs`)*
+- [ ] **A server, and connections that are not HTTP.**
 - [ ] **Windows and user interfaces.**

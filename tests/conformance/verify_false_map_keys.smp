@@ -1,0 +1,16 @@
+//! reject BND001 x4
+//! reject OVF001 x1
+mod verify_false_map_keys;
+// The key of a map is any value of its type, however long the map is.
+
+@verify(bounds)
+pub fn as_an_index(m: DetMap[usize, u32], xs: []u32) u32 req xs.len == m.len { let mut s: u32 = 0; for k, v in m { s = s.wrapping_add(xs[k]); } ret s; }
+@verify(bounds)
+pub fn the_value_too(m: DetMap[usize, usize], xs: []u32) u32 req xs.len > m.len { let mut s: u32 = 0; for k, v in m { s = s.wrapping_add(xs[v]); } ret s; }
+@verify(bounds)
+pub fn not_after_the_loop(m: DetMap[u8, u32]) u32 { let xs: [u32; 4] = [1, 2, 3, 4]; let mut at: usize = 0; for k, v in m { at = k as usize; } ret xs[at]; }
+@verify(arith)
+pub fn may_be_too_much(m: DetMap[u32, u32]) u32 { let mut s: u32 = 0; for k, v in m { s = k + 1; } ret s; }
+// The place of the map is proved once.
+@verify(bounds)
+pub fn which_map(all: []DetMap[u8, u32], i: usize) u32 { let mut s: u32 = 0; for k, v in all[i] { s = s.wrapping_add(v); } ret s; }

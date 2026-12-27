@@ -1,0 +1,59 @@
+mod for_map;
+// `for k, v in m` goes over a `DetMap` from the smallest key to the largest, and copies nothing.
+
+struct Shop { name: str, stock: DetMap[str, Vec[u32]], prices: DetMap[u8, f32] }
+
+fn words(text: str) DetMap[str, i32] {
+  let mut m: DetMap[str, i32] = DetMap::new();
+  let all: Vec[str] = text.split_whitespace().collect();
+  for w in all { m.insert(copy(w), m.get_or(w, 0) + 1); }
+  ret m;
+}
+fn squares(n: u32) DetMap[u32, u32] { let mut m: DetMap[u32, u32] = DetMap::new(); for i in 0..n { m.insert(n - i, (n - i) * (n - i)); } ret m; }
+fn shop() Shop {
+  let mut s = Shop { name: "s", stock: DetMap::new(), prices: DetMap::new() };
+  s.stock.insert("pen", [3, 4]);
+  s.stock.insert("cup", [5]);
+  s.prices.insert(7, 0.5);
+  s.prices.insert(2, 2.0);
+  ret s;
+}
+fn shown(m: DetMap[str, i32]) str { let mut out = ""; for w, n in m { out += w + "=" + n.to_string() + ";"; } ret out; }
+
+//= in_order(0) -> true
+pub fn in_order(x: i32) bool { ret shown(words("to be or not to be")) == "be=2;not=1;or=1;to=2;"; }
+//= empty(0) -> 0
+pub fn empty(x: i32) usize { let mut n: usize = 0; for k, v in squares(0) { n += 1; } ret n; }
+//= numbers(4) -> 123430
+pub fn numbers(n: u32) u32 { let m = squares(n); let mut a: u32 = 0; let mut b: u32 = 0; for k, v in m { a = a * 10 + k; b += v; } ret a * 100 + b; }
+//= signs(3) -> -6
+pub fn signs(n: i32) i32 { let mut m: DetMap[i32, bool] = DetMap::new(); for i in 0..=n { m.insert(0 - i, i > 0); } let mut s: i32 = 0; for k, on in m { if on { s += k; } } ret s; }
+//= out_of_a_field(0) -> 943
+pub fn out_of_a_field(x: i32) u32 {
+  let s = shop();
+  let mut r: u32 = 0;
+  for name, counts in s.stock { for i, c in counts { r = r * 10 + c * (i as u32 + 1); } if name == "cup" { r = 0; } }
+  for id, price in s.prices { r += id as u32 * 100 + (price * 2.0) as u32; }
+  ret r + s.name.len as u32 - 1;
+}
+//= leaves_early(6) -> 6
+pub fn leaves_early(n: u32) u32 { let mut s: u32 = 0; for k, v in squares(n) { if k == 2 { cont; } if v > 25 { break; } if k == 5 { ret s - 2; } s += k; } ret 0; }
+//= in_each_other(3) -> 84
+pub fn in_each_other(n: u32) u32 { let a = squares(n); let mut s: u32 = 0; for k, v in a { for l, w in a { s += k * w; } } ret s; }
+//= behind_an_index(2) -> 105
+pub fn behind_an_index(n: u32) u32 { let all: Vec[DetMap[u32, u32]] = [squares(n), squares(n + 1)]; let mut s: u32 = 0; for i, m in all { for k, v in m { s += v; } for k, v in all[i] { s += k * 10; } } ret s - 4; }
+//= keeps_copies(0) -> true
+pub fn keeps_copies(x: i32) bool { let m = words("to be or not to be"); let mut twice: Vec[str] = []; for w, n in m { if n == 2 { twice.push(copy(w)); } } ret twice.join("") == "beto" && m.len == 4; }
+//= changes_another(3) -> 28
+pub fn changes_another(n: u32) u32 { let a = squares(n); let mut b = copy(a); for k, v in a { b.insert(k, v * 2); } let mut s: u32 = 0; for k, v in b { s += v; } ret s; }
+//= the_last_statement(3) -> 14
+pub fn the_last_statement(n: u32) u32 { let mut s: u32 = 0; add_all(squares(n), mut s); ret s; }
+fn add_all(m: DetMap[u32, u32], mut s: u32) { for k, v in m { s += v; } }
+//= any_value(0) -> 4
+pub fn any_value(x: i32) usize { ret two_keys(words("a bbb cc")).len + two_keys(shop().stock).len; }
+fn two_keys[V: Clone](m: DetMap[str, V]) Vec[str] { let mut r: Vec[str] = []; for k, v in m { if r.len < 2 { r.push(copy(k)); } } ret r; }
+
+// A proof knows the type of a key, and nothing else.
+//= proved(3) -> 9
+@verify(bounds, arith)
+pub fn proved(n: u32) u32 { let xs: [u32; 256] = [3; 256]; let mut m: DetMap[u8, u32] = DetMap::new(); if n > 2 { m.insert(255, 1); m.insert(0, 2); m.insert(9, 2); } let mut s: u32 = 0; for k, v in m { s = s.wrapping_add(xs[k as usize]); } ret s; }

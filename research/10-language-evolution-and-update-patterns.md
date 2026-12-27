@@ -147,7 +147,7 @@ pub fn lerp_f32(a: f32, b: f32, t: f32) f32 { mix(a, b, t) }
 5. Python PEP 703, *Making the Global Interpreter Lock Optional in CPython* (Python 3.13, Oct 2024): https://peps.python.org/pep-0703/
 6. Python PEP 779, *Criteria for Supported Status for Free-Threaded Python* (Python 3.14, Oct 2025): https://peps.python.org/pep-0779/
 7. Astral Documentation (`uv` & `ruff` native Rust Python toolchain): https://docs.astral.sh/
-8. Microsoft TypeScript Blog, *A 10x Faster TypeScript* (`tsgo` / Project Corsa Go port; TS 6.0 Mar 2026 → TS 7.0): https://devblogs.microsoft.com/typescript/a-10x-faster-typescript/
+8. Microsoft TypeScript Blog, *A 10x Faster TypeScript* (`tsgo` / Project Corsa Go port; TS 6.0 Mar 2026 → TS 7.0): https://devblogs.microsoft.com/typescript/typescript-native-port/
 9. Rust Blog, *Announcing `async fn` and return-position `impl Trait` in traits* (Rust 1.75, Dec 2023): https://blog.rust-lang.org/2023/12/21/async-fn-rpit-in-traits/
 10. Rust Blog, *Announcing Rust 1.85.0 and Rust 2024 Edition* (Feb 20, 2025): https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/
 11. Rust Blog, *Announcing Rust 1.90.0* (`rust-lld` default linker on Linux x86_64, Sep 18, 2025): https://blog.rust-lang.org/2025/09/18/Rust-1.90.0/
@@ -158,5 +158,5 @@ pub fn lerp_f32(a: f32, b: f32, t: f32) f32 { mix(a, b, t) }
 16. Swift.org Blog, *Swift 6.2 Released* (`Span`, `InlineArray`, `~Copyable`/`~Escapable`, Sep 2025): https://www.swift.org/blog/swift-6.2-released/
 17. Microsoft .NET Blog, *Announcing .NET 10* (LTS, C# 14, NativeAOT, `Span<T>`, `dotnet run app.cs`, Nov 2025): https://devblogs.microsoft.com/dotnet/announcing-dotnet-10/
 18. Khronos Group, *Vulkan 1.4 Release* (Dec 3, 2024) & `VK_KHR_cooperative_matrix`: https://www.khronos.org/blog/vulkan-1-4-a-major-milestone-for-modern-graphics-and-compute
-19. NVIDIA Developer Blog, *NVIDIA CUDA 13.1 Powers Next-Gen GPU Programming with NVIDIA CUDA Tile* (`cuTile` & MLIR Tile IR, Dec 4, 2025): https://developer.nvidia.com/blog/nvidia-cuda-13-1-powers-next-gen-gpu-programming-with-nvidia-cuda-tile/
+19. NVIDIA Developer Blog, *NVIDIA CUDA 13.1 Powers Next-Gen GPU Programming with NVIDIA CUDA Tile* (`cuTile` & MLIR Tile IR, Dec 4, 2025): https://developer.nvidia.com/blog/nvidia-cuda-13-1-powers-next-gen-gpu-programming-with-nvidia-cuda-tile-and-performance-gains/
 20. Apple Developer Documentation, *Metal 4 & `MTLTensor`* (WWDC June 2025): https://developer.apple.com/documentation/metal/mtltensor

@@ -37,7 +37,6 @@ fn __smp_alloc_arena_id() -> u16 {
     }
 }
 
-#[derive(Clone, Copy, Debug)] pub struct Net;
 #[derive(Clone, Copy, Debug)] pub struct Gpu;
 #[derive(Clone, Copy, Debug)] pub struct CpuPool;
 #[derive(Clone, Copy, Debug)] pub struct Clock;
@@ -318,14 +317,20 @@ struct SmpWorld {
     input: std::io::Cursor<Vec<u8>>,
     out: String,
     err: String,
+    // What programs and addresses answer, and what was asked of them.
+    programs: Vec<(String, ExecOutcome)>,
+    ran: Vec<Command>,
+    replies: Vec<(String, Result<HttpReply, String>)>,
+    requests: Vec<HttpRequest>,
 }
 static SMP_WORLD: std::sync::Mutex<SmpWorld> = std::sync::Mutex::new(SmpWorld {
     files: std::collections::BTreeMap::new(), room: usize::MAX, env: std::collections::BTreeMap::new(), args: Vec::new(), input: std::io::Cursor::new(Vec::new()), out: String::new(), err: String::new(),
+    programs: Vec::new(), ran: Vec::new(), replies: Vec::new(), requests: Vec::new(),
 });
 fn __smp_world() -> std::sync::MutexGuard<'static, SmpWorld> { SMP_WORLD.lock().unwrap_or_else(|e| e.into_inner()) }
 fn __smp_reset_world() {
     let mut w = __smp_world();
-    *w = SmpWorld { files: Default::default(), room: usize::MAX, env: Default::default(), args: Vec::new(), input: Default::default(), out: String::new(), err: String::new() };
+    *w = SmpWorld { files: Default::default(), room: usize::MAX, env: Default::default(), args: Vec::new(), input: Default::default(), out: String::new(), err: String::new(), programs: Vec::new(), ran: Vec::new(), replies: Vec::new(), requests: Vec::new() };
 }
 fn dst_fs() -> Fs { Fs }
 fn dst_env() -> Env { Env }
@@ -447,6 +452,511 @@ fn __smp_mem_rename(from: &str, to: &str) -> Result<(), String> {
 // The variables of the system hold keys and passwords, so they are no part of `Io`.
 #[derive(Clone, Copy, Debug)] pub struct Env;
 impl Env { pub fn var(&self, name: &str) -> Option<String> { if __smp_in_test() { __smp_world().env.get(name).cloned() } else { std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()) } } }
+
+// Other programs. In a test none is started: the test says what they answer.
+#[derive(Clone, Copy, Debug)] pub struct Exec;
+#[derive(Clone, Debug, PartialEq)] pub struct Command { pub program: String, pub args: Vec<String>, pub folder: String, pub env: Vec<String>, pub input: Vec<u8>, pub shown: bool, pub seconds: u32 }
+impl Command { pub fn new(program: String, args: Vec<String>) -> Self { Command { program, args, folder: String::new(), env: Vec::new(), input: Vec::new(), shown: false, seconds: 0 } } }
+#[derive(Clone, Debug, PartialEq)] pub struct ExecOutcome { pub code: i32, pub out: Vec<u8>, pub err: String }
+impl ExecOutcome { pub fn new(code: i32, out: String, err: String) -> Self { ExecOutcome { code, out: out.into_bytes(), err } } }
+impl ExecOutcome { pub fn text(&self) -> Result<String, String> { String::from_utf8(self.out.clone()).map_err(|_| "the output is not a text in UTF-8".to_string()) } }
+impl Exec { pub fn run(&self, program: &str, args: &[String]) -> Result<String, String> { let o = self.outcome(&Command::new(program.to_string(), args.to_vec()))?; __smp_ended(program, &o)?; o.text().map_err(|e| format!("{}: {}", e, program)) } }
+impl Exec { pub fn show(&self, program: &str, args: &[String]) -> Result<(), String> { __smp_ended(program, &self.outcome(&Command { shown: true, ..Command::new(program.to_string(), args.to_vec()) })?) } }
+impl Exec { pub fn outcome(&self, command: &Command) -> Result<ExecOutcome, String> { __smp_check_command(command)?; if __smp_in_test() { __smp_prepared(command) } else { __smp_started(command) } } }
+// The last line of what a program says about an error is mostly the one that tells what is wrong.
+fn __smp_ended(program: &str, o: &ExecOutcome) -> Result<(), String> {
+    let why = o.err.lines().rev().map(str::trim).find(|l| !l.is_empty()).map_or(String::new(), |l| format!(": {}", l));
+    if o.code == 0 { Ok(()) } else { Err(format!("{} ended with {}{}", program, o.code, why)) }
+}
+fn __smp_check_command(c: &Command) -> Result<(), String> {
+    match c.env.iter().find(|e| e.find('=').unwrap_or(0) == 0 || e.contains('\0')) {
+        // The value may be a key.
+        Some(e) => Err(format!("a variable is `NAME=value`: {}", e.split('=').next().unwrap_or(""))),
+        None => Ok(()),
+    }
+}
+fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
+    use std::process::Stdio;
+    let path = __smp_path(&c.program);
+    // `a/../b` is a file, and `b` a name to look up. A file is one of the folder of this program.
+    let file = c.program.contains('/') || (cfg!(windows) && c.program.contains('\\'));
+    let path = if file { std::path::absolute(&*path).unwrap_or_else(|_| (&*path).into()) } else { (&*path).into() };
+    let mut p = std::process::Command::new(path);
+    p.args(&c.args).envs(c.env.iter().filter_map(|e| e.split_once('=')));
+    if !c.folder.is_empty() {
+        let folder = __smp_path(&c.folder);
+        if !std::path::Path::new(&*folder).is_dir() { return Err(format!("no such folder: {}", c.folder)); }
+        p.current_dir(&*folder);
+    }
+    if !c.shown { p.stdout(Stdio::piped()).stderr(Stdio::piped()); }
+    if !c.input.is_empty() { p.stdin(Stdio::piped()); } else if !c.shown { p.stdin(Stdio::null()); }
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("no such program: {}", c.program),
+        std::io::ErrorKind::PermissionDenied => format!("no permission: {}", c.program),
+        _ => format!("{}: {}", e, c.program),
+    };
+    let late = || format!("no end after {} seconds: {}", c.seconds, c.program);
+    let mut child = __smp_spawn(&mut p).map_err(failed)?;
+    // Not before: a page has no clock, and no programs either.
+    let until = (c.seconds > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(c.seconds as u64));
+    if let Some(mut to) = child.stdin.take() {
+        // A program may print before it has read everything, or end without reading.
+        let input = c.input.clone();
+        std::thread::spawn(move || drop(std::io::Write::write_all(&mut to, &input)));
+    }
+    let (out, err) = (__smp_reads(child.stdout.take()), __smp_reads(child.stderr.take()));
+    let mut pause = std::time::Duration::from_millis(1);
+    let status = loop {
+        let Some(until) = until else { break child.wait().map_err(failed)? };
+        if let Some(s) = child.try_wait().map_err(failed)? { break s; }
+        if std::time::Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(late());
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(20));
+    };
+    // What it has started itself may still write.
+    let read = |from: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| match until {
+        None => from.recv().map_err(|_| late()),
+        Some(u) => from.recv_timeout(u.saturating_duration_since(std::time::Instant::now()).max(std::time::Duration::from_millis(100))).map_err(|_| late()),
+    };
+    let (out, err) = (read(out)?.map_err(failed)?, read(err)?.map_err(failed)?);
+    Ok(ExecOutcome { code: __smp_exit_code(status), out, err: String::from_utf8_lossy(&err).into_owned() })
+}
+#[cfg(not(windows))]
+fn __smp_spawn(p: &mut std::process::Command) -> std::io::Result<std::process::Child> { p.spawn() }
+// Windows hands a new program all that can be handed on, so also the pipes to which this one prints. Whoever reads those
+// would wait for every program that the new one leaves behind.
+#[cfg(windows)]
+fn __smp_spawn(p: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetHandleInformation(of: *mut std::ffi::c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(of: *mut std::ffi::c_void, which: u32, flags: u32) -> i32;
+    }
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let own = [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()];
+    // 1 is HANDLE_FLAG_INHERIT.
+    let kept = own.map(|h| { let mut f = 0; unsafe { GetHandleInformation(h, &mut f) != 0 && f & 1 == 1 && SetHandleInformation(h, 1, 0) != 0 } });
+    let child = p.spawn();
+    for (h, _) in own.into_iter().zip(kept).filter(|x| x.1) { unsafe { SetHandleInformation(h, 1, 1) }; }
+    child
+}
+fn __smp_reads<R: std::io::Read + Send + 'static>(from: Option<R>) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (to, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let done = from.map_or(Ok(0), |mut f| std::io::Read::read_to_end(&mut f, &mut all));
+        let _ = to.send(done.map(|_| all));
+    });
+    got
+}
+fn __smp_exit_code(s: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)] if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&s) { return 128 + signal; }
+    s.code().unwrap_or(-1)
+}
+// The answer whose words begin the command, and of these the longest. Several for the same words come one after the
+// other, and the last one stays.
+fn __smp_prepared(c: &Command) -> Result<ExecOutcome, String> {
+    let line = std::iter::once(&c.program).chain(&c.args).map(|a| &a[..]).collect::<Vec<_>>().join(" ");
+    let mut w = __smp_world();
+    w.ran.push(c.clone());
+    let begins = |words: &str| line.strip_prefix(words).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+    let words = w.programs.iter().map(|(words, _)| words).filter(|words| begins(words)).max_by_key(|words| words.len()).cloned();
+    let Some(o) = words.and_then(|words| __smp_next(&mut w.programs, &words)) else { return Err(format!("no such program: {}", c.program)) };
+    if !c.shown { return Ok(o); }
+    w.out.push_str(&String::from_utf8_lossy(&o.out));
+    w.err.push_str(&o.err);
+    Ok(ExecOutcome { code: o.code, out: Vec::new(), err: String::new() })
+}
+fn __smp_next<T: Clone>(all: &mut Vec<(String, T)>, key: &str) -> Option<T> {
+    let mut of = all.iter().enumerate().filter(|(_, (k, _))| k == key).map(|(i, _)| i);
+    let first = of.next()?;
+    if of.next().is_some() { Some(all.remove(first).1) } else { Some(all[first].1.clone()) }
+}
+fn dst_exec() -> Exec { Exec }
+fn dst_program(words: &str, gives: ExecOutcome) { __smp_world().programs.push((words.to_string(), gives)); }
+fn dst_ran() -> Vec<Command> { __smp_world().ran.clone() }
+
+// The network. In a test there is none: the test says what an address answers.
+#[derive(Clone, Copy, Debug)] pub struct Net;
+#[derive(Clone, Debug, PartialEq)] pub struct HttpRequest { pub method: String, pub url: String, pub headers: Vec<String>, pub body: Vec<u8>, pub seconds: u32, pub most: usize }
+impl HttpRequest { pub fn new(method: String, url: String) -> Self { HttpRequest { method, url, headers: Vec::new(), body: Vec::new(), seconds: 60, most: 100_000_000 } } }
+impl HttpRequest { pub fn get(url: String) -> Self { Self::new("GET".to_string(), url) } }
+impl HttpRequest { pub fn post(url: String, body: String) -> Self { HttpRequest { body: body.into_bytes(), ..Self::new("POST".to_string(), url) } } }
+#[derive(Clone, Debug, PartialEq)] pub struct HttpReply { pub code: u32, pub headers: Vec<String>, pub body: Vec<u8> }
+impl HttpReply { pub fn new(code: u32, body: String) -> Self { HttpReply { code, headers: Vec::new(), body: body.into_bytes() } } }
+impl HttpReply { pub fn text(&self) -> Result<String, String> { String::from_utf8(self.body.clone()).map_err(|_| "the answer is not a text in UTF-8".to_string()) } }
+impl HttpReply { pub fn header(&self, name: &str) -> Option<String> { __smp_header(&self.headers, name).map(str::to_string) } }
+impl Net { pub fn get(&self, url: &str) -> Result<String, String> { let r = self.send(&HttpRequest::get(url.to_string()))?; if (200..300).contains(&r.code) { r.text().map_err(|e| format!("{}: {}", e, __smp_shown(url))) } else { Err(format!("the answer is {}: {}", r.code, __smp_shown(url))) } } }
+impl Net { pub fn send(&self, request: &HttpRequest) -> Result<HttpReply, String> { __smp_send(request.clone()) } }
+fn __smp_header<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
+    headers.iter().filter_map(|h| h.split_once(':')).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+}
+// What stands behind the `?` may be a key, and errors end up in logs.
+fn __smp_shown(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url) }
+struct SmpUrl<'a> { safe: bool, host: &'a str, port: u16, path: &'a str }
+fn __smp_url(url: &str) -> Result<SmpUrl<'_>, String> {
+    let wrong = |why: &str| format!("{}: {}", why, __smp_shown(url));
+    if !url.bytes().all(|b| (0x21..0x7f).contains(&b)) { return Err(wrong("an address has no spaces and only ASCII letters, `url_encode()` writes the others")); }
+    let (safe, rest) = match url.split_once("://") {
+        Some((s, rest)) if s.eq_ignore_ascii_case("https") => (true, rest),
+        Some((s, rest)) if s.eq_ignore_ascii_case("http") => (false, rest),
+        _ => return Err(wrong("an address begins with https:// or http://")),
+    };
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let end = rest.find(['/', '?', '\\']).unwrap_or(rest.len());
+    let (place, path) = rest.split_at(end);
+    // No name and password in it: `https://bank.com@evil.com` leads to evil.com.
+    if place.contains('@') { return Err("an address has no name and password: use a header `Authorization`".to_string()); }
+    let (host, port) = match place.rsplit_once(':') {
+        Some((h, p)) if !p.ends_with(']') => (h, p.parse().map_err(|_| wrong("not a port"))?),
+        _ => (place, if safe { 443 } else { 80 }),
+    };
+    if host.is_empty() || path.starts_with('\\') { return Err(wrong("no host in the address")); }
+    Ok(SmpUrl { safe, host, port, path })
+}
+// The nearest text with so many decimals, and in the middle between two the one with an even last digit, as `{:.2}` of
+// Rust. That takes only 65535 of them, and an `f64` has zeros from the 1075th on.
+fn __smp_to_fixed(x: f64, decimals: usize) -> String {
+    let mut out = format!("{:.*}", decimals.min(1100), x);
+    if x.is_finite() { out.extend((1100..decimals).map(|_| '0')); }
+    out
+}
+fn __smp_fill(s: &str, width: usize, fill: &str) -> String { fill.chars().cycle().take(width.saturating_sub(s.chars().count())).collect() }
+fn __smp_pad_left(s: &str, width: usize, fill: &str) -> String { __smp_fill(s, width, fill) + s }
+fn __smp_pad_right(s: &str, width: usize, fill: &str) -> String { s.to_string() + &__smp_fill(s, width, fill) }
+// For one part of an address, so `/`, `?`, `&` and `=` are written as well.
+fn __smp_url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { out.push(b as char); } else { out.push_str(&format!("%{:02X}", b)); }
+    }
+    out
+}
+// Where `to` leads from `url`.
+fn __smp_url_from(url: &str, to: &str) -> String {
+    let scheme = url.find("://").map_or(0, |i| i + 3);
+    let top = url[scheme..].find(['/', '?', '#']).map_or(url.len(), |i| scheme + i);
+    let path = &url[..url[top..].find(['?', '#']).map_or(url.len(), |i| top + i)];
+    let folder = path[top..].rfind('/').map_or(format!("{}/", &url[..top]), |i| path[..=top + i].to_string());
+    if to.contains("://") { to.to_string() }
+    else if to.starts_with("//") { format!("{}{}", &url[..scheme - 2], to) }
+    else if to.starts_with('/') { format!("{}{}", &url[..top], to) }
+    else if to.starts_with('?') { format!("{}{}", path, to) }
+    else { folder + to }
+}
+fn __smp_check_request(r: &HttpRequest) -> Result<(), String> {
+    if r.method.is_empty() || !r.method.bytes().all(|b| b.is_ascii_uppercase()) || r.method == "CONNECT" { return Err(format!("not a method: {:?}", r.method)); }
+    for h in &r.headers {
+        let name = h.split_once(':').map_or("", |(n, _)| n);
+        // A line end would begin another header.
+        let fine = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) && h.bytes().all(|b| (0x20..0x7f).contains(&b));
+        if !fine { return Err(format!("a header is `Name: value`, in ASCII and without a line end: {:?}", name)); }
+        if ["content-length", "transfer-encoding", "host", "connection"].iter().any(|n| name.eq_ignore_ascii_case(n)) { return Err(format!("this header is made for you: {}", name)); }
+    }
+    Ok(())
+}
+fn __smp_send(mut r: HttpRequest) -> Result<HttpReply, String> {
+    // Where there is no network there may be no clock either.
+    let began = cfg!(any(unix, windows)).then(std::time::Instant::now);
+    for _ in 0..=10 {
+        __smp_check_request(&r)?;
+        let spent = began.map_or(0, |b| b.elapsed().as_millis());
+        let left = (r.seconds as u128 * 1000).saturating_sub(spent).clamp(1, i32::MAX as u128) as i32;
+        let got = __smp_answer(&r, left)?;
+        let to = if matches!(got.code, 301 | 302 | 303 | 307 | 308) { __smp_header(&got.headers, "location") } else { None };
+        let Some(to) = to else { return Ok(got) };
+        let to = __smp_url_from(&r.url, to);
+        let (a, b) = (__smp_url(&r.url)?, __smp_url(&to)?);
+        if a.safe && !b.safe { return Err(format!("the address leads from https to http: {}", __smp_shown(&r.url))); }
+        // Another server must not get what was meant for this one.
+        let other = !a.host.eq_ignore_ascii_case(b.host) || a.port != b.port;
+        let as_get = got.code == 303 && r.method != "HEAD" || matches!(got.code, 301 | 302) && r.method == "POST";
+        let of = |h: &str, names: &[&str]| h.split_once(':').is_some_and(|(n, _)| names.iter().any(|x| n.eq_ignore_ascii_case(x)));
+        r.headers.retain(|h| !(other && of(h, &["authorization", "cookie"]) || as_get && of(h, &["content-type"])));
+        if as_get {
+            r.method = "GET".to_string();
+            r.body = Vec::new();
+        }
+        r.url = to;
+    }
+    Err(format!("the address leads on more than 10 times: {}", __smp_shown(&r.url)))
+}
+fn __smp_answer(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> { if __smp_in_test() { __smp_test_answer(r) } else { __smp_http(r, ms) } }
+fn __smp_test_answer(r: &HttpRequest) -> Result<HttpReply, String> {
+    __smp_url(&r.url)?;
+    let mut w = __smp_world();
+    w.requests.push(r.clone());
+    __smp_next(&mut w.replies, &r.url).unwrap_or_else(|| Err(format!("this test has no answer for {}: give one with `dst_reply`", r.url)))
+}
+// The headers that every request has, unless the program says something else.
+fn __smp_all_headers(r: &HttpRequest) -> Vec<String> {
+    let mut all = r.headers.clone();
+    for (name, value) in [("Accept", "*/*"), ("User-Agent", "schrimp")] {
+        if __smp_header(&all, name).is_none() { all.push(format!("{}: {}", name, value)); }
+    }
+    all
+}
+fn dst_net() -> Net { Net }
+fn dst_reply(url: &str, reply: HttpReply) { __smp_world().replies.push((url.to_string(), Ok(reply))); }
+fn dst_no_reply(url: &str, why: &str) { __smp_world().replies.push((url.to_string(), Err(format!("{}: {}", why, __smp_shown(url))))); }
+fn dst_requests() -> Vec<HttpRequest> { __smp_world().requests.clone() }
+
+// The connection is that of the system, with its certificates and its updates: WinHTTP on Windows, libcurl elsewhere.
+fn __smp_no_answer(why: &str, r: &HttpRequest) -> String { format!("{}: {}", why, __smp_shown(&r.url)) }
+fn __smp_too_large(r: &HttpRequest) -> String { __smp_no_answer(&format!("the answer has more than {} bytes", r.most), r) }
+#[cfg(not(any(unix, windows)))] fn __smp_http(r: &HttpRequest, _ms: i32) -> Result<HttpReply, String> { Err(__smp_no_answer("there is no network here", r)) }
+#[cfg(unix)]
+struct SmpCurl {
+    init: unsafe extern "C" fn() -> *mut std::ffi::c_void,
+    set: unsafe extern "C" fn(*mut std::ffi::c_void, std::ffi::c_int, ...) -> std::ffi::c_int,
+    perform: unsafe extern "C" fn(*mut std::ffi::c_void) -> std::ffi::c_int,
+    info: unsafe extern "C" fn(*mut std::ffi::c_void, std::ffi::c_int, ...) -> std::ffi::c_int,
+    cleanup: unsafe extern "C" fn(*mut std::ffi::c_void),
+    append: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> *mut std::ffi::c_void,
+    free_all: unsafe extern "C" fn(*mut std::ffi::c_void),
+}
+#[cfg(unix)]
+fn __smp_curl() -> Option<&'static SmpCurl> {
+    use std::ffi::{c_char, c_int, c_long, c_void};
+    use std::mem::transmute;
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, how: c_int) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    static CURL: std::sync::OnceLock<Option<SmpCurl>> = std::sync::OnceLock::new();
+    CURL.get_or_init(|| {
+        let names = [c"/usr/lib/libcurl.4.dylib", c"libcurl.so.4", c"libcurl-gnutls.so.4"];
+        // 2: every name of the library is looked up now.
+        let lib = names.iter().map(|n| unsafe { dlopen(n.as_ptr(), 2) }).find(|l| !l.is_null())?;
+        let get = |name: &std::ffi::CStr| Some(unsafe { dlsym(lib, name.as_ptr()) }).filter(|f| !f.is_null());
+        // The types are those of curl.h, which have not changed since libcurl 7.
+        unsafe {
+            let global_init = transmute::<*mut c_void, unsafe extern "C" fn(c_long) -> c_int>(get(c"curl_global_init")?);
+            if global_init(3) != 0 { return None; }
+            Some(SmpCurl {
+                init: transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(get(c"curl_easy_init")?),
+                set: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int>(get(c"curl_easy_setopt")?),
+                perform: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> c_int>(get(c"curl_easy_perform")?),
+                info: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int>(get(c"curl_easy_getinfo")?),
+                cleanup: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(get(c"curl_easy_cleanup")?),
+                append: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>(get(c"curl_slist_append")?),
+                free_all: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(get(c"curl_slist_free_all")?),
+            })
+        }
+    }).as_ref()
+}
+#[cfg(unix)]
+struct SmpTaken { data: Vec<u8>, most: usize, full: bool }
+#[cfg(unix)]
+unsafe extern "C" fn __smp_curl_takes(from: *const u8, size: usize, n: usize, to: *mut std::ffi::c_void) -> usize {
+    // libcurl hands back the pointer that came with this function, and `n` bytes.
+    let (to, part) = unsafe { (&mut *to.cast::<SmpTaken>(), std::slice::from_raw_parts(from, size * n)) };
+    to.full = part.len() > to.most - to.data.len();
+    if to.full { return 0; }
+    to.data.extend_from_slice(part);
+    part.len()
+}
+#[cfg(unix)]
+fn __smp_http(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> {
+    use std::ffi::{c_int, c_long, c_void, CString};
+    __smp_url(&r.url)?;
+    let Some(curl) = __smp_curl() else { return Err(__smp_no_answer("the network needs libcurl, install `curl`", r)) };
+    let text = |s: &str| CString::new(s).map_err(|_| __smp_no_answer("a zero byte in the request", r));
+    let (url, method) = (text(&r.url)?, text(&r.method)?);
+    // libcurl adds these two by itself, and nobody asked for them.
+    let mut lines = __smp_all_headers(r);
+    lines.push("Expect:".to_string());
+    if __smp_header(&lines, "Content-Type").is_none() { lines.push("Content-Type:".to_string()); }
+    // `Name:` alone would take a header away. `Name;` sends an empty one.
+    let lines = lines.iter().enumerate().map(|(i, h)| match h.split_once(':') { Some((n, v)) if v.trim().is_empty() && i < r.headers.len() => text(&format!("{};", n)), _ => text(h) }).collect::<Result<Vec<_>, _>>()?;
+    let mut head = SmpTaken { data: Vec::new(), most: 1_000_000, full: false };
+    let mut body = SmpTaken { data: Vec::new(), most: r.most, full: false };
+    let mut code: c_long = 0;
+    let takes: unsafe extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize = __smp_curl_takes;
+    // Every pointer lives until `cleanup`. A number is a `long` and a size an `i64`, as curl.h wants it.
+    let done = unsafe {
+        let h = (curl.init)();
+        if h.is_null() { return Err(__smp_no_answer("no memory for a connection", r)); }
+        let list = lines.iter().fold(std::ptr::null_mut(), |list, l| (curl.append)(list, l.as_ptr()));
+        let number = |option: c_int, x: c_long| { (curl.set)(h, option, x); };
+        (curl.set)(h, 10002, url.as_ptr());
+        (curl.set)(h, 10023, list);
+        (curl.set)(h, 20011, takes);
+        (curl.set)(h, 10001, (&raw mut body).cast::<c_void>());
+        (curl.set)(h, 20079, takes);
+        (curl.set)(h, 10029, (&raw mut head).cast::<c_void>());
+        // No signals, only http and https, and the time for all of it.
+        number(99, 1);
+        number(181, 3);
+        number(155, ms as c_long);
+        if r.method == "HEAD" { number(44, 1); }
+        else if r.method != "GET" || !r.body.is_empty() {
+            (curl.set)(h, 30120, r.body.len() as i64);
+            (curl.set)(h, 10015, r.body.as_ptr());
+            (curl.set)(h, 10036, method.as_ptr());
+        }
+        let done = (curl.perform)(h);
+        (curl.info)(h, 0x200002, &raw mut code);
+        (curl.cleanup)(h);
+        (curl.free_all)(list);
+        done
+    };
+    if body.full || head.full { return Err(__smp_too_large(r)); }
+    match done {
+        0 => Ok(HttpReply { code: code as u32, headers: __smp_header_lines(&head.data), body: body.data }),
+        5 | 6 => Err(__smp_no_answer("no such host", r)),
+        7 => Err(__smp_no_answer("cannot connect", r)),
+        28 => Err(__smp_no_answer("no answer in time", r)),
+        35 | 51 | 53 | 54 | 58 | 59 | 60 | 64 | 66 | 77 | 80 | 82 | 83 | 90 | 91 => Err(__smp_no_answer("no safe connection, the certificate may be wrong", r)),
+        _ => Err(__smp_no_answer("the connection broke", r)),
+    }
+}
+// Of several answers the last: `100 Continue` comes before the one that counts.
+fn __smp_header_lines(head: &[u8]) -> Vec<String> {
+    let head = String::from_utf8_lossy(head);
+    let mut out = Vec::new();
+    for l in head.lines() {
+        if l.starts_with("HTTP/") { out.clear(); } else if l.contains(':') { out.push(l.trim_end().to_string()); }
+    }
+    out
+}
+#[cfg(windows)]
+struct SmpWinHttp {
+    open: unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> *mut std::ffi::c_void,
+    connect: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u16, u32) -> *mut std::ffi::c_void,
+    request: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> *mut std::ffi::c_void,
+    times: unsafe extern "system" fn(*mut std::ffi::c_void, i32, i32, i32, i32) -> i32,
+    option: unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const std::ffi::c_void, u32) -> i32,
+    send: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u32, *const std::ffi::c_void, u32, u32, usize) -> i32,
+    receive: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32,
+    headers: unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const u16, *mut std::ffi::c_void, *mut u32, *mut u32) -> i32,
+    ready: unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32,
+    read: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, u32, *mut u32) -> i32,
+    close: unsafe extern "system" fn(*mut std::ffi::c_void) -> i32,
+}
+#[cfg(windows)]
+fn __smp_winhttp() -> Option<&'static SmpWinHttp> {
+    use std::ffi::c_void;
+    use std::mem::transmute;
+    type H = *mut c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: H, how: u32) -> H;
+        fn GetProcAddress(lib: H, name: *const std::ffi::c_char) -> H;
+    }
+    static LIB: std::sync::OnceLock<Option<SmpWinHttp>> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        let name: Vec<u16> = "winhttp.dll\0".encode_utf16().collect();
+        // 0x800: only from the folder of the system.
+        let lib = Some(unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), 0x800) }).filter(|l| !l.is_null())?;
+        let get = |name: &std::ffi::CStr| Some(unsafe { GetProcAddress(lib, name.as_ptr()) }).filter(|f| !f.is_null());
+        // The types are those of winhttp.h.
+        unsafe {
+            Some(SmpWinHttp {
+                open: transmute::<H, unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> H>(get(c"WinHttpOpen")?),
+                connect: transmute::<H, unsafe extern "system" fn(H, *const u16, u16, u32) -> H>(get(c"WinHttpConnect")?),
+                request: transmute::<H, unsafe extern "system" fn(H, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> H>(get(c"WinHttpOpenRequest")?),
+                times: transmute::<H, unsafe extern "system" fn(H, i32, i32, i32, i32) -> i32>(get(c"WinHttpSetTimeouts")?),
+                option: transmute::<H, unsafe extern "system" fn(H, u32, *const c_void, u32) -> i32>(get(c"WinHttpSetOption")?),
+                send: transmute::<H, unsafe extern "system" fn(H, *const u16, u32, *const c_void, u32, u32, usize) -> i32>(get(c"WinHttpSendRequest")?),
+                receive: transmute::<H, unsafe extern "system" fn(H, H) -> i32>(get(c"WinHttpReceiveResponse")?),
+                headers: transmute::<H, unsafe extern "system" fn(H, u32, *const u16, H, *mut u32, *mut u32) -> i32>(get(c"WinHttpQueryHeaders")?),
+                ready: transmute::<H, unsafe extern "system" fn(H, *mut u32) -> i32>(get(c"WinHttpQueryDataAvailable")?),
+                read: transmute::<H, unsafe extern "system" fn(H, H, u32, *mut u32) -> i32>(get(c"WinHttpReadData")?),
+                close: transmute::<H, unsafe extern "system" fn(H) -> i32>(get(c"WinHttpCloseHandle")?),
+            })
+        }
+    }).as_ref()
+}
+#[cfg(windows)]
+struct SmpHandle(*mut std::ffi::c_void, &'static SmpWinHttp);
+#[cfg(windows)]
+impl Drop for SmpHandle { fn drop(&mut self) { unsafe { (self.1.close)(self.0); } } }
+// WinHTTP looks at its clock every 4 seconds, so the time limit is kept here. The thread ends by itself soon after.
+#[cfg(windows)]
+fn __smp_http(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> {
+    let (to, from) = std::sync::mpsc::channel();
+    let asked = r.clone();
+    let started = std::thread::Builder::new().spawn(move || { let _ = to.send(__smp_winhttp_asks(&asked, ms)); });
+    if started.is_err() { return Err(__smp_no_answer("no memory for a connection", r)); }
+    match from.recv_timeout(std::time::Duration::from_millis(ms as u64)) {
+        Ok(answer) => answer,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(__smp_no_answer("no answer in time", r)),
+        Err(_) => Err(__smp_no_answer("the connection broke", r)),
+    }
+}
+#[cfg(windows)]
+fn __smp_winhttp_asks(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> {
+    use std::ptr::{null, null_mut};
+    let at = __smp_url(&r.url)?;
+    let Some(lib) = __smp_winhttp() else { return Err(__smp_no_answer("this Windows has no WinHTTP", r)) };
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let failed = || {
+        let why = match std::io::Error::last_os_error().raw_os_error() {
+            Some(12007) => "no such host",
+            Some(12029) => "cannot connect",
+            Some(12002) => "no answer in time",
+            Some(12037 | 12038 | 12044 | 12045 | 12055 | 12057 | 12157 | 12169 | 12170 | 12175 | 12179 | 12185) => "no safe connection, the certificate may be wrong",
+            _ => "the connection broke",
+        };
+        __smp_no_answer(why, r)
+    };
+    let handle = |h: *mut std::ffi::c_void| if h.is_null() { Err(failed()) } else { Ok(SmpHandle(h, lib)) };
+    let is = |ok: i32| if ok == 0 { Err(failed()) } else { Ok(()) };
+    let path = if at.path.starts_with('/') { at.path.to_string() } else { format!("/{}", at.path) };
+    let (host, path, method) = (wide(at.host), wide(&path), wide(&r.method));
+    let headers = wide(&(__smp_all_headers(r).join("\r\n") + "\r\n"));
+    let Ok(size) = u32::try_from(r.body.len()) else { return Err(__smp_no_answer("more than 4 GB to send", r)) };
+    let (mut head, mut body) = (Vec::<u16>::new(), Vec::<u8>::new());
+    // The handles close in the other order, the request first. Every text and buffer lives longer than its call.
+    unsafe {
+        // 4: the proxy that the user has set, if any.
+        let session = handle((lib.open)(null(), 4, null(), null(), 0))?;
+        is((lib.times)(session.0, ms, ms, ms, ms))?;
+        let connection = handle((lib.connect)(session.0, host.as_ptr(), at.port, 0))?;
+        // The path goes out as it is, and for https with TLS.
+        let request = handle((lib.request)(connection.0, method.as_ptr(), path.as_ptr(), null(), null(), null(), if at.safe { 0x800040 } else { 0x40 }))?;
+        // No cookies, no following of addresses, no passwords of Windows. And the time until the headers are there.
+        let none_of_these = 7u32;
+        is((lib.option)(request.0, 63, (&raw const none_of_these).cast(), 4))?;
+        is((lib.option)(request.0, 7, (&raw const ms).cast(), 4))?;
+        is((lib.send)(request.0, headers.as_ptr(), headers.len() as u32 - 1, r.body.as_ptr().cast(), size, size, 0))?;
+        is((lib.receive)(request.0, null_mut()))?;
+        // 22: all lines of the head. The first call says how long it is.
+        let mut bytes = 0u32;
+        (lib.headers)(request.0, 22, null(), null_mut(), &raw mut bytes, null_mut());
+        head.resize(bytes as usize / 2 + 1, 0);
+        is((lib.headers)(request.0, 22, null(), head.as_mut_ptr().cast(), &raw mut bytes, null_mut()))?;
+        head.truncate(bytes as usize / 2);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+            if left == 0 { return Err(__smp_no_answer("no answer in time", r)); }
+            is((lib.times)(request.0, left, left, left, left))?;
+            let mut n = 0u32;
+            is((lib.ready)(request.0, &raw mut n))?;
+            if n == 0 { break; }
+            if n as usize > r.most - body.len() { return Err(__smp_too_large(r)); }
+            let from = body.len();
+            body.resize(from + n as usize, 0);
+            is((lib.read)(request.0, body[from..].as_mut_ptr().cast(), n, &raw mut n))?;
+            body.truncate(from + n as usize);
+        }
+    }
+    let head = String::from_utf16_lossy(&head);
+    let code = head.split(' ').nth(1).and_then(|c| c.get(..3)?.parse().ok()).unwrap_or(0);
+    let headers = __smp_header_lines(head.as_bytes());
+    // WinHTTP says nothing when the connection ends before the answer does.
+    let size = if r.method == "HEAD" || matches!(code, 204 | 304) || __smp_header(&headers, "Transfer-Encoding").is_some() { None } else { __smp_header(&headers, "Content-Length") };
+    if size.and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != body.len()) { return Err(__smp_no_answer("the connection broke", r)); }
+    Ok(HttpReply { code, headers, body })
+}
 
 // Arguments, input and output.
 impl Io { pub fn args(&self) -> Vec<String> { if __smp_in_test() { __smp_world().args.clone() } else { std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect() } } }
@@ -1045,6 +1555,7 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn len(&self) -> usize { self.inner.len() }
     pub fn is_empty(&self) -> bool { self.inner.is_empty() }
     pub fn keys(&self) -> Vec<K> { self.inner.keys().cloned().collect() }
+    pub fn __smp_each(&self) -> std::collections::btree_map::Iter<'_, K, V> { self.inner.iter() }
     pub fn iter(&self) -> std::collections::btree_map::Iter<'_, K, V> { self.inner.iter() }
 }
 fn det_map_new<K: Ord + Clone, V: Clone>() -> DetMap<K, V> { DetMap::new() }
@@ -1418,97 +1929,385 @@ fn broadcast_add_2d(a: StridedView2<'_, f32>, b: StridedView2<'_, f32>) -> Vec<f
     out
 }
 
-// Lightweight zero-dep JSON value & single-pass parser for open records (`..rest`)
+// JSON as RFC 8259 has it. What `to_json()` writes, `from_json(text)` reads back as the same value.
 #[derive(Clone, Debug, PartialEq)]
-pub enum JsonVal { Null, Bool(bool), Int(i64), Float(f64), Str(String) }
-fn __smp_json_esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+pub enum JsonVal { Null, Bool(bool), Int(i64), UInt(u64), Float(f64), Str(String), List(Vec<JsonVal>), Object(Vec<JsonField>) }
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsonField { pub name: String, pub value: JsonVal }
 impl JsonVal {
-    pub fn to_json(&self) -> String {
-        match self {
-            JsonVal::Null => "null".to_string(),
-            JsonVal::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-            JsonVal::Int(n) => n.to_string(),
-            JsonVal::Float(f) => format!("{}", f),
-            JsonVal::Str(s) => __smp_json_esc(s),
+    pub fn get(&self, name: &str) -> Option<JsonVal> {
+        match self { JsonVal::Object(fs) => fs.iter().find(|f| f.name == name).map(|f| f.value.clone()), _ => None }
+    }
+    pub fn at(&self, i: usize) -> Option<JsonVal> {
+        match self { JsonVal::List(xs) => xs.get(i).cloned(), _ => None }
+    }
+    pub fn len(&self) -> usize {
+        match self { JsonVal::List(xs) => xs.len(), JsonVal::Object(fs) => fs.len(), _ => 0 }
+    }
+    pub fn set(&mut self, name: &str, value: JsonVal) -> bool {
+        let JsonVal::Object(fs) = self else { return false };
+        match fs.iter_mut().find(|f| f.name == name) {
+            Some(f) => f.value = value,
+            None => fs.push(JsonField { name: name.to_string(), value }),
+        }
+        true
+    }
+    pub fn is_null(&self) -> bool { matches!(self, JsonVal::Null) }
+    pub fn as_bool(&self) -> Option<bool> {
+        match self { JsonVal::Bool(b) => Some(*b), _ => None }
+    }
+    pub fn as_i64(&self) -> Option<i64> {
+        match self { JsonVal::Int(n) => Some(*n), JsonVal::UInt(n) => i64::try_from(*n).ok(), _ => None }
+    }
+    pub fn as_u64(&self) -> Option<u64> {
+        match self { JsonVal::Int(n) => u64::try_from(*n).ok(), JsonVal::UInt(n) => Some(*n), _ => None }
+    }
+    pub fn as_f64(&self) -> Option<f64> {
+        match self { JsonVal::Int(n) => Some(*n as f64), JsonVal::UInt(n) => Some(*n as f64), JsonVal::Float(x) => Some(*x), _ => None }
+    }
+    pub fn as_str(&self) -> Option<String> {
+        match self { JsonVal::Str(s) => Some(s.clone()), _ => None }
+    }
+    pub fn as_list(&self) -> Option<Vec<JsonVal>> {
+        match self { JsonVal::List(xs) => Some(xs.clone()), _ => None }
+    }
+    pub fn as_object(&self) -> Option<Vec<JsonField>> {
+        match self { JsonVal::Object(fs) => Some(fs.clone()), _ => None }
+    }
+}
+// What `get_extra` gives for a field that is no text.
+impl JsonVal { pub fn __smp_as_text(self) -> String { if let JsonVal::Str(s) = self { s } else { self.to_json() } } }
+
+fn __smp_json_text(s: &str, out: &mut String) {
+    out.push('"');
+    let mut from = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let short = match b { b'"' => "\\\"", b'\\' => "\\\\", 8 => "\\b", 9 => "\\t", 10 => "\\n", 12 => "\\f", 13 => "\\r", 0..=31 => "", _ => continue };
+        out.push_str(&s[from..i]);
+        if short.is_empty() { out.push_str(&format!("\\u{:04x}", b)) } else { out.push_str(short) }
+        from = i + 1;
+    }
+    out.push_str(&s[from..]);
+    out.push('"');
+}
+fn __smp_json_esc(s: &str) -> String { let mut out = String::with_capacity(s.len() + 2); __smp_json_text(s, &mut out); out }
+fn __smp_json_field<T: SmpWriteJson>(out: &mut String, name: &str, value: &T) {
+    // No value ends in this bracket, so an object that ends in it has no field yet.
+    if !out.ends_with('{') { out.push(','); }
+    __smp_json_text(name, out);
+    out.push(':');
+    value.__smp_write_json(out);
+}
+pub trait SmpWriteJson {
+    fn __smp_write_json(&self, out: &mut String);
+    fn to_json(&self) -> String { let mut out = String::new(); self.__smp_write_json(&mut out); out }
+}
+macro_rules! __smp_write_plain { ($($t:ident)*) => { $(impl SmpWriteJson for $t {
+    fn __smp_write_json(&self, out: &mut String) { let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self)); }
+})* } }
+__smp_write_plain! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool }
+macro_rules! __smp_write_float { ($($t:ident)*) => { $(impl SmpWriteJson for $t { fn __smp_write_json(&self, out: &mut String) {
+    if !self.is_finite() { panic!("a float that is {} has no JSON: test it with `is_finite()` before `to_json()`", self); }
+    // The shortest text that is read back as the same bits. It always has a `.` or an `e`.
+    let _ = std::fmt::Write::write_fmt(out, format_args!("{:?}", self));
+} })* } }
+__smp_write_float! { f32 f64 }
+impl SmpWriteJson for str { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+impl SmpWriteJson for String { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+impl<T: SmpWriteJson> SmpWriteJson for [T] { fn __smp_write_json(&self, out: &mut String) {
+    out.push('[');
+    for (i, x) in self.iter().enumerate() { if i > 0 { out.push(','); } x.__smp_write_json(out); }
+    out.push(']');
+} }
+impl<T: SmpWriteJson> SmpWriteJson for Vec<T> { fn __smp_write_json(&self, out: &mut String) { self[..].__smp_write_json(out); } }
+impl<T: SmpWriteJson, const N: usize> SmpWriteJson for [T; N] { fn __smp_write_json(&self, out: &mut String) { self[..].__smp_write_json(out); } }
+impl<T: SmpWriteJson> SmpWriteJson for Option<T> { fn __smp_write_json(&self, out: &mut String) {
+    match self { Some(x) => x.__smp_write_json(out), None => out.push_str("null") }
+} }
+impl<T: SmpWriteJson> SmpWriteJson for DetMap<String, T> { fn __smp_write_json(&self, out: &mut String) {
+    out.push('{');
+    for (k, v) in &self.inner { __smp_json_field(out, k, v); }
+    out.push('}');
+} }
+impl SmpWriteJson for JsonVal { fn __smp_write_json(&self, out: &mut String) {
+    match self {
+        JsonVal::Null => out.push_str("null"),
+        JsonVal::Bool(b) => b.__smp_write_json(out),
+        JsonVal::Int(n) => n.__smp_write_json(out),
+        JsonVal::UInt(n) => n.__smp_write_json(out),
+        JsonVal::Float(x) => x.__smp_write_json(out),
+        JsonVal::Str(s) => s.__smp_write_json(out),
+        JsonVal::List(xs) => xs.__smp_write_json(out),
+        JsonVal::Object(fs) => {
+            out.push('{');
+            for f in fs { __smp_json_field(out, &f.name, &f.value); }
+            out.push('}');
         }
     }
-    pub fn as_str(&self) -> String {
-        match self {
-            JsonVal::Str(s) => s.clone(),
-            other => other.to_json(),
+} }
+
+pub trait SmpReadJson: Sized {
+    fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr>;
+    fn from_json(text: &str) -> Result<Self, String> {
+        let mut r = SmpJsonText { text, at: 0, depth: 0, names: Vec::new() };
+        let v = Self::__smp_read_json(&mut r);
+        let v = v.and_then(|v| if r.__smp_next().is_none() { Ok(v) } else { Err(r.__smp_expected("the end of the text")) });
+        v.map_err(|e| match e.path.chars().next() {
+            None => e.what,
+            Some('[') => format!("element `{}`: {}", e.path, e.what),
+            Some(_) => format!("field `{}`: {}", e.path, e.what),
+        })
+    }
+}
+// `path` leads to the value that is wrong: `user.tags[2]`.
+pub struct SmpJsonErr { path: String, what: String }
+impl SmpJsonErr {
+    fn __smp_in(self, part: &str) -> Self {
+        let dot = if self.path.is_empty() || self.path.starts_with('[') { "" } else { "." };
+        SmpJsonErr { path: format!("{}{}{}", part, dot, self.path), what: self.what }
+    }
+}
+// Reads the values of a text one after another. `names` has those of the objects around the place, with where they stand.
+pub struct SmpJsonText<'a> { text: &'a str, at: usize, depth: usize, names: Vec<(std::borrow::Cow<'a, str>, usize)> }
+impl<'a> SmpJsonText<'a> {
+    // The byte after the space, if there is one.
+    fn __smp_next(&mut self) -> Option<u8> {
+        let b = self.text.as_bytes();
+        while let Some(b' ' | b'\t' | b'\n' | b'\r') = b.get(self.at) { self.at += 1; }
+        b.get(self.at).copied()
+    }
+    fn __smp_place(&mut self) -> usize { self.__smp_next(); self.at }
+    #[cold]
+    fn __smp_wrong(&self, what: &str, at: usize) -> SmpJsonErr {
+        let before = &self.text[..at];
+        let line = before.matches('\n').count() + 1;
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        SmpJsonErr { path: String::new(), what: format!("{} at line {}, column {}", what, line, column) }
+    }
+    #[cold]
+    fn __smp_expected(&mut self, what: &str) -> SmpJsonErr {
+        let at = self.__smp_place();
+        let rest = &self.text[at..];
+        let found = match (rest.chars().next(), ["true", "false", "null"].iter().find(|w| rest.starts_with(**w))) {
+            (None, _) => "the end of the text".to_string(),
+            (_, Some(word)) => format!("`{}`", word),
+            (Some('{'), _) => "an object".to_string(),
+            (Some('['), _) => "a list".to_string(),
+            (Some('"'), _) => "a text".to_string(),
+            (Some('-' | '0'..='9'), _) => "a number".to_string(),
+            (Some(c), _) => format!("`{}`", c.escape_debug()),
+        };
+        self.__smp_wrong(&format!("expected {} but found {}", what, found), at)
+    }
+    fn __smp_take(&mut self, b: u8) -> bool {
+        let is = self.__smp_next() == Some(b);
+        self.at += is as usize;
+        is
+    }
+    fn __smp_word(&mut self, word: &str) -> bool {
+        let at = self.__smp_place();
+        let is = self.text.as_bytes()[at..].starts_with(word.as_bytes());
+        if is { self.at += word.len(); }
+        is
+    }
+    fn __smp_open(&mut self, bracket: u8, what: &str) -> Result<(), SmpJsonErr> {
+        if !self.__smp_take(bracket) { return Err(self.__smp_expected(what)); }
+        self.depth += 1;
+        // Every level takes some of the stack.
+        if self.depth > 128 { return Err(self.__smp_wrong("more than 128 lists and objects in one another", self.at - 1)); }
+        Ok(())
+    }
+    // Whether the list or object ends here. If it goes on, the reader stands after the `,`.
+    fn __smp_ends(&mut self, bracket: u8, is_first: bool) -> Result<bool, SmpJsonErr> {
+        if self.__smp_take(bracket) { self.depth -= 1; return Ok(true); }
+        if !is_first && !self.__smp_take(b',') { return Err(self.__smp_expected(if bracket == b']' { "`,` or `]`" } else { "`,` or `}`" })); }
+        Ok(false)
+    }
+    // `each` reads one value.
+    fn __smp_list(&mut self, mut each: impl FnMut(&mut Self) -> Result<(), SmpJsonErr>) -> Result<(), SmpJsonErr> {
+        self.__smp_open(b'[', "a list")?;
+        let mut i = 0usize;
+        while !self.__smp_ends(b']', i == 0)? {
+            each(self).map_err(|e| e.__smp_in(&format!("[{}]", i)))?;
+            i += 1;
+        }
+        Ok(())
+    }
+    fn __smp_object(&mut self, mut each: impl FnMut(&mut Self, &str) -> Result<(), SmpJsonErr>) -> Result<(), SmpJsonErr> {
+        self.__smp_open(b'{', "an object")?;
+        let first = self.names.len();
+        while !self.__smp_ends(b'}', self.names.len() == first)? {
+            let at = self.__smp_place();
+            let name = self.__smp_text("a name in `\"`")?;
+            self.names.push((name.clone(), at));
+            if !self.__smp_take(b':') { return Err(self.__smp_expected("`:`")); }
+            each(self, &name).map_err(|e| e.__smp_in(&name.escape_debug().to_string()))?;
+        }
+        self.names[first..].sort_unstable();
+        if let Some(twice) = self.names[first..].windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(self.__smp_wrong(&format!("second `{}` in one object", twice[1].0.escape_debug()), twice[1].1));
+        }
+        self.names.truncate(first);
+        Ok(())
+    }
+    fn __smp_need<T>(&self, field: Option<T>, name: &str, object: usize) -> Result<T, SmpJsonErr> {
+        field.ok_or_else(|| self.__smp_wrong("missing in the object", object).__smp_in(name))
+    }
+    fn __smp_text(&mut self, what: &str) -> Result<std::borrow::Cow<'a, str>, SmpJsonErr> {
+        if self.__smp_next() != Some(b'"') { return Err(self.__smp_expected(what)); }
+        let (text, start) = (self.text, self.at + 1);
+        let (mut out, mut from, mut i) = (String::new(), start, start);
+        loop {
+            match text.as_bytes().get(i) {
+                None => return Err(self.__smp_wrong("text without an end", self.at)),
+                Some(b'"') => break,
+                Some(b @ 0..=31) => return Err(self.__smp_wrong(&format!("control character in a text, where it is written `\\u{:04x}`,", b), i)),
+                Some(b'\\') => {
+                    out.push_str(&text[from..i]);
+                    let (c, len) = self.__smp_escape(i)?;
+                    out.push(c);
+                    i += len;
+                    from = i;
+                }
+                Some(_) => i += 1,
+            }
+        }
+        self.at = i + 1;
+        if from == start { return Ok(std::borrow::Cow::Borrowed(&text[start..i])); }
+        out.push_str(&text[from..i]);
+        Ok(std::borrow::Cow::Owned(out))
+    }
+    // The character of the escape at `at`, and its length.
+    fn __smp_escape(&self, at: usize) -> Result<(char, usize), SmpJsonErr> {
+        let b = self.text.as_bytes();
+        let unit = |at: usize| match b.get(at..at + 6)? {
+            [b'\\', b'u', hex @ ..] => hex.iter().try_fold(0, |n, d| Some(n * 16 + (*d as char).to_digit(16)?)),
+            _ => None,
+        };
+        let what = match b.get(at + 1) {
+            Some(c @ (b'"' | b'\\' | b'/')) => return Ok((*c as char, 2)),
+            Some(b'b') => return Ok(('\u{8}', 2)),
+            Some(b'f') => return Ok(('\u{c}', 2)),
+            Some(b'n') => return Ok(('\n', 2)),
+            Some(b'r') => return Ok(('\r', 2)),
+            Some(b't') => return Ok(('\t', 2)),
+            Some(b'u') => match (unit(at), unit(at + 6)) {
+                (None, _) => "`\\u` without four hex digits",
+                (Some(high @ 0xd800..=0xdbff), Some(low @ 0xdc00..=0xdfff)) => {
+                    let c = char::from_u32(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00));
+                    return Ok((c.expect("two halves make a character"), 12));
+                }
+                (Some(c), _) => match char::from_u32(c) {
+                    Some(c) => return Ok((c, 6)),
+                    None => "half a character without its other half",
+                },
+            },
+            _ => "unknown escape in a text",
+        };
+        Err(self.__smp_wrong(what, at))
+    }
+    // The text of a number, and whether it is written as a whole one.
+    fn __smp_number(&mut self, what: &str) -> Result<(&'a str, bool), SmpJsonErr> {
+        if !matches!(self.__smp_next(), Some(b'-' | b'0'..=b'9')) { return Err(self.__smp_expected(what)); }
+        let (text, start) = (self.text, self.at);
+        let b = text.as_bytes();
+        let digits = |mut i: usize| { while b.get(i).is_some_and(|d| d.is_ascii_digit()) { i += 1; } i };
+        let first = start + (b[start] == b'-') as usize;
+        let whole = digits(first);
+        let mut end = whole;
+        let mut good = whole == first + 1 || whole > first && b[first] != b'0';
+        if b.get(end) == Some(&b'.') {
+            let from = end + 1;
+            end = digits(from);
+            good &= end > from;
+        }
+        if let Some(b'e' | b'E') = b.get(end) {
+            let from = end + 1 + matches!(b.get(end + 1), Some(b'+' | b'-')) as usize;
+            end = digits(from);
+            good &= end > from;
+        }
+        if !good { return Err(self.__smp_wrong(&format!("wrong number {}", __smp_json_short(&text[start..end])), start)); }
+        self.at = end;
+        Ok((&text[start..end], end == whole))
+    }
+    fn __smp_whole<T: TryFrom<i128>>(&mut self, of: &str) -> Result<T, SmpJsonErr> {
+        let (n, is_whole) = self.__smp_number(&format!("a whole number (`{}`)", of))?;
+        let at = self.at - n.len();
+        if !is_whole { return Err(self.__smp_wrong(&format!("expected a whole number (`{}`) but found {}", of, __smp_json_short(n)), at)); }
+        let fits = n.parse::<i128>().ok().and_then(|n| T::try_from(n).ok());
+        fits.ok_or_else(|| self.__smp_wrong(&format!("{} does not fit in `{}`", __smp_json_short(n), of), at))
+    }
+    // Reads over a value.
+    fn __smp_skip(&mut self) -> Result<(), SmpJsonErr> {
+        match self.__smp_next() {
+            Some(b'{') => self.__smp_object(|r, _| r.__smp_skip()),
+            Some(b'[') => self.__smp_list(|r| r.__smp_skip()),
+            Some(b'"') => self.__smp_text("").map(|_| ()),
+            Some(b'-' | b'0'..=b'9') => self.__smp_number("").map(|_| ()),
+            _ if self.__smp_word("null") || self.__smp_word("true") || self.__smp_word("false") => Ok(()),
+            _ => Err(self.__smp_expected("a value")),
         }
     }
 }
-fn __smp_parse_json_str(bytes: &[u8], i: &mut usize) -> Result<String, String> {
-    if *i >= bytes.len() || bytes[*i] != b'"' { return Err("expected string".to_string()); }
-    *i += 1;
-    let mut s = String::new();
-    while *i < bytes.len() {
-        let b = bytes[*i];
-        *i += 1;
-        if b == b'"' { return Ok(s); }
-        if b == b'\\' && *i < bytes.len() {
-            let e = bytes[*i]; *i += 1;
-            match e { b'n' => s.push('\n'), b'r' => s.push('\r'), b't' => s.push('\t'), b'"' => s.push('"'), b'\\' => s.push('\\'), o => s.push(o as char) }
-        } else { s.push(b as char); }
+fn __smp_json_short(n: &str) -> String { if n.len() > 40 { format!("`{}..`", &n[..40]) } else { format!("`{}`", n) } }
+macro_rules! __smp_read_whole { ($($t:ident)*) => { $(impl SmpReadJson for $t {
+    fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> { r.__smp_whole(stringify!($t)) }
+})* } }
+__smp_read_whole! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+macro_rules! __smp_read_float { ($($t:ident)*) => { $(impl SmpReadJson for $t { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    let (n, _) = r.__smp_number(concat!("a number (`", stringify!($t), "`)"))?;
+    match n.parse::<$t>() {
+        Ok(x) if x.is_finite() => Ok(x),
+        _ => Err(r.__smp_wrong(&format!("{} does not fit in `{}`", __smp_json_short(n), stringify!($t)), r.at - n.len())),
     }
-    Err("unterminated json string".to_string())
-}
-fn __smp_skip_ws(bytes: &[u8], i: &mut usize) { while *i < bytes.len() && bytes[*i].is_ascii_whitespace() { *i += 1; } }
-fn __smp_parse_json_val(bytes: &[u8], i: &mut usize) -> Result<JsonVal, String> {
-    __smp_skip_ws(bytes, i);
-    if *i >= bytes.len() { return Err("unexpected EOF".to_string()); }
-    match bytes[*i] {
-        b'"' => Ok(JsonVal::Str(__smp_parse_json_str(bytes, i)?)),
-        b't' => { *i += 4; Ok(JsonVal::Bool(true)) }
-        b'f' => { *i += 5; Ok(JsonVal::Bool(false)) }
-        b'n' => { *i += 4; Ok(JsonVal::Null) }
-        _ => {
-            let st = *i;
-            while *i < bytes.len() && !matches!(bytes[*i], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') { *i += 1; }
-            let tok = std::str::from_utf8(&bytes[st..*i]).unwrap_or("0");
-            if tok.contains('.') { Ok(JsonVal::Float(tok.parse().unwrap_or(0.0))) }
-            else { Ok(JsonVal::Int(tok.parse().unwrap_or(0))) }
-        }
-    }
-}
-fn __smp_parse_json_flat_obj(src: &str) -> Result<Vec<(String, JsonVal)>, String> {
-    let bytes = src.as_bytes();
-    let mut i = 0usize;
-    __smp_skip_ws(bytes, &mut i);
-    if i >= bytes.len() || bytes[i] != b'{' { return Err("expected `{`".to_string()); }
-    i += 1;
+} })* } }
+__smp_read_float! { f32 f64 }
+impl SmpReadJson for bool { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    if r.__smp_word("true") { Ok(true) } else if r.__smp_word("false") { Ok(false) } else { Err(r.__smp_expected("`true` or `false`")) }
+} }
+impl SmpReadJson for String { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> { Ok(r.__smp_text("a text")?.into_owned()) } }
+impl<T: SmpReadJson> SmpReadJson for Option<T> { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    if r.__smp_word("null") { Ok(None) } else { T::__smp_read_json(r).map(Some) }
+} }
+impl<T: SmpReadJson> SmpReadJson for Vec<T> { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
     let mut out = Vec::new();
-    loop {
-        __smp_skip_ws(bytes, &mut i);
-        if i < bytes.len() && bytes[i] == b'}' { break; }
-        let k = __smp_parse_json_str(bytes, &mut i)?;
-        __smp_skip_ws(bytes, &mut i);
-        if i >= bytes.len() || bytes[i] != b':' { return Err("expected `:`".to_string()); }
-        i += 1;
-        let v = __smp_parse_json_val(bytes, &mut i)?;
-        out.push((k, v));
-        __smp_skip_ws(bytes, &mut i);
-        if i < bytes.len() && bytes[i] == b',' { i += 1; continue; }
-        break;
-    }
+    r.__smp_list(|r| { out.push(T::__smp_read_json(r)?); Ok(()) })?;
     Ok(out)
-}
+} }
+impl<T: SmpReadJson, const N: usize> SmpReadJson for [T; N] { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    let at = r.__smp_place();
+    let list = Vec::<T>::__smp_read_json(r)?;
+    list.try_into().map_err(|l: Vec<T>| r.__smp_wrong(&format!("expected a list with {} elements but found one with {}", N, l.len()), at))
+} }
+impl<T: SmpReadJson> SmpReadJson for DetMap<String, T> { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    let mut inner = std::collections::BTreeMap::new();
+    r.__smp_object(|r, name| { inner.insert(name.to_string(), T::__smp_read_json(r)?); Ok(()) })?;
+    Ok(DetMap { inner })
+} }
+impl SmpReadJson for JsonVal { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    Ok(match r.__smp_next() {
+        Some(b'{') => {
+            let mut fs = Vec::new();
+            r.__smp_object(|r, name| { fs.push(JsonField { name: name.to_string(), value: JsonVal::__smp_read_json(r)? }); Ok(()) })?;
+            JsonVal::Object(fs)
+        }
+        Some(b'[') => JsonVal::List(Vec::__smp_read_json(r)?),
+        Some(b'"') => JsonVal::Str(String::__smp_read_json(r)?),
+        Some(b'-' | b'0'..=b'9') => {
+            let (n, is_whole) = r.__smp_number("")?;
+            // No integer is `-0`.
+            match (n.parse::<i64>(), n.parse::<u64>()) {
+                (Ok(i), _) if is_whole && n != "-0" => JsonVal::Int(i),
+                (_, Ok(u)) if is_whole => JsonVal::UInt(u),
+                _ => { r.at -= n.len(); JsonVal::Float(f64::__smp_read_json(r)?) }
+            }
+        }
+        _ if r.__smp_word("null") => JsonVal::Null,
+        _ if r.__smp_word("true") => JsonVal::Bool(true),
+        _ if r.__smp_word("false") => JsonVal::Bool(false),
+        _ => return Err(r.__smp_expected("a value")),
+    })
+} }
 
 // Deterministic canonical inline snapshot serializer (`inspect` + `schrimp test --update`)
 pub trait SmpInspect { fn smp_inspect(&self) -> String; }
@@ -1545,6 +2344,9 @@ impl<T: SmpInspect> SmpInspect for [T] {
         format!("[{}]", parts.join(", "))
     }
 }
+// The vectors have the trait as well. Only a program that calls `inspect` may have lists of arrays for it.
+macro_rules! __smp_inspect_arrays { ($user:ident) => { impl<T: SmpInspect, const N: usize> SmpInspect for [T; N] { fn smp_inspect(&self) -> String { self[..].smp_inspect() } } } }
+__smp_inspect_arrays!(__smp_inspect_check);
 impl<T: SmpInspect> SmpInspect for Option<T> {
     fn smp_inspect(&self) -> String { match self { Some(v) => format!("Some({})", v.smp_inspect()), None => "None".to_string() } }
 }
@@ -1576,8 +2378,13 @@ impl SmpInspect for Tex3D { fn smp_inspect(&self) -> String { format!("{:?}", se
 impl SmpInspect for StorageTex2D { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for PlaneSim { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for DevBuf { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Command { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for ExecOutcome { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for HttpRequest { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for HttpReply { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for GpuGraphNode { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for JsonVal { fn smp_inspect(&self) -> String { self.to_json() } }
+impl SmpInspect for JsonField { fn smp_inspect(&self) -> String { format!("JsonField{{name: {}, value: {}}}", self.name, self.value.to_json()) } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView1<'a, T> { fn smp_inspect(&self) -> String { self.to_vec().smp_inspect() } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView2<'a, T> { fn smp_inspect(&self) -> String { format!("View2({}x{}, {})", self.rows, self.cols, self.to_vec().smp_inspect()) } }
 

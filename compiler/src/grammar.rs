@@ -267,10 +267,13 @@ clause ::= ws ("req" | "ens" | "inv") ws1 expr
 type_expr ::= ("[]" type_expr | "[" ws type_expr ws ";" ws expr ws "]" | ident (ws "[" ws type_expr (ws "," ws type_expr)* ws "]")?) "?"? ("!" type_expr)?
 block ::= "{{" stmt* (ws expr)? ws "}}"
 stmt ::= ws (let_stmt | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws ";"? | "cont" ws ";"? | expr (ws assign_op ws expr)? ws ";"?)
-let_stmt ::= "let" ws1 ("mut" ws1)? ident (ws ":" ws type_expr)? ws "=" ws expr ws ";"?
-if_stmt ::= "if" ws1 expr ws block (ws "else" ws (if_stmt | block))?
-while_stmt ::= "while" ws1 expr ws block
-for_stmt ::= ("@lanes" ws1)? "for" ws1 ident ws1 "in" ws1 expr (ws ("..=" | "..") ws expr)? ws block
+let_stmt ::= "let" ws1 ("mut" ws1)? ident (ws ":" ws type_expr)? ws "=" ws expr ws ";"? | "let" ws1 variant ws "=" ws expr ws "else" ws block ws ";"?
+if_stmt ::= "if" ws1 (let_head | expr) ws block (ws "else" ws (if_stmt | block))?
+while_stmt ::= "while" ws1 (let_head | expr) ws block
+let_head ::= "let" ws1 pattern ws "=" ws expr
+pattern ::= variant | path | "-"? number | byte | string | "true" | "false" | "_"
+variant ::= path ws "(" ws ident ws ")"
+for_stmt ::= ("@lanes" ws1)? "for" ws1 (ident ws "," ws)? ("mut" ws1)? ident ws1 "in" ws1 ("move" ws1)? expr (ws ("..=" | "..") ws expr)? ws block
 ret_stmt ::= "ret" (ws1 expr)? ws ";"?
 assign_op ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 expr ::= or_expr
@@ -288,12 +291,15 @@ postfix_expr ::= primary (ws "(" call_args? ws ")" | ws "." ident (ws "(" call_a
 call_args ::= ws (param_mode ws1)? expr (ws "," ws (param_mode ws1)? expr)*
 slice_args ::= ws slice_arg (ws "," ws slice_arg)* ws
 slice_arg ::= "::" expr | expr? ("..=" | ".." | ":") expr? (":" expr)? | expr
-primary ::= number | string | "true" | "false" | "comptime" ws block | closure_expr | "supervise" ws block (ws "on_err" ws block)? | "[" (ws expr (ws "," ws expr)*)? ws "]" | "(" ws expr ws ")" | path (ws "{{" struct_lit_fields ws "}}")?
+if_expr ::= "if" ws1 (let_head | expr) ws block ws "else" ws (if_expr | block)
+match_expr ::= "match" ws1 expr ws "{{" (ws pattern ws "=>" ws (block | expr) (ws ",")?)* ws "}}"
+primary ::= number | byte | string | "true" | "false" | if_expr | match_expr | "comptime" ws block | closure_expr | "supervise" ws block (ws "on_err" ws block)? | "[" (ws expr (ws "," ws expr)*)? ws "]" | "(" ws expr ws ")" | path (ws "{{" struct_lit_fields ws "}}")?
 closure_expr ::= ("||" | "|" ws (ident (ws "," ws ident)*)? ws "|") ws (block | expr)
 struct_lit_fields ::= (ws ident ws ":" ws expr (ws "," ws ident ws ":" ws expr)* (ws "," ws ".." expr)? (ws ",")?)?
 path ::= ident ("::" ident)*
 ident ::= [a-zA-Z_][a-zA-Z0-9_]*
 number ::= "0x" [0-9a-fA-F_]+ | [0-9][0-9_]* ("." [0-9_]+)? ([eE] [+-]? [0-9]+)?
+byte ::= "b'" ([ !-&(-\[\]-~] | "\\" ([nrt\\'"0] | "x" [0-9a-fA-F] [0-9a-fA-F])) "'"
 string ::= "\"" ([^"\\] | "\\" [nrt\\"0])* "\""
 ws ::= [ \t\r\n]*
 ws1 ::= [ \t\r\n]+

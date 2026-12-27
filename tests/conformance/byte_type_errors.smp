@@ -1,0 +1,10 @@
+mod byte_type_errors;
+// `b'a'` is a `u8` and nothing else.
+
+pub fn another_number() u32 { ret b'a'; } //! TYP001 convert with `as u32`
+pub fn with_another_number(x: u32) bool { ret x == b'a'; } //! TYP002 numbers are never converted silently
+pub fn a_text(s: str) bool { ret s == b'a'; } //! TYP002 cannot use `==` on `str` and `u8`
+pub fn in_a_match(x: u32) bool { ret match x { b'a' => true, _ => false }; } //! TYP001 a `u8` pattern on a value of type `u32`
+pub fn text_in_a_match(s: str) bool { ret match s { b'a' => true, _ => false }; } //! TYP001 a `u8` pattern on a value of type `str`
+pub fn a_float(x: f32) bool { if let b'a' = x { ret true; } ret false; } //! TYP001 a `u8` pattern on a value of type `f32`
+pub fn not_every_byte(c: u8) u32 { ret match c { b'a' => 1, b'b' => 2 }; } //! TYP008 add an arm

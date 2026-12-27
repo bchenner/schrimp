@@ -1,0 +1,82 @@
+mod start;
+
+// Other programs: `start <how> <program> [..]`. `scripts/test-programs.mjs` builds it beside a `Schrimp.toml` that
+// allows `Exec`.
+fn main(cap io: Io, cap exec: Exec) void!str {
+  let args = io.args();
+  if args.len < 2 { ret err("start <how> <program> [..]"); }
+  let program = copy(args[1]);
+  let rest = args[2..].to_vec();
+  match args[0].as_str() {
+    "run" => { io.print(exec.run(program, rest)?); }
+    "show" => { exec.show(program, rest)?; io.println("after"); }
+    "outcome" => {
+      let mut c = Command::new(program, rest);
+      c.input = io.read_all()?.into_bytes();
+      let o = exec.outcome(c)?;
+      io.println("code " + o.code.to_string());
+      if o.out.len > 1000 { io.println(o.out.len.to_string() + " and " + o.err.len.to_string()); ret ok(); }
+      let mut sum: u64 = 0;
+      for b in o.out { sum += b as u64; }
+      io.println("out " + o.text().unwrap_or("no text") + "\nsum " + sum.to_string() + "\nerr " + o.err);
+    }
+    // `start in <folder> <variable> <shown> <seconds> <program> [..]`
+    "in" => {
+      let mut c = Command::new(copy(args[5]), args[6..].to_vec());
+      c.folder = copy(args[1]);
+      c.env.push(copy(args[2]));
+      c.shown = args[3] == "shown";
+      c.seconds = args[4].parse().ok_or("a number")?;
+      let o = exec.outcome(c)?;
+      io.println(o.code.to_string() + "[" + o.text()? + "]");
+    }
+    _ => { ret err("start <how>"); }
+  }
+  ret ok();
+}
+
+test says_what_programs_say {
+  dst_program("git status", ExecOutcome::new(0, "all of it\n", ""));
+  dst_program("git status --short", ExecOutcome::new(0, "M a\n", ""));
+  dst_program("git", ExecOutcome::new(128, "", "a hint\nfatal: not this\n\n"));
+  dst_args(["run", "git", "status", "--short", "x"]);
+  assert(main(dst_io(), dst_exec()) == ok());
+  assert(dst_output() == "M a\n");
+  let exec = dst_exec();
+  assert(exec.run("git", ["status"]) == ok("all of it\n"));
+  assert(exec.run("git", ["stat"]) == err("git ended with 128: fatal: not this"));
+  assert(exec.outcome(Command::new("git", [])).unwrap().code == 128);
+  assert(exec.run("gi", []) == err("no such program: gi"));
+  let ran = dst_ran();
+  assert(ran.len == 5 && ran[0].program == "git" && ran[0].args == ["status", "--short", "x"] && ran[4].program == "gi");
+}
+
+test what_a_command_has {
+  dst_program("make", ExecOutcome::new(0, "made", "a warning"));
+  let mut c = Command::new("make", ["all"]);
+  c.folder = "site";
+  c.env = ["CI=1", "EMPTY="];
+  c.input = "text".into_bytes();
+  let exec = dst_exec();
+  assert(exec.outcome(copy(c)).unwrap() == ExecOutcome::new(0, "made", "a warning"));
+  assert(dst_ran() == [copy(c)]);
+  c.shown = true;
+  assert(exec.outcome(copy(c)) == ok(ExecOutcome::new(0, "", "")));
+  assert(dst_output() == "made" && dst_errors() == "a warning");
+  for wrong in ["", "=x", "KEY"] {
+    c.env = [copy(wrong)];
+    assert(exec.outcome(c).is_err(), wrong);
+  }
+}
+
+// Several answers for the same words come one after the other, and the last one stays.
+test one_after_the_other {
+  for code in [1, 0] { dst_program("ready", ExecOutcome::new(code, "", "wait")); }
+  let exec = dst_exec();
+  assert(exec.show("ready", []) == err("ready ended with 1"));
+  assert(dst_errors() == "wait");
+  assert(exec.show("ready", []) == ok());
+  assert(exec.show("ready", []) == ok());
+}
+
+test begins_without_programs { assert(dst_ran().is_empty() && dst_exec().run("git", []).is_err()); }

@@ -106,7 +106,7 @@ impl Visit for Walk<'_> {
 }
 
 /// Types whose methods reach outside the program, wait for something, or run code that is handed to them.
-const OUTSIDE: [&str; 10] = ["Fs", "Env", "Clock", "Rng", "Io", "Task[T]", "SmpScopeHandle[T]", "SmpCpuScope", "GpuGraphBuilder", "GpuGraph"];
+const OUTSIDE: [&str; 12] = ["Fs", "Env", "Exec", "Net", "Clock", "Rng", "Io", "Task[T]", "SmpScopeHandle[T]", "SmpCpuScope", "GpuGraphBuilder", "GpuGraph"];
 
 /// The names of runtime functions and methods that only compute.
 fn known() -> &'static (HashSet<&'static str>, HashSet<&'static str>) {
@@ -139,7 +139,7 @@ mod tests {
         for m in ["wrapping_add", "sqrt", "push", "mul", "select", "store", "sort"] {
             assert!(methods.contains(m), "{m}");
         }
-        for m in ["now_ms", "next_u64", "join", "spawn", "read_text", "delete"] {
+        for m in ["now_ms", "next_u64", "join", "spawn", "read_text", "delete", "outcome", "send"] {
             assert!(!methods.contains(m), "{m}");
         }
         assert!(OUTSIDE.iter().all(|on| METHODS.iter().any(|m| m.on == *on)));

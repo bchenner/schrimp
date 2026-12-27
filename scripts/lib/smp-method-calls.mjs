@@ -66,11 +66,11 @@ const DECLS = ['struct Part { n: i64, name: str }', '@open struct Rec { a: i64, 
 /// Types for the type parameters, with the bounds that they do not have.
 const VALUES = [
   ...['i64', 'u8', 'i32', 'usize'].map((n) => [n, 'Places']), ['f32', 'Sort Hash Places'], ['f64', 'Sort Hash Places'], ['bool', 'Num Places'],
-  ['str', 'Num Copy Places'], ['Vec3', 'Ord Sort Hash Num Default Key Places'], ['Vec[i64]', 'Num Copy Item Places'],
-  ['Part', 'Ord Sort Hash Num Copy Default Key Item Places'], ['Option[i32]', 'Num Places'], ['U32x4', 'Ord Sort Hash Num Key'],
+  ['str', 'Num Copy Places'], ['Vec3', 'Ord Sort Hash Num Default Key Places Json'], ['Vec[i64]', 'Num Copy Item Places'],
+  ['Part', 'Ord Sort Hash Num Copy Default Key Item Places'], ['Option[i32]', 'Num Places'], ['U32x4', 'Ord Sort Hash Num Key Json'],
 ].map(([s, not]) => ({ t: type(s), not: not.split(' ') }));
 /// The same for a type that may not be in the list.
-const lacksOf = (t) => ({ '[]': ['Num', 'Key'], Result: ['Default'] })[t.n] ?? VALUES.find((v) => same(v.t, t))?.not ?? [];
+const lacksOf = (t) => ({ '[]': ['Num', 'Key', 'Json'], Result: ['Default', 'Json'] })[t.n] ?? VALUES.find((v) => same(v.t, t))?.not ?? [];
 const COPY = 'bool Vec2 Vec3 Vec4 Vec2u Vec3u Sampler F16 Bf16 F8E4 F8E5 Id StridedView1 StridedView2 DevBuf SinCos'.split(' ');
 
 export function methodCalls(table, R) {
@@ -152,7 +152,7 @@ export function methodCalls(table, R) {
         this.params.push(`mut x: ${show(t)}`);
         return R.pick(['x', 'x', 'x[0..2]', 'x[1..][..1]']);
       }
-      if (['Clock', 'Rng', 'Io', 'Fs', 'Env'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
+      if (['Clock', 'Rng', 'Io', 'Fs', 'Env', 'Exec', 'Net'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
       else if (t.n === 'ViewMut') {
         this.params.push(`mut x0: []${show(t.a[0])}`);
         this.before.push('let mut x = view_mut(x0);');

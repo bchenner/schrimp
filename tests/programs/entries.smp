@@ -20,6 +20,15 @@ fn sizes(all: []Entry, cap io: Io, cap cpu: CpuPool) usize {
   ret 100 * keys + values;
 }
 
+// All at once, and their results in order. Nothing but the loop that takes them gets at the jobs.
+fn longest(move all: Vec[Entry], cap io: Io) str {
+  let mut jobs: Vec[Task[str]] = [];
+  for e in move all { jobs.push(io.spawn(|| e.key.repeat(e.value.len))); }
+  let mut out = "";
+  for i, job in move jobs { let s = io.join(job); if i > 0 { out += " "; } out += s; if s.len > 3 { break; } }
+  ret out;
+}
+
 fn main(cap io: Io, cap cpu: CpuPool) void!str {
   let mut all: Vec[Entry] = vec_new();
   for a in io.args() { all.push(entry(a)?); }
@@ -35,4 +44,10 @@ test reads_entries {
   }
   assert(seen == "a:1;b:two=2;no `=` in c");
   assert(sizes([Entry { key: "ab", value: "cde" }, Entry { key: "x", value: "" }], dst_io(), dst_cpu()) == 503);
+}
+
+test takes_jobs_in_order {
+  let mut all: Vec[Entry] = [];
+  for line in ["a=1", "b=22", "c=333", "d=4444", "e=5"] { all.push(entry(line).unwrap()); }
+  assert(longest(move all, dst_io()) == "a bb ccc dddd");
 }

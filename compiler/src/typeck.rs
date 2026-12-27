@@ -23,10 +23,12 @@ use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lane_sums::check_lanes;
 use crate::lexer::lex;
-use crate::parser::{EACH_IN, Parser};
+use crate::ownership::BORROWED;
+use crate::parser::{EACH_IN, EACH_OF, Parser, for_each, is_loop_item};
 use crate::resolver::IMPORT_BY_NAME;
 use crate::sources::Sources;
 use crate::span::{Applicability, Diagnostic, Span};
+use crate::verify_vcgen::json_inv;
 
 pub const UNDEFINED_VARIABLE: &str = "NAM001";
 pub const UNDEFINED_FUNCTION: &str = "NAM002";
@@ -212,6 +214,8 @@ pub struct TypeInfo {
     pub as_slices: HashMap<String, HashSet<(usize, usize)>>,
     /// The functions, tests and constants with a report in `diags`, by the same names.
     pub with_errors: HashSet<String>,
+    /// The structs with `to_json` and `from_json`.
+    pub json: HashSet<String>,
 }
 
 impl TypeInfo {
@@ -486,6 +490,8 @@ struct StructInfo {
     fields: Vec<(String, Ty)>,
     rest: Option<(String, Ty)>,
     soa: bool,
+    /// A text can be made into one: it is not `@linear`, and its `inv` can be tested.
+    from_text: bool,
 }
 
 struct EnumInfo {
@@ -578,8 +584,9 @@ impl World {
                         (r.name.clone(), Ty::Named("DetMap".to_string(), vec![Ty::Str, v]))
                     });
                     let soa = has_attr(&s.attrs, "soa") && tps.is_empty() && rest.is_none();
+                    let from_text = !has_attr(&s.attrs, "linear") && json_inv(s, "").is_some();
                     let (bounds, copy) = (bounds(&s.type_params, Can::of_bound), has_attr(&s.attrs, "copy"));
-                    w.structs.insert(s.name.clone(), StructInfo { tps, bounds, copy, fields, rest, soa });
+                    w.structs.insert(s.name.clone(), StructInfo { tps, bounds, copy, fields, rest, soa, from_text });
                 }
                 Item::Enum(e) => {
                     let tps = tp_names(&e.type_params);
@@ -624,6 +631,12 @@ pub fn check_types(prog: &Program) -> TypeInfo {
         c.diags.sort_by_key(|d| d.span.start);
         info.diags.append(&mut c.diags);
     }
+    let c = Checker::new(&world);
+    let has_json = |(name, s): (&String, &StructInfo)| {
+        let ty = Ty::Named(name.clone(), s.tps.iter().map(|p| Ty::Param(p.clone())).collect());
+        c.lacks(&ty, Can::Json).is_none().then(|| name.clone())
+    };
+    info.json = world.structs.iter().filter_map(has_json).collect();
     info
 }
 
@@ -656,6 +669,8 @@ enum Site<'a> {
     Cond,
     Branch,
     Elem,
+    /// One side of a comparison.
+    Beside,
     Arg(&'a str, usize, &'a str),
     /// An argument of a closure in a variable.
     Closure(&'a str, usize),
@@ -675,6 +690,7 @@ impl Site<'_> {
             Site::Cond => "a condition must be a `bool`".to_string(),
             Site::Branch => "all branches must have the type of the first one".to_string(),
             Site::Elem => "all elements of a list have one type".to_string(),
+            Site::Beside => "the other side has this type".to_string(),
             Site::Arg(f, i, p) => format!("argument {} (`{}`) of `{}`", i + 1, p, f),
             Site::Closure(f, i) => format!("argument {} of the closure `{}`: another call or its body fixes this type", i + 1, f),
             Site::Field(n) => format!("field `{}` has this type", n),
@@ -1011,7 +1027,7 @@ impl<'w> Checker<'w> {
             let label = match (&lacking, n.can.bound()) {
                 (Ty::Param(t), Some(b)) => format!("give the type parameter a bound: `[{}: {}]`", t, b),
                 (Ty::Param(t), None) => format!("no bound gives that to `{}`: use a type instead", t),
-                _ if n.operator => format!("`{}` {}: {}", lacking, n.can.lack(), n.can.hint()),
+                _ if n.operator || n.can == Can::Json && lacking != ty => format!("`{}` {}: {}", lacking, n.can.lack(), n.can.hint()),
                 _ => n.can.hint().to_string(),
             };
             self.report(code, msg, n.span, label);
@@ -1020,6 +1036,9 @@ impl<'w> Checker<'w> {
 
     /// The part of the type that keeps it from doing something. `None`: it can, or that is not known.
     fn lacks(&self, t: &Ty, can: Can) -> Option<Ty> {
+        if can == Can::Json {
+            return self.no_json(t, &mut Vec::new());
+        }
         let first = |ts: &[&Ty]| ts.iter().find_map(|t| self.lacks(t, can));
         let ok = match t {
             Ty::Unknown | Ty::Var(_) | Ty::Never => true,
@@ -1063,6 +1082,32 @@ impl<'w> Checker<'w> {
                     Runtime::Args => return first(&args.iter().collect::<Vec<_>>()),
                 }
             }
+        };
+        (!ok).then(|| t.clone())
+    }
+
+    /// `lacks` for JSON, which looks at the fields of a struct. Those `around` the type may be parts of themselves.
+    fn no_json(&self, t: &Ty, around: &mut Vec<Ty>) -> Option<Ty> {
+        let ok = match t {
+            Ty::Unknown | Ty::Var(_) | Ty::Never | Ty::Int(_) | Ty::AnyInt | Ty::Float(_) | Ty::AnyFloat | Ty::Bool | Ty::Str => true,
+            Ty::Param(n) => self.loose_params || !self.tps.contains(n),
+            // `null` would be both `None` and `some(None)`.
+            Ty::Option(x) if matches!(**x, Ty::Option(_)) => false,
+            Ty::Vec(x) | Ty::Array(x, _) | Ty::Option(x) => return self.no_json(x, around),
+            Ty::Named(n, args) => match (n.as_str(), self.w.structs.get(n)) {
+                (_, Some(s)) if s.from_text => {
+                    // The other limit is for `struct S[T] { more: Vec[S[Vec[T]]] }`.
+                    if around.contains(t) || around.len() > 100 {
+                        return None;
+                    }
+                    around.push(t.clone());
+                    let map: Vec<(&str, Ty)> = s.tps.iter().map(|p| p.as_str()).zip(args.iter().cloned()).collect();
+                    return s.fields.iter().chain(&s.rest).find_map(|(_, f)| self.no_json(&subst(f, &map), around));
+                }
+                ("DetMap", None) if matches!(args[0], Ty::Str | Ty::Unknown | Ty::Var(_)) => return self.no_json(&args[1], around),
+                (n, own) => n == "JsonVal" && own.is_none(),
+            },
+            _ => false,
         };
         (!ok).then(|| t.clone())
     }
@@ -1477,6 +1522,7 @@ impl<'w> Checker<'w> {
         }
         let hint = match n {
             "null" | "nil" | "none" => Some("the empty option is `None`".to_string()),
+            "not" => Some("write `!x`".to_string()),
             "req" | "ens" => Some(format!("`{}` stands before the `{{` of the function: `fn f(xs: []f32) f32 {} xs.len > 0 {{ .. }}`", n, n)),
             _ => self.variant_hint(n),
         };
@@ -1725,6 +1771,17 @@ impl<'w> Checker<'w> {
                                     self.as_slices.insert((value.span.start, value.span.end));
                                     Ty::Slice(of)
                                 }
+                                Ty::Vec(_) | Ty::Unknown | Ty::Never | Ty::Var(_) => t,
+                                Ty::Slice(_) if name.starts_with(EACH_OF) => {
+                                    let msg = format!("cannot take the elements out of a `{}`: it is only borrowed", self.deep(&t));
+                                    self.report(BORROWED, msg, value.span, "write `move copy(..)`, or leave `move` out to only look at them");
+                                    Ty::Unknown
+                                }
+                                _ if name.starts_with(EACH_OF) => {
+                                    let msg = format!("cannot take the elements out of a `{}`", self.deep(&t));
+                                    self.report(BAD_OPERAND, msg, value.span, "only a `Vec` gives them away: leave `move` out");
+                                    Ty::Unknown
+                                }
                                 _ => t,
                             }
                         }
@@ -1781,8 +1838,16 @@ impl<'w> Checker<'w> {
             }
             Stmt::ForRange { var, start, end, invariants, body, .. } => {
                 let t = self.range(start, end);
-                self.scopes.push(vec![(var.clone(), t)]);
-                invariants.iter().for_each(|c| self.contract(c));
+                let key = self.map_key(st);
+                // An `inv` speaks of the rounds that are done, and a key does not tell how many.
+                let sees = key.is_none();
+                if !sees {
+                    invariants.iter().for_each(|c| self.contract(c));
+                }
+                self.scopes.push(vec![(var.clone(), key.unwrap_or(t))]);
+                if sees {
+                    invariants.iter().for_each(|c| self.contract(c));
+                }
                 self.loops += 1;
                 self.loop_body(body);
                 self.loops -= 1;
@@ -1825,6 +1890,36 @@ impl<'w> Checker<'w> {
     }
 
     /// The type of the loop variable of `for i in start..end`.
+    /// The type of `k` in `for k, v in m`, if `m` is a map.
+    fn map_key(&mut self, st: &Stmt) -> Option<Ty> {
+        let each = for_each(st)?;
+        let (keys, _) = self.map_parts(&self.type_of(each.list))?;
+        let Ty::Named(name, _) = self.type_of(each.list) else { return None };
+        let wrong = if name == "FastDetMap" {
+            Some(("a `FastDetMap` has no order in which a loop could go", "a `DetMap` goes from its smallest key to the largest"))
+        } else if each.index.is_none() {
+            Some(("a `DetMap` has a key and a value for each round", "`for k, v in m { .. }`"))
+        } else if each.lanes.is_some() {
+            Some(("a loop with `@lanes` goes over numbers of a list", "leave `@lanes` out"))
+        } else {
+            None
+        };
+        if let Some((message, label)) = wrong {
+            self.report(BAD_OPERAND, message.to_string(), each.list.span, label);
+        }
+        Some(keys)
+    }
+
+    fn map_parts(&self, t: &Ty) -> Option<(Ty, Ty)> {
+        match self.seen(t) {
+            Ty::Named(n, args) if n.ends_with("DetMap") && !self.w.structs.contains_key(&n) => match &args[..] {
+                [k, v] => Some((k.clone(), v.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn range(&mut self, start: &Expr, end: &Expr) -> Ty {
         let (a, b) = (self.infer(start), self.infer(end));
         for (e, t) in [(start, &a), (end, &b)] {
@@ -1964,6 +2059,9 @@ impl<'w> Checker<'w> {
                 "leave `.iter()` out: a loop goes over the list itself, as in `for x in xs { .. }`"
             }
             1 => "end the chain with `collect()`, `sum()`, `count()` or the like: `collect()` makes a list, for a variable or a loop",
+            _ if matches!(&e.kind, ExprKind::MethodCall { method, .. } if method == "enumerate") => {
+                "a loop has the index beside the element, as in `for i, x in xs { .. }`. In a chain, make one value of the two with `map(|a, b| ..)`"
+            }
             _ => "end the chain with `fold(..)`, `count()` or the like, or make one value of the two with `map(|a, b| ..)`",
         };
         self.report(LOOSE_ITERATOR, format!("an `{}` is only a step in a chain of methods", self.deep(&t)), e.span, label);
@@ -2098,7 +2196,16 @@ impl<'w> Checker<'w> {
             ExprKind::Call { callee, args } => self.call(callee, args, e.span),
             ExprKind::MethodCall { receiver, method, args } => self.method(receiver, method, args, e.span),
             ExprKind::Field(base, f) => self.field(base, f, e.span),
-            ExprKind::Index(base, idx) => self.element(base, idx, e.span),
+            ExprKind::Index(base, idx) => {
+                let of_map = if is_loop_item(e) { let t = self.infer(base); self.map_parts(&t) } else { None };
+                match of_map {
+                    Some((_, value)) => {
+                        self.infer(idx);
+                        value
+                    }
+                    None => self.element(base, idx, e.span),
+                }
+            }
             ExprKind::SliceIndex { base, args } => self.slice(base, args, e.span),
             ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e.span, &[]),
             ExprKind::ArrayLit(es) => {
@@ -2327,6 +2434,11 @@ impl<'w> Checker<'w> {
                     self.lits.push(Lit { span, ty: on.clone(), value: LitValue::Int(*v) });
                 }
             }
+            Pattern::Byte(_) => {
+                if !self.unify(on, &Ty::Int("u8")) {
+                    wrong(self, "u8");
+                }
+            }
             Pattern::Bool(_) => {
                 if is_number(&seen) || matches!(seen, Ty::Named(..)) || (is_plain(&seen) && seen != Ty::Bool) {
                     wrong(self, "bool");
@@ -2511,7 +2623,16 @@ impl<'w> Checker<'w> {
             self.diverged = before;
             return Ty::Bool;
         }
-        let (a, b) = (self.infer(l), self.infer(r));
+        let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        // `[1, 2] == a` learns from `a` that it is an array, as `a == [1, 2]` does.
+        let (a, b) = if compares && matches!(l.kind, ExprKind::ArrayLit(_)) {
+            let b = self.infer(r);
+            (self.beside(l, &b), b)
+        } else {
+            let a = self.infer(l);
+            let b = if compares { self.beside(r, &a) } else { self.infer(r) };
+            (a, b)
+        };
         // An operator does not tell Rust the type of a side that is open, except next to a type only Rust knows.
         if self.shallow(&a) == Ty::Unknown || self.shallow(&b) == Ty::Unknown {
             self.loose(&a);
@@ -2528,6 +2649,15 @@ impl<'w> Checker<'w> {
             BinOp::Shl | BinOp::Shr => self.shift(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
             _ => self.arithmetic(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
         }
+    }
+
+    /// The type of `e` in a comparison with a value of the type `other`.
+    fn beside(&mut self, e: &Expr, other: &Ty) -> Ty {
+        if !self.has_array(other) || !self.array_value(e, other, Site::Beside) {
+            return self.infer(e);
+        }
+        self.spans.push((e.span, other.clone()));
+        other.clone()
     }
 
     fn bad_operands(&mut self, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) {
@@ -2561,6 +2691,7 @@ impl<'w> Checker<'w> {
                 format!("a `{}` has {}", t, has)
             }
             _ if is_number(&a) && is_number(&b) => "convert one side with `as`: numbers are never converted silently".to_string(),
+            _ if (sign == "+" && has_number && b == Ty::Str) || (sign.starts_with('+') && a == Ty::Str && is_number(&b)) => "make a text of the number: `n.to_string()`, or write it all as `f\"{a} and {b}\"`".to_string(),
             _ => "both sides must have a type that has this operator".to_string(),
         };
         self.report(BAD_OPERAND, format!("cannot use `{}` on `{}` and `{}`", sign, a, b), span, label);
@@ -3052,7 +3183,9 @@ impl<'w> Checker<'w> {
             Ty::Result(e, f) => vec![get("Result", vec![(**e).clone(), (**f).clone()])],
             Ty::Named(n, a) if n == "SoaVec" => vec![Some((&ix.soa, a.clone()))],
             Ty::Named(n, a) => match self.w.structs.get(n) {
-                Some(s) if s.rest.is_some() => vec![Some((&ix.open_record, vec![]))],
+                Some(StructInfo { rest: Some((_, Ty::Named(_, kv))), .. }) if kv[1] == Ty::Str || matches!(&kv[1], Ty::Named(n, _) if n == "JsonVal") => {
+                    vec![Some((&ix.open_record, vec![]))]
+                }
                 Some(_) => vec![],
                 None => match builtins::VECTORS.iter().find(|v| v.name == n) {
                     Some(v) => {
@@ -3155,7 +3288,13 @@ impl<'w> Checker<'w> {
         let what = format!("method `{{}}` on `{}`", self.deep(t));
         let field = matches!(&seen, Ty::Named(n, _) if self.w.structs.get(n).is_some_and(|s| s.fields.iter().any(|(f, _)| f == name)));
         let instead = instead(&seen, name);
-        let hint = if field {
+        let rest = match &seen {
+            Ty::Named(n, _) if matches!(name, "get_extra" | "set_extra" | "has_extra") => self.w.structs.get(n).and_then(|s| s.rest.as_ref()),
+            _ => None,
+        };
+        let hint = if let Some((rest, _)) = rest {
+            format!("that is for text: write `x.{}.insert(name, value)` or `x.{}.get(name)`", rest, rest)
+        } else if field {
             format!("`{}` is a field: write `.{}` without `()`", name, name)
         } else if self.w.fns.contains_key(name) {
             format!("`{}` is a function: write `{}(x)`", name, name)
@@ -3731,8 +3870,17 @@ pub fn h19(xs: []str, x: str) bool { ret xs.contains(x); }
 pub fn h20(v: StridedView1[i64]) usize { let r: StridedView1[i64] = v[1..3]; ret r.offset; }
 pub fn h21(v: StridedView2[i64]) usize { let r: StridedView2[i64] = v[1..3, 0..1]; ret r.rows; }
 pub fn h22(x: i64?, msg: str) i64 { ret x.expect(msg.as_str()); }
+struct Deep[T] { items: Vec[T], one: T?, more: Vec[Deep[T]], at: [[f32; 2]; 3] }
+struct Range { from: u32, to: u32, kind: str } inv from <= to && !(kind == "") && to as u64 < 1000
 pub fn h23(mut r: Rec) bool { let s: str? = r.get_extra("k"); let t: str = r.to_json(); let b: bool = r.has_extra("k"); ret r.set_extra("k", "1") && b; }
 pub fn h24() Rec!str { ret Rec::from_json("{}"); }
+pub fn h37(d: Deep[Rec], xs: []Range, m: DetMap[str, [i8; 2]?]) str { ret d.to_json() + xs.to_json() + m.to_json() + "a".to_json() + 1.to_json(); }
+pub fn h38(s: str) usize!str {
+    let a: Deep[JsonVal] = Deep::from_json(s)?; let b: Vec[Range] = Vec::from_json(s[1..])?; let c: DetMap[str, bool] = DetMap::from_json("{}")?;
+    let d: Range? = Option::from_json(s.trim())?; let e: JsonVal = JsonVal::from_json(s)?;
+    let f: JsonVal = JsonVal::Object([JsonField { name: "a", value: JsonVal::List([JsonVal::Null, JsonVal::UInt(1)]) }]);
+    ret ok(b.len);
+}
 @soa struct Cell { x: f32, n: i64 }
 pub fn h30(move c: Cell, move d: Cell) i64 {
     let mut v: SoaVec[Cell] = Soa_Cell::new();
@@ -3765,7 +3913,7 @@ pub fn h33(mut xs: Vec[i64], mut fs: Vec[f32], mut ds: Vec[f64], mut names: Vec[
     let s: str = names.join(", ");
 }
 pub fn h34(o: i64?, move t: str?, move r: i64!str, move q: i64!str, move u: str!str) i64? {
-    let a: bool = o.is_some_and(|x| x > 1); let b: i64 = o.unwrap_or_else(|| 3); let c: f64? = o.map(|x| x as f64);
+    let a: bool = o.is_some_and(|x| x > 1); let b: i64 = o.unwrap_or_else(|| 3); let c: f64? = o.map(|x| x as f64); let d: i64? = o.filter(|x| x > 1);
     let d: usize? = t.map(|s| s.len); let e: i64 = r.unwrap_or_else(|e| e.len as i64); let f: i32!str = q.map(|x| x as i32);
     let g: str!usize = u.map_err(|e| e.len);
     ret o.and_then(|x| if x > 0 { some(x) } else { None });
@@ -4128,6 +4276,7 @@ pub fn h36(s: str, b: []u8) u32? {
             (Can::Places, "SmpPlaces"),
             (Can::Key, "Ord"),
             (Can::Item, "Copy"),
+            (Can::Json, "SmpWriteJson + SmpReadJson"),
         ];
         let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\nconst fn __smp_in_test() -> bool {{ false }}\nconst fn __smp_is_program() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
         for (i, (_, bound)) in traits.iter().enumerate() {

@@ -1,0 +1,151 @@
+mod links;
+
+// Finds dead links in the files of a git repository. A whole program that starts another one and asks the network:
+// `git` says which files there are, and every address in them is asked once.
+//
+//   links [<folder>] [--skip=<begin of an address>].. [--seconds=<n>] [--jobs=<n>]
+//
+// It needs `allow = ["Fs", "Io", "Exec", "Net"]` in `Schrimp.toml`. The exit code is 1 if a link is dead.
+
+struct Options { folder: str, skip: Vec[str], seconds: u32, jobs: usize }
+
+fn options(args: []str) Options!str {
+  let mut o = Options { folder: ".", skip: [], seconds: 20, jobs: 8 };
+  for a in args {
+    if let Some(s) = a.strip_prefix("--skip=") { o.skip.push(s); }
+    else if let Some(n) = a.strip_prefix("--seconds=") { o.seconds = n.parse().ok_or("not a number of seconds: " + n)?; }
+    else if let Some(n) = a.strip_prefix("--jobs=") { o.jobs = n.parse().ok_or("not a number of jobs: " + n)?; }
+    else if a.starts_with("-") { ret err("unknown option " + a + "\nusage: links [<folder>] [--skip=<begin>].. [--seconds=<n>] [--jobs=<n>]"); }
+    else { o.folder = copy(a); }
+  }
+  if o.jobs == 0 { ret err("no jobs, no answers"); }
+  ret ok(o);
+}
+
+// What ends an address in a text: a space, a quote, a bracket that closes something else.
+fn ends(b: u8) bool { ret b <= 32 || b >= 127 || "\"'<>`{}|\\^[]*".as_bytes().contains(b); }
+
+// The addresses in a line.
+fn addresses(line: str) Vec[str] {
+  let mut out: Vec[str] = [];
+  let bytes = line.as_bytes();
+  let mut at: usize = 0;
+  while let Some(next) = line[at..].find("http") {
+    let start = at + next;
+    let rest = line[start..];
+    let head = if rest.starts_with("https://") { 8 } else if rest.starts_with("http://") { 7 } else { 0 };
+    at = start + 4;
+    if head == 0 { cont; }
+    let mut end = start + head;
+    let mut open: usize = 0;
+    while end < bytes.len && !ends(bytes[end]) {
+      if bytes[end] == 40 { open += 1; }
+      // `(see https://a.test/b)`, but `https://a.test/b_(c)`.
+      if bytes[end] == 41 { if open == 0 { break; } open -= 1; }
+      end += 1;
+    }
+    at = end;
+    while ".,;:!?".as_bytes().contains(bytes[end - 1]) { end -= 1; }
+    let found = line[start..end].split("#").nth(0).unwrap_or("");
+    // A host with a dot, and nothing that a program fills in later.
+    let host = found[head.min(found.len)..].split("/").nth(0).unwrap_or("");
+    if host.contains(".") && !found.contains("$") && !found.contains("...") { out.push(found); }
+  }
+  ret out;
+}
+
+struct Link { url: str, places: Vec[str] }
+
+fn all_links(cap fs: Fs, files: []str, o: Options) Vec[Link] {
+  let mut out: Vec[Link] = [];
+  let mut known: DetMap[str, usize] = DetMap::new();
+  for file in files {
+    // Pictures and the like are not text.
+    let text = if let Ok(t) = fs.read_text(o.folder + "/" + file) { t } else { cont; };
+    let mut n: usize = 0;
+    for line in text.lines().collect() {
+      n += 1;
+      for url in addresses(line) {
+        if o.skip.iter().any(|s| url.starts_with(s)) { cont; }
+        let place = file + ":" + n.to_string();
+        match known.get(url) {
+          Some(i) => { if out[i].places.last() != some(copy(place)) { out[i].places.push(place); } }
+          None => { known.insert(copy(url), out.len); out.push(Link { url: copy(url), places: [place] }); }
+        }
+      }
+    }
+  }
+  ret out;
+}
+
+// Nothing if the link is fine, else what is wrong. Some servers do not know `HEAD`, or refuse it.
+fn wrong(cap net: Net, url: str, seconds: u32) str {
+  for method in ["HEAD", "GET"] {
+    let mut r = HttpRequest::new(copy(method), copy(url));
+    r.seconds = seconds;
+    r.most = 20_000_000;
+    match net.send(r) {
+      Ok(reply) => {
+        if reply.code < 400 { ret ""; }
+        if method == "GET" { ret reply.code.to_string(); }
+      }
+      Err(why) => { if method == "GET" { ret why.split(": ").nth(0).unwrap_or("no answer"); } }
+    }
+  }
+  ret "";
+}
+
+fn main(cap fs: Fs, cap io: Io, cap exec: Exec, cap net: Net) i32!str {
+  let o = options(io.args())?;
+  let listed = exec.run("git", ["-C", copy(o.folder), "ls-files", "-z"])?;
+  let files: Vec[str] = listed.split("\0").filter(|f| !f.is_empty()).collect();
+  let links = all_links(fs, files, o);
+  let mut dead: usize = 0;
+  let mut at: usize = 0;
+  while at < links.len {
+    let end = (at + o.jobs).min(links.len);
+    let mut jobs: Vec[Task[str]] = [];
+    for i in at..end {
+      let url = copy(links[i].url);
+      let seconds = o.seconds;
+      jobs.push(io.spawn(|| wrong(net, url, seconds)));
+    }
+    for i, job in move jobs {
+      let why = io.join(job);
+      if why.is_empty() { cont; }
+      dead += 1;
+      io.println(why + "  " + links[at + i].url + "\n    " + links[at + i].places.join("\n    "));
+    }
+    at = end;
+  }
+  io.println(links.len.to_string() + " links in " + files.len.to_string() + " files, " + dead.to_string() + " dead");
+  ret ok(if dead > 0 { 1 } else { 0 });
+}
+
+test finds_addresses {
+  assert(addresses("See https://a.test/b, (http://c.test/d_(e)) and <https://f.test>.") == ["https://a.test/b", "http://c.test/d_(e)", "https://f.test"]);
+  assert(addresses("[x](https://a.test/b?c=d#e) `https://$HOST/x` http://localhost:80/ https:// http ä https://a.test/ä") == ["https://a.test/b?c=d", "https://a.test/"]);
+  assert(addresses("").is_empty() && addresses("http").is_empty());
+}
+
+test finds_what_is_dead {
+  let git = ExecOutcome::new(0, "a.md\0sub/b.md\0gone.png\0", "");
+  dst_program("git -C repo ls-files -z", move git);
+  dst_fs().make_dir("repo/sub").unwrap();
+  dst_fs().write_text("repo/a.md", "https://a.test/\nhttps://a.test/dead https://a.test/dead\nhttps://skip.test/x\n").unwrap();
+  dst_fs().write_text("repo/sub/b.md", "\nhttps://a.test/dead\nhttps://b.test/ and https://late.test/x?key=1").unwrap();
+  dst_reply("https://a.test/", HttpReply::new(200, ""));
+  dst_reply("https://a.test/dead", HttpReply::new(404, ""));
+  // This one knows no `HEAD`.
+  dst_reply("https://b.test/", HttpReply::new(405, ""));
+  dst_reply("https://b.test/", HttpReply::new(200, "fine"));
+  dst_no_reply("https://late.test/x?key=1", "no answer in time");
+  dst_args(["repo", "--skip=https://skip.", "--jobs=3"]);
+  assert(main(dst_fs(), dst_io(), dst_exec(), dst_net()) == ok(1));
+  assert(dst_output() == "404  https://a.test/dead\n    a.md:2\n    sub/b.md:2\nno answer in time  https://late.test/x?key=1\n    sub/b.md:3\n4 links in 3 files, 2 dead\n");
+}
+
+test says_what_git_says {
+  dst_program("git", ExecOutcome::new(128, "", "fatal: not a git repository\n"));
+  assert(main(dst_fs(), dst_io(), dst_exec(), dst_net()) == err("git ended with 128: fatal: not a git repository"));
+}
