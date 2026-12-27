@@ -210,6 +210,7 @@ const program = path.join(tmp, process.platform === 'win32' ? 'json.exe' : 'json
 const seen = { right: 0, wrong: 0, limits: 0, records: 0, 'wrong records': 0 };
 let failed = 0;
 let batches = 0;
+let stalled = false;
 for (; batches < opt.batches && (batches === 0 || Date.now() < deadline) && failed < 10; batches++) {
   const cases = times(IN_BATCH, () => {
     if (chance(0.3)) return { record: recordCase() };
@@ -217,7 +218,15 @@ for (; batches < opt.batches && (batches === 0 || Date.now() < deadline) && fail
     return { value: chance(0.5) ? broken(s) : chance(0.1) ? '['.repeat(below(200)) + s + ']'.repeat(below(200)) : s };
   });
   const input = cases.map((c) => (c.record ? `r${c.record.s}` : `v${c.value}`)).join('\0');
-  const ran = spawnSync(program, [], { input, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 28 });
+  const run = () => spawnSync(program, [], { input, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 28 });
+  let ran = run();
+  if (ran.error?.code === 'ETIMEDOUT' && !stalled) {
+    // Is it the text or the computer? The program does the same with the same input, so a second run tells.
+    stalled = true;
+    const since = Date.now();
+    ran = run();
+    console.log(`batch ${batches} did not end in 60 s; once more: ${ran.error?.code ?? `${Date.now() - since} ms`}`);
+  }
   const said = (ran.stdout ?? '').split('\0');
   if (ran.status !== 0 || said.length !== cases.length + 1) {
     console.log(`the program stopped (${ran.status ?? ran.error}) at ${JSON.stringify(cases[said.length - 1])}\n${(ran.stderr ?? '').slice(0, 2000)}`);
