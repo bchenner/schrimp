@@ -196,8 +196,9 @@ fn parse_and_check_mode(
     if diags.iter().any(is_syntax_error) {
         return (prog, diags);
     }
+    let load_failed = has_errors(&diags);
     evaluate_program(&mut prog, &mut diags);
-    let sem_diags = check_resolved(&prog, manifest, mode, &diags);
+    let sem_diags = check_resolved(&prog, manifest, mode, load_failed);
     diags.extend(sem_diags);
     if mode == CheckMode::Strict {
         check_cpu_verification_v2(&prog, &mut diags);
@@ -207,9 +208,9 @@ fn parse_and_check_mode(
 
 /// `check_program_with_options`, without type errors if the program could not be read or merged:
 /// they would come from the missing part.
-fn check_resolved(prog: &ast::Program, manifest: &SchrimpManifest, mode: CheckMode, earlier: &[Diagnostic]) -> Vec<Diagnostic> {
+fn check_resolved(prog: &ast::Program, manifest: &SchrimpManifest, mode: CheckMode, load_failed: bool) -> Vec<Diagnostic> {
     let mut diags = check_program_with_options(prog, manifest, mode);
-    if has_errors(earlier) {
+    if load_failed {
         diags.retain(|d| !typeck::is_typeck_code(&d.code));
     }
     diags
@@ -825,8 +826,9 @@ fn cmd_verify(args: &[String]) {
     let manifest = load_nearest_manifest(file);
     let (mut prog, mut diags) = load_program(file, &src);
     if !diags.iter().any(is_syntax_error) {
+        let load_failed = has_errors(&diags);
         evaluate_program(&mut prog, &mut diags);
-        diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, &diags));
+        diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, load_failed));
     }
     // The report below is only about proofs: say here why the command fails.
     for d in diags.iter().filter(|d| d.severity == Severity::Error) {

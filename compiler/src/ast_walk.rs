@@ -71,6 +71,7 @@ pub fn walk_stmt(v: &mut dyn Visit, st: &Stmt) {
     match st {
         Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
         Stmt::Let { value, .. } => walk_expr(v, value),
+        Stmt::Const(c) => walk_expr(v, &c.value),
         Stmt::Assign { target, value, .. } => {
             walk_expr(v, target);
             walk_expr(v, value);
@@ -116,6 +117,11 @@ pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             walk_expr(v, l);
             walk_expr(v, r);
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            walk_expr(v, base);
+            walk_expr(v, key);
+            walk_expr(v, default);
         }
         ExprKind::Call { callee, args } => {
             walk_expr(v, callee);
@@ -181,7 +187,7 @@ pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
 pub fn place_root(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Ident(n) => Some(n),
-        ExprKind::Field(b, _) | ExprKind::Index(b, _) => place_root(b),
+        ExprKind::Field(b, _) | ExprKind::Index(b, _) | ExprKind::IndexOr { base: b, .. } => place_root(b),
         ExprKind::SliceIndex { base, .. } => place_root(base),
         _ => None,
     }
@@ -193,7 +199,7 @@ pub fn place_name(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Ident(n) => Some(n.clone()),
         ExprKind::Field(b, f) => Some(format!("{}.{}", place_name(b)?, f)),
-        ExprKind::Index(b, _) | ExprKind::SliceIndex { base: b, .. } => Some(format!("{}[]", place_name(b)?)),
+        ExprKind::Index(b, _) | ExprKind::IndexOr { base: b, .. } | ExprKind::SliceIndex { base: b, .. } => Some(format!("{}[]", place_name(b)?)),
         _ => None,
     }
 }
@@ -420,6 +426,9 @@ fn effects(uses: ParamUses, walk: impl FnOnce(&mut dyn Visit)) -> NameEffects {
                 Stmt::Let { name, .. } => {
                     self.fx.bound.insert(name.clone());
                 }
+                Stmt::Const(c) => {
+                    self.fx.bound.insert(c.name.clone());
+                }
                 Stmt::ForRange { var, .. } => {
                     self.fx.bound.insert(var.clone());
                 }
@@ -477,6 +486,9 @@ pub trait VisitMut: Sized {
     fn stmt(&mut self, st: &mut Stmt) {
         walk_stmt_mut(self, st);
     }
+    fn block(&mut self, b: &mut Block) {
+        walk_block_mut(self, b);
+    }
     /// The fields are in scope in the invariants.
     fn invariants(&mut self, _fields: &[FieldDecl], cs: &mut [Contract]) {
         walk_contracts_mut(self, cs);
@@ -504,7 +516,7 @@ pub fn walk_item_mut<V: VisitMut>(v: &mut V, item: &mut Item) {
         }
         Item::Fn(f) => {
             walk_sig_mut(v, &mut f.sig);
-            walk_block_mut(v, &mut f.body);
+            v.block(&mut f.body);
         }
         Item::Spec(SpecDecl { name, sigs, .. }) | Item::PluginInterface(PluginInterfaceDecl { name, sigs, .. }) => {
             v.name(name);
@@ -515,7 +527,7 @@ pub fn walk_item_mut<V: VisitMut>(v: &mut V, item: &mut Item) {
             v.ty(&mut c.ty, c.span);
             v.expr(&mut c.value);
         }
-        Item::Test(t) => walk_block_mut(v, &mut t.body),
+        Item::Test(t) => v.block(&mut t.body),
         Item::Declare(d) => match d {
             DeclareItem::Fn(s) => walk_sig_mut(v, s),
             DeclareItem::Struct { name, type_params: tps, fields: fs, .. } => {
@@ -613,30 +625,35 @@ pub fn walk_stmt_mut(v: &mut impl VisitMut, st: &mut Stmt) {
             }
             v.expr(value);
         }
-        Stmt::GhostBlock { body, .. } => walk_block_mut(v, body),
+        Stmt::Const(c) => {
+            v.name(&mut c.name);
+            v.ty(&mut c.ty, c.span);
+            v.expr(&mut c.value);
+        }
+        Stmt::GhostBlock { body, .. } => v.block(body),
         Stmt::Assign { target, value, .. } => {
             v.expr(target);
             v.expr(value);
         }
         Stmt::If { cond, then_blk, else_blk, .. } => {
             v.expr(cond);
-            walk_block_mut(v, then_blk);
+            v.block(then_blk);
             if let Some(b) = else_blk {
-                walk_block_mut(v, b);
+                v.block(b);
             }
         }
         Stmt::While { cond, invariants, decreases, body, .. } => {
             v.expr(cond);
             walk_contracts_mut(v, invariants);
             decreases.iter_mut().for_each(|e| v.expr(e));
-            walk_block_mut(v, body);
+            v.block(body);
         }
         Stmt::ForRange { var, start, end, invariants, body, .. } => {
             v.name(var);
             v.expr(start);
             v.expr(end);
             walk_contracts_mut(v, invariants);
-            walk_block_mut(v, body);
+            v.block(body);
         }
         Stmt::Ret { value: Some(e), .. } | Stmt::Expr(e) => v.expr(e),
         Stmt::Ret { value: None, .. } | Stmt::Break(_) | Stmt::Cont(_) => {}
@@ -678,6 +695,11 @@ pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
             v.expr(l);
             v.expr(r);
         }
+        ExprKind::IndexOr { base, key, default } => {
+            v.expr(base);
+            v.expr(key);
+            v.expr(default);
+        }
         ExprKind::Call { callee, args } => {
             v.expr(callee);
             args.iter_mut().for_each(|a| v.expr(&mut a.expr));
@@ -705,8 +727,8 @@ pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
         ExprKind::ArrayLit(xs) => xs.iter_mut().for_each(|x| v.expr(x)),
         ExprKind::IfExpr { cond, then_blk, else_blk } => {
             v.expr(cond);
-            walk_block_mut(v, then_blk);
-            walk_block_mut(v, else_blk);
+            v.block(then_blk);
+            v.block(else_blk);
         }
         ExprKind::Match { scrutinee, arms } => {
             v.expr(scrutinee);
@@ -716,11 +738,11 @@ pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
             }
         }
         ExprKind::Supervise { body, on_err } => {
-            walk_block_mut(v, body);
+            v.block(body);
             if let Some(b) = on_err {
-                walk_block_mut(v, b);
+                v.block(b);
             }
         }
-        ExprKind::Comptime(b) | ExprKind::Block(b) => walk_block_mut(v, b),
+        ExprKind::Comptime(b) | ExprKind::Block(b) => v.block(b),
     }
 }

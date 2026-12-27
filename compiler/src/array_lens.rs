@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::ast::*;
-use crate::ast_walk::{VisitMut, walk_expr_mut, walk_item_mut, walk_type_mut};
+use crate::ast_walk::{VisitMut, walk_block_mut, walk_expr_mut, walk_item_mut, walk_stmt_mut, walk_type_mut};
 use crate::check::type_size_align_by_name;
 use crate::span::{Diagnostic, Span};
 
@@ -74,6 +74,19 @@ impl Lens<'_> {
 }
 
 impl VisitMut for Lens<'_> {
+    fn block(&mut self, b: &mut Block) {
+        let saved = self.consts.clone();
+        walk_block_mut(self, b);
+        self.consts = saved;
+    }
+
+    fn stmt(&mut self, st: &mut Stmt) {
+        walk_stmt_mut(self, st);
+        if let Stmt::Const(c) = st {
+            self.consts.insert(c.name.clone(), c.value.clone());
+        }
+    }
+
     fn len(&mut self, n: &mut ArrayLen, span: Span) {
         let ArrayLen::Const(name) = n else { return };
         let value = self.consts.get(name).map(|e| self.value(e, 0));

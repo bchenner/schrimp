@@ -1,0 +1,78 @@
+mod json_rename;
+// `@json("...")` gives a struct field or enum variant another name in JSON.
+
+struct Headers {
+  @json("content-type") content_type: str,
+  @json("type") kind: str,
+  @json("class") css_class: str?,
+  @json("with \"quote\"") quoted: str,
+  @json("") empty_key: bool,
+}
+
+struct OpenReq {
+  @json("content-type") content_type: str,
+  ..rest
+}
+
+enum Event {
+  @json("page-view") PageView,
+  @json("click-id") Click(u32),
+  Plain,
+}
+
+struct Wrap {
+  @json("http-headers") headers: Headers,
+  event: Event,
+}
+
+//= round_trip_fields() -> 0
+pub fn round_trip_fields() usize {
+  let text = "{\"content-type\":\"text/html\",\"type\":\"doc\",\"class\":\"hero\",\"with \\\"quote\\\"\":\"ok\",\"\":true}";
+  let h = Headers::from_json(text).unwrap();
+  if h.content_type != "text/html" || h.kind != "doc" || h.css_class != some("hero") || h.quoted != "ok" || !h.empty_key { ret 1; }
+  if h.to_json() != text { ret 2; }
+
+  // Optional renamed field omitted when None.
+  let min_text = "{\"content-type\":\"a\",\"type\":\"b\",\"with \\\"quote\\\"\":\"c\",\"\":false}";
+  let h2 = Headers::from_json(min_text).unwrap();
+  if h2.css_class.is_some() || h2.to_json() != min_text { ret 3; }
+
+  // Source field name does not match when renamed.
+  let wrong_name = Headers::from_json("{\"content_type\":\"a\",\"type\":\"b\",\"with \\\"quote\\\"\":\"c\",\"\":false}");
+  if wrong_name != err("field `content-type`: missing in the object at line 1, column 1") { ret 4; }
+  ret 0;
+}
+
+//= open_record_uses_wire_name() -> 0
+pub fn open_record_uses_wire_name() usize {
+  let mut r = OpenReq::from_json("{\"content-type\":\"application/json\",\"x-id\":7}").unwrap();
+  if r.content_type != "application/json" { ret 1; }
+  if r.get_extra("content-type").is_some() || r.has_extra("content-type") { ret 2; }
+  if r.set_extra("content-type", "nope") { ret 3; }
+  // The source identifier is NOT the wire name, so it can live in `..rest`.
+  if !r.set_extra("content_type", "extra") || r.get_extra("content_type") != some("extra") { ret 4; }
+  if r.to_json() != "{\"content-type\":\"application/json\",\"content_type\":\"extra\",\"x-id\":7}" { ret 5; }
+  ret 0;
+}
+
+//= renamed_enums_and_paths() -> 0
+pub fn renamed_enums_and_paths() usize {
+  let pv = Event::from_json("\"page-view\"").unwrap();
+  let cl = Event::from_json("{\"click-id\":9}").unwrap();
+  let pl = Event::from_json("\"Plain\"").unwrap();
+  if pv != Event::PageView || pv.to_json() != "\"page-view\"" { ret 1; }
+  if cl != Event::Click(9) || cl.to_json() != "{\"click-id\":9}" { ret 2; }
+  if pl != Event::Plain || pl.to_json() != "\"Plain\"" { ret 3; }
+
+  // Source variant name is rejected once renamed.
+  if Event::from_json("\"PageView\"") != err("unknown variant `PageView` of `Event` at line 1, column 1") { ret 4; }
+  if Event::from_json("\"click-id\"") != err("variant `click-id` of `Event` needs a value in an object at line 1, column 1") { ret 5; }
+  if Event::from_json("{\"page-view\":1}") != err("variant `page-view` of `Event` takes no value: write `\"page-view\"` at line 1, column 2") { ret 6; }
+
+  // Error paths use the wire names.
+  let bad1 = Wrap::from_json("{\"http-headers\":{\"content-type\":1,\"type\":\"a\",\"with \\\"quote\\\"\":\"b\",\"\":true},\"event\":\"Plain\"}");
+  if bad1 != err("field `http-headers.content-type`: expected a text but found a number at line 1, column 33") { ret 7; }
+  let bad2 = Wrap::from_json("{\"http-headers\":{\"content-type\":\"a\",\"type\":\"b\",\"with \\\"quote\\\"\":\"c\",\"\":true},\"event\":{\"click-id\":\"bad\"}}");
+  if bad2 != err("field `event.click-id`: expected a whole number (`u32`) but found a text at line 1, column 98") { ret 8; }
+  ret 0;
+}

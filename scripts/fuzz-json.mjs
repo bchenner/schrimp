@@ -155,7 +155,19 @@ const right = {
   f64: () => { const s = float(); return Number.isFinite(Number(s)) ? [s, withPoint(Number(s))] : both('1.0'); },
   f32: () => { const x = Math.fround(r() * 10 ** (below(40) - 20)); return both(withPoint(x)); },
   inner: () => { const [id, on] = [intOf('u64'), chance(0.5)]; return [chance(0.5) ? `{"on":${on},"id":${id}}` : `{ "x":[], "id":${id}, "on":${on} }`, `{"id":${id},"on":${on}}`]; },
+  kind: () => { const k = pick(['Low', 'High']); return [quoted(k), JSON.stringify(k)]; },
+  shape: () => pick([
+    () => [quoted('Dot'), '"Dot"'],
+    () => { const [a, b] = right.f64(); return [`{${space()}${quoted('Circle')}${space()}:${space()}${a}${space()}}`, `{"Circle":${b}}`]; },
+    () => { const [a, b] = right.str(); return [`{${space()}${quoted('Named')}${space()}:${space()}${a}${space()}}`, `{"Named":${b}}`]; },
+    () => { const [a, b] = right.inner(); return [`{${space()}${quoted('Box')}${space()}:${space()}${a}${space()}}`, `{"Box":${b}}`]; },
+  ])(),
 };
+const BAD_SHAPE = [
+  '{}', '{"Dot":null}', '{"Dot":1}', '"Circle"', '"Nope"', '{"Nope":1}',
+  '{"Circle":1.0,"Dot":null}', '{"Circle":"bad"}', '{"Circle":1e309}',
+  '{"Box":{"id":1}}', '{"Box":{"id":-1,"on":true}}', '123', 'null', '[]', 'true',
+];
 const FIELDS = {
   name: [right.str, ['1', 'null', '["a"]']],
   n: [() => right.int('i64'), ['1.0', '9223372036854775808', '"1"', '1e3', 'true']],
@@ -168,8 +180,19 @@ const FIELDS = {
   inner: [right.inner, ['{"id":1}', '{"id":-1,"on":true}', '{"id":1,"on":1}', '[]', '{"id":1,"id":1,"on":true}']],
   list: [() => listOf(below(3), () => (chance(0.3) ? both('null') : right.inner())), ['[{}]', '[[]]', 'null']],
   counts: [() => named(below(4), () => right.int('i32')), ['{"a":2147483648}', '{"a":null}', '[]', '{"a":1,"a":2}']],
+  kind: [right.kind, ['"Mid"', '{"Low":1}', 'null', '0', '{}']],
+  shape: [() => right.shape(), BAD_SHAPE],
   any: [() => both(anyRight()), ['{"a":1,"a":2}', '1e400', '"\\ud800"']],
 };
+function shapeCase() {
+  if (chance(0.5)) {
+    const [s, want] = right.shape();
+    return { s: `${space()}${s}${space()}`, want };
+  }
+  const s = pick(BAD_SHAPE);
+  const want = s.startsWith('{"Box"') ? /^err field `Box\.(id|on)`:/ : s.startsWith('{"Circle":"') || s.startsWith('{"Circle":1e') ? /^err field `Circle`:/ : /^err /;
+  return { s, want };
+}
 function recordCase() {
   const given = Object.entries(FIELDS).map(([name, [good]]) => ({ name, text: good() }));
   let want = null;
@@ -207,17 +230,19 @@ for (const args of [['test', source], ['build', source, '--release', '-o', tmp]]
 }
 const program = path.join(tmp, process.platform === 'win32' ? 'json.exe' : 'json');
 
-const seen = { right: 0, wrong: 0, limits: 0, records: 0, 'wrong records': 0 };
+const seen = { right: 0, wrong: 0, limits: 0, records: 0, 'wrong records': 0, enums: 0, 'wrong enums': 0 };
 let failed = 0;
 let batches = 0;
 let stalled = false;
 for (; batches < opt.batches && (batches === 0 || Date.now() < deadline) && failed < 10; batches++) {
   const cases = times(IN_BATCH, () => {
-    if (chance(0.3)) return { record: recordCase() };
+    const roll = r();
+    if (roll < 0.25) return { record: recordCase() };
+    if (roll < 0.35) return { shape: shapeCase() };
     const s = text(1 + below(5));
     return { value: chance(0.5) ? broken(s) : chance(0.1) ? '['.repeat(below(200)) + s + ']'.repeat(below(200)) : s };
   });
-  const input = cases.map((c) => (c.record ? `r${c.record.s}` : `v${c.value}`)).join('\0');
+  const input = cases.map((c) => (c.record ? `r${c.record.s}` : c.shape ? `e${c.shape.s}` : `v${c.value}`)).join('\0');
   const run = () => spawnSync(program, [], { input, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 28 });
   let ran = run();
   if (ran.error?.code === 'ETIMEDOUT' && !stalled) {
@@ -236,11 +261,12 @@ for (; batches < opt.batches && (batches === 0 || Date.now() < deadline) && fail
     break;
   }
   for (const [i, c] of cases.entries()) {
-    const why = c.record ? recordWrong(c.record, said[i]) : valueWrong(c.value, said[i]);
+    const why = c.record ? recordWrong(c.record, said[i]) : c.shape ? recordWrong(c.shape, said[i]) : valueWrong(c.value, said[i]);
     const isOk = said[i].startsWith('ok ');
     if (c.record) seen[isOk ? 'records' : 'wrong records']++;
+    else if (c.shape) seen[isOk ? 'enums' : 'wrong enums']++;
     else seen[isOk ? 'right' : /half a char|in one object|128 lists|`f64`/.test(said[i]) ? 'limits' : 'wrong']++;
-    if (why && failed++ < 10) console.log(`text:   ${JSON.stringify(c.record?.s ?? c.value)}\nwanted: ${why}\nsaid:   ${JSON.stringify(said[i])}\n`);
+    if (why && failed++ < 10) console.log(`text:   ${JSON.stringify(c.record?.s ?? c.shape?.s ?? c.value)}\nwanted: ${why}\nsaid:   ${JSON.stringify(said[i])}\n`);
   }
 }
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });

@@ -32,6 +32,17 @@ pub struct Attr {
 pub struct AttrArg {
     pub key: Option<String>,
     pub value: String,
+    pub is_str: bool,
+}
+
+/// The JSON wire name of a struct field or enum variant: `@json("...")` if given, else its source name.
+pub fn json_name<'a>(attrs: &'a [Attr], fallback: &'a str) -> &'a str {
+    attrs
+        .iter()
+        .find(|a| a.name == "json")
+        .and_then(|a| a.args.first())
+        .filter(|arg| arg.key.is_none() && arg.is_str)
+        .map_or(fallback, |arg| arg.value.as_str())
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +134,7 @@ pub struct StructDecl {
 
 #[derive(Debug, Clone)]
 pub struct FieldDecl {
+    pub attrs: Vec<Attr>,
     pub name: String,
     pub ty: TypeExpr,
     pub span: Span,
@@ -140,6 +152,7 @@ pub struct EnumDecl {
 
 #[derive(Debug, Clone)]
 pub struct VariantDecl {
+    pub attrs: Vec<Attr>,
     pub name: String,
     pub payload: Option<TypeExpr>,
     pub span: Span,
@@ -362,6 +375,7 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    Const(ConstDecl),
     GhostBlock {
         body: Block,
         span: Span,
@@ -576,6 +590,12 @@ pub enum ExprKind {
     },
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    /// `m[k, default: v]` on a `DetMap` or `FastDetMap`.
+    IndexOr {
+        base: Box<Expr>,
+        key: Box<Expr>,
+        default: Box<Expr>,
+    },
     SliceIndex {
         base: Box<Expr>,
         args: Vec<SliceArg>,

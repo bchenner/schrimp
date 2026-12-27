@@ -1036,6 +1036,11 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
             collect_refs_expr(l, out);
             collect_refs_expr(r, out);
         }
+        ExprKind::IndexOr { base, key, default } => {
+            collect_refs_expr(base, out);
+            collect_refs_expr(key, out);
+            collect_refs_expr(default, out);
+        }
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => {
             collect_refs_expr(x, out);
         }
@@ -1086,6 +1091,15 @@ fn canon_block(blk: &Block, files: Option<&Sources>, out: &mut String) {
     out.push('{');
     for st in &blk.stmts {
         match st {
+            Stmt::Const(c) => {
+                out.push_str("c:");
+                out.push_str(&c.name);
+                out.push(':');
+                out.push_str(&c.ty.format());
+                out.push('=');
+                canon_expr(&c.value, files, out);
+                out.push(';');
+            }
             Stmt::Let { is_mut, is_ghost, name, ty, value, .. } => {
                 if *is_ghost { out.push('g'); }
                 out.push_str(if *is_mut { "lm:" } else { "l:" });
@@ -1214,6 +1228,14 @@ fn canon_expr(e: &Expr, files: Option<&Sources>, out: &mut String) {
             canon_expr(b, files, out);
             out.push('[');
             canon_expr(i, files, out);
+            out.push(']');
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            canon_expr(base, files, out);
+            out.push('[');
+            canon_expr(key, files, out);
+            out.push_str(",default:");
+            canon_expr(default, files, out);
             out.push(']');
         }
         ExprKind::Call { callee, args } => {

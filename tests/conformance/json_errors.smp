@@ -1,7 +1,8 @@
 mod json_errors;
 // A type without JSON is an error in the program and not in the text.
 
-enum Kind { A, B(u32) }
+@linear enum Kind { A, B(u32) }
+enum Bad { A, B(Vec3) }
 struct WithKind { id: u32, kinds: Vec[Kind] }
 struct Around { of: WithKind? }
 struct Sum { a: u32, b: u32 } inv a + b < 100
@@ -10,6 +11,8 @@ struct Counts { ..of: u32 }
 struct Fine[T] { of: Vec[T] }
 
 fn an_enum(k: Kind) str { ret k.to_json(); } //! TYP013 `Kind` has no JSON
+fn bad_enum(b: Bad) str { ret b.to_json(); } //! TYP013 `Vec3` has no JSON
+fn bad_enum_from(t: str) Bad!str { ret Bad::from_json(t); } //! TYP013 `Vec3` has no JSON
 fn in_a_field(t: str) WithKind!str { ret WithKind::from_json(t); } //! TYP013 `Kind` has no JSON: numbers, `bool`, `str`
 fn deeper(a: Around) str { ret a.to_json(); } //! TYP013 `Kind` has no JSON
 fn as_an_argument(t: str) usize { let p: Fine[Kind] = Fine::from_json(t).unwrap(); ret p.of.len; } //! TYP013 `Kind` has no JSON

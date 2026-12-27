@@ -247,11 +247,11 @@ enum_outline ::= ws "enum" ws1 ident type_params? (ws "{{" enum_variants ws "}}"
 const_outline ::= ws "const" ws1 ident ws ":" ws type_expr ws ";"
 struct_decl ::= ws "struct" ws1 ident type_params? ws "{{" struct_fields ws "}}"
 struct_fields ::= (ws field_decl (ws ("," | ";") ws field_decl)* (ws ("," | ";") ws open_rest)? (ws ("," | ";"))? | ws open_rest)?
-field_decl ::= ident ws ":" ws type_expr
+field_decl ::= attr* ident ws ":" ws type_expr
 open_rest ::= ".." ident (ws ":" ws type_expr)?
 enum_decl ::= ws "enum" ws1 ident type_params? ws "{{" enum_variants ws "}}"
 enum_variants ::= (ws variant (ws ("," | ";") ws variant)* (ws ("," | ";"))?)?
-variant ::= ident (ws "(" ws type_expr ws ")")?
+variant ::= attr* ident (ws "(" ws type_expr ws ")")?
 const_decl ::= ws "const" ws1 ident ws ":" ws type_expr ws "=" ws expr ws ";"?
 spec_decl ::= ws "sealed"? ws "spec" ws1 ident ws "{{" (ws fn_sig ws ";"?)* ws "}}"
 plugin_decl ::= ws "plugin" ws1 "interface" ws1 ident ws "{{" (ws fn_sig ws ";"?)* ws "}}"
@@ -266,7 +266,7 @@ param_mode ::= "cap" | "mut" | "move" | "out"
 clause ::= ws ("req" | "ens" | "inv") ws1 expr
 type_expr ::= ("[]" type_expr | "[" ws type_expr ws ";" ws expr ws "]" | ident (ws "[" ws type_expr (ws "," ws type_expr)* ws "]")?) "?"? ("!" type_expr)?
 block ::= "{{" stmt* (ws expr)? ws "}}"
-stmt ::= ws (let_stmt | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws ";"? | "cont" ws ";"? | expr (ws assign_op ws expr)? ws ";"?)
+stmt ::= ws (let_stmt | const_decl | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws ";"? | "cont" ws ";"? | expr (ws assign_op ws expr)? ws ";"?)
 let_stmt ::= "let" ws1 ("mut" ws1)? ident (ws ":" ws type_expr)? ws "=" ws expr ws ";"? | "let" ws1 variant_pattern (ws "|" ws variant_pattern)* ws "=" ws expr ws "else" ws block ws ";"?
 if_stmt ::= "if" ws1 (let_head | expr) ws block (ws "else" ws (if_stmt | block))?
 while_stmt ::= "while" ws1 (let_head | expr) ws block
@@ -292,7 +292,7 @@ unary_expr ::= ("-" | "!") unary_expr | postfix_expr
 postfix_expr ::= primary (ws "(" call_args? ws ")" | ws "." ident (ws "(" call_args? ws ")")? | ws "[" slice_args ws "]" | ws1 "as" ws1 type_expr | "?")*
 call_args ::= ws (param_mode ws1)? expr (ws "," ws (param_mode ws1)? expr)*
 slice_args ::= ws slice_arg (ws "," ws slice_arg)* ws
-slice_arg ::= "::" expr | expr? ("..=" | ".." | ":") expr? (":" expr)? | expr
+slice_arg ::= "default" ws ":" ws expr | "::" expr | expr? ("..=" | ".." | ":") expr? (":" expr)? | expr
 if_expr ::= "if" ws1 (let_head | expr) ws block ws "else" ws (if_expr | block)
 match_expr ::= "match" ws1 expr ws "{{" (ws pattern (ws "if" ws1 expr)? ws "=>" ws (block | "break" | "cont" | "ret" (ws1 expr)? | expr (ws assign_op ws expr)?) (ws ",")?)* ws "}}"
 primary ::= number | byte | string | "true" | "false" | if_expr | match_expr | "comptime" ws block | closure_expr | "supervise" ws block (ws "on_err" ws block)? | "[" (ws expr (ws "," ws expr)*)? ws "]" | "(" ws expr ws ")" | path (ws "{{" struct_lit_fields ws "}}")?

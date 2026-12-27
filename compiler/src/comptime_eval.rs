@@ -265,6 +265,10 @@ struct EvalCtx<'a> {
     only_rustc: HashSet<&'a str>,
     /// The ones whose value needs the one looked at now.
     evaluating: HashSet<&'a str>,
+    /// Function-local constants currently in scope.
+    local_consts: HashMap<String, ComptimeVal>,
+    local_only_rustc: HashSet<String>,
+    local_failed: HashSet<String>,
     types: &'a TypeInfo,
     /// The function or constant the current code stands in, as `types` calls it.
     owner: &'a str,
@@ -285,6 +289,10 @@ struct EvalCtx<'a> {
 struct HasComptime(bool);
 
 impl Visit for HasComptime {
+    fn stmt(&mut self, st: &Stmt) -> bool {
+        self.0 |= matches!(st, Stmt::Const(_));
+        !self.0
+    }
     fn expr(&mut self, e: &Expr) -> bool {
         self.0 |= matches!(e.kind, ExprKind::Comptime(_));
         !self.0
@@ -323,6 +331,9 @@ pub fn evaluate_program(prog: &mut Program, diags: &mut Vec<Diagnostic>) {
         failed: HashSet::new(),
         only_rustc: HashSet::new(),
         evaluating: HashSet::new(),
+        local_consts: HashMap::new(),
+        local_only_rustc: HashSet::new(),
+        local_failed: HashSet::new(),
         types: &types,
         owner: "",
         bound: Vec::new(),
@@ -383,8 +394,27 @@ fn extract_fuel_attr(attrs: &[Attr]) -> u64 {
 }
 
 fn fold_block(blk: &mut Block, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
+    let saved_consts = ctx.local_consts.clone();
+    let saved_rustc = ctx.local_only_rustc.clone();
+    let saved_failed = ctx.local_failed.clone();
     for st in &mut blk.stmts {
         match st {
+            Stmt::Const(c) => {
+                if ctx.has_value(&c.value) {
+                    let ty = ctx.types.type_at(ctx.owner, c.value.span);
+                    match ctx.value_of(&c.value, fuel_budget) {
+                        Some(v) => {
+                            c.value = v.to_expr(c.value.span, ty);
+                            ctx.local_consts.insert(c.name.clone(), v);
+                        }
+                        None => {
+                            ctx.local_failed.insert(c.name.clone());
+                        }
+                    }
+                } else {
+                    ctx.local_only_rustc.insert(c.name.clone());
+                }
+            }
             Stmt::Let { value, .. } => fold_expr(value, ctx, fuel_budget),
             Stmt::Assign { target, value, .. } => {
                 fold_expr(target, ctx, fuel_budget);
@@ -420,6 +450,9 @@ fn fold_block(blk: &mut Block, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
     if let Some(tail) = &mut blk.tail {
         fold_expr(tail, ctx, fuel_budget);
     }
+    ctx.local_consts = saved_consts;
+    ctx.local_only_rustc = saved_rustc;
+    ctx.local_failed = saved_failed;
 }
 
 fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
@@ -436,6 +469,11 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             fold_expr(l, ctx, fuel_budget);
             fold_expr(r, ctx, fuel_budget);
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            fold_expr(base, ctx, fuel_budget);
+            fold_expr(key, ctx, fuel_budget);
+            fold_expr(default, ctx, fuel_budget);
         }
         ExprKind::SliceIndex { base, args } => {
             fold_expr(base, ctx, fuel_budget);
@@ -560,6 +598,11 @@ impl<'a> EvalCtx<'a> {
             return;
         }
         let outer = (self.owner, self.fuel, self.fuel_limit, self.call_depth, self.alloc_bytes, self.gave_up);
+        let saved_locals = (
+            std::mem::take(&mut self.local_consts),
+            std::mem::take(&mut self.local_only_rustc),
+            std::mem::take(&mut self.local_failed),
+        );
         self.owner = &c.name;
         let bound = std::mem::take(&mut self.bound);
         if self.has_value(&c.value) {
@@ -571,6 +614,7 @@ impl<'a> EvalCtx<'a> {
             self.only_rustc.insert(&c.name);
         }
         self.bound = bound;
+        (self.local_consts, self.local_only_rustc, self.local_failed) = saved_locals;
         (self.owner, self.fuel, self.fuel_limit, self.call_depth, self.alloc_bytes, self.gave_up) = outer;
         self.evaluating.remove(name);
     }
@@ -580,11 +624,18 @@ impl<'a> EvalCtx<'a> {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Comptime(_) => true,
             ExprKind::Ident(n) => {
+                if self.local_only_rustc.contains(n) {
+                    return false;
+                }
+                if self.local_consts.contains_key(n) {
+                    return true;
+                }
                 self.look_up(n);
                 n != "None" && !self.only_rustc.contains(n.as_str())
             }
             ExprKind::Path(segs) => number_constant(segs).is_some(),
             ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Repeat(x, _) => self.has_value(x),
+            ExprKind::IndexOr { .. } => false,
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => self.has_value(l) && self.has_value(r),
             ExprKind::ArrayLit(es) => es.iter().all(|x| self.has_value(x)),
             // Rust has no text of its own in a constant, so a part of one must be worked out here.
@@ -696,6 +747,11 @@ impl<'a> EvalCtx<'a> {
             self.tick(blk.span)?;
             let flow = match st {
                 Stmt::GhostBlock { .. } | Stmt::Let { is_ghost: true, .. } => Flow::Next,
+                Stmt::Const(c) => {
+                    let v = self.eval_expr(&c.value, &mut Env::new())?;
+                    hidden.push((c.name.clone(), env.insert(c.name.clone(), v)));
+                    Flow::Next
+                }
                 Stmt::Let { name, value, .. } => {
                     let v = self.eval_expr(value, env)?;
                     hidden.push((name.clone(), env.insert(name.clone(), v)));
@@ -1028,7 +1084,11 @@ impl<'a> EvalCtx<'a> {
                     if !self.fits(&a.pattern, &on, env)? {
                         continue;
                     }
-                    let name = a.pattern.names().into_iter().find(|n| !self.decls.contains_key(n.as_str()));
+                    let name = a
+                        .pattern
+                        .names()
+                        .into_iter()
+                        .find(|n| !self.decls.contains_key(n.as_str()) && !self.local_consts.contains_key(n.as_str()));
                     let before = name.map(|n| (n, env.insert(n.clone(), on.clone())));
                     let taken = a.cond.as_ref().map_or(Some(true), |c| self.eval_bool(c, env));
                     let v = if taken == Some(true) { self.eval_expr(&a.body, env) } else { None };
@@ -1101,6 +1161,16 @@ impl<'a> EvalCtx<'a> {
         if let Some(v) = env.get(n) {
             return Some(v.clone());
         }
+        if let Some(v) = self.local_consts.get(n) {
+            return Some(v.clone());
+        }
+        if self.local_only_rustc.contains(n) {
+            return self.cannot(&format!("the value of constant `{}`", n), span);
+        }
+        if self.local_failed.contains(n) {
+            self.gave_up = true;
+            return None;
+        }
         if self.evaluating.contains(n) {
             let msg = format!("cyclic compile-time constant reference `{}`", n);
             return self.fail("CMP003", msg, span, "break the constant cycle");
@@ -1147,10 +1217,16 @@ impl<'a> EvalCtx<'a> {
         }
         self.call_depth += 1;
         let owner = std::mem::replace(&mut self.owner, &f.sig.name);
+        let saved_locals = (
+            std::mem::take(&mut self.local_consts),
+            std::mem::take(&mut self.local_only_rustc),
+            std::mem::take(&mut self.local_failed),
+        );
         let outer = std::mem::replace(&mut self.bound, bound);
         let v = self.eval_body(&f.body, &mut env);
         self.owner = owner;
         self.bound = outer;
+        (self.local_consts, self.local_only_rustc, self.local_failed) = saved_locals;
         self.call_depth -= 1;
         v
     }

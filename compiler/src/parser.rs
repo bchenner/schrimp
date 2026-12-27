@@ -331,7 +331,7 @@ impl Parser {
             let mut args = Vec::new();
             if self.eat(&TokenKind::LParen) {
                 while !self.at(&TokenKind::RParen) && !self.at(&TokenKind::Eof) {
-                    let key_or_val = self.parse_attr_atom();
+                    let (key_or_val, is_str) = self.parse_attr_atom();
                     if self.eat(&TokenKind::Eq)
                         || self.eat(&TokenKind::LtEq)
                         || self.eat(&TokenKind::GtEq)
@@ -342,15 +342,17 @@ impl Parser {
                             TokenKind::GtEq => ">=",
                             _ => "",
                         };
-                        let val = self.parse_attr_atom();
+                        let (val, val_is_str) = self.parse_attr_atom();
                         args.push(AttrArg {
                             key: Some(key_or_val),
                             value: format!("{}{}", op_prefix, val),
+                            is_str: val_is_str && op_prefix.is_empty(),
                         });
                     } else {
                         args.push(AttrArg {
                             key: None,
                             value: key_or_val,
+                            is_str,
                         });
                     }
                     if !self.eat(&TokenKind::Comma) {
@@ -368,16 +370,16 @@ impl Parser {
         attrs
     }
 
-    fn parse_attr_atom(&mut self) -> String {
+    fn parse_attr_atom(&mut self) -> (String, bool) {
         let tok = self.advance();
         match tok.kind {
-            TokenKind::Ident(s) => s,
-            TokenKind::Str(s) => s,
-            TokenKind::Int(n) => n.to_string(),
-            TokenKind::Float(f) => f.to_string(),
-            TokenKind::True => "true".to_string(),
-            TokenKind::False => "false".to_string(),
-            other => other.shown().trim_matches('`').to_string(),
+            TokenKind::Ident(s) => (s, false),
+            TokenKind::Str(s) => (s, true),
+            TokenKind::Int(n) => (n.to_string(), false),
+            TokenKind::Float(f) => (f.to_string(), false),
+            TokenKind::True => ("true".to_string(), false),
+            TokenKind::False => ("false".to_string(), false),
+            other => (other.shown().trim_matches('`').to_string(), false),
         }
     }
 
@@ -445,11 +447,13 @@ impl Parser {
                 let fields = if self.eat(&TokenKind::LBrace) {
                     let mut fs = Vec::new();
                     while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-                        let (fname, fstart) = self.expect_ident();
+                        let fattrs = self.parse_attrs();
+                        let (fname, name_span) = self.expect_ident();
+                        let fstart = fattrs.first().map_or(name_span, |a| a.span);
                         self.expect(&TokenKind::Colon, "`:`");
                         let ty = self.parse_type();
                         let fend = self.tokens[self.pos.saturating_sub(1)].span;
-                        fs.push(FieldDecl { name: fname, ty, span: fstart.merge(fend) });
+                        fs.push(FieldDecl { attrs: fattrs, name: fname, ty, span: fstart.merge(fend) });
                         if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semi) {
                             break;
                         }
@@ -469,8 +473,10 @@ impl Parser {
                 let variants = if self.eat(&TokenKind::LBrace) {
                     let mut vs = Vec::new();
                     while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-                        let (vname, vstart) = self.expect_ident();
-                        let mut vend = vstart;
+                        let vattrs = self.parse_attrs();
+                        let (vname, name_span) = self.expect_ident();
+                        let vstart = vattrs.first().map_or(name_span, |a| a.span);
+                        let mut vend = name_span;
                         let payload = if self.eat(&TokenKind::LParen) {
                             let t = self.parse_type();
                             vend = self.expect(&TokenKind::RParen, "`)`");
@@ -478,7 +484,7 @@ impl Parser {
                         } else {
                             None
                         };
-                        vs.push(VariantDecl { name: vname, payload, span: vstart.merge(vend) });
+                        vs.push(VariantDecl { attrs: vattrs, name: vname, payload, span: vstart.merge(vend) });
                         if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semi) {
                             break;
                         }
@@ -567,7 +573,16 @@ impl Parser {
         let mut fields = Vec::new();
         let mut open_rest: Option<OpenRestField> = None;
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
+            let field_attrs = self.parse_attrs();
             if self.at(&TokenKind::DotDot) {
+                for a in &field_attrs {
+                    self.diags.push(Diagnostic::error(
+                        "JSN001",
+                        format!("cannot put `@{}` on a `..rest` open-record tail", a.name),
+                        a.span,
+                        "write `@json(\"name\")` on a named field",
+                    ));
+                }
                 let dd_span = self.advance().span;
                 let (rname, mut rend) = self.expect_ident();
                 let val_ty = if self.eat(&TokenKind::Colon) {
@@ -606,11 +621,13 @@ impl Parser {
             if self.at(&TokenKind::Pub) {
                 self.needless_word("a field has no `pub`: who sees the struct sees its fields");
             }
-            let (fname, fstart) = self.expect_ident();
+            let (fname, name_span) = self.expect_ident();
+            let fstart = field_attrs.first().map_or(name_span, |a| a.span);
             self.expect(&TokenKind::Colon, "`:`");
             let ty = self.parse_type();
             let fend = self.tokens[self.pos.saturating_sub(1)].span;
             fields.push(FieldDecl {
+                attrs: field_attrs,
                 name: fname,
                 ty,
                 span: fstart.merge(fend),
@@ -648,8 +665,10 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "`{`");
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
-            let (vname, vstart) = self.expect_ident();
-            let mut vend = vstart;
+            let variant_attrs = self.parse_attrs();
+            let (vname, name_span) = self.expect_ident();
+            let vstart = variant_attrs.first().map_or(name_span, |a| a.span);
+            let mut vend = name_span;
             let payload = if self.eat(&TokenKind::LParen) {
                 let t = self.parse_type();
                 vend = self.expect(&TokenKind::RParen, "`)`");
@@ -658,6 +677,7 @@ impl Parser {
                 None
             };
             variants.push(VariantDecl {
+                attrs: variant_attrs,
                 name: vname,
                 payload,
                 span: vstart.merge(vend),
@@ -1009,11 +1029,12 @@ impl Parser {
                 stmts.push(self.parse_loop_attr());
                 continue;
             }
-            if begins_item(&self.peek().kind) && Self::contextual_ident_name(&self.peek().kind).is_none() {
+            let is_local_const = matches!(self.peek().kind, TokenKind::Const)
+                || (matches!(self.peek().kind, TokenKind::Pub) && self.peek_at(1).kind == TokenKind::Const);
+            if !is_local_const && begins_item(&self.peek().kind) && Self::contextual_ident_name(&self.peek().kind).is_none() {
                 let tok = self.peek().clone();
                 let msg = format!("expected `}}` before {}", tok.kind.shown());
                 let label = match tok.kind {
-                    TokenKind::Const => "a `const` stands outside of functions; in here write `let`",
                     TokenKind::Fn => "a function stands outside of other functions; a small one can be a closure, `let f = |x| x + 1;`",
                     _ => "this cannot stand in a block",
                 };
@@ -1023,6 +1044,11 @@ impl Parser {
             self.other_statement();
             match &self.peek().kind {
                 TokenKind::Let => stmts.push(self.parse_let(false)),
+                TokenKind::Const => stmts.push(Stmt::Const(self.parse_const(false))),
+                TokenKind::Pub if self.peek_at(1).kind == TokenKind::Const => {
+                    self.needless_word("a `const` inside a function has no `pub`");
+                    stmts.push(Stmt::Const(self.parse_const(false)));
+                }
                 TokenKind::Loop if self.peek_at(1).kind == TokenKind::LBrace => {
                     self.wrong_word("loop", "while true");
                     let at = self.advance().span;
@@ -1169,7 +1195,7 @@ impl Parser {
             "try" => "an error is a value: hand it on with `f()?`, or look at it with `match f() { Ok(x) => .., Err(e) => .. }`",
             "throw" | "raise" => "an error is a value: `ret err(\"why\");` in a function that gives a `T!str`",
             "async" | "await" => "nothing is `async`: `let job = io.spawn(|| f(x));` starts a call beside this one, and `io.join(job)` waits for its value",
-            "static" => "a `const` stands outside of functions; what changes is a variable or a parameter",
+            "static" => "use `const` for a fixed value; what changes is a variable or a parameter",
             "echo" | "print" => "write `io.println(text);` with the parameter `cap io: Io`",
             "import" => "`use name;` stands at the top of the file",
             _ => return,
@@ -1659,7 +1685,18 @@ impl Parser {
             if self.eat(&TokenKind::LBracket) {
                 let mut slice_args = Vec::new();
                 let mut is_multi_or_range = false;
+                let mut map_default = None;
                 while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+                    if slice_args.len() == 1
+                        && matches!(slice_args[0], SliceArg::Index(_))
+                        && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "default")
+                        && self.peek_at(1).kind == TokenKind::Colon
+                    {
+                        self.advance();
+                        self.advance();
+                        map_default = Some(self.parse_expr(true));
+                        break;
+                    }
                     let arg = self.parse_slice_arg();
                     if matches!(arg, SliceArg::Range { .. }) {
                         is_multi_or_range = true;
@@ -1673,6 +1710,19 @@ impl Parser {
                 }
                 let end = self.expect(&TokenKind::RBracket, "`]`");
                 let span = lhs.span.merge(end);
+                if let Some(default) = map_default {
+                    if let SliceArg::Index(key) = slice_args.remove(0) {
+                        lhs = Expr {
+                            kind: ExprKind::IndexOr {
+                                base: Box::new(lhs),
+                                key: Box::new(key),
+                                default: Box::new(default),
+                            },
+                            span,
+                        };
+                        continue;
+                    }
+                }
                 if !is_multi_or_range && slice_args.len() == 1 {
                     if let SliceArg::Index(idx) = slice_args.remove(0) {
                         lhs = Expr {
@@ -2586,7 +2636,7 @@ mod tests {
             ("fn f() { match a { (1, 2) => 0, _ => 1 }; }", "SYN002", "expected a pattern, found `(`", NO_TUPLES),
             ("fn f() { match o { Some(n if n > 3) => 1, _ => 0 }; }", "SYN001", "expected `)`, found `if`", "the condition stands behind the whole pattern: `Some(n) if n > 3 => ..`"),
             ("fn f() { match o { Some(r) if let Ok(x) = r => 1, _ => 0 }; }", "SYN001", "the condition of an arm has no `let`", "the pattern itself goes into the value: `Some(Ok(x)) => ..`"),
-            ("fn f() { const N: u32 = 3; }", "SYN001", "expected `}` before `const`", "a `const` stands outside of functions; in here write `let`"),
+            ("fn f() { pub const N: u32 = 3; }", "SYN004", "a `const` inside a function has no `pub`", "leave it out"),
             ("fn f() { let a = format!(\"{}\", n); }", "SYN004", "there are no macros, so no `format!`", "write `f\"{a} and {b}\"`, or `a + \" and \" + b`"),
         ] {
             let (_, errors) = parse(lex(src).0);

@@ -10,4 +10,4 @@ pub fn kept(xs: []str) Vec[str] { let mut v: Vec[str] = vec_new(); for i, x in x
 pub fn changes_the_list(mut v: Vec[str]) { for i, x in v { v[i] = "a"; } } //! OWN008 `v[..]` changes while a loop still goes over it
 pub fn after_the_loop(xs: []u32) usize { for i, x in xs { } ret i; } //! NAM001 undefined variable `i`
 pub fn as_in_rust(xs: []u32) usize { let mut n: usize = 0; for p in xs.iter().enumerate() { n += 1; } ret n; } //! TYP015 as in `for i, x in xs { .. }`
-pub fn no_list(n: usize) usize { let mut s: usize = 0; for i, x in n { s += i; } ret s; } //! TYP002 only a slice or a `Vec` has elements
+pub fn no_list(n: usize) usize { let mut s: usize = 0; for i, x in n { s += i; } ret s; } //! TYP002 only a slice, a `Vec`, an array or a map has elements

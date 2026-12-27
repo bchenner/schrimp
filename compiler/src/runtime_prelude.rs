@@ -1538,8 +1538,30 @@ impl<T: PartialEq + Clone> Signal<T> {
 fn signal<T: PartialEq + Clone>(v: T) -> Signal<T> { Signal::new(v) }
 
 // Deterministic ordered DetMap (BTreeMap) + DST-seeded O(1) FastDetMap (FxHash)
+pub enum __SmpRef<'a, T> { Borrowed(&'a T), Owned(T) }
+impl<'a, T> std::ops::Deref for __SmpRef<'a, T> {
+    type Target = T;
+    fn deref(&self) -> &T { match self { Self::Borrowed(v) => v, Self::Owned(v) => v } }
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct DetMap<K: Ord, V> { inner: std::collections::BTreeMap<K, V> }
+impl<K: Ord, V> DetMap<K, V> {
+    pub fn __smp_at(&self, k: &K) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_mut(&mut self, k: &K) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_show(&self, k: &K) -> &V where K: std::fmt::Debug { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_show(&mut self, k: &K) -> &mut V where K: std::fmt::Debug { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_insert_mut(&mut self, k: K, v: V) -> &mut V { self.inner.entry(k).or_insert(v) }
+    pub fn __smp_set_ref(&mut self, k: &K, v: V) where K: Clone { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.clone(), v); } }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
+}
+impl<V> DetMap<String, V> {
+    pub fn __smp_at_str(&self, k: &str) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_str(&mut self, k: &str) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref_str(&self, k: &str) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_contains_str(&self, k: &str) -> bool { self.inner.contains_key(k) }
+    pub fn __smp_set_str(&mut self, k: &str, v: V) { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.to_string(), v); } }
+}
 impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn new() -> Self { Self { inner: std::collections::BTreeMap::new() } }
     pub fn insert(&mut self, k: K, v: V) -> Option<V> { self.inner.insert(k, v) }
@@ -1550,7 +1572,6 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
     pub fn __smp_get_or(&self, k: &K, default: V) -> V { self.inner.get(k).cloned().unwrap_or(default) }
     pub fn __smp_remove(&mut self, k: &K) -> Option<V> { self.inner.remove(k) }
-    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
     pub fn is_empty(&self) -> bool { self.inner.is_empty() }
@@ -1577,6 +1598,23 @@ impl std::hash::BuildHasher for SmpFxBuildHasher {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct FastDetMap<K: Eq + std::hash::Hash, V> { inner: std::collections::HashMap<K, V, SmpFxBuildHasher> }
+impl<K: Eq + std::hash::Hash, V> FastDetMap<K, V> {
+    pub fn __smp_at(&self, k: &K) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_mut(&mut self, k: &K) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_show(&self, k: &K) -> &V where K: std::fmt::Debug { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_show(&mut self, k: &K) -> &mut V where K: std::fmt::Debug { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_insert_mut(&mut self, k: K, v: V) -> &mut V { self.inner.entry(k).or_insert(v) }
+    pub fn __smp_set_ref(&mut self, k: &K, v: V) where K: Clone { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.clone(), v); } }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
+}
+impl<V> FastDetMap<String, V> {
+    pub fn __smp_at_str(&self, k: &str) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_str(&mut self, k: &str) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref_str(&self, k: &str) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_contains_str(&self, k: &str) -> bool { self.inner.contains_key(k) }
+    pub fn __smp_set_str(&mut self, k: &str, v: V) { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.to_string(), v); } }
+}
 impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn new() -> Self {
         let seed = if __smp_dst_on() { Rng.next_u64() } else { 0x9E3779B97F4A7C15 };
@@ -1587,7 +1625,6 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn get_or(&self, k: K, def: V) -> V { self.inner.get(&k).cloned().unwrap_or(def) }
     pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
     pub fn __smp_get_or(&self, k: &K, def: V) -> V { self.inner.get(k).cloned().unwrap_or(def) }
-    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
 }
@@ -2013,7 +2050,10 @@ macro_rules! __smp_write_float { ($($t:ident)*) => { $(impl SmpWriteJson for $t 
 } })* } }
 __smp_write_float! { f32 f64 }
 impl SmpWriteJson for str { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+impl<T: SmpWriteJson + ?Sized> SmpWriteJson for &T { fn __smp_write_json(&self, out: &mut String) { (**self).__smp_write_json(out); } }
 impl SmpWriteJson for String { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+fn __smp_starts_with<A: PartialEq<B>, B>(a: &[A], b: &[B]) -> bool { a.len() >= b.len() && a[..b.len()] == b[..] }
+fn __smp_ends_with<A: PartialEq<B>, B>(a: &[A], b: &[B]) -> bool { a.len() >= b.len() && a[a.len() - b.len()..] == b[..] }
 impl<T: SmpWriteJson> SmpWriteJson for [T] { fn __smp_write_json(&self, out: &mut String) {
     out.push('[');
     for (i, x) in self.iter().enumerate() { if i > 0 { out.push(','); } x.__smp_write_json(out); }
@@ -2152,6 +2192,26 @@ impl<'a> SmpJsonText<'a> {
     }
     fn __smp_need<T>(&self, field: Option<T>, name: &str, object: usize) -> Result<T, SmpJsonErr> {
         field.ok_or_else(|| self.__smp_wrong("missing in the object", object).__smp_in(name))
+    }
+    fn __smp_enum_object<T>(&mut self, of: &str, mut one: impl FnMut(&mut Self, &str, usize) -> Result<T, SmpJsonErr>) -> Result<T, SmpJsonErr> {
+        let open = self.__smp_place();
+        self.__smp_open(b'{', "an object")?;
+        if self.__smp_take(b'}') {
+            self.depth -= 1;
+            return Err(self.__smp_wrong(&format!("expected a variant of `{}` in the object", of), open));
+        }
+        let at = self.__smp_place();
+        let name = self.__smp_text("a name in `\"`")?;
+        if !self.__smp_take(b':') { return Err(self.__smp_expected("`:`")); }
+        let value = one(self, &name, at)?;
+        if self.__smp_take(b'}') {
+            self.depth -= 1;
+            return Ok(value);
+        }
+        if self.__smp_next() == Some(b',') {
+            return Err(self.__smp_wrong(&format!("an object for `{}` must have only one field", of), self.at));
+        }
+        Err(self.__smp_expected("`}`"))
     }
     fn __smp_text(&mut self, what: &str) -> Result<std::borrow::Cow<'a, str>, SmpJsonErr> {
         if self.__smp_next() != Some(b'"') { return Err(self.__smp_expected(what)); }
