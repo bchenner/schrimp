@@ -539,7 +539,7 @@ pub fn lex_all(src: &str) -> Lexed {
                     "LEX003",
                     format!("unexpected character `{}`", b as char),
                     Span::new(start, i + 1),
-                    "invalid token",
+                    if b == b'#' { "a comment begins with `//`" } else { "invalid token" },
                 ));
                 i += 1;
                 continue;

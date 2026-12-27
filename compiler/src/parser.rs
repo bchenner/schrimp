@@ -20,6 +20,8 @@ pub const EACH_AT: &str = "__at_";
 pub const EACH_IN: &str = "__in_";
 pub const EACH_OF: &str = "__of_";
 
+const NO_TUPLES: &str = "there are no tuples: give each value a name of its own, or make a struct for them";
+
 /// The parts of a loop that was written as `for x in xs`.
 pub struct ForEach<'a> {
     pub lanes: Option<Span>,
@@ -173,14 +175,24 @@ impl Parser {
     }
 
     fn expect(&mut self, kind: &TokenKind, expected_msg: &str) -> Span {
+        self.expect_unless(kind, expected_msg, &[])
+    }
+
+    /// With what to write instead of something that other languages have in this place.
+    fn expect_unless(&mut self, kind: &TokenKind, expected_msg: &str, habits: &[(TokenKind, &str)]) -> Span {
         if self.at(kind) {
             self.advance().span
         } else {
             let sp = self.peek().span;
             let msg = format!("expected {}, found {}", expected_msg, self.peek().kind.shown());
-            self.fail(Diagnostic::error("SYN001", msg, sp, format!("expected {}", expected_msg)));
+            let label = self.habit(habits).unwrap_or_else(|| format!("expected {}", expected_msg));
+            self.fail(Diagnostic::error("SYN001", msg, sp, label));
             sp
         }
+    }
+
+    fn habit(&self, habits: &[(TokenKind, &str)]) -> Option<String> {
+        habits.iter().find(|(k, _)| self.at(k)).map(|(_, label)| label.to_string())
     }
 
     fn contextual_ident_name(kind: &TokenKind) -> Option<&'static str> {
@@ -211,6 +223,10 @@ impl Parser {
     }
 
     fn expect_ident(&mut self) -> (String, Span) {
+        self.expect_ident_unless(&[])
+    }
+
+    fn expect_ident_unless(&mut self, habits: &[(TokenKind, &str)]) -> (String, Span) {
         match &self.peek().kind {
             TokenKind::Ident(s) => {
                 let name = s.clone();
@@ -224,7 +240,8 @@ impl Parser {
                 }
                 let sp = self.peek().span;
                 let msg = format!("expected a name, found {}", self.peek().kind.shown());
-                self.fail(Diagnostic::error("SYN002", msg, sp, "expected a name"));
+                let label = self.habit(habits).unwrap_or_else(|| "expected a name".to_string());
+                self.fail(Diagnostic::error("SYN002", msg, sp, label));
                 ("<err>".to_string(), sp)
             }
         }
@@ -934,7 +951,10 @@ impl Parser {
                 let label = "a parameter `xs: []f32` borrows as it is, and `mut xs: []f32` may be changed";
                 self.fail(Diagnostic::error("SYN002", format!("expected a type, found {}", tok.kind.shown()), tok.span, label));
             }
-            let (name, _) = self.expect_ident();
+            let (name, _) = self.expect_ident_unless(&[
+                (TokenKind::LParen, NO_TUPLES),
+                (TokenKind::Eq, "`let x = 3;` finds the type itself"),
+            ]);
             if self.at(&TokenKind::Lt) && name.starts_with(|c: char| c.is_ascii_uppercase()) {
                 let sp = self.peek().span;
                 self.fail(Diagnostic::error("SYN001", format!("the types of `{}` stand in square brackets", name), sp, format!("write `{}[T]`", name)));
@@ -991,11 +1011,24 @@ impl Parser {
             if begins_item(&self.peek().kind) && Self::contextual_ident_name(&self.peek().kind).is_none() {
                 let tok = self.peek().clone();
                 let msg = format!("expected `}}` before {}", tok.kind.shown());
-                self.fail(Diagnostic::error("SYN001", msg, tok.span, "this cannot stand in a block").with_secondary(start, "the block begins here"));
+                let label = match tok.kind {
+                    TokenKind::Const => "a `const` stands outside of functions; in here write `let`",
+                    TokenKind::Fn => "a function stands outside of other functions; a small one can be a closure, `let f = |x| x + 1;`",
+                    _ => "this cannot stand in a block",
+                };
+                self.fail(Diagnostic::error("SYN001", msg, tok.span, label).with_secondary(start, "the block begins here"));
                 break;
             }
+            self.other_statement();
             match &self.peek().kind {
                 TokenKind::Let => stmts.push(self.parse_let(false)),
+                TokenKind::Loop if self.peek_at(1).kind == TokenKind::LBrace => {
+                    self.wrong_word("loop", "while true");
+                    let at = self.advance().span;
+                    let body = self.parse_block();
+                    let span = at.merge(body.span);
+                    stmts.push(Stmt::While { cond: Expr { kind: ExprKind::Bool(true), span: at }, invariants: Vec::new(), decreases: Vec::new(), body, span });
+                }
                 TokenKind::Ident(s) if s == "ghost" && matches!(self.peek_at(1).kind, TokenKind::Let) => {
                     self.advance(); // consume contextual `ghost`
                     stmts.push(self.parse_let(true));
@@ -1085,6 +1118,34 @@ impl Parser {
         }
     }
 
+    /// A statement of another language: a word that means nothing here, with something behind it that can only follow
+    /// such a word.
+    fn other_statement(&mut self) {
+        let TokenKind::Ident(word) = &self.peek().kind else { return };
+        let word = word.clone();
+        let next = &self.peek_at(1).kind;
+        if !matches!(next, TokenKind::Ident(_) | TokenKind::LBrace | TokenKind::Mut | TokenKind::Int(_) | TokenKind::Str(_)) {
+            return;
+        }
+        let label = match word.as_str() {
+            "var" => "write `let mut`, or `let` if it never changes",
+            "elif" | "elsif" | "elseif" => "write `else if`",
+            "switch" | "when" => "write `match n { 1 => a(), 2 => b(), _ => c() }`",
+            "do" => "write `while true { .. if done { break; } }`",
+            "foreach" => "write `for x in xs { .. }`",
+            "try" if *next != TokenKind::LBrace => "a `?` behind the call hands an error on: `let x = f()?;`",
+            "try" => "an error is a value: hand it on with `f()?`, or look at it with `match f() { Ok(x) => .., Err(e) => .. }`",
+            "throw" | "raise" => "an error is a value: `ret err(\"why\");` in a function that gives a `T!str`",
+            "async" | "await" => "nothing is `async`: `let job = io.spawn(|| f(x));` starts a call beside this one, and `io.join(job)` waits for its value",
+            "static" => "a `const` stands outside of functions; what changes is a variable or a parameter",
+            "echo" | "print" => "write `io.println(text);` with the parameter `cap io: Io`",
+            "import" => "`use name;` stands at the top of the file",
+            _ => return,
+        };
+        let sp = self.peek().span;
+        self.fail(Diagnostic::error("SYN004", format!("there is no `{}`", word), sp, label));
+    }
+
     /// `P = x` of `if let P = x`, as the first arm of a `match` that still needs its body.
     fn parse_let_head(&mut self) -> (Pattern, Expr) {
         self.expect(&TokenKind::Let, "`let`");
@@ -1166,13 +1227,17 @@ impl Parser {
             return self.parse_let_else(start);
         }
         let is_mut = self.eat(&TokenKind::Mut);
-        let (name, name_span) = self.expect_ident();
+        let (name, name_span) = self.expect_ident_unless(&[(TokenKind::LParen, NO_TUPLES)]);
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type())
         } else {
             None
         };
-        self.expect(&TokenKind::Eq, "`=`");
+        self.expect_unless(&TokenKind::Eq, "`=`", &[
+            (TokenKind::Semi, "a variable has a value from the start: `let mut x: u32 = 0;`"),
+            (TokenKind::Comma, "one `let` for each name"),
+            (TokenKind::LBrace, "take the fields one by one: `let x = p.x;`"),
+        ]);
         let value = self.parse_expr(true);
         let end = value.span;
         self.eat(&TokenKind::Semi);
@@ -1233,7 +1298,7 @@ impl Parser {
         let start = self.expect(&TokenKind::If, "`if`");
         let cond = self.parse_expr(false);
         let then_blk = self.parse_block();
-        self.expect(&TokenKind::Else, "`else` in if-expression");
+        self.expect_unless(&TokenKind::Else, "`else` in if-expression", &[(TokenKind::Semi, "an `if` that gives a value needs one for the other case too")]);
         let else_blk = if self.at(&TokenKind::If) {
             let nested = self.parse_if_expr();
             let span = nested.span;
@@ -1506,6 +1571,20 @@ impl Parser {
     /// What follows the first part of an expression.
     fn parse_rest(&mut self, mut lhs: Expr, min_bp: u8, allow_struct: bool) -> Expr {
         loop {
+            if let TokenKind::Ident(w) = &self.peek().kind {
+                let next = &self.peek_at(1).kind;
+                let sign = match w.as_str() {
+                    "and" => "&&",
+                    "or" => "||",
+                    _ => break,
+                };
+                if !matches!(next, TokenKind::Ident(_) | TokenKind::Int(_) | TokenKind::Str(_) | TokenKind::Bang | TokenKind::True | TokenKind::False) {
+                    break;
+                }
+                let (word, sp) = (w.clone(), self.peek().span);
+                self.fail(Diagnostic::error("SYN004", format!("`{}` is written `{}`", word, sign), sp, format!("write `{}`", sign))
+                    .with_suggestion(format!("write `{}`", sign), Applicability::MachineApplicable, sp, sign));
+            }
             // Postfix operators: call, field/method, index, cast `as`, try `?`
             if self.at(&TokenKind::LParen) {
                 let args = self.parse_call_args();
@@ -1521,6 +1600,10 @@ impl Parser {
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
+                if let TokenKind::Int(_) = self.peek().kind {
+                    let sp = self.peek().span;
+                    self.fail(Diagnostic::error("SYN002", format!("expected a name, found {}", self.peek().kind.shown()), sp, NO_TUPLES));
+                }
                 let (name, nsp) = self.expect_ident();
                 if self.at(&TokenKind::LParen) {
                     let args = self.parse_call_args();
@@ -1649,6 +1732,7 @@ impl Parser {
         match tok.kind {
             TokenKind::Int(v) => {
                 self.advance();
+                self.no_suffix(tok.span);
                 Expr {
                     kind: ExprKind::Int(v),
                     span: tok.span,
@@ -1656,6 +1740,7 @@ impl Parser {
             }
             TokenKind::Float(v) => {
                 self.advance();
+                self.no_suffix(tok.span);
                 Expr {
                     kind: ExprKind::Float(v),
                     span: tok.span,
@@ -1709,7 +1794,8 @@ impl Parser {
             TokenKind::LParen => {
                 self.advance();
                 let inner = self.parse_expr(true);
-                let end = self.expect(&TokenKind::RParen, "`)`");
+                let range = "a range has no brackets and no methods. To count down: `for i in 0..n { let k = n - 1 - i; .. }`";
+                let end = self.expect_unless(&TokenKind::RParen, "`)`", &[(TokenKind::Comma, NO_TUPLES), (TokenKind::DotDot, range), (TokenKind::DotDotEq, range)]);
                 Expr {
                     kind: inner.kind,
                     span: tok.span.merge(end),
@@ -1777,13 +1863,17 @@ impl Parser {
                 self.advance();
                 let mut params = Vec::new();
                 while !self.at(&TokenKind::Pipe) && !self.at(&TokenKind::Eof) {
-                    let (pname, _) = self.expect_ident();
+                    let (pname, _) = self.expect_ident_unless(&[
+                        (TokenKind::LParen, "two values stand without brackets: `|i, x| ..`"),
+                        (TokenKind::Amp, "a closure gets the value itself: `|x| ..`"),
+                        (TokenKind::Mut, "a parameter of a closure only reads: `|x| { let mut own = x; .. }`"),
+                    ]);
                     params.push(pname);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
                 }
-                self.expect(&TokenKind::Pipe, "`|`");
+                self.expect_unless(&TokenKind::Pipe, "`|`", &[(TokenKind::Colon, "the parameters of a closure have no types: `|x| ..`")]);
                 let body = if self.at(&TokenKind::LBrace) {
                     let blk = self.parse_block();
                     let sp = blk.span;
@@ -1837,14 +1927,22 @@ impl Parser {
                 let mut span = tok.span;
                 let bang = self.peek().span;
                 if self.at(&TokenKind::Bang) && bang.start == span.end && matches!(self.peek_at(1).kind, TokenKind::LParen | TokenKind::LBracket) {
-                    let label = if name == "vec" { "a list is `[1, 2, 3]`, and `vec_filled(0.0, n)` has `n` equal values" } else { "remove the `!`" };
+                    let label = match name.as_str() {
+                        "vec" => "a list is `[1, 2, 3]`, and `vec_filled(0.0, n)` has `n` equal values",
+                        "format" => "write `f\"{a} and {b}\"`, or `a + \" and \" + b`",
+                        "println" | "print" | "eprintln" | "eprint" => "write `io.println(text)` with the parameter `cap io: Io`, or `println(x)` for a look at a value",
+                        "assert_eq" => "write `assert(a == b, \"why\")`",
+                        "assert_ne" => "write `assert(a != b, \"why\")`",
+                        "panic" | "todo" | "unreachable" | "unimplemented" => "write `assert(false, \"why\")` to stop, or give a `T!str` and `ret err(\"why\")`",
+                        _ => "remove the `!`",
+                    };
                     self.fail(Diagnostic::error("SYN004", format!("there are no macros, so no `{}!`", name), span.merge(bang), label));
                 }
                 // Check for path `A::B`
                 if self.at(&TokenKind::ColonColon) {
                     let mut segs = vec![name];
                     while self.eat(&TokenKind::ColonColon) {
-                        let (seg, sp) = self.expect_ident();
+                        let (seg, sp) = self.expect_ident_unless(&[(TokenKind::Lt, "no types stand here, the use tells them: `let v: Vec[u32] = Vec::new();`")]);
                         segs.push(seg);
                         span = span.merge(sp);
                     }
@@ -1905,8 +2003,19 @@ impl Parser {
             _ => {
                 let label = match tok.kind {
                     TokenKind::Amp | TokenKind::AndAnd => "there is no `&`: pass `xs` as it is, or `mut xs` if the function changes it",
+                    TokenKind::Star if self.is_behind(TokenKind::Star, tok.span) => "a power is `n.pow(2)`, of a float `x.powi(2)` or `x.powf(0.5)`",
                     TokenKind::Star => "there is nothing to dereference: use the name as it is",
                     TokenKind::DotDot => "a range stands in `for i in 0..n` and `xs[a..b]` only",
+                    TokenKind::Plus if self.is_behind(TokenKind::Plus, tok.span) => "write `n += 1;`",
+                    TokenKind::Semi if self.is_behind(TokenKind::Minus, tok.span) && self.pos > 1 && self.tokens[self.pos - 2].kind == TokenKind::Minus => {
+                        "write `n -= 1;`"
+                    }
+                    TokenKind::Colon if self.peek_at(1).kind == TokenKind::Eq => "a new variable is `let x = 3;`",
+                    TokenKind::Colon => "to choose between two values: `if c { a } else { b }`",
+                    TokenKind::Fn => "a closure is `|x| x + 1`; `fn` begins a function of its own, outside of this one",
+                    TokenKind::Let => "write the other condition as an `if` inside, or use `match`",
+                    TokenKind::Unsafe => "no code is `unsafe` here",
+                    TokenKind::Use => "`use name;` stands at the top of the file",
                     _ => "a value is missing here",
                 };
                 self.fail(Diagnostic::error("SYN004", format!("expected a value, found {}", tok.kind.shown()), tok.span, label));
@@ -1916,6 +2025,29 @@ impl Parser {
                 }
             }
         }
+    }
+
+    fn is_behind(&self, kind: TokenKind, span: Span) -> bool {
+        self.pos.checked_sub(1).is_some_and(|i| self.tokens[i].kind == kind && self.tokens[i].span.end == span.start)
+    }
+
+    /// `3u8` and `0b11` would be read as two values.
+    fn no_suffix(&mut self, number: Span) {
+        let TokenKind::Ident(word) = &self.peek().kind else { return };
+        let at = self.peek().span;
+        if at.start != number.end {
+            return;
+        }
+        let (message, label) = if number.end - number.start == 1 && word.starts_with(['b', 'o']) {
+            ("a number is decimal or begins with `0x`".to_string(), "write `0xff`".to_string())
+        } else {
+            let label = match word.strip_prefix(['u', 'i', 'f']) {
+                Some("8" | "16" | "32" | "64" | "size") => format!("write `3 as {0}`, or the type at the name: `let x: {0} = 3;`", word),
+                _ => "leave it out: `3` is any number, and `3.0` a float".to_string(),
+            };
+            (format!("a number has no `{}` at its end", word), label)
+        };
+        self.fail(Diagnostic::error("SYN004", message, at, label));
     }
 
     fn parse_slice_arg(&mut self) -> SliceArg {
@@ -2037,7 +2169,13 @@ impl Parser {
         while !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Eof) {
             let astart = self.peek().span;
             let pattern = self.parse_pattern();
-            self.expect(&TokenKind::FatArrow, "`=>`");
+            let range = "a pattern is one value: `_ => if n <= 5 { .. } else { .. }`";
+            self.expect_unless(&TokenKind::FatArrow, "`=>`", &[
+                (TokenKind::Pipe, "an arm has one pattern: `1 => f(), 2 => f(),`"),
+                (TokenKind::DotDot, range),
+                (TokenKind::DotDotEq, range),
+                (TokenKind::If, "a condition stands inside of the arm: `n => if n > 3 { .. } else { .. }`"),
+            ]);
             let body = self.parse_statement_expr();
             let aend = body.span;
             self.eat(&TokenKind::Comma);
@@ -2056,6 +2194,27 @@ impl Parser {
             },
             span: start.merge(end),
         }
+    }
+
+    /// The `x)` of `Some(x)`.
+    fn parse_content_name(&mut self) -> String {
+        const ONE_STEP: &str = "a pattern goes one step deep: `Some(r) => match r { Ok(x) => .., Err(e) => .. }`";
+        const NO_VALUE: &str = "a name stands here: `Some(n) => if n == 3 { .. } else { .. }`";
+        if let TokenKind::Int(_) | TokenKind::Str(_) | TokenKind::Byte(_) | TokenKind::True | TokenKind::False | TokenKind::Minus = self.peek().kind {
+            let tok = self.peek().clone();
+            self.fail(Diagnostic::error("SYN002", format!("expected a name, found {}", tok.kind.shown()), tok.span, NO_VALUE));
+        }
+        let (name, _) = self.expect_ident_unless(&[
+            (TokenKind::Mut, "the name only reads: write `let mut own = x;` first in the arm"),
+            (TokenKind::LParen, NO_TUPLES),
+        ]);
+        self.expect_unless(&TokenKind::RParen, "`)`", &[
+            (TokenKind::LParen, ONE_STEP),
+            (TokenKind::ColonColon, ONE_STEP),
+            (TokenKind::LBrace, "a pattern gives the whole value: `Some(p) => f(p.x, p.y)`"),
+            (TokenKind::Comma, "a variant holds one value: put several into a struct"),
+        ]);
+        name
     }
 
     fn parse_pattern(&mut self) -> Pattern {
@@ -2078,9 +2237,7 @@ impl Parser {
                 if self.eat(&TokenKind::ColonColon) {
                     let (variant, _) = self.expect_ident();
                     let bind = if self.eat(&TokenKind::LParen) {
-                        let (b, _) = self.expect_ident();
-                        self.expect(&TokenKind::RParen, "`)`");
-                        Some(b)
+                        Some(self.parse_content_name())
                     } else {
                         None
                     };
@@ -2090,12 +2247,10 @@ impl Parser {
                         bind,
                     }
                 } else if self.eat(&TokenKind::LParen) {
-                    let (b, _) = self.expect_ident();
-                    self.expect(&TokenKind::RParen, "`)`");
                     Pattern::EnumVariant {
                         enum_name: None,
                         variant: name,
-                        bind: Some(b),
+                        bind: Some(self.parse_content_name()),
                     }
                 } else {
                     Pattern::Ident(name)
@@ -2293,6 +2448,37 @@ mod tests {
             ("fn f() { @lanes while g() { } }", "SYN001", "expected a `for` loop after `@lanes`, found `while`", lanes),
             ("fn f(xs: []f32) { @simd for x in xs { } }", "SYN001", "a loop has no attribute `@simd`", lanes),
             ("fn f() { g(); @total fn h() { }", "SYN001", "expected `}` before `@`", "this cannot stand in a block"),
+            // Habits from other languages.
+            ("fn f() { let a = [0u8; 4]; }", "SYN004", "a number has no `u8` at its end", "write `3 as u8`, or the type at the name: `let x: u8 = 3;`"),
+            ("fn f() { let a = 1.5f; }", "SYN004", "a number has no `f` at its end", "leave it out: `3` is any number, and `3.0` a float"),
+            ("fn f() { let a = 0b11; }", "SYN004", "a number is decimal or begins with `0x`", "write `0xff`"),
+            ("fn f() { let (a, b) = g(); }", "SYN002", "expected a name, found `(`", NO_TUPLES),
+            ("fn f() { let a = (1, 2); }", "SYN001", "expected `)`, found `,`", NO_TUPLES),
+            ("fn f() (u32, u32) { }", "SYN002", "expected a name, found `(`", NO_TUPLES),
+            ("fn f() { let a = b.0; }", "SYN002", "expected a name, found `0`", NO_TUPLES),
+            ("fn f() { let P { a, b } = p; }", "SYN001", "expected `=`, found `{`", "take the fields one by one: `let x = p.x;`"),
+            ("fn f() { let x: u32; }", "SYN001", "expected `=`, found `;`", "a variable has a value from the start: `let mut x: u32 = 0;`"),
+            ("fn f() { x := 3; }", "SYN004", "expected a value, found `:`", "a new variable is `let x = 3;`"),
+            ("fn f() { let a = c ? 1 : 2; }", "SYN004", "expected a value, found `:`", "to choose between two values: `if c { a } else { b }`"),
+            ("fn f() { let a = if c { 1 }; }", "SYN001", "expected `else` in if-expression, found `;`", "an `if` that gives a value needs one for the other case too"),
+            ("fn f() { n++; }", "SYN004", "expected a value, found `+`", "write `n += 1;`"),
+            ("fn f() { n--; }", "SYN004", "expected a value, found `;`", "write `n -= 1;`"),
+            ("fn f() { let a = n ** 2; }", "SYN004", "expected a value, found `*`", "a power is `n.pow(2)`, of a float `x.powi(2)` or `x.powf(0.5)`"),
+            ("fn f() { let a = b and c; }", "SYN004", "`and` is written `&&`", "write `&&`"),
+            ("fn f() { switch n { } }", "SYN004", "there is no `switch`", "write `match n { 1 => a(), 2 => b(), _ => c() }`"),
+            ("fn f() { try g(); }", "SYN004", "there is no `try`", "a `?` behind the call hands an error on: `let x = f()?;`"),
+            ("fn f() { loop { break; } }", "SYN004", "`loop` is written `while true`", "write `while true`"),
+            ("fn f() { let g = |x: u32| x; }", "SYN001", "expected `|`, found `:`", "the parameters of a closure have no types: `|x| ..`"),
+            ("fn f() { let g = xs.iter().map(|(i, x)| x); }", "SYN002", "expected a name, found `(`", "two values stand without brackets: `|i, x| ..`"),
+            ("fn f() { let v = Vec::<u32>::new(); }", "SYN002", "expected a name, found `<`", "no types stand here, the use tells them: `let v: Vec[u32] = Vec::new();`"),
+            ("fn f() { for i in (0..n).rev() { } }", "SYN001", "expected `)`, found `..`", "a range has no brackets and no methods. To count down: `for i in 0..n { let k = n - 1 - i; .. }`"),
+            ("fn f() { match n { 1 | 2 => 3, _ => 0 }; }", "SYN001", "expected `=>`, found `|`", "an arm has one pattern: `1 => f(), 2 => f(),`"),
+            ("fn f() { match n { 1..=5 => 3, _ => 0 }; }", "SYN001", "expected `=>`, found `..=`", "a pattern is one value: `_ => if n <= 5 { .. } else { .. }`"),
+            ("fn f() { match n { x if x > 3 => 1, _ => 0 }; }", "SYN001", "expected `=>`, found `if`", "a condition stands inside of the arm: `n => if n > 3 { .. } else { .. }`"),
+            ("fn f() { if let Some(Ok(x)) = o { } }", "SYN001", "expected `)`, found `(`", "a pattern goes one step deep: `Some(r) => match r { Ok(x) => .., Err(e) => .. }`"),
+            ("fn f() { match o { Some(3) => 1, _ => 0 }; }", "SYN002", "expected a name, found `3`", "a name stands here: `Some(n) => if n == 3 { .. } else { .. }`"),
+            ("fn f() { const N: u32 = 3; }", "SYN001", "expected `}` before `const`", "a `const` stands outside of functions; in here write `let`"),
+            ("fn f() { let a = format!(\"{}\", n); }", "SYN004", "there are no macros, so no `format!`", "write `f\"{a} and {b}\"`, or `a + \" and \" + b`"),
         ] {
             let (_, errors) = parse(lex(src).0);
             let e = &errors[0];
