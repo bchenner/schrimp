@@ -76,6 +76,7 @@ pub fn check_program_with_options(
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
     check_target_attrs(prog, &mut diags);
+    check_json_attrs(prog, &mut diags);
     check_gpu_numbers(prog, &mut diags);
     check_reserved_names(prog, &mut diags);
     check_constants(prog, &mut diags);
@@ -2531,6 +2532,96 @@ fn check_target_attrs(prog: &Program, diags: &mut Vec<Diagnostic>) {
                 ),
             };
             diags.push(Diagnostic::error(code, msg, attr.span, hint));
+        }
+    }
+}
+
+/// `@json("wire-name")` renames a struct field or enum variant in JSON.
+fn check_json_attrs(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    fn check_member<'a>(kind: &str, owner: &str, name: &'a str, attrs: &'a [Attr], diags: &mut Vec<Diagnostic>) -> &'a str {
+        let mut wire = name;
+        let mut seen = false;
+        for attr in attrs {
+            if attr.name != "json" {
+                diags.push(Diagnostic::error(
+                    "JSN001",
+                    format!("unknown attribute `@{}` on {} `{}` of `{}`", attr.name, kind, name, owner),
+                    attr.span,
+                    "only `@json(\"name\")` can stand here",
+                ));
+                continue;
+            }
+            if seen {
+                diags.push(Diagnostic::error(
+                    "JSN001",
+                    format!("{} `{}` of `{}` already has a `@json` name", kind, name, owner),
+                    attr.span,
+                    "keep one `@json(\"name\")`",
+                ));
+                continue;
+            }
+            seen = true;
+            match attr.args.as_slice() {
+                [arg] if arg.key.is_none() && arg.is_str => wire = arg.value.as_str(),
+                _ => diags.push(Diagnostic::error(
+                    "JSN001",
+                    "`@json` needs one quoted name".to_string(),
+                    attr.span,
+                    "write `@json(\"content-type\")`",
+                )),
+            }
+        }
+        wire
+    }
+    fn check_unique<'a>(kind: &str, plural: &str, owner: &str, members: impl Iterator<Item = (&'a str, &'a [Attr], Span)>, diags: &mut Vec<Diagnostic>) {
+        let mut seen: HashMap<&'a str, (&'a str, Span)> = HashMap::new();
+        for (name, attrs, span) in members {
+            let wire = check_member(kind, owner, name, attrs, diags);
+            if let Some(&(first_name, first_span)) = seen.get(wire) {
+                diags.push(
+                    Diagnostic::error(
+                        "JSN002",
+                        format!("two {} of `{}` have the JSON name `{}`", plural, owner, wire.escape_debug()),
+                        span,
+                        "give each one a different JSON name",
+                    )
+                    .with_secondary(first_span, format!("{} `{}` already uses this JSON name", kind, first_name)),
+                );
+            } else {
+                seen.insert(wire, (name, span));
+            }
+        }
+    }
+    for item in &prog.items {
+        let top_attrs: Vec<&Attr> = match item {
+            Item::Fn(f) => f.sig.attrs.iter().collect(),
+            Item::Declare(DeclareItem::Fn(sig)) => sig.attrs.iter().collect(),
+            Item::Declare(DeclareItem::Struct { attrs, .. }) | Item::Declare(DeclareItem::Enum { attrs, .. }) => attrs.iter().collect(),
+            Item::Spec(s) => s.sigs.iter().flat_map(|sig| &sig.attrs).collect(),
+            Item::PluginInterface(p) => p.sigs.iter().flat_map(|sig| &sig.attrs).collect(),
+            Item::Struct(s) => s.attrs.iter().collect(),
+            Item::Enum(e) => e.attrs.iter().collect(),
+            Item::Test(t) => t.attrs.iter().collect(),
+            _ => Vec::new(),
+        };
+        for attr in top_attrs.into_iter().filter(|a| a.name == "json") {
+            diags.push(Diagnostic::error(
+                "JSN001",
+                "`@json` names a field or variant, not a whole item".to_string(),
+                attr.span,
+                "write `@json(\"name\")` on a field of a `struct` or a variant of an `enum`",
+            ));
+        }
+        match item {
+            Item::Struct(s) => check_unique("field", "fields", &s.name, s.fields.iter().map(|f| (f.name.as_str(), f.attrs.as_slice(), f.span)), diags),
+            Item::Enum(e) => check_unique("variant", "variants", &e.name, e.variants.iter().map(|v| (v.name.as_str(), v.attrs.as_slice(), v.span)), diags),
+            Item::Declare(DeclareItem::Struct { name, fields: Some(fs), .. }) => {
+                check_unique("field", "fields", name, fs.iter().map(|f| (f.name.as_str(), f.attrs.as_slice(), f.span)), diags);
+            }
+            Item::Declare(DeclareItem::Enum { name, variants: Some(vs), .. }) => {
+                check_unique("variant", "variants", name, vs.iter().map(|v| (v.name.as_str(), v.attrs.as_slice(), v.span)), diags);
+            }
+            _ => {}
         }
     }
 }

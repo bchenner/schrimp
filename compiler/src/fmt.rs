@@ -325,37 +325,51 @@ impl Formatter<'_> {
         self.at = end;
     }
 
+    fn write_one_attr(&mut self, a: &Attr) {
+        self.out.push('@');
+        self.out.push_str(&a.name);
+        if !a.args.is_empty() {
+            self.out.push('(');
+            for (i, arg) in a.args.iter().enumerate() {
+                if i > 0 {
+                    self.out.push(',');
+                    self.sp();
+                }
+                if let Some(k) = &arg.key {
+                    self.out.push_str(k);
+                    if !arg.value.starts_with("<=") && !arg.value.starts_with(">=") {
+                        self.out.push('=');
+                    }
+                }
+                let sign = if arg.value.starts_with("<=") || arg.value.starts_with(">=") { 2 } else { 0 };
+                let (sign, value) = arg.value.split_at(sign);
+                self.out.push_str(sign);
+                let number = value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
+                    || value.contains('.') && value.parse::<f64>().is_ok_and(|x| x.to_string() == value);
+                let plain = !arg.is_str && (is_word(value) || number);
+                self.out.push_str(&if plain { value.to_string() } else { quoted(value) });
+            }
+            self.out.push(')');
+        }
+    }
+
     fn write_attrs(&mut self, attrs: &[Attr]) {
         for a in attrs {
-            self.out.push('@');
-            self.out.push_str(&a.name);
-            if !a.args.is_empty() {
-                self.out.push('(');
-                for (i, arg) in a.args.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push(',');
-                        self.sp();
-                    }
-                    if let Some(k) = &arg.key {
-                        self.out.push_str(k);
-                        if !arg.value.starts_with("<=") && !arg.value.starts_with(">=") {
-                            self.out.push('=');
-                        }
-                    }
-                    let sign = if arg.value.starts_with("<=") || arg.value.starts_with(">=") { 2 } else { 0 };
-                    let (sign, value) = arg.value.split_at(sign);
-                    self.out.push_str(sign);
-                    let number = value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
-                        || value.contains('.') && value.parse::<f64>().is_ok_and(|x| x.to_string() == value);
-                    let plain = is_word(value) || number;
-                    self.out.push_str(&if plain { value.to_string() } else { quoted(value) });
-                }
-                self.out.push(')');
-            } else if self.mode == FmtMode::Compact {
+            self.write_one_attr(a);
+            if a.args.is_empty() && self.mode == FmtMode::Compact {
                 self.out.push(' ');
             }
             if self.mode == FmtMode::Human {
                 self.nl();
+            }
+        }
+    }
+
+    fn write_inline_attrs(&mut self, attrs: &[Attr]) {
+        for a in attrs {
+            self.write_one_attr(a);
+            if self.mode == FmtMode::Human || a.args.is_empty() {
+                self.out.push(' ');
             }
         }
     }
@@ -423,6 +437,7 @@ impl Formatter<'_> {
                     } else if i > 0 {
                         self.out.push(',');
                     }
+                    self.write_inline_attrs(&field.attrs);
                     self.out.push_str(&field.name);
                     self.out.push(':');
                     self.sp();
@@ -476,6 +491,7 @@ impl Formatter<'_> {
                         self.out.push(',');
                         self.sp();
                     }
+                    self.write_inline_attrs(&v.attrs);
                     self.out.push_str(&v.name);
                     if let Some(p) = &v.payload {
                         self.out.push('(');
@@ -567,6 +583,7 @@ impl Formatter<'_> {
                         self.out.push('{');
                         for (i, field) in fs.iter().enumerate() {
                             if i > 0 { self.out.push(','); self.sp(); }
+                            self.write_inline_attrs(&field.attrs);
                             self.out.push_str(&field.name);
                             self.out.push(':');
                             self.sp();
@@ -589,6 +606,7 @@ impl Formatter<'_> {
                         self.out.push('{');
                         for (i, v) in vs.iter().enumerate() {
                             if i > 0 { self.out.push(','); self.sp(); }
+                            self.write_inline_attrs(&v.attrs);
                             self.out.push_str(&v.name);
                             if let Some(p) = &v.payload {
                                 self.out.push('(');

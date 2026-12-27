@@ -247,11 +247,11 @@ enum_outline ::= ws "enum" ws1 ident type_params? (ws "{{" enum_variants ws "}}"
 const_outline ::= ws "const" ws1 ident ws ":" ws type_expr ws ";"
 struct_decl ::= ws "struct" ws1 ident type_params? ws "{{" struct_fields ws "}}"
 struct_fields ::= (ws field_decl (ws ("," | ";") ws field_decl)* (ws ("," | ";") ws open_rest)? (ws ("," | ";"))? | ws open_rest)?
-field_decl ::= ident ws ":" ws type_expr
+field_decl ::= attr* ident ws ":" ws type_expr
 open_rest ::= ".." ident (ws ":" ws type_expr)?
 enum_decl ::= ws "enum" ws1 ident type_params? ws "{{" enum_variants ws "}}"
 enum_variants ::= (ws variant (ws ("," | ";") ws variant)* (ws ("," | ";"))?)?
-variant ::= ident (ws "(" ws type_expr ws ")")?
+variant ::= attr* ident (ws "(" ws type_expr ws ")")?
 const_decl ::= ws "const" ws1 ident ws ":" ws type_expr ws "=" ws expr ws ";"?
 spec_decl ::= ws "sealed"? ws "spec" ws1 ident ws "{{" (ws fn_sig ws ";"?)* ws "}}"
 plugin_decl ::= ws "plugin" ws1 "interface" ws1 ident ws "{{" (ws fn_sig ws ";"?)* ws "}}"

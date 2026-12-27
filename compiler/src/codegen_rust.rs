@@ -294,9 +294,9 @@ fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
 }
 
-/// The names of the fields that a struct with `..rest` has itself.
+/// The JSON names of the fields that a struct with `..rest` has itself.
 fn known_names(s: &StructDecl) -> String {
-    let names: Vec<String> = s.fields.iter().map(|f| format!("{:?}", f.name)).collect();
+    let names: Vec<String> = s.fields.iter().map(|f| format!("{:?}", json_name(&f.attrs, &f.name))).collect();
     format!("[{}]", names.join(", "))
 }
 
@@ -1065,11 +1065,13 @@ impl RustGen {
         let (mut write, mut arms, mut lets, mut made) = (String::new(), String::new(), String::new(), String::new());
         for f in &s.fields {
             let name = &f.name;
-            let put = format!("__smp_json_field(__o, \"{name}\", &self.{name});");
+            let wire = json_name(&f.attrs, name);
+            let esc: String = wire.escape_debug().collect();
+            let put = format!("__smp_json_field(__o, {wire:?}, &self.{name});");
             write.push_str(&if is_option(f) { format!("if self.{name}.is_some() {{ {put} }} ") } else { format!("{put} ") });
             lets.push_str(&format!("let mut f_{name} = None; "));
-            arms.push_str(&format!("\"{name}\" => f_{name} = Some(SmpReadJson::__smp_read_json(__r)?), "));
-            let value = if is_option(f) { format!("f_{name}.unwrap_or(None)") } else { format!("__r.__smp_need(f_{name}, \"{name}\", __at)?") };
+            arms.push_str(&format!("{wire:?} => f_{name} = Some(SmpReadJson::__smp_read_json(__r)?), "));
+            let value = if is_option(f) { format!("f_{name}.unwrap_or(None)") } else { format!("__r.__smp_need(f_{name}, {esc:?}, __at)?") };
             made.push_str(&format!("{name}: {value}, "));
         }
         match &s.open_rest {
@@ -1145,9 +1147,12 @@ impl RustGen {
         let write_arms: Vec<String> = e
             .variants
             .iter()
-            .map(|v| match &v.payload {
-                None => format!("Self::{0} => __smp_json_text({1:?}, __o)", v.name, v.name),
-                Some(_) => format!("Self::{0}(x) => {{ __o.push('{{'); __smp_json_field(__o, {1:?}, x); __o.push('}}'); }}", v.name, v.name),
+            .map(|v| {
+                let wire = json_name(&v.attrs, &v.name);
+                match &v.payload {
+                    None => format!("Self::{0} => __smp_json_text({wire:?}, __o)", v.name),
+                    Some(_) => format!("Self::{0}(x) => {{ __o.push('{{'); __smp_json_field(__o, {wire:?}, x); __o.push('}}'); }}", v.name),
+                }
             })
             .collect();
         self.json_writers.push_str(&format!("{head_w} {{ fn __smp_write_json(&self, __o: &mut String) {{ match self {{ {} }} }} }}\n", write_arms.join(", ")));
@@ -1158,14 +1163,16 @@ impl RustGen {
         let mut obj_arms = String::new();
         for v in &e.variants {
             let name = &v.name;
+            let wire = json_name(&v.attrs, name);
+            let esc: String = wire.escape_debug().collect();
             if v.payload.is_none() {
-                str_arms.push_str(&format!("{name:?} => Ok(Self::{name}), "));
-                let msg = format!("variant `{name}` of `{plain}` takes no value: write `\"{name}\"`");
-                obj_arms.push_str(&format!("{name:?} => Err(__r.__smp_wrong({msg:?}, __kat)), "));
+                str_arms.push_str(&format!("{wire:?} => Ok(Self::{name}), "));
+                let msg = format!("variant `{esc}` of `{plain}` takes no value: write `\"{esc}\"`");
+                obj_arms.push_str(&format!("{wire:?} => Err(__r.__smp_wrong({msg:?}, __kat)), "));
             } else {
-                let msg = format!("variant `{name}` of `{plain}` needs a value in an object");
-                str_arms.push_str(&format!("{name:?} => Err(__r.__smp_wrong({msg:?}, __at)), "));
-                obj_arms.push_str(&format!("{name:?} => Ok(Self::{name}(SmpReadJson::__smp_read_json(__r).map_err(|e| e.__smp_in({name:?}))?)), "));
+                let msg = format!("variant `{esc}` of `{plain}` needs a value in an object");
+                str_arms.push_str(&format!("{wire:?} => Err(__r.__smp_wrong({msg:?}, __at)), "));
+                obj_arms.push_str(&format!("{wire:?} => Ok(Self::{name}(SmpReadJson::__smp_read_json(__r).map_err(|e| e.__smp_in({esc:?}))?)), "));
             }
         }
         let read_str = format!(
@@ -4254,5 +4261,27 @@ mod tests {
         assert!(code.contains("impl<T: SmpWriteJson> SmpWriteJson for Shape<T>"), "{code}");
         assert!(code.contains("impl<T: SmpReadJson> SmpReadJson for Shape<T>"), "{code}");
         assert!(code.contains("__smp_enum_object"), "{code}");
+    }
+
+    #[test]
+    fn json_field_and_variant_rename_codegen() {
+        let code = release_code(
+            "struct Headers {
+                @json(\"content-type\") content_type: str,
+                @json(\"type\") kind: str,
+                ..rest
+            }
+            enum Event { @json(\"page-view\") PageView, @json(\"click-id\") Click(u32) }
+            pub fn f(h: Headers, e: Event, s: str) Headers!str {
+                let _ = h.to_json() + e.to_json();
+                let _ = Event::from_json(s)?;
+                ret Headers::from_json(s);
+            }",
+        );
+        assert!(code.contains("\"content-type\" => f_content_type"), "{code}");
+        assert!(code.contains("\"type\" => f_kind"), "{code}");
+        assert!(code.contains("[\"content-type\", \"type\"]"), "known_names must use wire names: {code}");
+        assert!(code.contains("\"page-view\" => Ok(Self::PageView)"), "{code}");
+        assert!(code.contains("\"click-id\" => Ok(Self::Click"), "{code}");
     }
 }
