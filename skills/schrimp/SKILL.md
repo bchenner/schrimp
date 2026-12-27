@@ -234,7 +234,7 @@ test counts {
 - `Fs`: `read_text read_bytes read_part(path, from, most) write_text write_bytes append_text append_bytes exists is_dir is_link size modified_ms list make_dir delete rename`. Paths use `/` everywhere. All but the questions with a `bool` give a `T!str` whose text ends with the path: hand it on with `?`.
 - `Io`: `args() read_line()? read_all()? print(text) println(text) eprint(text) eprintln(text)`. `read_line()` gives `ok(None)` at the end. Much output: build one `str` and print it once.
 - `Env`: `env.var("HOME")` gives a `str?`. `Clock`, `Rng` and `CpuPool` as before; `Rng` gives other numbers in every run of a program and is not for keys.
-- `Exec`: `exec.run("git", ["log", "-1"])?` gives the output; an exit code other than 0 is an error. `exec.show(program, args)?` uses the terminal. For a folder, variables, input or the exit code: `let mut c = Command::new("npm", ["test"]); c.folder = "site"; c.env.push("CI=1"); let o = exec.outcome(c)?;` gives `o.code`, `o.text()?` and `o.err`. The arguments are a list and no shell reads them.
+- `Exec`: `exec.run("git", ["log", "-1"])?` gives the output; an exit code other than 0 is an error. `exec.show(program, args)?` uses the terminal. For a folder, variables, input or the exit code: `let mut c = Command::new("npm", ["test"]); c.folder = "site"; c.env.push("CI=1"); c.seconds = 300; let o = exec.outcome(c)?;` gives `o.code`, `o.text()?` and `o.err`. The arguments are a list and no shell reads them.
 - `Net`: `net.get(url)?` gives the text of a 2xx answer. For the rest:
   ```schrimp
   let mut r = HttpRequest::post("https://a.test/items", body);
