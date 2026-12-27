@@ -225,6 +225,14 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
         assert.equal(run(start, js('run', 'process.kill(process.pid, "SIGKILL")')).err, `error: ${node} ended with 137\n`);
         assert.equal(run(start, ['run', '/etc/hosts']).err, 'error: no permission: /etc/hosts\n');
       }
+      // A name is looked up in `PATH`, a path is not.
+      const windows = process.platform === 'win32';
+      const tool = path.join(tmp, windows ? 'my tool.cmd' : 'my tool');
+      fs.writeFileSync(tool, windows ? '@echo off\r\necho it got %1\r\n' : '#!/bin/sh\necho "it got $1"\n', { mode: 0o755 });
+      const from = (how, PATH) => spawnSync(start, ['run', how + path.basename(tool), 'a&b'], { ...LIMIT, cwd: tmp, env: { ...process.env, Path: PATH, PATH } });
+      const said = windows ? 'it got "a&b"\r\n' : 'it got a&b\n';
+      for (const r of [from('', tmp), from('./', ''), from('none/../', ''), from(`${tmp}/`, '')]) assert.deepEqual([r.stdout, r.stderr], [said, '']);
+      assert.equal(from('', '').stderr, `error: no such program: ${path.basename(tool)}\n`);
       // Nothing of the words is a command for a shell.
       assert.equal(run(start, ['run', `${node} --version`]).code, 1);
     }

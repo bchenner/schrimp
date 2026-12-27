@@ -18,7 +18,7 @@ Schrimp asks a different question: **what should a language look like when off-t
 - **Built-In Trust & Permissions:** Because humans don't hand-read generated code, Schrimp enforces explicit capability permissions (no hidden filesystem, network, or secret access), sealed behavior specs, deterministic replay, and automated multi-tier verification.
 - **Real-World Interop:** Made to be called: a kernel becomes a Rust module, a C library with its header, a Python wheel or a WebAssembly module. The other direction is not built: a Schrimp program cannot call C functions yet, only use the constants of a header.
 
-**What you can write in it today:** the parts of a program that compute (CPU and WebAssembly kernels, parsers, codecs, GPU compute shaders), as libraries for Rust, C, Python and JavaScript, and command-line programs that work with files, arguments and input ([`examples/dupes.smp`](examples/dupes.smp) finds duplicate files). **Not yet:** whole applications. A program cannot use the network, start another program or open a window ([section 11 of the checklist](CHECKLIST.md)).
+**What you can write in it today:** the parts of a program that compute (CPU and WebAssembly kernels, parsers, codecs, GPU compute shaders), as libraries for Rust, C, Python and JavaScript, and command-line programs that work with files, arguments, input, other programs and the network ([`examples/dupes.smp`](examples/dupes.smp) finds duplicate files). **Not yet:** whole applications. A program cannot open a window or be a server ([section 11 of the checklist](CHECKLIST.md)).
 
 ---
 

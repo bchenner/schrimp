@@ -11,15 +11,16 @@ fn main(cap io: Io, cap net: Net) void!str {
   }
   let mut request = HttpRequest::new(copy(args[0]), copy(args[1]));
   for arg in args[2..] {
+    let value = arg[arg.find("=").map(|i| i + 1).unwrap_or(arg.len)..];
     if arg == "--body" { request.body = io.read_all()?.into_bytes(); }
-    if let Some(n) = arg.strip_prefix("--seconds=") { request.seconds = n.parse().ok_or("a number")?; }
-    if let Some(n) = arg.strip_prefix("--most=") { request.most = n.parse().ok_or("a number")?; }
-    if let Some(h) = arg.strip_prefix("--header=") { request.headers.push(h); }
+    if arg.starts_with("--seconds=") { request.seconds = value.parse().ok_or("a number")?; }
+    if arg.starts_with("--most=") { request.most = value.parse().ok_or("a number")?; }
+    if arg.starts_with("--header=") { request.headers.push(value); }
   }
   let reply = net.send(request)?;
   io.println(reply.code.to_string());
   for name in ["X-One", "x-empty", "Location"] {
-    if let Some(value) = reply.header(name) { io.println(name + "=" + value); }
+    match reply.header(name) { Some(value) => { io.println(name + "=" + value); } None => {} }
   }
   match reply.text() {
     Ok(text) => { if text.len < 1000 { io.print(text); } else { io.println(text.len.to_string() + " bytes"); } }

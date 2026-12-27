@@ -185,7 +185,7 @@ There are no others, whatever Rust has. Names with one signature stand together;
 - `f32`: `to_bits() u32`; functions `from_bits(b: u32) f32`
 - `f64`: `to_bits() u64`; functions `from_bits(b: u64) f64`
 - `bool`: `to_string() str`
-- `str`: `len() usize`, `is_empty() bool`, `to_string as_str to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
+- `str`: `len() usize`, `is_empty() bool`, `to_string as_str url_encode to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
 - `Vec[T]`: `push(x: T)`, `pop() T?`, `insert(i: usize, x: T)`, `remove swap_remove(i: usize) T`, `truncate reserve(n: usize)`, `clear()`, `capacity() usize`, `resize[T: Clone](n: usize, x: T)`, `extend_from_slice[T: Clone](o: []T)`, `split_off(n: usize) Self`, `dedup[T: Eq]()`, `retain(f: Fn[T, bool])`, `as_slice as_mut_slice() []T`; functions `new() Vec[T]`, `with_capacity(n: usize) Vec[T]`
 - `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`
 - `[]f32`: `sort_f32()`
@@ -214,7 +214,7 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
 - A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
 - A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
 
-## 7. Whole Programs: Files, Arguments, Input (full text: `SPEC.md` section 4)
+## 7. Whole Programs: Files, Input, Other Programs, Network (full text: `SPEC.md` section 4)
 ```schrimp
 fn main(cap fs: Fs, cap io: Io) void!str {
   let args = io.args();
@@ -233,10 +233,21 @@ test counts {
 - `Fs`: `read_text read_bytes read_part(path, from, most) write_text write_bytes append_text append_bytes exists is_dir is_link size modified_ms list make_dir delete rename`. Paths use `/` everywhere. All but the questions with a `bool` give a `T!str` whose text ends with the path: hand it on with `?`.
 - `Io`: `args() read_line()? read_all()? print(text) println(text) eprint(text) eprintln(text)`. `read_line()` gives `ok(None)` at the end. Much output: build one `str` and print it once.
 - `Env`: `env.var("HOME")` gives a `str?`. `Clock`, `Rng` and `CpuPool` as before; `Rng` gives other numbers in every run of a program and is not for keys.
+- `Exec`: `exec.run("git", ["log", "-1"])?` gives the output; an exit code other than 0 is an error. `exec.outcome(program, args, input)?` gives `code`, `out` and `err` in any case. `exec.show(program, args)?` uses the terminal. The arguments are a list and no shell reads them.
+- `Net`: `net.get(url)?` gives the text of a 2xx answer. For the rest:
+  ```schrimp
+  let mut r = HttpRequest::post("https://a.test/items", body);
+  r.headers.push("Authorization: Bearer " + key);       // `r.seconds = 10; r.most = 5_000_000;`
+  let reply = net.send(r)?;                              // an `ok` with any code: look at `reply.code`
+  if reply.code != 201 { ret err("no: " + reply.text()?); }
+  ```
+  `reply.header("Location")` gives a `str?`. Write parts of an address with `name.url_encode()`. An error never shows what follows the `?`, so do not print addresses with keys yourself.
+- Both need `allow = ["Exec"]` or `["Net"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
+- Tests ask nobody: `dst_reply(url, HttpReply::new(200, "text"))`, `dst_no_reply(url, "no answer in time")` and `dst_program("git log", ExecOutcome { code: 0, out: "..", err: "" })` say what comes back, `dst_requests()` and `dst_ran()` what was asked. Several answers for one address come one after the other: test the second try.
 - Tests: `dst_args([..]) dst_input(text) dst_set_env(name, value) dst_disk_room(bytes)` prepare, `dst_output()` and `dst_errors()` look. Test the errors too: a missing file, a full disk, an empty input.
 - Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
 - `println(x)` without `io` is for looking at a value while you work; a test cannot see it.
-- Not there yet: network, other programs, windows.
+- Not there yet: windows, servers.
 
 ## 8. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`. Build and start: `smp run app.smp -- <arguments>`

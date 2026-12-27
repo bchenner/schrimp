@@ -467,7 +467,10 @@ fn __smp_ended(program: &str, code: i32, err: &str) -> Result<(), String> {
     if code == 0 { Ok(()) } else { Err(format!("{} ended with {}{}", program, code, why)) }
 }
 fn __smp_command(program: &str, args: &[String]) -> std::process::Command {
-    let mut c = std::process::Command::new(&*__smp_path(program));
+    let path = __smp_path(program);
+    // `a/../b` is a file here, and `b` a name to look up.
+    let here = program.contains('/') && !path.contains('/');
+    let mut c = std::process::Command::new(if here { format!("./{}", path) } else { path.into_owned() });
     c.args(args);
     c
 }
