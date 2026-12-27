@@ -176,6 +176,7 @@ There are no others, whatever Rust has. Names with one signature stand together;
 - `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`. With the index, a `usize`: `for i, x in xs { out[i] = x * 2.0; }`. To keep the elements, or to join jobs in order: `for job in move jobs { total += io.join(job); }`; `jobs` is gone then.
 - A `DetMap` in the order of its keys, without copies: `for name, price in prices { .. }`.
 - Patterns: `1 | 2`, `0..=9`, `10.. =>`, `..=-1`, `b'a'..=b'z' | b'_'`, `Some(Ok(v))`, `Err("gone")`, `Circle(r) | Square(r)`, and a condition, `Some(n) if n > limit => ..`. Ranges may cover a whole integer type without `_`. Not there: `x @ 1..=5` (`x if x >= 1 && x <= 5`), `ref x`, `&x`, `Point { x, y }`, `[a, b]`, `(a, b)`.
+- An arm may be one statement without braces: `None => break,`, `Err(e) => ret err(e),`, `Some(n) => sum += n,`.
 - One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };`. No `&&` beside such a `let`. All cases: `match`.
 - Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
 - Numbers in a table: `x.to_fixed(2).pad_left(10, " ")`, `name.pad_right(20, " ")`, `n.to_string().pad_left(4, "0")`. The width counts characters. A longer text is not cut.

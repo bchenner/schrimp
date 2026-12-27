@@ -41,7 +41,7 @@ Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
 LetStmt    := "let" [ "mut" ] Ident [ ":" Type ] "=" Expr ";" | "let" Pattern "=" Expr "else" Block ";" ;
 IfStmt     := "if" ( Expr | "let" Pattern "=" Expr ) Block [ "else" ( IfStmt | Block ) ] ;
 WhileLet   := "while" "let" Pattern "=" Expr Block ;
-Match      := "match" Expr "{" { Pattern [ "if" Expr ] "=>" ( Block | Expr ) [ "," ] } "}" ;
+Match      := "match" Expr "{" { Pattern [ "if" Expr ] "=>" ( Block | Expr | "break" | "cont" | "ret" [ Expr ] | Expr AssignOp Expr ) [ "," ] } "}" ;
 Pattern    := OnePattern { "|" OnePattern } ;
 OnePattern := "_" | Ident | [ "-" ] Literal | Path [ "(" Pattern ")" ] | RangeEnd ".." | [ RangeEnd ] ( ".." | "..=" ) RangeEnd ;
 RangeEnd   := [ "-" ] Integer | Byte ;
@@ -96,6 +96,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
 
 **A condition at an arm** decides too: `Some(n) if n > 3 => ..`. It may use the name of the pattern. It only looks: it changes, moves and lends as `mut` nothing that is outside of it (`OWN003`, `OWN007`). The conditions run from the top to the bottom, up to the arm that is taken.
 
+- **An arm may be one statement** without braces, where no value is needed: `None => break,`, `Err(e) => ret err(e),`, `Some(n) => sum += n,`. As in a block, an arm that leaves goes with every type: `let n = match o { Some(n) => n, None => ret 0 };`.
 - **Every value has an arm** (`TYP008`). The error names values without one: ``this `match` has no arm for `Some(Err(_))` ``. Ranges can cover a whole type, so `0 => a, 1.. => b` is enough for a `u32`; for a `usize` or `isize` the last range has to be open, as its largest value is not the same on every target. An arm with a condition counts for nothing here, because the condition can be false. Text and floats need a `_` or a name.
 - **Every arm has a value** (`TYP018`). An arm or an alternative that can never run, because those before it take all of its values, is an error, and so is an empty range such as `9..=0`. It is most often a name that was meant to be a variant: `Dot => ..` takes everything, `Shape::Dot => ..` one value.
 - A name in a pattern looks at the value or takes it, as anywhere else: what does not copy when used is only lent, until the arm moves it out of a variable that owns it.

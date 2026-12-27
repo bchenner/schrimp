@@ -1073,7 +1073,16 @@ impl Formatter<'_> {
                     }
                     self.out.push_str("=>");
                     self.sp();
-                    self.with(false, |f| f.write_expr(&a.body));
+                    self.with(false, |f| match &a.body.kind {
+                        // `=> break`, written without braces.
+                        ExprKind::Block(Block { stmts, tail: None, span }) if matches!(&stmts[..], [only] if stmt_span(only) == *span) => {
+                            f.write_stmt(&stmts[0], false);
+                            if f.out.ends_with(';') {
+                                f.out.pop();
+                            }
+                        }
+                        _ => f.write_expr(&a.body),
+                    });
                     if self.mode == FmtMode::Human {
                         self.out.push(',');
                         self.wrote(a.span);
@@ -1240,7 +1249,7 @@ fn item_start(item: &Item) -> usize {
     attrs.iter().map(|a| a.span.start).chain([item_span(item).start]).min().unwrap_or(0)
 }
 
-fn stmt_span(st: &Stmt) -> Span {
+pub fn stmt_span(st: &Stmt) -> Span {
     match st {
         Stmt::Let { span, .. }
         | Stmt::GhostBlock { span, .. }

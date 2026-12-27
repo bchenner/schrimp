@@ -445,6 +445,24 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
     assert.equal(runSmp(['fmt', written('blend', compact), '--human']).stdout.trim(), human.trim());
   },
 
+  // `test-window.mjs` has the one on the screen, on a machine of the CI.
+  'a window: its test is in memory, the program starts without one, and says so if there is no screen'() {
+    const file = outside('window', ['Screen', 'Io']);
+    for (const args of [[], ['--dst', '--seed=5', '--runs=3']]) {
+      const t = runSmp(['test', file, ...args]);
+      assert.equal(t.status, 0, t.stdout + t.stderr);
+    }
+    const window = build(file, '--release');
+    // On a Mac the program runs on its second thread, and still ends with its own exit code.
+    assert.deepEqual(run(window, ['many']), { code: 1, out: '', err: 'error: not a number: many\n' });
+    if (process.platform === 'linux') {
+      const { DISPLAY, WAYLAND_DISPLAY, ...env } = process.env;
+      const r = spawnSync(window, [], { env, encoding: 'utf8' });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /^error: cannot open a window: (there is no screen here|it needs the library libX11)/);
+    }
+  },
+
   'a program cannot make itself a capability'() {
     const holes = {
       'its default value': 'fn f() u64 { let r = Rng::default(); ret r.next_u64(); }',
@@ -461,6 +479,8 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       'the network of a test': 'fn f() bool { ret dst_net().get("http://a.test/").is_ok(); }',
       'other programs, by their name': 'fn f() bool { ret Exec.run("a", []).is_ok(); }',
       'other programs, of a test': 'fn f() bool { ret dst_exec().run("a", []).is_ok(); }',
+      'a window, by its name': 'fn f() bool { ret Screen.open("a", 10, 10).is_ok(); }',
+      'the screen of a test': 'fn f() bool { ret dst_screen().open("a", 10, 10).is_ok(); }',
       'the library of Rust, for programs': 'fn f() bool { ret std::process::Command::new("a").status().is_ok(); }',
     };
     for (const [what, text] of Object.entries(holes)) {
@@ -468,7 +488,7 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       assert.match(said, /CAP004|TYP013|CMP001|NAM00/, `${what}: ${said}`);
     }
     // What a package may do is in its manifest, whatever the file says.
-    for (const use of ['files: Fs) bool { ret files.exists("x"); }', 'net: Net) bool { ret net.get("x").is_ok(); }', 'exec: Exec) bool { ret exec.run("x", []).is_ok(); }']) {
+    for (const use of ['files: Fs) bool { ret files.exists("x"); }', 'net: Net) bool { ret net.get("x").is_ok(); }', 'exec: Exec) bool { ret exec.run("x", []).is_ok(); }', 'screen: Screen) bool { ret screen.open("x", 9, 9).is_ok(); }']) {
       const said = refused(written('hole', `mod hole;\nfn f(cap ${use}\n`, '[package]\nname = "hole"\n[caps]\nallow = ["Clock"]\n'));
       assert.match(said, /CAP003/);
     }

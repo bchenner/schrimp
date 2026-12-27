@@ -294,7 +294,7 @@ call_args ::= ws (param_mode ws1)? expr (ws "," ws (param_mode ws1)? expr)*
 slice_args ::= ws slice_arg (ws "," ws slice_arg)* ws
 slice_arg ::= "::" expr | expr? ("..=" | ".." | ":") expr? (":" expr)? | expr
 if_expr ::= "if" ws1 (let_head | expr) ws block ws "else" ws (if_expr | block)
-match_expr ::= "match" ws1 expr ws "{{" (ws pattern (ws "if" ws1 expr)? ws "=>" ws (block | expr) (ws ",")?)* ws "}}"
+match_expr ::= "match" ws1 expr ws "{{" (ws pattern (ws "if" ws1 expr)? ws "=>" ws (block | "break" | "cont" | "ret" (ws1 expr)? | expr (ws assign_op ws expr)?) (ws ",")?)* ws "}}"
 primary ::= number | byte | string | "true" | "false" | if_expr | match_expr | "comptime" ws block | closure_expr | "supervise" ws block (ws "on_err" ws block)? | "[" (ws expr (ws "," ws expr)*)? ws "]" | "(" ws expr ws ")" | path (ws "{{" struct_lit_fields ws "}}")?
 closure_expr ::= ("||" | "|" ws (ident (ws "," ws ident)*)? ws "|") ws (block | expr)
 struct_lit_fields ::= (ws ident ws ":" ws expr (ws "," ws ident ws ":" ws expr)* (ws "," ws ".." expr)? (ws ",")?)?

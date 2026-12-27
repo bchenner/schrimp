@@ -221,7 +221,8 @@ for (; batches < opt.batches && (batches === 0 || Date.now() < deadline) && fail
   const run = () => spawnSync(program, [], { input, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 28 });
   let ran = run();
   if (ran.error?.code === 'ETIMEDOUT' && !stalled) {
-    // Is it the text or the computer? The program does the same with the same input, so a second run tells.
+    // On a Mac, Node sometimes does not write the last part of the input: caught at it, once in 73,771 starts, the
+    // program stood in `read` while Node had the other end still open. With the same input, a second run tells.
     stalled = true;
     const since = Date.now();
     ran = run();

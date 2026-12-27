@@ -1075,32 +1075,15 @@ impl Parser {
                 }
                 _ => {
                     let expr = self.parse_statement_expr();
-                    let assign_op = match self.peek().kind {
-                        TokenKind::Eq => Some(AssignOp::Set),
-                        TokenKind::PlusEq => Some(AssignOp::Add),
-                        TokenKind::MinusEq => Some(AssignOp::Sub),
-                        TokenKind::StarEq => Some(AssignOp::Mul),
-                        TokenKind::SlashEq => Some(AssignOp::Div),
-                        TokenKind::PercentEq => Some(AssignOp::Mod),
-                        TokenKind::AmpEq => Some(AssignOp::BitAnd),
-                        TokenKind::PipeEq => Some(AssignOp::BitOr),
-                        TokenKind::CaretEq => Some(AssignOp::BitXor),
-                        TokenKind::ShlEq => Some(AssignOp::Shl),
-                        TokenKind::ShrEq => Some(AssignOp::Shr),
-                        _ => None,
+                    let expr = match self.parse_assignment(expr) {
+                        Ok(assignment) => {
+                            self.eat(&TokenKind::Semi);
+                            stmts.push(assignment);
+                            continue;
+                        }
+                        Err(expr) => expr,
                     };
-                    if let Some(op) = assign_op {
-                        self.advance();
-                        let rhs = self.parse_expr(true);
-                        let span = expr.span.merge(rhs.span);
-                        self.eat(&TokenKind::Semi);
-                        stmts.push(Stmt::Assign {
-                            target: expr,
-                            op,
-                            value: rhs,
-                            span,
-                        });
-                    } else if self.eat(&TokenKind::Semi) {
+                    if self.eat(&TokenKind::Semi) {
                         stmts.push(Stmt::Expr(expr));
                     } else if self.at(&TokenKind::RBrace) {
                         tail = Some(Box::new(expr));
@@ -1117,6 +1100,54 @@ impl Parser {
             tail,
             span: start.merge(end),
         }
+    }
+
+    /// `= value`, `+= value` and so on behind `target`, or the target alone.
+    fn parse_assignment(&mut self, target: Expr) -> Result<Stmt, Expr> {
+        let op = match self.peek().kind {
+            TokenKind::Eq => AssignOp::Set,
+            TokenKind::PlusEq => AssignOp::Add,
+            TokenKind::MinusEq => AssignOp::Sub,
+            TokenKind::StarEq => AssignOp::Mul,
+            TokenKind::SlashEq => AssignOp::Div,
+            TokenKind::PercentEq => AssignOp::Mod,
+            TokenKind::AmpEq => AssignOp::BitAnd,
+            TokenKind::PipeEq => AssignOp::BitOr,
+            TokenKind::CaretEq => AssignOp::BitXor,
+            TokenKind::ShlEq => AssignOp::Shl,
+            TokenKind::ShrEq => AssignOp::Shr,
+            _ => return Err(target),
+        };
+        self.advance();
+        let value = self.parse_expr(true);
+        let span = target.span.merge(value.span);
+        Ok(Stmt::Assign { target, op, value, span })
+    }
+
+    /// What an arm gives. One statement without a value needs no braces: `None => break,` and `Some(n) => sum += n,`
+    /// are a block that ends where the statement does.
+    fn parse_arm_body(&mut self) -> Expr {
+        for (word, right) in [("return", "ret"), ("continue", "cont")] {
+            if matches!(&self.peek().kind, TokenKind::Ident(w) if w == word) {
+                self.wrong_word(word, right);
+                self.tokens[self.pos].kind = if right == "ret" { TokenKind::Ret } else { TokenKind::Cont };
+            }
+        }
+        let stmt = match self.peek().kind {
+            TokenKind::Break => Stmt::Break(self.advance().span),
+            TokenKind::Cont => Stmt::Cont(self.advance().span),
+            TokenKind::Ret if self.peek_at(1).kind == TokenKind::Comma => Stmt::Ret { value: None, span: self.advance().span },
+            TokenKind::Ret => self.parse_ret(),
+            _ => {
+                let value = self.parse_statement_expr();
+                match self.parse_assignment(value) {
+                    Ok(assignment) => assignment,
+                    Err(value) => return value,
+                }
+            }
+        };
+        let span = crate::fmt::stmt_span(&stmt);
+        Expr { kind: ExprKind::Block(Block { stmts: vec![stmt], tail: None, span }), span }
     }
 
     /// A statement of another language: a word that means nothing here, with something behind it that can only follow
@@ -2170,7 +2201,7 @@ impl Parser {
             let pattern = self.parse_pattern();
             let cond = self.eat(&TokenKind::If).then(|| self.parse_arm_condition());
             self.expect(&TokenKind::FatArrow, "`=>`");
-            let body = self.parse_statement_expr();
+            let body = self.parse_arm_body();
             let aend = body.span;
             self.eat(&TokenKind::Comma);
             arms.push(MatchArm {
