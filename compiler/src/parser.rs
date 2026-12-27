@@ -41,16 +41,16 @@ pub fn is_loop_item(e: &Expr) -> bool {
     }
 }
 
-/// `__of_x.pop().unwrap()`
-fn is_taken_item(e: &Expr) -> bool {
+/// The list in `__of_x.pop().unwrap()`.
+pub fn taken_from(e: &Expr) -> Option<&Expr> {
     fn of<'a>(e: &'a Expr, name: &str) -> Option<&'a Expr> {
         match &e.kind {
             ExprKind::MethodCall { receiver, method, .. } if method == name => Some(receiver),
             _ => None,
         }
     }
-    let list = of(e, "unwrap").and_then(|e| of(e, "pop"));
-    list.is_some_and(|e| matches!(&e.kind, ExprKind::Ident(n) if n.starts_with(EACH_OF)))
+    let list = of(of(e, "unwrap")?, "pop")?;
+    matches!(&list.kind, ExprKind::Ident(n) if n.starts_with(EACH_OF)).then_some(list)
 }
 
 pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
@@ -67,7 +67,7 @@ pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
     let Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) = st else { return parts(st, is_loop_item) };
     match &b.stmts[..] {
         [Stmt::Let { name, value, .. }, each] if name.starts_with(EACH_IN) => parts(each, is_loop_item).map(|e| ForEach { list: value, ..e }),
-        [Stmt::Let { name, value, .. }, _, each] if name.starts_with(EACH_OF) => parts(each, is_taken_item).map(|e| ForEach { list: value, takes: true, ..e }),
+        [Stmt::Let { name, value, .. }, _, each] if name.starts_with(EACH_OF) => parts(each, |e| taken_from(e).is_some()).map(|e| ForEach { list: value, takes: true, ..e }),
         _ => None,
     }
 }

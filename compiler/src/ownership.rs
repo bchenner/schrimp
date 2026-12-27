@@ -985,14 +985,14 @@ impl<'a> Body<'a> {
             (_, Origin::Param) => format!("declare the parameter `mut {}`, or `move {}` to change your own", l.name, l.name),
             (_, Origin::Temp) => "the value has no name".to_string(),
             (_, Origin::Pattern | Origin::Loop | Origin::Item) => format!("the name only reads: write `let mut x = {};` first", l.name),
-            (_, Origin::Let) => "declare it with `let mut`".to_string(),
+            (_, Origin::Let) => format!("declare it as `mut {}`", l.name),
         };
         if !self.reported.insert((NOT_MUT.to_string(), span.start)) {
             return;
         }
         let mut d = Diagnostic::error(NOT_MUT, msg, span, label).with_secondary(l.decl, "declared here");
         if let (Some(at), Holder::Own) = (l.add_mut, l.holder) {
-            d = d.with_suggestion(format!("add `mut` to `let {}`", l.name), Applicability::MachineApplicable, Span::new(at, at), "mut ");
+            d = d.with_suggestion(format!("write `mut {}` where it is declared", l.name), Applicability::MachineApplicable, Span::new(at, at), "mut ");
         }
         self.diags.push(d);
     }

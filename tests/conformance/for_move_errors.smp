@@ -26,6 +26,7 @@ pub fn a_text(move s: str) { for x in move s { } } //! TYP002 only a `Vec` gives
 pub fn a_number(n: usize) { for i, x in move n { } } //! TYP002 only a `Vec` gives them away
 
 pub fn changed() { for x in move names() { x += "!"; } } //! OWN003 cannot mutate immutable binding `x`
+pub fn emptied() { for x in move names() { x.clear(); } } //! OWN003 declare it as `mut x`
 pub fn a_changed_index() { for i, x in move names() { i += 1; } } //! OWN003 cannot mutate immutable binding `i`
 
 // Where the loop could take the list, the error for a kept element says so.

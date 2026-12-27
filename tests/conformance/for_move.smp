@@ -51,3 +51,13 @@ fn small(move xs: Vec[u8]) u32 { let mut s: u32 = 0; for x in move xs inv s < 10
 pub fn proved(xs: []u8) u32 { ret small(copy(xs)); }
 //= the_list_again() -> 4
 pub fn the_list_again() usize { let mut xs = names(); let mut n: usize = 0; for x in move xs { n += 1; } xs = ["new"]; ret n + xs.len; }
+comptime fn squares(n: u32) u32 {
+  let mut all: Vec[u32] = vec_new();
+  for i in 0..n { all.push(i * i); }
+  let mut s: u32 = 0;
+  for i, x in move all { s = 10 * s + x + i as u32; }
+  ret s;
+}
+const SQUARES: u32 = squares(4);
+//= at_compile_time() -> 272
+pub fn at_compile_time() u32 { ret SQUARES; }
