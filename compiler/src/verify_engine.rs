@@ -1086,6 +1086,15 @@ fn canon_block(blk: &Block, out: &mut String) {
     out.push('{');
     for st in &blk.stmts {
         match st {
+            Stmt::Const(c) => {
+                out.push_str("c:");
+                out.push_str(&c.name);
+                out.push(':');
+                out.push_str(&c.ty.format());
+                out.push('=');
+                canon_expr(&c.value, out);
+                out.push(';');
+            }
             Stmt::Let { is_mut, is_ghost, name, ty, value, .. } => {
                 if *is_ghost { out.push('g'); }
                 out.push_str(if *is_mut { "lm:" } else { "l:" });

@@ -254,6 +254,10 @@ impl FnLower<'_> {
     fn lower_stmt(&mut self, st: &Stmt) {
         match st {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
+            Stmt::Const(c) => {
+                let v = self.lower_expr(&c.value);
+                self.emit(MidType::Void, MidOp::StoreLocal(c.name.clone(), v));
+            }
             Stmt::Let { name, value, .. } => {
                 let v = self.lower_expr(value);
                 self.emit(MidType::Void, MidOp::StoreLocal(name.clone(), v));

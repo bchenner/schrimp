@@ -325,6 +325,11 @@ impl<'a> Walk<'_, 'a> {
     fn stmt(&mut self, st: &'a Stmt) {
         match st {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Cont(_) => {}
+            Stmt::Const(c) => {
+                let v = self.eval(&c.value);
+                self.env.bind_let(&c.name, false, Some(&c.ty), &c.value);
+                self.names.push((c.name.clone(), v));
+            }
             Stmt::Let { name, is_mut, ty, value, .. } => {
                 let v = self.eval(value);
                 self.env.bind_let(name, *is_mut, ty.as_ref(), value);
@@ -745,7 +750,7 @@ impl Visit for Quiet<'_, '_> {
             return false;
         }
         self.ok &= match st {
-            Stmt::Let { .. } | Stmt::If { .. } | Stmt::Cont(_) | Stmt::Expr(_) | Stmt::GhostBlock { .. } => true,
+            Stmt::Let { .. } | Stmt::Const(_) | Stmt::If { .. } | Stmt::Cont(_) | Stmt::Expr(_) | Stmt::GhostBlock { .. } => true,
             Stmt::Assign { target, op, value, span } => field_path(target).is_none_or(|p| !self.carries(&p, *op, value, *span)),
             Stmt::Ret { .. } => self.inp.is_none(),
             Stmt::Break(_) | Stmt::While { .. } | Stmt::ForRange { .. } => false,

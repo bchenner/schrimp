@@ -266,7 +266,7 @@ param_mode ::= "cap" | "mut" | "move" | "out"
 clause ::= ws ("req" | "ens" | "inv") ws1 expr
 type_expr ::= ("[]" type_expr | "[" ws type_expr ws ";" ws expr ws "]" | ident (ws "[" ws type_expr (ws "," ws type_expr)* ws "]")?) "?"? ("!" type_expr)?
 block ::= "{{" stmt* (ws expr)? ws "}}"
-stmt ::= ws (let_stmt | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws ";"? | "cont" ws ";"? | expr (ws assign_op ws expr)? ws ";"?)
+stmt ::= ws (let_stmt | const_decl | if_stmt | while_stmt | for_stmt | ret_stmt | "break" ws ";"? | "cont" ws ";"? | expr (ws assign_op ws expr)? ws ";"?)
 let_stmt ::= "let" ws1 ("mut" ws1)? ident (ws ":" ws type_expr)? ws "=" ws expr ws ";"? | "let" ws1 variant_pattern (ws "|" ws variant_pattern)* ws "=" ws expr ws "else" ws block ws ";"?
 if_stmt ::= "if" ws1 (let_head | expr) ws block (ws "else" ws (if_stmt | block))?
 while_stmt ::= "while" ws1 (let_head | expr) ws block

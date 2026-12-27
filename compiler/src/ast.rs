@@ -375,6 +375,7 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    Const(ConstDecl),
     GhostBlock {
         body: Block,
         span: Span,

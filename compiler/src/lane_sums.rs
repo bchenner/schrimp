@@ -112,6 +112,9 @@ impl Uses<'_> {
 impl Visit for Uses<'_> {
     fn stmt(&mut self, st: &Stmt) -> bool {
         match st {
+            Stmt::Const(c) => {
+                self.bound.push(c.name.clone());
+            }
             Stmt::Let { name, value, .. } => {
                 walk_expr(self, value);
                 self.bound.push(name.clone());

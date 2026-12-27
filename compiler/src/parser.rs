@@ -1043,6 +1043,11 @@ impl Parser {
             self.other_statement();
             match &self.peek().kind {
                 TokenKind::Let => stmts.push(self.parse_let(false)),
+                TokenKind::Const => stmts.push(Stmt::Const(self.parse_const(false))),
+                TokenKind::Pub if self.peek_at(1).kind == TokenKind::Const => {
+                    self.needless_word("a `const` inside a function has no `pub`");
+                    stmts.push(Stmt::Const(self.parse_const(false)));
+                }
                 TokenKind::Loop if self.peek_at(1).kind == TokenKind::LBrace => {
                     self.wrong_word("loop", "while true");
                     let at = self.advance().span;
@@ -1189,7 +1194,7 @@ impl Parser {
             "try" => "an error is a value: hand it on with `f()?`, or look at it with `match f() { Ok(x) => .., Err(e) => .. }`",
             "throw" | "raise" => "an error is a value: `ret err(\"why\");` in a function that gives a `T!str`",
             "async" | "await" => "nothing is `async`: `let job = io.spawn(|| f(x));` starts a call beside this one, and `io.join(job)` waits for its value",
-            "static" => "a `const` stands outside of functions; what changes is a variable or a parameter",
+            "static" => "use `const` for a fixed value; what changes is a variable or a parameter",
             "echo" | "print" => "write `io.println(text);` with the parameter `cap io: Io`",
             "import" => "`use name;` stands at the top of the file",
             _ => return,

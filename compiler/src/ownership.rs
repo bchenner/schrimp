@@ -767,6 +767,7 @@ impl<'a> Body<'a> {
 
     fn stmt(&mut self, st: &Stmt) {
         match st {
+            Stmt::Const(_) => {}
             Stmt::Let { is_ghost: true, name, name_span, .. } => {
                 let id = self.local(name, Holder::Open, Origin::Let, true, *name_span);
                 self.bind(name, id);

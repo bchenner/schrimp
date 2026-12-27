@@ -332,7 +332,7 @@ impl Types<'_> {
                 *st = over;
             }
             match st {
-                Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
+                Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Const(_) => {}
                 Stmt::Let { ty, value, .. } => {
                     if ty.is_none() {
                         *ty = self.number(value).or_else(|| self.made_of_numbers(value));

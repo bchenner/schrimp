@@ -150,7 +150,7 @@ fn check_diff_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
                 }
                 check_diff_block(body, fn_name, diags);
             }
-            Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Ret { value: None, .. } => {}
+            Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Ret { value: None, .. } | Stmt::Const(_) => {}
             Stmt::Let { value, .. } => check_diff_expr(value, fn_name, diags),
             Stmt::Assign { target, op, value, span } => {
                 if !matches!(op.bin(), None | Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)) {

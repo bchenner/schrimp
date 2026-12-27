@@ -1088,6 +1088,9 @@ fn check_block_with_ghost(
     let mut diverged = false;
     for st in &blk.stmts {
         match st {
+            Stmt::Const(c) => {
+                check_expr_with_ghost(&c.value, in_gpu, true, false, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            }
             Stmt::Let {
                 is_mut,
                 is_ghost,
@@ -1451,6 +1454,7 @@ fn collect_mutated_roots_blk(blk: &Block, out: &mut HashSet<String>) {
                 }
                 collect_mutated_roots(value, out);
             }
+            Stmt::Const(c) => collect_mutated_roots(&c.value, out),
             Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Ret { value: Some(value), .. } => {
                 collect_mutated_roots(value, out);
             }
@@ -1494,6 +1498,7 @@ fn check_cpu_scope_aliasing(scope_closure: &Expr, diags: &mut Vec<Diagnostic>) {
     fn gather_spawns_blk<'a>(blk: &'a Block, out: &mut Vec<&'a Expr>) {
         for st in &blk.stmts {
             match st {
+                Stmt::Const(c) => gather_spawns(&c.value, out),
                 Stmt::Let { value, .. } | Stmt::Expr(value) => gather_spawns(value, out),
                 Stmt::If { then_blk, else_blk, .. } => {
                     gather_spawns_blk(then_blk, out);
@@ -2221,6 +2226,7 @@ pub fn query_graph_json(prog: &Program) -> String {
 fn check_unsafe_gpu_calls(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
     for st in &blk.stmts {
         match st {
+            Stmt::Const(c) => check_unsafe_gpu_expr(&c.value, fn_name, diags),
             Stmt::Expr(e) | Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } => {
                 check_unsafe_gpu_expr(e, fn_name, diags);
             }
@@ -2273,6 +2279,154 @@ const RUST_WORDS: &[&str] = &[
 ];
 
 fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
+    fn check_local_consts(
+        blk: &Block,
+        outer_consts: &HashMap<&str, Span>,
+        outer_locals: &HashMap<&str, Span>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let mut consts = outer_consts.clone();
+        let mut here_consts: HashMap<&str, Span> = HashMap::new();
+        let mut locals = outer_locals.clone();
+        for st in &blk.stmts {
+            match st {
+                Stmt::Const(c) => {
+                    if let Some(&at) = here_consts.get(c.name.as_str()) {
+                        let msg = format!("two constants named `{}` in the same block", c.name);
+                        diags.push(Diagnostic::error("NAM009", msg, c.span, "rename one of them").with_secondary(at, "first defined here"));
+                    } else if let Some(&at) = consts.get(c.name.as_str()) {
+                        let msg = format!("`{}` is the name of a constant, so nothing else can have it", c.name);
+                        diags.push(Diagnostic::error("NAM008", msg, c.span, "use another name").with_secondary(at, "the constant"));
+                    } else if let Some(&at) = locals.get(c.name.as_str()) {
+                        let msg = format!("constant `{}` has the same name as a local variable", c.name);
+                        diags.push(Diagnostic::error("NAM008", msg, c.span, "use another name").with_secondary(at, "declared here"));
+                    }
+                    here_consts.insert(&c.name, c.span);
+                    consts.insert(&c.name, c.span);
+                }
+                Stmt::Let { name, name_span, value, .. } => {
+                    check_expr_local_consts(value, &consts, &locals, diags);
+                    if let Some(&at) = consts.get(name.as_str()) {
+                        let msg = format!("`{}` is the name of a constant, so nothing else can have it", name);
+                        diags.push(Diagnostic::error("NAM008", msg, *name_span, "use another name").with_secondary(at, "the constant"));
+                    }
+                    locals.insert(name, *name_span);
+                }
+                Stmt::ForRange { var, start, end, body, span, .. } => {
+                    check_expr_local_consts(start, &consts, &locals, diags);
+                    check_expr_local_consts(end, &consts, &locals, diags);
+                    if let Some(&at) = consts.get(var.as_str()) {
+                        let msg = format!("`{}` is the name of a constant, so nothing else can have it", var);
+                        diags.push(Diagnostic::error("NAM008", msg, *span, "use another name").with_secondary(at, "the constant"));
+                    }
+                    let mut inner_locals = locals.clone();
+                    inner_locals.insert(var, *span);
+                    check_local_consts(body, &consts, &inner_locals, diags);
+                }
+                Stmt::If { cond, then_blk, else_blk, .. } => {
+                    check_expr_local_consts(cond, &consts, &locals, diags);
+                    check_local_consts(then_blk, &consts, &locals, diags);
+                    if let Some(eb) = else_blk {
+                        check_local_consts(eb, &consts, &locals, diags);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    check_expr_local_consts(cond, &consts, &locals, diags);
+                    check_local_consts(body, &consts, &locals, diags);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    check_expr_local_consts(target, &consts, &locals, diags);
+                    check_expr_local_consts(value, &consts, &locals, diags);
+                }
+                Stmt::Ret { value: Some(e), .. } | Stmt::Expr(e) => check_expr_local_consts(e, &consts, &locals, diags),
+                Stmt::GhostBlock { body, .. } => check_local_consts(body, &consts, &locals, diags),
+                Stmt::Ret { value: None, .. } | Stmt::Break(_) | Stmt::Cont(_) => {}
+            }
+        }
+        if let Some(tail) = &blk.tail {
+            check_expr_local_consts(tail, &consts, &locals, diags);
+        }
+    }
+    fn check_expr_local_consts(
+        e: &Expr,
+        consts: &HashMap<&str, Span>,
+        locals: &HashMap<&str, Span>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        match &e.kind {
+            ExprKind::Closure { params, body } => {
+                let mut inner_locals = locals.clone();
+                for p in params {
+                    if let Some(&at) = consts.get(p.as_str()) {
+                        let msg = format!("`{}` is the name of a constant, so nothing else can have it", p);
+                        diags.push(Diagnostic::error("NAM008", msg, e.span, "use another name").with_secondary(at, "the constant"));
+                    }
+                    inner_locals.insert(p, e.span);
+                }
+                check_expr_local_consts(body, consts, &inner_locals, diags);
+            }
+            ExprKind::Block(b) | ExprKind::Comptime(b) => check_local_consts(b, consts, locals, diags),
+            ExprKind::IfExpr { cond, then_blk, else_blk } => {
+                check_expr_local_consts(cond, consts, locals, diags);
+                check_local_consts(then_blk, consts, locals, diags);
+                check_local_consts(else_blk, consts, locals, diags);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                check_expr_local_consts(scrutinee, consts, locals, diags);
+                for a in arms {
+                    if let Some(c) = &a.cond {
+                        check_expr_local_consts(c, consts, locals, diags);
+                    }
+                    check_expr_local_consts(&a.body, consts, locals, diags);
+                }
+            }
+            ExprKind::Supervise { body, on_err } => {
+                check_local_consts(body, consts, locals, diags);
+                if let Some(b) = on_err {
+                    check_local_consts(b, consts, locals, diags);
+                }
+            }
+            ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Try(x) | ExprKind::Repeat(x, _) => {
+                check_expr_local_consts(x, consts, locals, diags);
+            }
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+                check_expr_local_consts(l, consts, locals, diags);
+                check_expr_local_consts(r, consts, locals, diags);
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                check_expr_local_consts(base, consts, locals, diags);
+                check_expr_local_consts(key, consts, locals, diags);
+                check_expr_local_consts(default, consts, locals, diags);
+            }
+            ExprKind::Call { callee, args } => {
+                check_expr_local_consts(callee, consts, locals, diags);
+                args.iter().for_each(|a| check_expr_local_consts(&a.expr, consts, locals, diags));
+            }
+            ExprKind::MethodCall { receiver, args, .. } => {
+                check_expr_local_consts(receiver, consts, locals, diags);
+                args.iter().for_each(|a| check_expr_local_consts(&a.expr, consts, locals, diags));
+            }
+            ExprKind::SliceIndex { base, args } => {
+                check_expr_local_consts(base, consts, locals, diags);
+                for a in args {
+                    match a {
+                        SliceArg::Index(x) => check_expr_local_consts(x, consts, locals, diags),
+                        SliceArg::Range { start, end, step, .. } => {
+                            [start, end, step].into_iter().flatten().for_each(|x| check_expr_local_consts(x, consts, locals, diags));
+                        }
+                    }
+                }
+            }
+            ExprKind::StructLit { fields, rest, .. } => {
+                fields.iter().for_each(|(_, x)| check_expr_local_consts(x, consts, locals, diags));
+                if let Some(r) = rest {
+                    check_expr_local_consts(r, consts, locals, diags);
+                }
+            }
+            ExprKind::ArrayLit(xs) => xs.iter().for_each(|x| check_expr_local_consts(x, consts, locals, diags)),
+            _ => {}
+        }
+    }
     #[derive(Default)]
     struct Names {
         locals: Vec<(String, Span)>,
@@ -2282,6 +2436,7 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
         fn stmt(&mut self, st: &Stmt) -> bool {
             match st {
                 Stmt::Let { name, name_span, .. } => self.locals.push((name.clone(), *name_span)),
+                Stmt::Const(c) => self.others.push((c.name.clone(), c.span)),
                 Stmt::ForRange { var, span, .. } => self.locals.push((var.clone(), *span)),
                 _ => {}
             }
@@ -2322,10 +2477,21 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
             Item::Declare(_) | Item::Spec(_) | Item::PluginInterface(_) | Item::ExternC { .. } => {}
         }
     }
-    for (name, span) in &names.locals {
-        if let Some(at) = consts.get(name.as_str()) {
-            let msg = format!("`{}` is the name of a constant, so nothing else can have it", name);
-            diags.push(Diagnostic::error("NAM008", msg, *span, "use another name").with_secondary(*at, "the constant"));
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => {
+                let mut params: HashMap<&str, Span> = HashMap::new();
+                for p in &f.sig.params {
+                    if let Some(&at) = consts.get(p.name.as_str()) {
+                        let msg = format!("`{}` is the name of a constant, so nothing else can have it", p.name);
+                        diags.push(Diagnostic::error("NAM008", msg, p.span, "use another name").with_secondary(at, "the constant"));
+                    }
+                    params.insert(&p.name, p.span);
+                }
+                check_local_consts(&f.body, &consts, &params, diags);
+            }
+            Item::Test(t) => check_local_consts(&t.body, &consts, &HashMap::new(), diags),
+            _ => {}
         }
     }
     for (name, span) in names.locals.into_iter().chain(names.others) {
@@ -2356,37 +2522,148 @@ fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
             _ => None,
         }
     }
-    struct Writes<'a> {
-        consts: HashSet<&'a str>,
-        found: Vec<(String, Span)>,
-    }
-    impl Writes<'_> {
-        fn to(&mut self, e: &Expr) {
-            if let Some(n) = root_ident(e).filter(|n| self.consts.contains(n.as_str())) {
-                self.found.push((n, e.span));
+    fn check_block_consts<'a>(
+        blk: &'a Block,
+        structs: &HashMap<&str, &'a StructDecl>,
+        outer_consts: &HashSet<&'a str>,
+        found: &mut Vec<(String, Span)>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let mut consts = outer_consts.clone();
+        for st in &blk.stmts {
+            match st {
+                Stmt::Const(c) => {
+                    if let Some(part) = owned(&c.ty, structs, false, 0) {
+                        let msg = format!("constant `{}` cannot hold a `{}`, which owns memory", c.name, part.format());
+                        diags.push(Diagnostic::error("CMP006", msg, c.span, "a table is a slice: `const T: []f32 = [1.0, 2.0];`"));
+                    }
+                    consts.insert(&c.name);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    if let Some(n) = root_ident(target).filter(|n| consts.contains(n.as_str())) {
+                        found.push((n, target.span));
+                    }
+                    check_expr_const_writes(target, structs, &consts, found, diags);
+                    check_expr_const_writes(value, structs, &consts, found, diags);
+                }
+                Stmt::Let { value, .. } | Stmt::Expr(value) | Stmt::Ret { value: Some(value), .. } => {
+                    check_expr_const_writes(value, structs, &consts, found, diags);
+                }
+                Stmt::If { cond, then_blk, else_blk, .. } => {
+                    check_expr_const_writes(cond, structs, &consts, found, diags);
+                    check_block_consts(then_blk, structs, &consts, found, diags);
+                    if let Some(eb) = else_blk {
+                        check_block_consts(eb, structs, &consts, found, diags);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    check_expr_const_writes(cond, structs, &consts, found, diags);
+                    check_block_consts(body, structs, &consts, found, diags);
+                }
+                Stmt::ForRange { start, end, body, .. } => {
+                    check_expr_const_writes(start, structs, &consts, found, diags);
+                    check_expr_const_writes(end, structs, &consts, found, diags);
+                    check_block_consts(body, structs, &consts, found, diags);
+                }
+                Stmt::GhostBlock { body, .. } => check_block_consts(body, structs, &consts, found, diags),
+                Stmt::Ret { value: None, .. } | Stmt::Break(_) | Stmt::Cont(_) => {}
             }
         }
-    }
-    impl Visit for Writes<'_> {
-        fn stmt(&mut self, st: &Stmt) -> bool {
-            if let Stmt::Assign { target, .. } = st {
-                self.to(target);
-            }
-            true
+        if let Some(tail) = &blk.tail {
+            check_expr_const_writes(tail, structs, &consts, found, diags);
         }
-        fn expr(&mut self, e: &Expr) -> bool {
-            if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &e.kind {
-                args.iter().filter(|a| a.mode == ParamMode::Mut).for_each(|a| self.to(&a.expr));
+    }
+    fn check_expr_const_writes<'a>(
+        e: &'a Expr,
+        structs: &HashMap<&str, &'a StructDecl>,
+        consts: &HashSet<&'a str>,
+        found: &mut Vec<(String, Span)>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        match &e.kind {
+            ExprKind::Call { callee, args } => {
+                check_expr_const_writes(callee, structs, consts, found, diags);
+                for a in args {
+                    if a.mode == ParamMode::Mut {
+                        if let Some(n) = root_ident(&a.expr).filter(|n| consts.contains(n.as_str())) {
+                            found.push((n, a.expr.span));
+                        }
+                    }
+                    check_expr_const_writes(&a.expr, structs, consts, found, diags);
+                }
             }
-            true
+            ExprKind::MethodCall { receiver, args, .. } => {
+                check_expr_const_writes(receiver, structs, consts, found, diags);
+                for a in args {
+                    if a.mode == ParamMode::Mut {
+                        if let Some(n) = root_ident(&a.expr).filter(|n| consts.contains(n.as_str())) {
+                            found.push((n, a.expr.span));
+                        }
+                    }
+                    check_expr_const_writes(&a.expr, structs, consts, found, diags);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Comptime(b) => check_block_consts(b, structs, consts, found, diags),
+            ExprKind::IfExpr { cond, then_blk, else_blk } => {
+                check_expr_const_writes(cond, structs, consts, found, diags);
+                check_block_consts(then_blk, structs, consts, found, diags);
+                check_block_consts(else_blk, structs, consts, found, diags);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                check_expr_const_writes(scrutinee, structs, consts, found, diags);
+                for a in arms {
+                    if let Some(c) = &a.cond {
+                        check_expr_const_writes(c, structs, consts, found, diags);
+                    }
+                    check_expr_const_writes(&a.body, structs, consts, found, diags);
+                }
+            }
+            ExprKind::Supervise { body, on_err } => {
+                check_block_consts(body, structs, consts, found, diags);
+                if let Some(b) = on_err {
+                    check_block_consts(b, structs, consts, found, diags);
+                }
+            }
+            ExprKind::Closure { body, .. } | ExprKind::Unary(_, body) | ExprKind::Cast(body, _) | ExprKind::Field(body, _) | ExprKind::Try(body) | ExprKind::Repeat(body, _) => {
+                check_expr_const_writes(body, structs, consts, found, diags);
+            }
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+                check_expr_const_writes(l, structs, consts, found, diags);
+                check_expr_const_writes(r, structs, consts, found, diags);
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                check_expr_const_writes(base, structs, consts, found, diags);
+                check_expr_const_writes(key, structs, consts, found, diags);
+                check_expr_const_writes(default, structs, consts, found, diags);
+            }
+            ExprKind::SliceIndex { base, args } => {
+                check_expr_const_writes(base, structs, consts, found, diags);
+                for a in args {
+                    match a {
+                        SliceArg::Index(x) => check_expr_const_writes(x, structs, consts, found, diags),
+                        SliceArg::Range { start, end, step, .. } => {
+                            [start, end, step].into_iter().flatten().for_each(|x| check_expr_const_writes(x, structs, consts, found, diags));
+                        }
+                    }
+                }
+            }
+            ExprKind::StructLit { fields, rest, .. } => {
+                fields.iter().for_each(|(_, x)| check_expr_const_writes(x, structs, consts, found, diags));
+                if let Some(r) = rest {
+                    check_expr_const_writes(r, structs, consts, found, diags);
+                }
+            }
+            ExprKind::ArrayLit(xs) => xs.iter().for_each(|x| check_expr_const_writes(x, structs, consts, found, diags)),
+            _ => {}
         }
     }
     let mut structs = HashMap::new();
-    let mut writes = Writes { consts: HashSet::new(), found: Vec::new() };
+    let mut top_consts: HashSet<&str> = HashSet::new();
+    let mut found: Vec<(String, Span)> = Vec::new();
     for item in &prog.items {
         match item {
             Item::Struct(s) => drop(structs.insert(s.name.as_str(), s)),
-            Item::Const(c) => drop(writes.consts.insert(&c.name)),
+            Item::Const(c) => drop(top_consts.insert(&c.name)),
             _ => {}
         }
     }
@@ -2398,12 +2675,12 @@ fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
                     diags.push(Diagnostic::error("CMP006", msg, c.span, "a table is a slice: `const T: []f32 = [1.0, 2.0];`"));
                 }
             }
-            Item::Fn(f) => walk_block(&mut writes, &f.body),
-            Item::Test(t) => walk_block(&mut writes, &t.body),
+            Item::Fn(f) => check_block_consts(&f.body, &structs, &top_consts, &mut found, diags),
+            Item::Test(t) => check_block_consts(&t.body, &structs, &top_consts, &mut found, diags),
             _ => {}
         }
     }
-    for (name, span) in writes.found {
+    for (name, span) in found {
         diags.push(Diagnostic::error("OWN003", format!("cannot change constant `{}`", name), span, "copy it first: `let mut own = copy(..);`"));
     }
 }
@@ -2633,6 +2910,33 @@ fn check_gpu_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
         if !f.sig.is_gpu && !f.sig.attrs.iter().any(|a| a.name == "gpu_helper") {
             continue;
         }
+        fn check_local_gpu_consts(blk: &Block, fn_name: &str, fn_span: Span, diags: &mut Vec<Diagnostic>) {
+            for st in &blk.stmts {
+                match st {
+                    Stmt::Const(c) if wgsl_const(c).is_none() => {
+                        diags.push(
+                            Diagnostic::error(
+                                "GPU011",
+                                format!("`{}` uses the constant `{}`, which a shader cannot hold", fn_name, c.name),
+                                c.span,
+                                "a constant for the GPU is a finite number that fits 32 bits, a bool, or a `Vec2`, `Vec3` or `Vec4`",
+                            )
+                            .with_secondary(fn_span, "used in this function"),
+                        );
+                    }
+                    Stmt::If { then_blk, else_blk, .. } => {
+                        check_local_gpu_consts(then_blk, fn_name, fn_span, diags);
+                        if let Some(eb) = else_blk {
+                            check_local_gpu_consts(eb, fn_name, fn_span, diags);
+                        }
+                    }
+                    Stmt::While { body, .. } | Stmt::ForRange { body, .. } | Stmt::GhostBlock { body, .. } => {
+                        check_local_gpu_consts(body, fn_name, fn_span, diags);
+                    }
+                    _ => {}
+                }
+            }
+        }
         for c in constants_in(prog, f) {
             if wgsl_const(c).is_none() {
                 diags.push(
@@ -2646,6 +2950,7 @@ fn check_gpu_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
                 );
             }
         }
+        check_local_gpu_consts(&f.body, &f.sig.name, f.sig.span, diags);
     }
 }
 

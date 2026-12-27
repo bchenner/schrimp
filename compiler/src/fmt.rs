@@ -767,6 +767,20 @@ impl Formatter<'_> {
             return;
         }
         match st {
+            Stmt::Const(c) => {
+                self.out.push_str("const ");
+                self.out.push_str(&c.name);
+                self.out.push(':');
+                self.sp();
+                self.out.push_str(&c.ty.format());
+                self.sp();
+                self.out.push('=');
+                self.sp();
+                self.write_expr(&c.value);
+                if self.mode == FmtMode::Human || need_semi_compact {
+                    self.out.push(';');
+                }
+            }
             Stmt::Let {
                 is_mut,
                 is_ghost,
@@ -1280,6 +1294,7 @@ fn item_start(item: &Item) -> usize {
 
 pub fn stmt_span(st: &Stmt) -> Span {
     match st {
+        Stmt::Const(c) => c.span,
         Stmt::Let { span, .. }
         | Stmt::GhostBlock { span, .. }
         | Stmt::Assign { span, .. }

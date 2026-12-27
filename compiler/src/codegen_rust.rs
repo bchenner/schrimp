@@ -559,6 +559,8 @@ struct Names {
     str_tables: HashMap<String, usize>,
     /// Subset of `str_tables` that are `const` items (so a `'static` `OnceLock` can reference them if needed).
     const_str_tables: HashSet<String>,
+    /// Function-local `const` bindings in scope (compared in `match` patterns rather than bound with `ref`).
+    local_consts: HashSet<String>,
     vec_vars: HashMap<String, u8>,
     struct_len_vars: HashSet<String>,
 }
@@ -575,6 +577,7 @@ impl Names {
         self.str_refs.remove(name);
         self.str_tables.remove(name);
         self.const_str_tables.remove(name);
+        self.local_consts.remove(name);
         self.vec_vars.remove(name);
         self.struct_len_vars.remove(name);
     }
@@ -1653,6 +1656,31 @@ impl RustGen {
 
     fn emit_stmt(&mut self, st: &Stmt) {
         match st {
+            Stmt::Const(c) => {
+                self.emit_const(c);
+                self.names.hide(&c.name);
+                self.names.local_consts.insert(c.name.clone());
+                match const_str_layers(&c.ty) {
+                    Some(0) => {
+                        self.names.str_refs.insert(c.name.clone());
+                    }
+                    Some(d) => {
+                        self.names.str_tables.insert(c.name.clone(), d);
+                        self.names.const_str_tables.insert(c.name.clone());
+                    }
+                    None => {}
+                }
+                if matches!(&c.ty, TypeExpr::Slice(_)) {
+                    self.names.arrays.insert(c.name.clone());
+                } else if matches!(&c.ty, TypeExpr::Array(..)) {
+                    self.names.arrays.insert(c.name.clone());
+                    self.names.array_refs.insert(c.name.clone());
+                    if const_str_layers(&c.ty).is_none() {
+                        self.names.copy_params.insert(c.name.clone());
+                    }
+                }
+                self.nums.bind_let(&c.name, false, Some(&c.ty), &c.value);
+            }
             Stmt::Let {
                 is_mut,
                 is_ghost,
@@ -3789,7 +3817,7 @@ impl RustGen {
                 let (from, to) = p.numbers().unwrap_or_default();
                 format!("{}..{}", from.map(|n| n.to_string()).unwrap_or_default(), to.map(|n| format!("={}", n)).unwrap_or_default())
             }
-            PatternKind::Name(n) if borrows && n != "None" && !self.facts.is_const(n) => format!("ref {}", n),
+            PatternKind::Name(n) if borrows && n != "None" && !self.facts.is_const(n) && !self.names.local_consts.contains(n) => format!("ref {}", n),
             PatternKind::Name(n) => n.clone(),
             PatternKind::Variant { enum_name, variant, of } => {
                 let of = of.as_ref().map(|p| format!("({})", self.pattern_str(p, borrows))).unwrap_or_default();
@@ -4618,5 +4646,22 @@ mod tests {
         assert!(code.contains("const GRID: &[&[&str]] = &[&[\"a\"], &[\"b\", \"c\"]];"), "{code}");
         assert!(!code.contains("OnceLock"), "reading/iterating/indexing should not materialize: {code}");
         assert!(!code.contains(".to_string()") && !code.contains(".to_owned()") && !code.contains(".clone()"), "reading const str tables should not allocate: {code}");
+    }
+
+    #[test]
+    fn local_const_in_function_codegen() {
+        let code = release_code(
+            "pub fn readable(i: usize) usize {
+                const UNITS: []str = [\"KB\", \"MB\", \"GB\", \"TB\"];
+                const OFFSET: usize = 2;
+                let mut total: usize = OFFSET;
+                for u in UNITS { total += u.len; }
+                ret total + UNITS[i].len;
+            }",
+        );
+        assert!(code.contains("const UNITS: &[&str] = &[\"KB\", \"MB\", \"GB\", \"TB\"];"), "{code}");
+        assert!(code.contains("const OFFSET: usize = 2;"), "{code}");
+        assert!(!code.contains("OnceLock"), "{code}");
+        assert!(!code.contains(".to_string()") && !code.contains(".to_owned()"), "{code}");
     }
 }

@@ -943,6 +943,7 @@ impl Results {
         let mark = self.env.mark();
         for (i, st) in b.stmts.iter().enumerate() {
             match st {
+                Stmt::Const(c) => self.env.bind_let(&c.name, false, Some(&c.ty), &c.value),
                 Stmt::Let { is_ghost: true, .. } => {}
                 Stmt::Let { is_mut, name, ty, value, .. } => self.env.bind_let(name, *is_mut, ty.as_ref(), value),
                 Stmt::If { cond, then_blk, else_blk, .. } => {

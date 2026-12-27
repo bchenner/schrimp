@@ -791,6 +791,7 @@ struct Match {
     on: Ty,
     span: Span,
     arms: Vec<(Pattern, bool, ArmForm)>,
+    consts: HashMap<String, Option<PatternKind>>,
 }
 
 struct Checker<'w> {
@@ -798,6 +799,7 @@ struct Checker<'w> {
     diags: Vec<Diagnostic>,
     vars: Vec<Slot>,
     scopes: Vec<Vec<(String, Ty)>>,
+    local_consts: Vec<HashMap<String, (Ty, Option<PatternKind>)>>,
     spans: Vec<(Span, Ty)>,
     lits: Vec<Lit>,
     /// `-x` where the type of `x` was not known yet.
@@ -853,6 +855,7 @@ impl<'w> Checker<'w> {
             diags: Vec::new(),
             vars: Vec::new(),
             scopes: vec![Vec::new()],
+            local_consts: vec![HashMap::new()],
             spans: Vec::new(),
             lits: Vec::new(),
             negated: Vec::new(),
@@ -1685,6 +1688,10 @@ impl<'w> Checker<'w> {
     fn proof_stmts(&mut self, b: &Block) {
         for st in &b.stmts {
             match st {
+                Stmt::Const(c) => {
+                    self.proof(&c.value);
+                    self.bind(&c.name, Ty::Unknown);
+                }
                 Stmt::Let { name, value, .. } => {
                     self.proof(value);
                     self.bind(name, Ty::Unknown);
@@ -1729,8 +1736,23 @@ impl<'w> Checker<'w> {
 
     /// Type of a block. With `want`, its value is checked against that type and reported at the
     /// expression that gives it.
+    fn local_const(&self, name: &str) -> Option<&(Ty, Option<PatternKind>)> {
+        self.local_consts.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn snapshot_local_consts(&self) -> HashMap<String, Option<PatternKind>> {
+        let mut out = HashMap::new();
+        for scope in &self.local_consts {
+            for (k, (_, v)) in scope {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+
     fn block(&mut self, b: &Block, want: Option<(&Ty, Site)>) -> Ty {
         self.scopes.push(Vec::new());
+        self.local_consts.push(HashMap::new());
         let mut value = None;
         for (i, st) in b.stmts.iter().enumerate() {
             let last = b.tail.is_none() && i + 1 == b.stmts.len();
@@ -1752,6 +1774,7 @@ impl<'w> Checker<'w> {
             (None, None) => self.no_value(b, want),
         };
         self.scopes.pop();
+        self.local_consts.pop();
         ty
     }
 
@@ -1810,6 +1833,22 @@ impl<'w> Checker<'w> {
     fn stmt(&mut self, st: &Stmt) {
         const NO_VALUE: Option<(&Ty, Site)> = Some((&Ty::Unit, Site::Unused));
         match st {
+            Stmt::Const(c) => {
+                self.type_names(&c.ty, c.span);
+                let ty = self.lower(&c.ty);
+                self.missing_abilities();
+                self.check(&c.value, &ty, Site::Const(&c.name));
+                let val = match &c.value.kind {
+                    ExprKind::Int(n) => Some(PatternKind::Int(*n)),
+                    ExprKind::Bool(b) => Some(PatternKind::Bool(*b)),
+                    ExprKind::Str(s) => Some(PatternKind::Str(s.clone())),
+                    _ => None,
+                };
+                if let Some(scope) = self.local_consts.last_mut() {
+                    scope.insert(c.name.clone(), (ty.clone(), val));
+                }
+                self.bind(&c.name, ty);
+            }
             Stmt::Let { is_ghost: true, name, value, .. } => {
                 self.proof(value);
                 self.bind(name, Ty::Unknown);
@@ -2436,7 +2475,7 @@ impl<'w> Checker<'w> {
         self.one_closure(&ty, scrutinee.span);
         if fits {
             let arms = arms.iter().map(|a| (a.pattern.clone(), a.cond.is_some(), a.form)).collect();
-            self.matches.push(Match { on, span: scrutinee.span, arms });
+            self.matches.push(Match { on, span: scrutinee.span, arms, consts: self.snapshot_local_consts() });
         }
         ty
     }
@@ -2444,7 +2483,12 @@ impl<'w> Checker<'w> {
     /// A `match` needs an arm for every value, and an arm a value that is not taken before.
     fn every_case(&mut self, m: &Match, complete: bool) {
         let w = self.w;
-        let constant = |n: &str| w.consts.contains_key(n).then(|| w.values.get(n).cloned());
+        let constant = |n: &str| {
+            m.consts
+                .get(n)
+                .cloned()
+                .or_else(|| w.consts.contains_key(n).then(|| w.values.get(n).cloned()))
+        };
         let values = |t: &Ty| self.values(t, complete);
         let mut taken = Vec::new();
         let mut idle = Vec::new();
@@ -2467,7 +2511,11 @@ impl<'w> Checker<'w> {
             }
         }
         let left = left_out(&m.on, &taken, &values);
-        let names = m.arms.iter().flat_map(|(p, ..)| p.names()).filter(|n| !w.consts.contains_key(*n));
+        let names = m
+            .arms
+            .iter()
+            .flat_map(|(p, ..)| p.names())
+            .filter(|n| !m.consts.contains_key(*n) && !w.consts.contains_key(*n));
         // `Dot => ..` where `Shape::Dot => ..` was meant.
         let variant = names.filter_map(|n| Some((n, self.variant_hint(n)?))).next();
         for (span, what, form) in idle {
@@ -2534,7 +2582,7 @@ impl<'w> Checker<'w> {
                 self.variant_pattern(None, n, false, on, p.span);
                 return None;
             }
-            PatternKind::Name(n) => match self.w.consts.get(n) {
+            PatternKind::Name(n) => match self.local_const(n).map(|(t, _)| t).or_else(|| self.w.consts.get(n)) {
                 // It is compared.
                 Some(t) => (t.clone(), format!("`{}`", n)),
                 None => return Some((n.clone(), on.clone())),

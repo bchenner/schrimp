@@ -3391,6 +3391,15 @@ impl<'a> VcGen<'a> {
     /// The value of the statement, which only an `if` at the end of a block has.
     fn stmt(&mut self, st: &Stmt, env: &mut Env, m: Mode) -> V {
         match st {
+            Stmt::Const(c) => {
+                let v = self.eval(&c.value, env, m);
+                if env.dead {
+                    return void();
+                }
+                let v = self.typed(v, &c.ty, &c.name, m == Mode::Ghost);
+                let v = self.bind(&c.name, v, env, m == Mode::Ghost || m == Mode::Spec);
+                env.slots.push(Slot { ghost: m == Mode::Ghost, ..Slot::new(&c.name, v) });
+            }
             Stmt::Let { is_ghost, name, name_span, ty, value, .. } => {
                 let ghost = *is_ghost || m == Mode::Ghost;
                 let v = if *is_ghost {
