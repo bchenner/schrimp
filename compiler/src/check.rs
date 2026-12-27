@@ -2343,15 +2343,15 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
 /// A constant is part of the program: it owns no memory, and nothing changes it.
 fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
     /// The part of the type that would need memory of its own.
-    fn owned<'a>(ty: &'a TypeExpr, structs: &HashMap<&str, &'a StructDecl>, depth: usize) -> Option<&'a TypeExpr> {
+    fn owned<'a>(ty: &'a TypeExpr, structs: &HashMap<&str, &'a StructDecl>, in_struct: bool, depth: usize) -> Option<&'a TypeExpr> {
         match ty {
-            TypeExpr::Slice(t) | TypeExpr::Array(t, _) => owned(t, structs, depth + 1),
+            TypeExpr::Slice(t) | TypeExpr::Array(t, _) => owned(t, structs, in_struct, depth + 1),
             TypeExpr::Named(n, _) => match n.as_str() {
-                "str" if depth == 0 => None,
+                "str" if !in_struct => None,
                 "str" | "Vec" | "DetMap" | "FastDetMap" | "Arena" | "DenseArena" | "Signal" | "SoaVec" => Some(ty),
                 // A struct in a struct in a struct is deep enough to stop at a type that contains itself.
                 _ if depth > 8 => None,
-                _ => structs.get(n.as_str())?.fields.iter().find_map(|f| owned(&f.ty, structs, depth + 1)),
+                _ => structs.get(n.as_str())?.fields.iter().find_map(|f| owned(&f.ty, structs, true, depth + 1)),
             },
             _ => None,
         }
@@ -2393,7 +2393,7 @@ fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
     for item in &prog.items {
         match item {
             Item::Const(c) => {
-                if let Some(part) = owned(&c.ty, &structs, 0) {
+                if let Some(part) = owned(&c.ty, &structs, false, 0) {
                     let msg = format!("constant `{}` cannot hold a `{}`, which owns memory", c.name, part.format());
                     diags.push(Diagnostic::error("CMP006", msg, c.span, "a table is a slice: `const T: []f32 = [1.0, 2.0];`"));
                 }

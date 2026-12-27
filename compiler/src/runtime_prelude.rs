@@ -2045,7 +2045,10 @@ macro_rules! __smp_write_float { ($($t:ident)*) => { $(impl SmpWriteJson for $t 
 } })* } }
 __smp_write_float! { f32 f64 }
 impl SmpWriteJson for str { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+impl<T: SmpWriteJson + ?Sized> SmpWriteJson for &T { fn __smp_write_json(&self, out: &mut String) { (**self).__smp_write_json(out); } }
 impl SmpWriteJson for String { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+fn __smp_starts_with<A: PartialEq<B>, B>(a: &[A], b: &[B]) -> bool { a.len() >= b.len() && a[..b.len()] == b[..] }
+fn __smp_ends_with<A: PartialEq<B>, B>(a: &[A], b: &[B]) -> bool { a.len() >= b.len() && a[a.len() - b.len()..] == b[..] }
 impl<T: SmpWriteJson> SmpWriteJson for [T] { fn __smp_write_json(&self, out: &mut String) {
     out.push('[');
     for (i, x) in self.iter().enumerate() { if i > 0 { out.push(','); } x.__smp_write_json(out); }
