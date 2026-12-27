@@ -3227,6 +3227,7 @@ impl RustGen {
             let pat = match &a.pattern {
                 Pattern::Wildcard => "_".to_string(),
                 Pattern::Int(n) => n.to_string(),
+                Pattern::Byte(b) => b.to_string(),
                 Pattern::Bool(b) => b.to_string(),
                 Pattern::Str(st) => format!("{:?}", st),
                 Pattern::Ident(n) if is_text && named.is_some() => {

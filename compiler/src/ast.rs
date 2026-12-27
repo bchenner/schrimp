@@ -631,6 +631,7 @@ pub enum ArmForm {
 pub enum Pattern {
     Wildcard,
     Int(i128),
+    Byte(u8),
     Bool(bool),
     Str(String),
     EnumVariant {

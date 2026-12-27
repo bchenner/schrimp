@@ -12,13 +12,14 @@ pub struct Parser {
 }
 
 /// `for x in xs { .. }` is read as `for __at_x in 0..xs.len { let x = xs[__at_x]; .. }`, and a list that is more than a
-/// name gets one first: `{ let __in_x = xs[2..]; for .. }`.
+/// name gets one first: `{ let __in_x = xs[2..]; for .. }`. `for i, x in xs` has `i` in the place of `__at_x`.
 pub const EACH_AT: &str = "__at_";
 pub const EACH_IN: &str = "__in_";
 
 /// The parts of a loop that was written as `for x in xs`.
 pub struct ForEach<'a> {
     pub lanes: Option<Span>,
+    pub index: Option<&'a str>,
     pub var: &'a str,
     pub list: &'a Expr,
     pub invariants: &'a [Contract],
@@ -26,15 +27,21 @@ pub struct ForEach<'a> {
     pub body: &'a Block,
 }
 
-/// `xs[__at_x]`
+/// `xs[__at_x]`, or the `xs[i]` of `for i, x in xs`: nowhere else does an index stand before its list.
 pub fn is_loop_item(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Index(_, at) if matches!(&at.kind, ExprKind::Ident(n) if n.starts_with(EACH_AT)))
+    match &e.kind {
+        ExprKind::Index(list, at) => matches!(&at.kind, ExprKind::Ident(n) if n.starts_with(EACH_AT) || at.span.start < list.span.start),
+        _ => false,
+    }
 }
 
 pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
     match st {
-        Stmt::ForRange { lanes, var, end, invariants, body, .. } => match &end.kind {
-            ExprKind::Field(list, _) => Some(ForEach { lanes: *lanes, var: var.strip_prefix(EACH_AT)?, list, invariants, body }),
+        Stmt::ForRange { lanes, var: at, end, invariants, body, .. } => match (&end.kind, body.stmts.first()) {
+            (ExprKind::Field(list, _), Some(Stmt::Let { name, value, .. })) if is_loop_item(value) => {
+                let index = Some(at.as_str()).filter(|n| !n.starts_with(EACH_AT));
+                Some(ForEach { lanes: *lanes, index, var: name, list, invariants, body })
+            }
             _ => None,
         },
         Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) => match &b.stmts[..] {
@@ -45,12 +52,12 @@ pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
     }
 }
 
-/// `xs`, `mesh.points`
-fn is_place(e: &Expr) -> bool {
+/// The name in front of `xs` or `mesh.points`. Any other list has none.
+fn place_name(e: &Expr) -> Option<&str> {
     match &e.kind {
-        ExprKind::Ident(_) => true,
-        ExprKind::Field(of, _) => is_place(of),
-        _ => false,
+        ExprKind::Ident(n) => Some(n),
+        ExprKind::Field(of, _) => place_name(of),
+        _ => None,
     }
 }
 
@@ -1279,16 +1286,43 @@ impl Parser {
         self.parse_for(Some(at))
     }
 
-    fn parse_for(&mut self, lanes: Option<Span>) -> Stmt {
-        let start = self.expect(&TokenKind::For, "`for`");
+    fn loop_name(&mut self) -> (String, Span) {
         if self.at(&TokenKind::Mut) {
             let hint = "leave `mut` out. To change the list, go over its indexes: `for i in 0..xs.len { xs[i] = .. }`";
             self.fail(Diagnostic::error("SYN001", "the variable of a `for` loop cannot be `mut`", self.peek().span, hint));
         }
-        let (var, var_span) = self.expect_ident();
+        self.expect_ident()
+    }
+
+    fn parse_for(&mut self, lanes: Option<Span>) -> Stmt {
+        let start = self.expect(&TokenKind::For, "`for`");
+        if self.at(&TokenKind::LParen) {
+            let hint = "the index and the element stand without brackets: `for i, x in xs { .. }`";
+            self.fail(Diagnostic::error("SYN001", "expected a name, found `(`", self.peek().span, hint));
+        }
+        let (mut var, mut var_span) = self.loop_name();
+        let mut index = None;
+        if self.eat(&TokenKind::Comma) {
+            index = Some((var, var_span));
+            (var, var_span) = self.loop_name();
+        }
         let in_span = self.expect(&TokenKind::In, "`in`");
         let first = self.parse_expr(false);
         let each = matches!(self.peek().kind, TokenKind::LBrace | TokenKind::Inv);
+        if let Some((name, at)) = &index {
+            let wrong = if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                Some(("numbers have no index", "`for i in 0..n { .. }`, or a list: `for i, x in xs { .. }`"))
+            } else if name == "_" {
+                Some(("an index without a name", "leave it out: `for x in xs { .. }`"))
+            } else if *name == var || place_name(&first) == Some(name.as_str()) {
+                Some(("the index needs a name of its own", "`for i, x in xs { .. }`"))
+            } else {
+                None
+            };
+            if let Some((message, hint)) = wrong {
+                self.fail(Diagnostic::error("SYN001", message, *at, hint));
+            }
+        }
         let inclusive = self.eat(&TokenKind::DotDotEq);
         if !inclusive && !each {
             self.expect(&TokenKind::DotDot, "`..`, as in `for i in 0..n`, or `{`, as in `for x in xs {`");
@@ -1308,15 +1342,15 @@ impl Parser {
             // Every part gets a place of its own in the text: later stages find the type of a value by it.
             let whole = first.span;
             let name = |n: String, span| Expr { kind: ExprKind::Ident(n), span };
-            let (list, bind) = if is_place(&first) {
+            let (list, bind) = if place_name(&first).is_some() {
                 (first, None)
             } else {
                 let of = format!("{}{}", EACH_IN, var);
                 let bind = Stmt::Let { is_mut: false, is_ghost: false, name: of.clone(), name_span: in_span, ty: None, value: first, span: in_span.merge(whole) };
                 (name(of, Span::new(in_span.start, in_span.start + 1)), Some(bind))
             };
-            let at = format!("{}{}", EACH_AT, var);
-            let item = Expr { kind: ExprKind::Index(Box::new(list.clone()), Box::new(name(at.clone(), in_span))), span: in_span.merge(whole) };
+            let (at, at_span) = index.unwrap_or_else(|| (format!("{}{}", EACH_AT, var), in_span));
+            let item = Expr { kind: ExprKind::Index(Box::new(list.clone()), Box::new(name(at.clone(), at_span))), span: in_span.merge(whole) };
             let first_line = Stmt::Let { is_mut: false, is_ghost: false, name: var, name_span: var_span, ty: None, value: item, span: var_span.merge(whole) };
             body.stmts.insert(0, first_line);
             let each = Stmt::ForRange {
@@ -1603,6 +1637,12 @@ impl Parser {
                     kind: ExprKind::Str(s),
                     span: tok.span,
                 }
+            }
+            // A number that says its type. Both parts have the same place, which no written `as` has.
+            TokenKind::Byte(b) => {
+                self.advance();
+                let number = Expr { kind: ExprKind::Int(b.into()), span: tok.span };
+                Expr { kind: ExprKind::Cast(Box::new(number), TypeExpr::Named("u8".to_string(), Vec::new())), span: tok.span }
             }
             TokenKind::Minus => {
                 self.advance();
@@ -1988,6 +2028,7 @@ impl Parser {
             TokenKind::True => Pattern::Bool(true),
             TokenKind::False => Pattern::Bool(false),
             TokenKind::Str(s) => Pattern::Str(s),
+            TokenKind::Byte(b) => Pattern::Byte(b),
             TokenKind::Ident(ref s) if s == "_" => Pattern::Wildcard,
             TokenKind::Ident(name) => {
                 if self.eat(&TokenKind::ColonColon) {
@@ -2018,7 +2059,7 @@ impl Parser {
             }
             other => {
                 let msg = format!("expected a pattern, found {}", other.shown());
-                self.fail(Diagnostic::error("SYN002", msg, tok.span, "a number, text, `true`, `false`, a variant, a name or `_`"));
+                self.fail(Diagnostic::error("SYN002", msg, tok.span, "a number, a byte, text, `true`, `false`, a variant, a name or `_`"));
                 Pattern::Wildcard
             }
         }
@@ -2119,6 +2160,26 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(12)].join("\n\n"));
+    }
+
+    #[test]
+    fn the_index_beside_the_element_is_the_loop_over_the_indexes() {
+        let read = |body: &str| {
+            let (prog, errors) = parse(lex(&format!("fn f(xs: []u32, mut out: []u32) {{ {} }}", body)).0);
+            assert!(errors.is_empty(), "{}", errors[0].message);
+            tree(&prog)
+        };
+        assert_eq!(read("for i, x in xs { out[i] = x; }"), read("for i in 0..xs.len { let x = xs[i]; out[i] = x; }"));
+    }
+
+    #[test]
+    fn a_byte_stays_a_byte() {
+        for body in ["(97) as u8", "b'a'", "b'\\''", "b'\"'", "b'\\x07'", "-b'a'", "b'\\n'.max(b' ')", "match x{b'\\0'=>1,_=>b'z'}", "b'9'-b'0' as u8"] {
+            let src = format!("fn f(x:u8)u8{{ret {}}}", body);
+            let (prog, errors) = parse(lex(&src).0);
+            assert!(errors.is_empty(), "{}", errors[0].message);
+            assert_eq!(format_source(&prog, &src, FmtMode::Compact), src.replace("(97)", "97"));
+        }
     }
 
     #[test]

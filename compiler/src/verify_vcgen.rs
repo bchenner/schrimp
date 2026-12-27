@@ -2317,6 +2317,12 @@ impl<'a> VcGen<'a> {
         self.join(env, vec![(t, tv), (e, ev)], Some(&c))
     }
 
+    fn is_number(&mut self, v: &V, n: i128) -> Formula {
+        let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(n))) };
+        self.unify(&lit.ty, &v.ty);
+        self.compare(BinOp::Eq, v, &lit)
+    }
+
     fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &mut Env, m: Mode) -> V {
         let s = self.eval(scrutinee, env, m);
         if env.dead {
@@ -2331,11 +2337,8 @@ impl<'a> VcGen<'a> {
             let mut bound = None;
             let test = match &a.pattern {
                 Pattern::Wildcard => Formula::True,
-                Pattern::Int(n) => {
-                    let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(*n))) };
-                    self.unify(&lit.ty, &s.ty);
-                    self.compare(BinOp::Eq, &s, &lit)
-                }
+                Pattern::Int(n) => self.is_number(&s, *n),
+                Pattern::Byte(b) => self.is_number(&s, i128::from(*b)),
                 Pattern::Bool(b) => {
                     let f = self.as_bool(&s);
                     if *b { f } else { Formula::not(f) }

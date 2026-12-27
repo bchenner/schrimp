@@ -1005,6 +1005,7 @@ impl<'a> EvalCtx<'a> {
                     let hit = match (&a.pattern, &on) {
                         (Pattern::Wildcard, _) => true,
                         (Pattern::Int(n), ComptimeVal::Int(v)) => n == v,
+                        (Pattern::Byte(b), ComptimeVal::Int(v)) => i128::from(*b) == *v,
                         (Pattern::Bool(b), ComptimeVal::Bool(v)) => b == v,
                         (Pattern::Str(s), ComptimeVal::Str(v)) => s == v,
                         (Pattern::Ident(n), _) if self.decls.contains_key(n.as_str()) => self.eval_name(n, a.span, env)? == on,

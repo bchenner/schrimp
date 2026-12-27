@@ -2005,6 +2005,9 @@ impl<'w> Checker<'w> {
                 "leave `.iter()` out: a loop goes over the list itself, as in `for x in xs { .. }`"
             }
             1 => "end the chain with `collect()`, `sum()`, `count()` or the like: `collect()` makes a list, for a variable or a loop",
+            _ if matches!(&e.kind, ExprKind::MethodCall { method, .. } if method == "enumerate") => {
+                "a loop has the index beside the element, as in `for i, x in xs { .. }`. In a chain, make one value of the two with `map(|a, b| ..)`"
+            }
             _ => "end the chain with `fold(..)`, `count()` or the like, or make one value of the two with `map(|a, b| ..)`",
         };
         self.report(LOOSE_ITERATOR, format!("an `{}` is only a step in a chain of methods", self.deep(&t)), e.span, label);
@@ -2366,6 +2369,11 @@ impl<'w> Checker<'w> {
                     wrong(self, "number");
                 } else {
                     self.lits.push(Lit { span, ty: on.clone(), value: LitValue::Int(*v) });
+                }
+            }
+            Pattern::Byte(_) => {
+                if !self.unify(on, &Ty::Int("u8")) {
+                    wrong(self, "u8");
                 }
             }
             Pattern::Bool(_) => {
