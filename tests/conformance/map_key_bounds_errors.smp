@@ -1,0 +1,14 @@
+mod map_key_bounds_errors;
+// Missing or unsatisfied bounds for generic map keys and sorting.
+
+fn need_sort[K: Clone](xs: []K) DetMap[K, u32] { let mut m: DetMap[K, u32] = DetMap::new(); ret m; } //! TYP013 `[K: Sort]`
+fn ord_not_sort[K: Ord + Clone](xs: []K) DetMap[K, u32] { let mut m: DetMap[K, u32] = DetMap::new(); ret m; } //! TYP013 `[K: Sort]`
+fn need_clone[K: Sort](xs: []K) DetMap[K, u32] { let mut m: DetMap[K, u32] = DetMap::new(); ret m; } //! TYP013 `[K: Clone]`
+fn need_hash[K: Clone](xs: []K) FastDetMap[K, u32] { let mut m: FastDetMap[K, u32] = FastDetMap::new(); ret m; } //! TYP013 `[K: Hash]`
+fn sort_needs_bound[T](mut xs: []T) { xs.sort(); } //! TYP013 `[T: Sort]`
+
+fn count[K: Sort + Clone](xs: []K) DetMap[K, u32] { let mut m: DetMap[K, u32] = DetMap::new(); for x in xs { m[x, default: 0] += 1; } ret m; }
+fn count_fast[K: Hash + Clone](xs: []K) FastDetMap[K, u32] { let mut m: FastDetMap[K, u32] = FastDetMap::new(); for x in xs { m[x, default: 0] += 1; } ret m; }
+struct S { a: u32 }
+pub fn float_in_count() usize { ret count([1.0, 2.0]).len; } //! TYP013 has no total order
+pub fn struct_in_count_fast(s: S) usize { ret count_fast([copy(s)]).len; } //! TYP013 has no hash

@@ -1838,7 +1838,7 @@ impl RustGen {
                         let tmp = self.named.borrow().get(&(key.span.start, key.span.end)).cloned().unwrap();
                         if *key_ty == Ty::Str {
                             format!("{}.__smp_set_str(&{}[..], __r);", b, tmp)
-                        } else if self.facts.copies(key_ty) {
+                        } else if self.copies_here(key_ty) {
                             format!("{}.insert({}, __r);", b, tmp)
                         } else {
                             format!("{}.__smp_set_ref(&{}, __r);", b, tmp)
@@ -1849,7 +1849,7 @@ impl RustGen {
                         } else {
                             format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
                         }
-                    } else if self.facts.copies(key_ty) {
+                    } else if self.copies_here(key_ty) {
                         format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
                     } else if matches!(key.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) {
                         format!("{}.__smp_set_ref({}, __r);", b, self.borrowed(key))
@@ -3196,7 +3196,7 @@ impl RustGen {
                     let (is_str, k_bind, k_ref, k_own) = if let Some(tmp) = self.named.borrow().get(&(key.span.start, key.span.end)).cloned() {
                         if *key_ty == Ty::Str {
                             (true, format!("&{}[..]", tmp), "__k".to_string(), "__k.to_string()".to_string())
-                        } else if self.facts.copies(key_ty) {
+                        } else if self.copies_here(key_ty) {
                             (false, tmp, "&__k".to_string(), "__k".to_string())
                         } else {
                             (false, format!("&{}", tmp), "__k".to_string(), "__k.clone()".to_string())
@@ -3207,7 +3207,7 @@ impl RustGen {
                         } else {
                             (true, self.expr_str(key), "&__k[..]".to_string(), "__k".to_string())
                         }
-                    } else if self.facts.copies(key_ty) {
+                    } else if self.copies_here(key_ty) {
                         (false, self.expr_str(key), "&__k".to_string(), "__k".to_string())
                     } else if matches!(key.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) {
                         (false, self.borrowed(key), "__k".to_string(), "__k.clone()".to_string())
@@ -3359,7 +3359,7 @@ impl RustGen {
             self.expr_str(&arg.expr)
         } else if *ty == Ty::Str && matches!(class, "str" | "Option" | "Result") {
             self.text(&arg.expr)
-        } else if matches!(class, "Vec" | "[]") || !self.facts.copies(ty) {
+        } else if matches!(class, "Vec" | "[]") || !self.copies_here(ty) {
             self.borrowed(&arg.expr)
         } else {
             self.expr_str(&arg.expr)
@@ -3368,7 +3368,7 @@ impl RustGen {
 
     /// The key of a map lookup went in as `&k`.
     fn is_borrowed_key(&self, key: &CallArg, rendered: &str) -> bool {
-        !self.facts.copies(self.ty(&key.expr)) && (rendered.starts_with('&') || matches!(&key.expr.kind, ExprKind::Ident(_)))
+        !self.copies_here(self.ty(&key.expr)) && (rendered.starts_with('&') || matches!(&key.expr.kind, ExprKind::Ident(_)))
     }
 
     /// `v.push(v.pop().unwrap())` and `v.swap(0, v.len - 1)`: Rust may borrow `v` for the outer call before
@@ -3481,6 +3481,8 @@ impl RustGen {
         match t {
             Ty::Param(n) => self.copy_type_params.contains(n),
             Ty::Array(t, _) | Ty::Option(t) => self.copies_here(t),
+            Ty::Result(t, e) => self.copies_here(t) && self.copies_here(e),
+            Ty::Named(_, args) => self.facts.copies(t) && args.iter().all(|a| self.copies_here(a)),
             t => self.facts.copies(t),
         }
     }
@@ -3860,6 +3862,8 @@ fn format_rust_type_params(tps: &[TypeParam]) -> String {
                     .map(|b| match b.as_str() {
                         "Ord" => "PartialOrd".to_string(),
                         "Eq" => "PartialEq".to_string(),
+                        "Sort" => "Ord".to_string(),
+                        "Hash" => "Eq + std::hash::Hash".to_string(),
                         "Num" => format!(
                             "Copy + PartialOrd + std::fmt::Debug + SmpNum + std::iter::Sum + std::iter::Product + std::str::FromStr + {}",
                             ["Add", "Sub", "Mul", "Div", "Rem"]
@@ -4152,5 +4156,27 @@ mod tests {
         assert!(code.contains("Some(ref s)"), "{code}");
         assert!(code.contains("Some(ref xs)"), "{code}");
         assert!(!code.contains(": Vec<u32> = match"), "ref let-else must not annotate owned Vec: {code}");
+    }
+
+    #[test]
+    fn generic_map_keys_and_showable_bounds() {
+        let code = release_code(
+            "fn count[K: Sort + Clone](xs: []K) DetMap[K, u32] {
+                let mut m: DetMap[K, u32] = DetMap::new();
+                for x in xs { m[x, default: 0] += 1; }
+                ret m;
+            }
+            fn get_plain[K: Sort + Clone](m: DetMap[K, u32], k: K) u32 { ret m[k]; }
+            fn get_debug[K: Sort + Clone + Debug](m: DetMap[K, u32], k: K) u32 { ret m[k]; }
+            fn count_fast[K: Hash + Clone](xs: []K) FastDetMap[K, u32] {
+                let mut m: FastDetMap[K, u32] = FastDetMap::new();
+                for x in xs { m[x, default: 0] += 1; }
+                ret m;
+            }",
+        );
+        assert!(code.contains("<K: Ord + Clone>"), "{code}");
+        assert!(code.contains("<K: Eq + std::hash::Hash + Clone>"), "{code}");
+        assert!(code.contains("__smp_at(&k)"), "{code}");
+        assert!(code.contains("__smp_at_show(&k)"), "{code}");
     }
 }

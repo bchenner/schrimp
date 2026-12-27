@@ -35,7 +35,7 @@ pub enum Can {
     Json,
 }
 
-pub const BOUNDS: &str = "Ord, Eq, Num, Copy, Clone, Debug, Default";
+pub const BOUNDS: &str = "Ord, Eq, Sort, Hash, Num, Copy, Clone, Debug, Default";
 
 impl Can {
     /// What a bound of a type parameter in a program asks for. `None`: there is no such bound.
@@ -43,6 +43,8 @@ impl Can {
         Some(match bound {
             "Eq" | "PartialEq" => &[Can::Eq],
             "Ord" | "PartialOrd" => &[Can::Order],
+            "Sort" => &[Can::Sort],
+            "Hash" => &[Can::Hash],
             "Num" => &[Can::Num],
             "Copy" => &[Can::Copy],
             "Clone" => &[Can::Clone],
@@ -56,8 +58,6 @@ impl Can {
     /// The same for a row in `builtins.rs`, which can ask for more.
     pub fn of_row_bound(bound: &str) -> Option<&'static [Can]> {
         match bound {
-            "Sort" => Some(&[Can::Sort]),
-            "Hash" => Some(&[Can::Hash]),
             "Inspect" => Some(&[Can::Inspect]),
             "Places" => Some(&[Can::Places]),
             "Key" => Some(&[Can::Key]),
@@ -72,13 +72,15 @@ impl Can {
         Some(match self {
             Can::Eq => "Eq",
             Can::Order => "Ord",
+            Can::Sort | Can::Key => "Sort",
+            Can::Hash => "Hash",
             Can::Num => "Num",
             Can::Copy => "Copy",
             Can::Clone => "Clone",
             Can::Show => "Debug",
             Can::Default => "Default",
             Can::Item => "Copy",
-            Can::Sort | Can::Hash | Can::Inspect | Can::Places | Can::Key | Can::Json => return None,
+            Can::Inspect | Can::Places | Can::Json => return None,
         })
     }
 
@@ -87,6 +89,8 @@ impl Can {
         self == other
             || match self {
                 Can::Num => matches!(other, Can::Copy | Can::Clone | Can::Order | Can::Eq | Can::Show | Can::Item),
+                Can::Sort => matches!(other, Can::Order | Can::Eq | Can::Key),
+                Can::Hash => other == Can::Eq,
                 Can::Order => other == Can::Eq,
                 Can::Copy => matches!(other, Can::Clone | Can::Item),
                 _ => false,

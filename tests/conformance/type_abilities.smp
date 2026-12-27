@@ -86,3 +86,42 @@ fn shown(p: P, s: str, xs: []i64?) u32 {
     inspect(xs, "[Some(1), None]");
     ret 1;
 }
+
+struct Counter[K: Sort + Clone] { counts: DetMap[K, u32] }
+
+fn count[K: Sort + Clone](xs: []K) DetMap[K, u32] {
+    let mut m: DetMap[K, u32] = DetMap::new();
+    for x in xs { m[x, default: 0] += 1; }
+    ret m;
+}
+
+fn count_fast[K: Hash + Clone](xs: []K) FastDetMap[K, u32] {
+    let mut m: FastDetMap[K, u32] = FastDetMap::new();
+    for x in xs { m[x, default: 0] += 1; }
+    ret m;
+}
+
+fn lookup_generic[K: Sort + Clone](m: DetMap[K, u32], k: K) u32 {
+    ret m[k];
+}
+
+fn lookup_generic_show[K: Sort + Clone + Debug](m: DetMap[K, u32], k: K) u32 {
+    ret m[k];
+}
+
+fn sort_and_has[T: Sort](mut xs: []T, x: T) bool {
+    xs.sort();
+    ret xs.binary_search(x).is_ok();
+}
+
+//= generic_map_keys() -> 12
+pub fn generic_map_keys() u32 {
+    let mut words: Vec[str] = ["b", "a", "b", "c", "b"];
+    let c = Counter { counts: count(words) };
+    let nums = count([3, 1, 3, 2]);
+    let fast = count_fast(words);
+    let mut n = lookup_generic(c.counts, "b") + lookup_generic_show(nums, 3) + fast["b"];
+    if sort_and_has(mut words, "c") { n += 1; }
+    if c.counts.get("a") == some(1) && fast.get("a") == some(1) { n += 3; }
+    ret n;
+}
