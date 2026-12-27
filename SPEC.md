@@ -20,7 +20,7 @@
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 - **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
 - **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
-- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `rows[i]`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. Elements must copy; go over the indexes of a `Vec[str]`. A list behind an index or a call, like `rows[i]`, is found once and lent to the loop, so nothing changes `rows` in there (`OWN008`). `@lanes` before a `for` loop adds up its floats in eight parts, see *Float Sums in Eight Parts*.
+- **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `rows[i]`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. A list behind an index or a call, like `rows[i]`, is found once and lent to the loop, so nothing changes `rows` in there (`OWN008`). Elements that do not copy when used, as in a `Vec[str]`, are only looked at: `x` is then like a parameter `x: str`, nothing is copied, the list is lent for the whole loop, and to keep an element write `copy(x)` (`OWN007`). `x` itself never changes: go over the indexes to change the list. `@lanes` before a `for` loop adds up its floats in eight parts, see *Float Sums in Eight Parts*.
 - **Syntax errors:** `smp check` reports the first one of each function or other item (`SYN001`-`SYN004`) and nothing else until the file can be read. `return` and `continue` are reported each time, with the edit that `smp fix` applies.
 
 ### Minimal EBNF Core
@@ -57,7 +57,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
   - `[]T` (borrowed slice), `[T; N]` (array of a fixed length, a plain value; see *Arrays*), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
-  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
+  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`), and `T?!E` for both, a result with an optional in it (`ok(None)`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` (`N` is a constant or a parameter) is a `usize`. As a parameter of a function with `@verify` it is a contract: `i < N`. Verified callers prove it, all others are stopped at the entry. In a function without `@verify` it promises nothing, and `xs[i]` keeps its check.
 - **Rules enforcing `<50ms` incremental checks & local reasoning:**
@@ -102,8 +102,9 @@ Lists of values, text, numbers, options and results have the methods in this lis
 
 - **Reading the list:** names with one signature stand together. `Self` is the type of the value and `T` that of an element, a lane or a content. `[T: Sort]` says what the type must be able to do, and a call without it is `TYP013`: `Sort` is an order of all values (not floats, structs or enums), `Key` is `Sort` or a float, `Hash` is a key of a `FastDetMap`, `Item` is a type that copies when used, or `str`, and `Places` is `U32x4` or `I32x4`. `Unsigned` is the unsigned type of the same size, `Bytes` is `[u8; N]` with the size of the number, `M` is the mask of a vector type. A `SoaVec[T]` has a list for each field of `T`, so `T` is a struct marked `@soa`, without type parameters (`TYP013`).
 - **Closures:** `Fn[A, B, R]` is a closure `|a, b| ..` that gets an `A` and a `B` and gives an `R`. It is written in the call. The name of a function does not fit there: `xs.iter().map(|x| double(x))`. A closure can have a name, `let f = |x| x + k;`, and each has a type of its own: the name cannot get another one later, and `if` and `match` cannot choose between two (`TYP001`). Choose inside: `|x| if c { .. } else { .. }`.
-- **What can change** is a variable or a part of one: `x`, `p.xs[i].y`, `v.x`, and several lanes of a `Vec2`, `Vec3` or `Vec4` that are set together, `v.xz = w` or `v.xz += w`, each lane once. The place is looked up once, also when an index in it calls a function. All else is `TYP016`: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys` (write `xs[a..b].copy_from_slice(ys)`), `xs[a..b][i] = x` (write `xs[a + i]`), and `f(mut v.xy)`, which would change a copy.
-- **Iterators:** a chain begins with a method that gives an `Iter[T]`, one value at a time, or `Pairs[K, V]`, two values, for which closures have two parameters. It ends with one that gives something else: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. An iterator is only a step of a chain. It cannot be kept in a variable, returned or used in a `for` (`TYP015`): `collect()` makes a `Vec` of an `Iter`. `iter()` works on elements that copy when used and on `str`. For other lists go over the indexes. `rev()` needs a chain that can be read from its end, so not after `split(..)`, nor after a `filter` and a step that counts.
+- **What can change** is a variable or a part of one: `x`, `p.xs[i].y`, `v.x`, and several lanes of a `Vec2`, `Vec3` or `Vec4` that are set together, `v.xz = w` or `v.xz += w`, each lane once. The place is looked up once, also when an index in it calls a function. All else is `TYP016`: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys` (write `xs[a..b].copy_from_slice(ys)`, and for a text `s = s[..a] + new + s[b..];`), `xs[a..b][i] = x` (write `xs[a + i]`), and `f(mut v.xy)`, which would change a copy.
+- **Iterators:** a chain begins with a method that gives an `Iter[T]`, one value at a time, or `Pairs[K, V]`, two values, for which closures have two parameters. It ends with one that gives something else: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. An iterator is only a step of a chain. It cannot be kept in a variable, returned or used in a `for` (`TYP015`): `collect()` makes a `Vec` of an `Iter`. `iter()` works on elements that copy when used and on `str`. For other lists write a loop `for x in xs`. `rev()` needs a chain that can be read from its end, so not after `split(..)`, nor after a `filter` and a step that counts.
+- **A part of a text**, `s[a..b]`, `s[a..]`, `s[..b]` or `s[a..=b]`, is a `str` of its own. `a` and `b` count bytes, as `len`, `find` and `rfind` do. A bound past the end, an `a` after `b`, or a place inside of a character (`"hé"[0..2]`) stops the program, in `comptime` it is `CMP005`. Other than in a slice, no bound is cut off or counted from the back. `s[i]` is `TYP002`: one byte is `s.as_bytes()[i]`. Where the part is only compared, added, printed or searched, nothing is copied.
 - **Results are values**, never references: `first`, `last`, `get`, `min`, `max`, `find` and `nth` give a copy in a `T?`, `None` if there is nothing. `binary_search` gives `ok(i)`, or `err(i)` with the place where the value belongs. `copy_within(from, to, at)` copies `xs[from..to]` to the place `at`. `chars()` gives the characters as numbers.
 - **What stops the program:** a `sum` or `product` that does not fit, `chunks(0)`, `windows(0)`, `step_by(0)`, an index past the end in `swap`, `insert`, `remove` and `copy_within`, and `from_le_bytes` of a slice that does not have exactly the bytes of the number. `min` and `max` of floats leave out NaN. `sort_f32`, `sort_f64` and `sort_by_key` with a float key use the total order of IEEE 754, where a NaN is at one of the two ends.
 - `u32::from_le_bytes(b)` and the like are functions on a type. `x.pow(k)` is a method, and `u32::pow(x, k)` is `NAM002`. Functions of `str` are written `String::from_utf8(b)`.
@@ -134,7 +135,9 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `Result[T, E]`: `is_ok is_err() bool`, `unwrap[E: Debug]() T`, `unwrap_err[T: Debug]() E`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[E, T]) T`, `expect[E: Debug](msg: str) T`, `ok() T?`, `err() E?`, `map[U](f: Fn[T, U]) U!E`, `map_err[F](f: Fn[E, F]) T!F`, `and_then[U](f: Fn[T, Result[U, E]]) U!E`
 - `Clock`: `now_ms() u64`, `advance_ms(dt: u64) u64`
 - `Rng`: `next_u64() u64`, `range_i64(lo: i64, hi: i64) i64`, `next_f32() f32`
-- `Io`: `sleep_ms(dt: u64)`, `send(chan: str, msg: str) bool`, `recv(chan: str, timeout_ms: u64) str!str`, `spawn[T](body: Fn[T]) Task[T]`, `join[T](t: Task[T]) T`
+- `Io`: `sleep_ms(dt: u64)`, `send(chan: str, msg: str) bool`, `recv(chan: str, timeout_ms: u64) str!str`, `spawn[T](body: Fn[T]) Task[T]`, `join[T](t: Task[T]) T`, `args() Vec[str]`, `read_line() str?!str`, `read_all() str!str`, `print println eprint eprintln(text: str)`
+- `Env`: `var(name: str) str?`
+- `Fs`: `read_text(path: str) str!str`, `read_bytes(path: str) Vec[u8]!str`, `read_part(path: str, from: u64, most: usize) Vec[u8]!str`, `write_text append_text(path: str, text: str) void!str`, `write_bytes append_bytes(path: str, data: []u8) void!str`, `exists is_dir is_link(path: str) bool`, `size modified_ms(path: str) u64!str`, `list(path: str) Vec[str]!str`, `make_dir delete(path: str) void!str`, `rename(from: str, to: str) void!str`
 - `Task[T]`: `join() T`
 - `SmpScopeHandle[T]`: `join() T`
 - `SmpCpuScope`: `spawn[T](body: Fn[T]) SmpScopeHandle[T]`
@@ -310,7 +313,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 1. **Second-class borrows:** Borrowed views (`[]T`, `View[...]`, read/`mut` params) **cannot** be stored inside heap structs or returned past their lexical scope. Subscript projections (`a[i]`) mutably borrow in place.
 2. **Explicit deep copy:** Numbers, `Vec2..4` and SIMD vectors copy when used. A struct or enum does so if it is marked `@copy`, which needs every field to be such a value (`OWN005`). Everything else needs `copy(x)`, so agents never hide accidental O(N) clones; `copy` of a slice or of `xs[a..b]` gives a `Vec`.
 3. **Opt-in `@linear` resources:** Standard values drop deterministically at scope end (RAII). Types marked `@linear` (e.g., `Fence`, `GpuGraph`, `Scope`, `Cap`) **must** be explicitly consumed—forbidding silent leaks and unlocking sound non-`'static` stack-borrowing concurrency.
-4. **Moves and slices are checked in the `.smp` file:** a value that does not copy is gone once it went into another name, a struct, a list, a `move` parameter, a parameter `x: T` of a function with the type parameter `T`, or a closure that is passed on (`OWN002`). It cannot be taken out of a parameter that only reads, or out of a `Vec` (`OWN007`): write `copy(x)`. Nothing may change what a slice was made from while the slice is still used (`OWN008`), and the slice cannot outlive it (`OWN009`). The fields of a struct are places of their own: `f(mut p.all, p.one)` is fine, `f(mut p, p.one)` and `f(mut p.all, p.all)` are `OWN001`. That goes for the elements of a slice or an array too (`ps[i].all` and `ps[j].one`), but not for those of a `Vec`, which is lent as a whole (`OWN008`): give it to a function that takes `mut ps: []P`. A struct or enum cannot hold a slice, a view, a capability or a running job (`OWN004`). A closure borrows what it uses; one that is passed to `spawn` takes it.
+4. **Moves and slices are checked in the `.smp` file:** a value that does not copy is gone once it went into another name, a struct, a list, a `move` parameter, a parameter `x: T` of a function with the type parameter `T`, or a closure that is passed on (`OWN002`). It cannot be taken out of a parameter that only reads, out of a `Vec`, or out of a loop `for x in xs` (`OWN007`): write `copy(x)`. Nothing may change what a slice was made from while the slice is still used (`OWN008`), and the slice cannot outlive it (`OWN009`). The fields of a struct are places of their own: `f(mut p.all, p.one)` is fine, `f(mut p, p.one)` and `f(mut p.all, p.all)` are `OWN001`. That goes for the elements of a slice or an array too (`ps[i].all` and `ps[j].one`), but not for those of a `Vec`, which is lent as a whole (`OWN008`): give it to a function that takes `mut ps: []P`. A struct or enum cannot hold a slice, a view, a capability or a running job (`OWN004`). A closure borrows what it uses; one that is passed to `spawn` takes it, and what it only borrows must live longer than the job (`OWN009`).
 
 ---
 
@@ -318,11 +321,42 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 Schrimp has **zero ambient authority**: there are no global functions for time, random numbers, threads or the GPU, and a call like `fs_read` is `CAP001`.
 
-- What a program does outside of its own numbers goes through a `cap` parameter: `Clock` (the time), `Rng` (random numbers, the same ones in every run), `Io` (`sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `CpuPool` (threads) and `Gpu`. Their methods are in section 2.
-- **Not built yet:** files, the network, the arguments and the environment of a program, input from the keyboard, other programs, windows and any other UI. `Fs` and `Net` are only names: they have no methods. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
+- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
+- **Nothing makes a capability** (`CAP004`): `main` gets it from the system, a `test` from `dst_fs()`, `dst_io()` and the like, a library from its host. So a function without a `cap fs: Fs`, and without a parameter `cap` at all, cannot touch a file, and neither can what it calls. A parameter with such a type needs the word `cap`. Of Rust's own library a program has only `std::mem::swap(mut a, mut b)`, `std::mem::replace(mut a, b)` and `std::mem::take(mut a)`: any other path into it, such as `std::fs::read`, is `CAP004` as well.
+- **Not built yet:** the network, other programs, windows and any other UI. `Net` is only a name: it has no methods. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
 - Package manifests (`Schrimp.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
 - **No `async`/`await` coloring and no `Send`/`Sync`:** The same function with a `cap io: Io` runs on threads of the system, or under `smp test --dst --seed=N` in a **simulation on one thread**, where time, random numbers, delays and lost messages come from the seed and each run can be repeated.
+- **`Rng`** gives other numbers in every run of a program, and in a test the ones of the seed. They are not made for keys and passwords. In a library it begins with the same number in every run.
 - **Race-free concurrency by construction:** Because MVS forbids shared mutable state, moving a value or `Arena` into a `cpu.scope` or `gpu.graph` is statically data-race-free.
+
+### Whole Programs
+
+```rust
+fn main(cap fs: Fs, cap io: Io) void!str {
+  let args = io.args();
+  if args.is_empty() { ret err("usage: count <file>"); }
+  let text = fs.read_text(args[0])?;
+  io.println(text.lines().count().to_string() + " lines");
+  ret ok();
+}
+test counts {
+  dst_fs().write_text("a.txt", "one\ntwo\n").unwrap();
+  dst_args(["a.txt"]);
+  assert(main(dst_fs(), dst_io()) == ok());
+  assert(dst_output() == "2 lines\n");
+}
+```
+
+- **`main`** takes only capabilities, and gives nothing, an `i32`, a `void!str` or an `i32!str` (`CAP005`). An `i32` is the exit code; one that is not in 0 to 255 becomes 255, on every system. With an `err(e)` the program prints `error: e` to the error output and ends with 1. A trap prints where it was and ends with 101.
+- **Files:** a path is a `str` with `/`, also on Windows. `..` takes away the name before it: `a/../b` is `b` on every system, also where there is no `a` or where it is a link. `list` gives the names in a folder, sorted. `write_text` replaces the file, `append_text` adds to it, and both make the file but not its folder; `make_dir` makes all folders of a path, and is fine with one that is there. `rename` replaces a file, never a folder. `delete` takes a file, a link or an empty folder. `read_part(path, from, most)` reads a part of a large file and gives fewer bytes at the end. `is_dir` and `size` look through a link, `is_link` does not: a program that goes through folders asks `is_link` first, because a link can lead back.
+- **Errors** are texts that begin with what is wrong and end with the path, the same on every system: `no such file or folder`, `it is a folder`, `not a folder`, `there is one with this name`, `a folder cannot go into itself`, `the folder is not empty`, `no permission`, `the disk is full`, `not a text in UTF-8`. Anything else is in the words of the system.
+- **An error cannot get lost:** a call that gives a `T!E` and stands alone is `TYP017`. Hand it on with `?`, look at it with `match`, or write `let _ = f();`.
+- **Input and output:** `read_line()` gives the next line without its end, and `ok(None)` when there is no more. `read_all()` gives the rest. `print` writes at once, so a question is there before the answer. If the reader of the output is gone, as in `tool | head`, the program ends with 0.
+- **In a test all of this is in memory**, in every `smp test`, with or without `--dst`. A test begins with no files, arguments, input and variables. `dst_args([..])`, `dst_input(text)` and `dst_set_env(name, value)` set them, `dst_output()` and `dst_errors()` give what the program printed with `io`, and `dst_disk_room(n)` makes a disk that is full after `n` more bytes: a write that does not fit keeps its first part, as on a real one. Links and permissions are not there.
+- `smp run app.smp [--release] -- <arguments>` builds and starts a program; output and exit code are those of the program.
+- Not on wasm: there every file operation gives an error, and there are no arguments and no input.
+
+`examples/dupes.smp` finds files with the same content. It is written in Schrimp alone, with SHA-256 and tests.
 
 ---
 
@@ -382,7 +416,7 @@ Not built, though earlier versions of this section said so: residency in types (
 ## 7. Interop & Agent-Native CLI (ACI)
 
 - **Native Interop & Stable Plugins:**
-  - `extern "c" "header.h"` (bundled C parser, zero `libclang`), `@py_export` / `@torch_op` (`abi3` + `torch.library.custom_op` + zero-copy DLPack wheel), and `@rust_export` (`.h` + safe Rust wrapper).
+  - `extern "c" "header.h";` (bundled C parser, zero `libclang`) gives a file the constants of a C header: every `#define` of a whole number, as `i64`, and the names of its enums, as `i32`. **Its functions and types are not there:** a call of a C function is an error (`NAM002`), and only a host program can bring C and Schrimp together. `@py_export` / `@torch_op` (`abi3` + `torch.library.custom_op` + zero-copy DLPack wheel), and `@rust_export` (`.h` + safe Rust wrapper).
   - `plugin interface Name { ... }` and `--target=wit` write the interface as a WIT file, for the tools of the WebAssembly Component Model. A function in it takes no capability. Schrimp itself does not build a component from it and does not load plugins while a program runs.
 - **For programs above the kernels:**
   - **State and graphs:** `signal(v)` is a value that counts its changes (`get`, `set`, `version`), and `Arena[T]` holds graphs through handles (`g[id].field`). There is no UI yet, neither windows nor a WebView (section 4).
@@ -396,13 +430,14 @@ Not built, though earlier versions of this section said so: residency in types (
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
   - **GPU kernels:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), `plane_*` subgroups (`GPU007`), `unsafe gpu` for tensor cores (`GPU008`), `gpu_graph` (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003`); see *GPU Kernels*.
   - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), 128-bit SIMD vectors (see *SIMD Vectors*), and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.
-  - **Bundled C99/C11 FFI & Zero-Copy PyTorch/DLPack:** `extern "c" "header.h"` + `smp import-c` (zero `libclang`, `FFI001–004`); `@py_export`/`@torch_op` → `--target=wheel` (`DLManagedTensor` v0.8/v1.0 zero-copy + PEP 427 `cp39-abi3`).
+  - **Bundled C99/C11 FFI & Zero-Copy PyTorch/DLPack:** constants with `extern "c" "header.h";`, and `smp import-c` writes a whole header as Schrimp declarations, to read, not to call (zero `libclang`, `FFI001–004`); `@py_export`/`@torch_op` → `--target=wheel` (`DLManagedTensor` v0.8/v1.0 zero-copy + PEP 427 `cp39-abi3`).
   - `smp check <file.smp> [--json] [--outline] [--locked]` — NDJSON diagnostics in a few ms (measured on a busy desktop: 5 ms for a file of 22 lines, 14 ms for a kernel of 245 lines) + `MachineApplicable` spans.
   - `smp dev <file.smp> --hot` — `<10 ms` hot-reload preserving `@state`, for `init` and `tick` functions over 64-bit integers and `bool`; anything else is refused.
   - `smp fix <file.smp> [--apply-safe] [--json]` — Zero-token deterministic repair (`OWN003`, `@fix_inline`).
   - `smp query methods [--json]` — every method with its signature, as in section 2.
   - `smp query layout|graph|tokens|grammar|goals <file.smp> [--fn=f] [--solver=builtin|z3|both] [--ebnf --tag-dispatch --cursor=N]` — Compiler-as-oracle layout, capability graph, BPE token count, XGrammar 2 / `llguidance` grammar, and per-obligation SMT proof goals + counterexamples.
   - `smp test <file.smp> [--gpu] [--dst --seed=N --runs=K] [--update]` — Native test runner, multi-seed DST swarm, snapshot updater; `--gpu` asks the GPU driver whether it accepts the shaders (`schrimp-gpu`).
+  - `smp run <file.smp> [--release] [-- <arguments>]` — builds a program and starts it.
   - `smp verify <file.smp> [--gpu|--cpu] [--solver=builtin|z3|both] [--tv] [--no-cache] [--emit-dir=DIR] [--emit-bundle=DIR] [--fuzz]` — Parallel CPU `@verify(bounds, arith)`/`@total` + GPU `@verify(drf, uniform, bounds)` proof-gate + Mid-IR TV + Read-Trace Proof Cache v2 + `.smp.cert.json` bundles.
   - `smp lock <file.smp>` & `smp cache status|clean` — Cryptographic FIPS 180-4 SHA-256 `Schrimp.lock` (`LOCK001–004`) + hermetic `.schrimp-cache/v1/` CAS build & proof cache.
   - `smp build <file.smp> --target=<native|cdylib|wasm|py|wheel|wgsl|ptx|amdgpu|msl|msl4|wit|rust|rust-module> [-o <dir>] [--release] [--native-cpu] [--extern-c]` — Full multi-target compiler from one `.smp` source. An unknown option is an error. `llvm` and `mlir` are unfinished: they need `--experimental`, and their output does not do what the program says.
@@ -422,66 +457,55 @@ Not built, though earlier versions of this section said so: residency in types (
 
 ## 8. End-to-End `.SMP` Example (Compact Wire Mode vs. Human View)
 
-### Compact Wire Mode (What AI Agents Read & Write — ~195 tokens)
+A program that blends two images: a sealed interface, a kernel that is proved, files, and a test.
 
-```text
-mod video;use std::gpu{Buf,Dev,Gpu,View};
-sealed spec BlendSpec{gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0 @ref(blend_cpu)@prec(ulp<=1)}
-fn blend_cpu[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32){for i:Index[N] in 0..N{let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
-gpu fn blend[const N:usize](a:View[u8,[N]],b:View[u8,[N]],mut o:View[u8,[N]],t:f32)req t>=0.0&&t<=1.0{for i:Index[N] in tile::range(N){let av=a[i] as f32;let bv=b[i] as f32;o[i]=(av+(bv-av)*t) as u8}}
-pub fn render_frame[const N:usize](cap gpu:Gpu,move a:Buf[u8,Host,[N]],move b:Buf[u8,Host,[N]],t:f32)Buf[u8,Host,[N]]{gpu.graph(|g|{let da=g.up(move a);let db=g.up(move b);let mut dst=g.alloc[u8,[N]]();g.launch(blend,da.view(),db.view(),mut dst.view(),t);g.down(move dst)}).join()}
+### Compact Wire Mode (What AI Agents Read & Write)
+
+```schrimp
+mod blend;sealed spec Blend{pub fn blend(a:[]u8,b:[]u8,mut out:[]u8,t:u32) req t<=256&&a.len==b.len&&a.len==out.len}
+@verify(bounds,arith)pub fn blend(a:[]u8,b:[]u8,mut out:[]u8,t:u32) req t<=256&&a.len==b.len&&a.len==out.len{for i in 0..out.len{out[i]=((a[i] as u32*(256-t)+b[i] as u32*t+128)>>8) as u8}}
+fn main(cap fs:Fs,cap io:Io)void!str{let args=io.args();if args.len!=4{ret err("usage: blend <a> <b> <out> <0 to 256>")}let a=fs.read_bytes(args[0])?;let b=fs.read_bytes(args[1])?;let t:u32=args[3].parse().ok_or("the share is not a number")?;if t>256||a.len!=b.len{ret err("the images have different sizes, or the share is above 256")}let mut out=a.clone();blend(a,b,mut out,t);ret fs.write_bytes(args[2],out)}
+test half_of_each{let fs=dst_fs();fs.write_bytes("a",[0,100,255]).unwrap();fs.write_bytes("b",[100,100,0]).unwrap();dst_args(["a","b","out","128"]);assert(main(fs,dst_io()).is_ok());assert(fs.read_bytes("out").unwrap()==[50,100,128]);}
 ```
 
-### Same Code After `Schrimp fmt --human` (Zero Semantic Diff)
+### Same Code After `smp fmt --human` (Zero Semantic Diff)
 
-```rust
-mod video;
-use std::gpu { Buf, Dev, Gpu, View };
+```schrimp
+mod blend;
 
-sealed spec BlendSpec {
-  gpu fn blend[const N: usize](
-    a: View[u8, [N]],
-    b: View[u8, [N]],
-    mut o: View[u8, [N]],
-    t: f32,
-  ) req t >= 0.0 && t <= 1.0
-    @ref(blend_cpu)
-    @prec(ulp <= 1)
+sealed spec Blend {
+  pub fn blend(a: []u8, b: []u8, mut out: []u8, t: u32) req t <= 256 && a.len == b.len && a.len == out.len
 }
 
-fn blend_cpu[const N: usize](a: View[u8, [N]], b: View[u8, [N]], mut o: View[u8, [N]], t: f32) {
-  for i: Index[N] in 0..N {
-    let av = a[i] as f32;
-    let bv = b[i] as f32;
-    o[i] = (av + (bv - av) * t) as u8;
+@verify(bounds, arith)
+pub fn blend(a: []u8, b: []u8, mut out: []u8, t: u32) req t <= 256 && a.len == b.len && a.len == out.len {
+  for i in 0..out.len {
+    out[i] = ((a[i] as u32 * (256 - t) + b[i] as u32 * t + 128) >> 8) as u8;
   }
 }
 
-gpu fn blend[const N: usize](
-  a: View[u8, [N]],
-  b: View[u8, [N]],
-  mut o: View[u8, [N]],
-  t: f32,
-) req t >= 0.0 && t <= 1.0 {
-  for i: Index[N] in tile::range(N) {
-    let av = a[i] as f32;
-    let bv = b[i] as f32;
-    o[i] = (av + (bv - av) * t) as u8;
+fn main(cap fs: Fs, cap io: Io) void!str {
+  let args = io.args();
+  if args.len != 4 {
+    ret err("usage: blend <a> <b> <out> <0 to 256>");
   }
+  let a = fs.read_bytes(args[0])?;
+  let b = fs.read_bytes(args[1])?;
+  let t: u32 = args[3].parse().ok_or("the share is not a number")?;
+  if t > 256 || a.len != b.len {
+    ret err("the images have different sizes, or the share is above 256");
+  }
+  let mut out = a.clone();
+  blend(a, b, mut out, t);
+  ret fs.write_bytes(args[2], out);
 }
 
-pub fn render_frame[const N: usize](
-  cap gpu: Gpu,
-  move a: Buf[u8, Host, [N]],
-  move b: Buf[u8, Host, [N]],
-  t: f32,
-) Buf[u8, Host, [N]] {
-  gpu.graph(|g| {
-    let da = g.up(move a);
-    let db = g.up(move b);
-    let mut dst = g.alloc[u8, [N]]();
-    g.launch(blend, da.view(), db.view(), mut dst.view(), t);
-    g.down(move dst)
-  }).join()
+test half_of_each {
+  let fs = dst_fs();
+  fs.write_bytes("a", [0, 100, 255]).unwrap();
+  fs.write_bytes("b", [100, 100, 0]).unwrap();
+  dst_args(["a", "b", "out", "128"]);
+  assert(main(fs, dst_io()).is_ok());
+  assert(fs.read_bytes("out").unwrap() == [50, 100, 128]);
 }
 ```

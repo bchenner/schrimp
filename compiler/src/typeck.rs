@@ -18,6 +18,7 @@ use crate::array_lens::ARRAY_LENGTH;
 use crate::ast::*;
 use crate::ast_walk::place_root;
 use crate::builtins::{self, Operators, Place};
+use crate::capabilities::NOT_GIVEN;
 use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lane_sums::check_lanes;
@@ -46,6 +47,7 @@ pub const NO_ABILITY: &str = "TYP013";
 pub const NO_LOOP: &str = "TYP014";
 pub const LOOSE_ITERATOR: &str = "TYP015";
 pub const NOT_A_PLACE: &str = "TYP016";
+pub const LOST_ERROR: &str = "TYP017";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -505,7 +507,8 @@ struct World {
     /// Functions that are declared somewhere, but not as a Schrimp function in this program.
     loose_fns: HashSet<String>,
     /// A C header is imported: its functions are not in the program.
-    has_c: bool,
+    /// The functions and types of the C headers: only the constants of a header are items here.
+    of_c: HashSet<String>,
 }
 
 fn has_attr(attrs: &[Attr], name: &str) -> bool {
@@ -541,7 +544,7 @@ impl World {
             lemmas: HashSet::new(),
             diff_fns: HashSet::new(),
             loose_fns: HashSet::new(),
-            has_c: false,
+            of_c: HashSet::new(),
         };
         // A `declare` outline counts until the definition is there.
         for item in &prog.items {
@@ -587,7 +590,7 @@ impl World {
                 }
                 Item::Const(c) => drop(w.consts.insert(c.name.clone(), lower(&c.ty, &[], &w.names))),
                 Item::PluginInterface(p) => w.loose_fns.extend(p.sigs.iter().map(|s| s.name.clone())),
-                Item::ExternC { .. } => w.has_c = true,
+                Item::ExternC { others, .. } => w.of_c.extend(others.iter().cloned()),
                 Item::Declare(_) | Item::Spec(_) | Item::Test(_) => {}
             }
         }
@@ -595,7 +598,7 @@ impl World {
     }
 
     fn from_outside(&self, name: &str) -> bool {
-        self.names.open || self.has_c || self.names.outside.contains(name) || self.loose_fns.contains(name)
+        self.names.open || self.names.outside.contains(name) || self.loose_fns.contains(name)
     }
 }
 
@@ -764,8 +767,6 @@ struct Checker<'w> {
     loops: usize,
     /// The code after this point is not reached.
     diverged: bool,
-    /// A Rust function that may not return was called: do not say that a value is missing.
-    maybe_diverged: bool,
     reported: HashSet<(String, String)>,
 }
 
@@ -807,7 +808,6 @@ impl<'w> Checker<'w> {
             gpu: false,
             loops: 0,
             diverged: false,
-            maybe_diverged: false,
             reported: HashSet::new(),
         }
     }
@@ -1145,6 +1145,8 @@ impl<'w> Checker<'w> {
         // The exact name in a file that is imported from says more than one that looks like it.
         let is_item = matches!(code, UNDEFINED_VARIABLE | UNDEFINED_FUNCTION | UNDEFINED_TYPE);
         let import = w.files.how_to_import(span, name).filter(|_| is_item);
+        let of_c = (is_item && w.of_c.contains(name)).then(|| "it is in the C header, and only the constants of a header can be used".to_string());
+        let import = import.or(of_c);
         let near = closest(name, others.filter_map(|n| w.files.seen_from(span, n))).filter(|_| import.is_none());
         let label = match (&near, import.or(hint)) {
             (Some(n), _) => format!("did you mean `{}`?", n),
@@ -1414,9 +1416,7 @@ impl<'w> Checker<'w> {
             || ix.functions.contains_key(n)
             || ix.names.contains(n)
             || self.is_autodiff(n)
-            || matches!(n, "Some" | "Ok" | "Err" | "drop")
-            // Only the compiler may go past the `req` of a function.
-            || ["__smp", "SCHRIMP_", "SMP_"].iter().any(|p| n.starts_with(p)) && !n.starts_with("__smp_unchecked_");
+            || matches!(n, "Some" | "Ok" | "Err" | "drop");
         known.then_some(Ty::Unknown)
     }
 
@@ -1437,10 +1437,31 @@ impl<'w> Checker<'w> {
             return Some(format!("`{}` is a type: a value of it is `{} {{ .. }}`", n, n));
         }
         let vector = index().types.contains_key(n) && n.ends_with(|c: char| c.is_ascii_digit());
-        vector.then(|| format!("`{}` is a type: its functions are written `{}::splat(..)`", n, n))
+        if vector {
+            return Some(format!("`{}` is a type: its functions are written `{}::splat(..)`", n, n));
+        }
+        (runtime_type_args(n).is_some() && !self.w.names.open).then(|| match index().methods.get(n).and_then(|g| g.statics.first()) {
+            Some(f) => format!("`{}` is a type: a value of it is made with `{}::{}(..)`", n, n, f.name()),
+            None => format!("`{}` is a type", n),
+        })
+    }
+
+    /// `let f = Fs;`, `Fs {}`: that would be a way around the `cap` parameters.
+    fn makes_capability(&mut self, n: &str, span: Span) -> bool {
+        let is = builtins::CAPABILITIES.contains(&n)
+            && self.local(n).is_none()
+            && !(self.w.consts.contains_key(n) || self.w.fns.contains_key(n) || self.w.enums.contains_key(n) || self.w.structs.contains_key(n));
+        if is {
+            let hint = format!("take it as a parameter, `cap {}: {}`: `main` gets it from the system", n.to_lowercase(), n);
+            self.report(NOT_GIVEN, format!("a program cannot make a `{}`", n), span, hint);
+        }
+        is
     }
 
     fn variable(&mut self, n: &str, span: Span) -> Ty {
+        if self.makes_capability(n, span) {
+            return Ty::Unknown;
+        }
         if let Some(hint) = self.only_a_type(n) {
             self.undefined(UNDEFINED_VARIABLE, "variable `{}`", n, span, None, std::iter::empty(), Some(hint));
             return Ty::Unknown;
@@ -1625,9 +1646,6 @@ impl<'w> Checker<'w> {
 
     /// The end of a block without a value is reached.
     fn no_value(&mut self, b: &Block, want: Option<(&Ty, Site)>) -> Ty {
-        if self.maybe_diverged {
-            return Ty::Unknown;
-        }
         let Some((want, site)) = want else { return Ty::Unit };
         if self.fits(want, &Ty::Unit) {
             return Ty::Unit;
@@ -1796,7 +1814,13 @@ impl<'w> Checker<'w> {
                 }
                 self.diverged = true;
             }
-            Stmt::Expr(e) => drop(self.infer(e)),
+            Stmt::Expr(e) => {
+                let t = self.infer(e);
+                if let Ty::Result(..) = self.shallow(&t) {
+                    let hint = "hand it on with `?`, look at it with `match`, or write `let _ = ..;` if it does not matter";
+                    self.report(LOST_ERROR, format!("nobody looks at this `{}`: an error in it would be lost", self.deep(&t)), e.span, hint);
+                }
+            }
         }
     }
 
@@ -2904,7 +2928,13 @@ impl<'w> Checker<'w> {
     /// `Foo::bar` where `Foo` is not a type. In lower case it looks like the name of a file.
     fn path_root(&mut self, segs: &[String], span: Span) {
         let [name, .., last] = segs else { return };
-        if is_known_type(name, &self.tps, &self.w.names) || self.w.from_outside(name) || matches!(name.as_str(), "std" | "core" | "alloc") {
+        if matches!(name.as_str(), "std" | "core" | "alloc" | "crate" | "super" | "self") {
+            // Files, the network and other programs would be a call away, past every `cap` parameter.
+            let hint = "of Rust's own library a program has only `std::mem::swap`, `replace` and `take`";
+            self.report(NOT_GIVEN, format!("`{}` is not part of Schrimp", segs.join("::")), span, hint);
+            return;
+        }
+        if is_known_type(name, &self.tps, &self.w.names) || self.w.from_outside(name) {
             return;
         }
         if name.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -2981,13 +3011,9 @@ impl<'w> Checker<'w> {
             }
         }
         self.infer_args(args);
-        let std = matches!(segs[0].as_str(), "std" | "core" | "alloc");
-        if std && matches!(segs[segs.len() - 1].as_str(), "exit" | "abort" | "panic_any") {
-            self.diverged = true;
-            return Ty::Never;
+        if !matches!(segs, [a, b, c] if a == "std" && b == "mem" && matches!(c.as_str(), "swap" | "replace" | "take")) {
+            self.path_root(segs, path_span);
         }
-        self.maybe_diverged |= std;
-        self.path_root(segs, path_span);
         Ty::Unknown
     }
 
@@ -3091,6 +3117,9 @@ impl<'w> Checker<'w> {
                 if name == "rev" && !ends_of_chain(receiver).0 {
                     let msg = "`rev()` cannot find the end of this chain".to_string();
                     self.report(LOOSE_ITERATOR, msg, span, "write `rev()` right after `iter()` and the like, before the steps that count or leave out; `split(..)` only goes forward");
+                }
+                if seen == Ty::Str && matches!(receiver.kind, ExprKind::SliceIndex { .. }) && builtins::self_use("str", name) == builtins::SelfUse::Change {
+                    self.changes(receiver, false);
                 }
                 let mut sizes = Vec::new();
                 let map = self.receiver_map(&t, &groups, &mut sizes);
@@ -3255,6 +3284,10 @@ impl<'w> Checker<'w> {
                     }
                     base
                 }
+                ExprKind::SliceIndex { base, .. } if self.type_of(base) == Ty::Str => {
+                    let label = "`s[a..b]` is a text of its own: make a new one, as in `s = s[..a] + new + s[b..];`";
+                    return self.report(NOT_A_PLACE, "a part of a text cannot be changed".to_string(), at.span, label);
+                }
                 ExprKind::SliceIndex { .. } if assigned && outermost => {
                     return self.report(NOT_A_PLACE, "a part of a list cannot be assigned".to_string(), at.span, "write `xs[a..b].copy_from_slice(ys)` or `xs[a..b].fill(x)`");
                 }
@@ -3334,14 +3367,23 @@ impl<'w> Checker<'w> {
 
     fn slice(&mut self, base: &Expr, args: &[SliceArg], span: Span) -> Ty {
         let t = self.infer(base);
-        for x in slice_arg_exprs(args) {
-            self.index_value(x, "isize");
-        }
         let seen = self.seen(&t);
+        // A negative end counts from the back of a list. A text has no such ends.
+        let as_type = if seen == Ty::Str { "usize" } else { "isize" };
+        for x in slice_arg_exprs(args) {
+            self.index_value(x, as_type);
+        }
+        let seen = self.seen(&seen);
         let view = |n: &str, t: &Ty| Ty::Named(n.to_string(), vec![t.clone()]);
         match (&seen, args) {
             // Without a step it is a slice itself: codegen writes `__smp_part`.
             (Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _), [SliceArg::Range { step: None, .. }]) => Ty::Slice(t.clone()),
+            // A text of its own: codegen writes `__smp_text`.
+            (Ty::Str, [SliceArg::Range { step: None, .. }]) => Ty::Str,
+            (Ty::Str, _) => {
+                self.report(BAD_OPERAND, "a part of a text is `s[a..b]`, without a step".to_string(), span, "`s.as_bytes()` gives its bytes as a slice, which can have one");
+                Ty::Unknown
+            }
             (Ty::Vec(t) | Ty::Slice(t) | Ty::Array(t, _), [SliceArg::Range { .. }]) => {
                 self.need(span, t, Can::Copy, "in a slice with a step");
                 view("StridedView1", t)
@@ -3353,7 +3395,7 @@ impl<'w> Checker<'w> {
                 (_, SliceArg::Range { .. }) => seen,
                 _ => Ty::Unknown,
             },
-            (t, _) if is_number(t) || self.is_user_type(t) || self.is_param(t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Str | Ty::Option(_) | Ty::Result(..)) => {
+            (t, _) if is_number(t) || self.is_user_type(t) || self.is_param(t) || matches!(t, Ty::Unit | Ty::Bool | Ty::Option(_) | Ty::Result(..)) => {
                 self.report(BAD_OPERAND, format!("cannot slice `{}`", self.deep(t)), span, "only a slice or a `Vec` has elements");
                 Ty::Unknown
             }
@@ -3382,9 +3424,12 @@ impl<'w> Checker<'w> {
                 if let Some(r) = rest {
                     self.infer(r);
                 }
-                if !is_known_type(name, &self.tps, &w.names) && !w.from_outside(name) {
+                if self.makes_capability(name, span) {
+                } else if !is_known_type(name, &self.tps, &w.names) && !w.from_outside(name) {
                     let at = Span::new(span.start, span.start + name.len());
                     self.undefined_type(name, span, Some(at));
+                } else if let Some(hint) = self.only_a_type(name) {
+                    self.report(MISSING_FIELD, format!("a `{}` cannot be written field by field", name), span, hint);
                 }
                 return Ty::Unknown;
             }
@@ -4084,7 +4129,7 @@ pub fn h36(s: str, b: []u8) u32? {
             (Can::Key, "Ord"),
             (Can::Item, "Copy"),
         ];
-        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
+        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\nconst fn __smp_in_test() -> bool {{ false }}\nconst fn __smp_is_program() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
         for (i, (_, bound)) in traits.iter().enumerate() {
             code.push_str(&format!("\nfn __can{}<T: {}>() {{}}", i, bound));
         }

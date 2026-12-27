@@ -1,0 +1,38 @@
+mod entries;
+
+// Loops over text, parts of a text, and jobs that use both: `entries <key=value>..`.
+struct Entry { key: str, value: str }
+
+fn entry(line: str) Entry!str {
+  let at = line.find("=").ok_or("no `=` in " + line)?;
+  ret ok(Entry { key: line[..at].trim(), value: line[at + 1..].trim() });
+}
+
+// A job may use what lives longer than its scope. One that may outlive the function gets a value of its own.
+fn sizes(all: []Entry, cap io: Io, cap cpu: CpuPool) usize {
+  let values = cpu_scope(cpu, |s| {
+    let mut n: usize = 0;
+    for e in all { let job = s.spawn(|| e.value.len); n += job.join(); }
+    n
+  });
+  let mut keys: usize = 0;
+  for e in all { let own = copy(e.key); let job = io.spawn(|| own.len + own[..1].len); keys += io.join(move job); }
+  ret 100 * keys + values;
+}
+
+fn main(cap io: Io, cap cpu: CpuPool) void!str {
+  let mut all: Vec[Entry] = vec_new();
+  for a in io.args() { all.push(entry(a)?); }
+  for e in all { println(e.key); println(e.value[..2]); print(e.key == "b"); io.println(" " + e.value[1..]); }
+  println(sizes(all, io, cpu));
+  ret ok();
+}
+
+test reads_entries {
+  let mut seen = "";
+  for line in ["a=1", " b = two=2 ", "c"] {
+    match entry(line) { Ok(e) => { seen += e.key + ":" + e.value + ";"; } Err(why) => { seen += why; } }
+  }
+  assert(seen == "a:1;b:two=2;no `=` in c");
+  assert(sizes([Entry { key: "ab", value: "cde" }, Entry { key: "x", value: "" }], dst_io(), dst_cpu()) == 503);
+}

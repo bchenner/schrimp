@@ -54,6 +54,11 @@ impl Facts {
         self.ownership.ref_arms.get(function).is_some_and(|s| s.contains(&(arm.start, arm.end)))
     }
 
+    /// A loop only looks at this element of its list.
+    pub fn is_lent_item(&self, function: &str, element: Span) -> bool {
+        self.ownership.lent_items.get(function).is_some_and(|s| s.contains(&(element.start, element.end)))
+    }
+
     /// The closure takes what it uses, because it outlives the statement or the function.
     pub fn closure_takes(&self, function: &str, closure: Span) -> bool {
         self.ownership.taking.get(function).is_some_and(|s| s.contains(&(closure.start, closure.end)))
@@ -88,8 +93,8 @@ struct Types<'a> {
     /// The structs and enums of the program.
     own: &'a HashSet<String>,
     fields: &'a HashMap<String, Vec<FieldDecl>>,
-    /// Where a `Vec` is lent as a slice.
-    lent: Option<&'a HashSet<(usize, usize)>>,
+    /// Where a `Vec` is lent as a slice, and the elements that a loop only looks at.
+    lent: [Option<&'a HashSet<(usize, usize)>>; 2],
 }
 
 /// `let` without a type gets the one the type checker found, if that is a number or made of plain values.
@@ -126,7 +131,7 @@ pub fn with_number_types(prog: &Program) -> (Program, Facts) {
             if complete {
                 all_known.insert(name.clone());
             }
-            Types { of, complete, own: &own, fields: &fields, lent: info.as_slices.get(&name) }.block(body);
+            Types { of, complete, own: &own, fields: &fields, lent: [info.as_slices.get(&name), ownership.lent_items.get(&name)] }.block(body);
         }
     }
     (prog, Facts { types: info, ownership, consts, copy_types, complete: all_known, short_loops: HashSet::new(), alone: HashSet::new() })
@@ -242,7 +247,7 @@ impl Types<'_> {
             Ty::Named(n, args) => !args.is_empty() || simd_type(n).is_some(),
             _ => false,
         };
-        let is_lent = self.lent.is_some_and(|l| l.contains(&(e.span.start, e.span.end)));
+        let is_lent = self.lent.iter().flatten().any(|l| l.contains(&(e.span.start, e.span.end)));
         if !has_parts || parts_look_the_same || is_lent || may_be_name(e) || !self.is_plain(ty) {
             return None;
         }

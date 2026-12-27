@@ -37,6 +37,27 @@ fn is_open(e: &Expr) -> bool {
     matches!(e.kind, IfExpr { .. } | Match { .. } | Closure { .. } | Block(_) | Supervise { .. } | Comptime(_))
 }
 
+fn ends_open(e: &Expr) -> bool {
+    is_open(e) || matches!(&e.kind, ExprKind::Binary(_, _, last) if ends_open(last))
+}
+
+/// Whether `a of b op c` (`first`) or `a op b of c` needs no brackets around the part with `of`. Leaving them out
+/// must not change how it is read, by the compiler and by somebody who does not know the whole order of the
+/// operators: `&`, `|`, `^`, shifts, and `&&` beside `||` keep theirs.
+fn joins(of: BinOp, op: BinOp, first: bool) -> bool {
+    use BinOp::*;
+    let counts = |o| matches!(o, Add | Sub | Mul | Div | Mod);
+    let compares = |o| matches!(o, Eq | Ne | Lt | Le | Gt | Ge);
+    if of == op {
+        return first && !compares(op) && !op.is_shift();
+    }
+    match op {
+        And | Or => compares(of),
+        _ if compares(op) => counts(of),
+        _ => counts(op) && counts(of) && (of.binds() > op.binds() || first && of.binds() == op.binds()),
+    }
+}
+
 fn is_word(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
@@ -865,11 +886,11 @@ impl Formatter<'_> {
                 self.in_brackets(is_open(inner) || matches!(inner.kind, ExprKind::Binary(..) | ExprKind::Cast(..)), inner);
             }
             ExprKind::Binary(op, l, r) => {
-                self.in_brackets(is_open(l) || matches!(l.kind, ExprKind::Binary(..)), l);
+                self.in_brackets(ends_open(l) || matches!(l.kind, ExprKind::Binary(of, ..) if !joins(of, *op, true)), l);
                 self.sp();
                 self.out.push_str(op.as_str());
                 self.sp();
-                self.in_brackets(matches!(r.kind, ExprKind::Binary(..)), r);
+                self.in_brackets(matches!(r.kind, ExprKind::Binary(of, ..) if !joins(of, *op, false)), r);
             }
             ExprKind::Cast(inner, ty) => {
                 self.in_brackets(is_open(inner) || matches!(inner.kind, ExprKind::Binary(..)), inner);

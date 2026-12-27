@@ -26,7 +26,10 @@ function parseType(s) {
       s = s.slice(1);
     }
   }
-  if (s[0] === '?') return [{ n: 'Option', a: [t] }, s.slice(1)];
+  if (s[0] === '?') {
+    t = { n: 'Option', a: [t] };
+    s = s.slice(1);
+  }
   if (s[0] === '!') {
     const [err, rest] = parseType(s.slice(1));
     return [{ n: 'Result', a: [t, err] }, rest];
@@ -149,7 +152,7 @@ export function methodCalls(table, R) {
         this.params.push(`mut x: ${show(t)}`);
         return R.pick(['x', 'x', 'x[0..2]', 'x[1..][..1]']);
       }
-      if (['Clock', 'Rng', 'Io'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
+      if (['Clock', 'Rng', 'Io', 'Fs', 'Env'].includes(t.n)) this.params.push(`cap x: ${t.n}`);
       else if (t.n === 'ViewMut') {
         this.params.push(`mut x0: []${show(t.a[0])}`);
         this.before.push('let mut x = view_mut(x0);');

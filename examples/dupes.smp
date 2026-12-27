@@ -1,0 +1,290 @@
+mod dupes;
+
+// Finds files with the same content, a whole program: files, folders, arguments, questions, a report, an exit code.
+//
+//   smp build examples/dupes.smp --release -o out
+//   dupes <folder>.. [--min=<bytes>] [--report=<file>]
+
+// SHA-256 (FIPS 180-4).
+const FIRST: [u32; 8] = [
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+const ROUNDS: []u32 = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+// Adds whole blocks of 64 bytes to the hash.
+fn add_blocks(mut h: [u32; 8], data: []u8) {
+  let mut w: [u32; 64] = [0; 64];
+  for block in 0..data.len / 64 {
+    for i in 0..16 { w[i] = u32::from_be_bytes(data[block * 64 + i * 4..block * 64 + i * 4 + 4]); }
+    for i in 16..64 {
+      let a = w[i - 15];
+      let b = w[i - 2];
+      let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+      let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+      w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+    }
+    let mut v = h;
+    for i in 0..64 {
+      let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+      let choice = (v[4] & v[5]) ^ (!v[4] & v[6]);
+      let t1 = v[7].wrapping_add(s1).wrapping_add(choice).wrapping_add(ROUNDS[i]).wrapping_add(w[i]);
+      let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+      let most = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+      v = [t1.wrapping_add(s0).wrapping_add(most), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+    }
+    for i in 0..8 { h[i] = h[i].wrapping_add(v[i]); }
+  }
+}
+
+const PART: usize = 1048576;
+
+// The hash of a file, read in parts: it may be larger than the memory.
+fn hash_of(cap fs: Fs, path: str) [u32; 8]!str {
+  let mut h = FIRST;
+  let mut size: u64 = 0;
+  while true {
+    let mut part = fs.read_part(path, size, PART)?;
+    size += part.len as u64;
+    let last = part.len < PART;
+    if last {
+      part.push(128);
+      while part.len % 64 != 56 { part.push(0); }
+      let bits = (size * 8).to_be_bytes();
+      part.extend_from_slice(bits);
+    }
+    add_blocks(mut h, part);
+    if last { break; }
+  }
+  ret ok(h);
+}
+
+struct Options { folders: Vec[str], min: u64, report: str }
+
+fn options(args: []str) Options!str {
+  let mut o = Options { folders: [], min: 1, report: "" };
+  for a in args {
+    if a.starts_with("--min=") {
+      let n = a.strip_prefix("--min=").unwrap_or("");
+      o.min = n.parse().ok_or("not a number of bytes: " + n)?;
+    } else if a.starts_with("--report=") {
+      o.report = a.strip_prefix("--report=").unwrap_or("");
+    } else if a.starts_with("-") {
+      ret err("unknown option " + a + "\nusage: dupes <folder>.. [--min=<bytes>] [--report=<file>]");
+    } else {
+      o.folders.push(copy(a));
+    }
+  }
+  ret ok(o);
+}
+
+struct File { path: str, size: u64 }
+struct Found { files: Vec[File], folders: DetMap[str, bool], problems: usize }
+
+// `./photos/` and `photos` are one folder.
+fn plain(folder: str) str {
+  let mut end = folder.len;
+  while end > 1 && folder[..end].ends_with("/") { end -= 1; }
+  ret folder[if folder.starts_with("./") && end > 2 { 2 } else { 0 }..end];
+}
+
+// Goes through folders without a call for each: a list holds what is still to do. Links are left out, one could lead back.
+// A folder that was given twice, or is inside of another one, counts once: a file is not a copy of itself.
+fn walk(cap fs: Fs, cap io: Io, folder: str, min: u64, mut found: Found) {
+  let mut todo: Vec[str] = [plain(folder)];
+  while todo.len > 0 {
+    let at = todo.pop().unwrap();
+    if found.folders.contains_key(at) { cont; }
+    found.folders.insert(copy(at), true);
+    match fs.list(at) {
+      Err(e) => {
+        io.eprintln(e);
+        found.problems += 1;
+      }
+      Ok(names) => {
+        for name in names {
+          let path = at + "/" + name;
+          if fs.is_link(path) { cont; }
+          if fs.is_dir(path) { todo.push(path); cont; }
+          match fs.size(path) {
+            Ok(size) => { if size >= min { found.files.push(File { path: path, size: size }); } }
+            Err(e) => { io.eprintln(e); found.problems += 1; }
+          }
+        }
+      }
+    }
+  }
+}
+
+struct Group { size: u64, paths: Vec[str] }
+
+fn wasted(g: Group) u64 { ret g.size * (g.paths.len as u64 - 1); }
+
+// Files of one size are read and compared by their hash.
+fn groups(cap fs: Fs, cap io: Io, mut found: Found) Vec[Group] {
+  let mut out: Vec[Group] = vec_new();
+  found.files.sort_by_key(|f| f.size);
+  let mut i: usize = 0;
+  while i < found.files.len {
+    let size = found.files[i].size;
+    let mut end = i + 1;
+    while end < found.files.len && found.files[end].size == size { end += 1; }
+    let first = out.len;
+    let mut hashes: Vec[[u32; 8]] = vec_new();
+    if end - i > 1 {
+      for k in i..end {
+        match hash_of(fs, found.files[k].path) {
+          Err(e) => { io.eprintln(e); found.problems += 1; }
+          Ok(h) => {
+            let same = hashes.iter().position(|x| x == h);
+            match same {
+              Some(at) => out[first + at].paths.push(copy(found.files[k].path)),
+              None => { hashes.push(h); out.push(Group { size: size, paths: [copy(found.files[k].path)] }); }
+            }
+          }
+        }
+      }
+    }
+    i = end;
+  }
+  out.retain(|g| g.paths.len > 1);
+  out.sort_by_key(|g| u64::MAX - wasted(g));
+  ret out;
+}
+
+fn readable(bytes: u64) str {
+  let units = ["KB", "MB", "GB", "TB"];
+  if bytes < 1000 { ret bytes.to_string() + " bytes"; }
+  let mut n = bytes / 100;
+  let mut unit: usize = 0;
+  while n >= 10000 && unit + 1 < units.len { n /= 1000; unit += 1; }
+  ret (n / 10).to_string() + "." + (n % 10).to_string() + " " + units[unit];
+}
+
+fn count(n: usize, what: str) str { ret n.to_string() + " " + what + if n == 1 { "" } else { "s" }; }
+
+fn report(all: []Group, files: usize) str {
+  let mut out = "";
+  let mut waste: u64 = 0;
+  for g in all {
+    waste += wasted(g);
+    out += g.paths.len.to_string() + " files of " + readable(g.size) + " are the same:\n";
+    for path in g.paths { out += "  " + path + "\n"; }
+  }
+  out += count(files, "file") + ", " + count(all.len, "group") + " of equal ones, " + readable(waste) + " could be free\n";
+  ret out;
+}
+
+// The exit code is 2 if something could not be read.
+fn main(cap fs: Fs, cap io: Io) i32!str {
+  let mut o = options(io.args())?;
+  if o.folders.is_empty() {
+    io.print("Which folder? ");
+    let line = io.read_line()?.unwrap_or("");
+    if line.trim().is_empty() { ret err("no folder"); }
+    o.folders.push(line.trim());
+  }
+  let mut found = Found { files: [], folders: DetMap::new(), problems: 0 };
+  for folder in o.folders {
+    if !fs.is_dir(folder) { ret err("no such folder: " + folder); }
+    walk(fs, io, folder, o.min, mut found);
+  }
+  let files = found.files.len;
+  let all = groups(fs, io, mut found);
+  let text = report(all, files);
+  if o.report.is_empty() {
+    io.print(text);
+  } else {
+    fs.write_text(o.report, text)?;
+    io.println("written to " + o.report);
+  }
+  ret ok(if found.problems > 0 { 2 } else { 0 });
+}
+
+fn hex(h: [u32; 8]) str {
+  let digits = "0123456789abcdef".into_bytes();
+  let mut out: Vec[u8] = vec_new();
+  for word in h { for k in 0..8 { out.push(digits[((word >> (28 - k * 4)) & 15) as usize]); } }
+  ret String::from_utf8(out).unwrap();
+}
+
+test hashes_as_the_standard_says {
+  let fs = dst_fs();
+  fs.write_text("empty", "").unwrap();
+  fs.write_text("abc", "abc").unwrap();
+  fs.write_text("long", "a".repeat(1000000)).unwrap();
+  assert(hex(hash_of(fs, "empty").unwrap()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  assert(hex(hash_of(fs, "abc").unwrap()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert(hex(hash_of(fs, "long").unwrap()) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+  // More than one part, and one that ends exactly with a part.
+  fs.write_bytes("two", vec_filled(97 as u8, 1048576)).unwrap();
+  assert(hex(hash_of(fs, "two").unwrap()) == "9bc1b2a288b26af7257a36277ae3816a7d4f16e89c1e7e77d0a5c48bad62b360");
+}
+
+test finds_equal_files_in_folders {
+  let fs = dst_fs();
+  fs.make_dir("photos/2024/may").unwrap();
+  fs.make_dir("photos/empty").unwrap();
+  fs.write_text("photos/a.jpg", "same picture").unwrap();
+  fs.write_text("photos/2024/b.jpg", "same picture").unwrap();
+  fs.write_text("photos/2024/may/c.jpg", "same picture").unwrap();
+  fs.write_text("photos/2024/other.jpg", "OTHER pictur").unwrap();
+  fs.write_text("photos/x", "xx").unwrap();
+  fs.write_text("photos/y", "xx").unwrap();
+  fs.write_text("photos/z", "").unwrap();
+  dst_args(["photos"]);
+  assert(main(fs, dst_io()) == ok(0));
+  assert(dst_output() == "3 files of 12 bytes are the same:\n  photos/a.jpg\n  photos/2024/b.jpg\n  photos/2024/may/c.jpg\n2 files of 2 bytes are the same:\n  photos/x\n  photos/y\n6 files, 2 groups of equal ones, 26 bytes could be free\n");
+}
+
+test counts_a_folder_once {
+  let fs = dst_fs();
+  fs.make_dir("a/b").unwrap();
+  fs.write_text("a/b/x", "same").unwrap();
+  fs.write_text("a/y", "same").unwrap();
+  dst_args(["a/b", "a", "./a/", "a/b//"]);
+  assert(main(fs, dst_io()) == ok(0));
+  assert(dst_output() == "2 files of 4 bytes are the same:\n  a/b/x\n  a/y\n2 files, 1 group of equal ones, 4 bytes could be free\n");
+  assert(plain("/") == "/");
+  assert(plain("./") == ".");
+}
+
+test asks_for_the_folder_and_writes_a_report {
+  let fs = dst_fs();
+  fs.make_dir("d").unwrap();
+  fs.write_text("d/1", "one").unwrap();
+  dst_args(["--report=out.txt", "--min=3"]);
+  dst_input("d\r\n");
+  assert(main(fs, dst_io()) == ok(0));
+  assert(dst_output() == "Which folder? written to out.txt\n");
+  assert(fs.read_text("out.txt") == ok("1 file, 0 groups of equal ones, 0 bytes could be free\n"));
+}
+
+test says_what_is_wrong {
+  let fs = dst_fs();
+  dst_args(["nowhere"]);
+  assert(main(fs, dst_io()) == err("no such folder: nowhere"));
+  dst_args(["--min=many", "."]);
+  assert(main(fs, dst_io()) == err("not a number of bytes: many"));
+  dst_args(["--report=r", "."]);
+  dst_disk_room(10);
+  assert(main(fs, dst_io()) == err("the disk is full: r"));
+  dst_args([]);
+  dst_input("");
+  assert(main(fs, dst_io()) == err("no folder"));
+}
+
+test shows_sizes {
+  assert(readable(999) == "999 bytes");
+  assert(readable(1000) == "1.0 KB");
+  assert(readable(1250000) == "1.2 MB");
+  assert(readable(5000000000000000) == "5000.0 TB");
+}

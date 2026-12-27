@@ -1,4 +1,4 @@
-//! reject CMP005 x7
+//! reject CMP005 x9
 //! reject CMP001 x6
 //! reject CMP003 x1
 //! reject CMP006 x2
@@ -16,6 +16,8 @@ const NEGATIVE: i8 = comptime { let x: i8 = -128; -x };
 const REMAINDER: i64 = comptime { let mut x: i64 = 5; x %= 0; x };
 const OUTSIDE: i64 = comptime { let t = [1, 2]; t[2] };
 const OUTSIDE_FIELD: i64 = comptime { let mut t = [P { x: 1 }]; t[1].x = 2; t[0].x };
+const TEXT_TOO_SHORT: str = "abc"[2..9];
+const IN_A_LETTER: usize = comptime { let s = "hé"; s[2..].len };
 
 // The result of these is not known, or not the same on every platform.
 const CALL: i64 = runs_later(1);

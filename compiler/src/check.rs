@@ -8,8 +8,10 @@ use crate::codegen_wgsl::{constants_in, name_is_in_the_way, wgsl_const};
 use crate::kernel_ir::{NOT_FOR_GPU, is_wgsl_name, lower_kernels};
 use crate::manifest::SchrimpManifest;
 use crate::span::{Applicability, Diagnostic, Severity, Span, json_str};
+use crate::capabilities::check_capabilities;
 use crate::declarations::check_declarations;
-use crate::ownership::check_ownership;
+use crate::ownership::{check_ownership, item_reads};
+use crate::parser::is_loop_item;
 use crate::typeck::check_types;
 use crate::verify_gpu::verify_gpu_program;
 
@@ -31,6 +33,7 @@ struct BindingInfo {
     moved_at: Option<Span>,
     decl_span: Span,
     insert_mut_at: Option<usize>,
+    is_loop_item: bool,
     ty: Option<TypeExpr>,
 }
 
@@ -69,6 +72,7 @@ pub fn check_program_with_options(
     }
 
     check_declarations(prog, &mut diags);
+    check_capabilities(prog, &mut diags);
     check_copy_types(prog, &mut diags);
     check_gpu_constants(prog, &mut diags);
     check_target_attrs(prog, &mut diags);
@@ -637,11 +641,7 @@ pub fn check_program_with_options(
         } else if let Item::Test(t) = item {
             let mut env: HashMap<String, BindingInfo> = HashMap::new();
             let mut test_caps = HashSet::new();
-            test_caps.insert("Clock".to_string());
-            test_caps.insert("Rng".to_string());
-            test_caps.insert("Io".to_string());
-            test_caps.insert("Gpu".to_string());
-            test_caps.insert("CpuPool".to_string());
+            test_caps.extend(crate::builtins::CAPABILITIES.iter().filter(|c| **c != "Net").map(|c| c.to_string()));
             check_block(&t.body, false, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
         }
     }
@@ -991,6 +991,7 @@ fn check_fn(
                 moved_at: None,
                 decl_span: p.span,
                 insert_mut_at: None,
+                is_loop_item: false,
                 ty: Some(p.ty.clone()),
             },
         );
@@ -1120,7 +1121,9 @@ fn check_block_with_ghost(
                         linear_type: lin_ty,
                         moved_at: None,
                         decl_span: *span,
-                        insert_mut_at: if *is_mut { None } else { Some(name_span.start) },
+                        // Nothing goes between the `for` and the `x` of `for x in xs`.
+                        insert_mut_at: if *is_mut || is_loop_item(value) { None } else { Some(name_span.start) },
+                        is_loop_item: is_loop_item(value),
                         ty: ty.clone(),
                     },
                 );
@@ -1170,7 +1173,7 @@ fn check_block_with_ghost(
                                 "OWN003",
                                 format!("cannot mutate immutable binding `{}`", root),
                                 *span,
-                                "declare as `mut` to allow exclusive mutation",
+                                if info.is_loop_item { item_reads(&root) } else { "declare as `mut` to allow exclusive mutation".to_string() },
                             )
                             .with_secondary(info.decl_span, "declared immutable here");
                             if let Some(pos) = info.insert_mut_at {
@@ -1304,6 +1307,7 @@ fn check_block_with_ghost(
                         moved_at: None,
                         decl_span: *span,
                         insert_mut_at: None,
+                        is_loop_item: false,
                         ty: Some(TypeExpr::Named("usize".to_string(), vec![])),
                     },
                 );
@@ -2007,6 +2011,7 @@ fn check_expr_with_ghost(
                         moved_at: None,
                         decl_span: expr.span,
                         insert_mut_at: None,
+                        is_loop_item: false,
                         ty: None,
                     },
                 );

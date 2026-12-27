@@ -46,6 +46,8 @@ pub enum Item {
     Declare(DeclareItem),
     ExternC {
         header: String,
+        /// The functions and types of the header. Its constants become items of the file.
+        others: Vec<String>,
         span: Span,
     },
 }
@@ -325,7 +327,9 @@ impl TypeExpr {
             TypeExpr::Array(inner, n) => format!("[{}; {}]", inner.format(), n.format()),
             // `[]T?` is a slice of options, and `T??` cannot be read back.
             TypeExpr::Option(inner) if !inner.takes_a_sign() => format!("Option[{}]", inner.format()),
-            TypeExpr::Result(ok, err) if !ok.takes_a_sign() => format!("Result[{},{}]", ok.format(), err.format()),
+            TypeExpr::Result(ok, err) if !ok.takes_a_sign() && !matches!(&**ok, TypeExpr::Option(of) if of.takes_a_sign()) => {
+                format!("Result[{},{}]", ok.format(), err.format())
+            }
             TypeExpr::Option(inner) => format!("{}?", inner.format()),
             TypeExpr::Result(ok, err) => format!("{}!{}", ok.format(), err.format()),
             TypeExpr::Named(name, args) => {
@@ -474,6 +478,22 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// How tightly it binds, the tightest most. Equal ones go from left to right.
+    pub fn binds(self) -> u8 {
+        match self {
+            BinOp::Or => 1,
+            BinOp::And => 3,
+            BinOp::BitOr => 5,
+            BinOp::BitXor => 7,
+            BinOp::BitAnd => 9,
+            BinOp::Eq | BinOp::Ne => 11,
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 13,
+            BinOp::Shl | BinOp::Shr => 15,
+            BinOp::Add | BinOp::Sub => 17,
+            BinOp::Mul | BinOp::Div | BinOp::Mod => 19,
+        }
+    }
+
     pub fn is_shift(self) -> bool {
         matches!(self, BinOp::Shl | BinOp::Shr)
     }

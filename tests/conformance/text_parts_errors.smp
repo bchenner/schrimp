@@ -1,0 +1,22 @@
+mod text_parts_errors;
+// A part of a text is not a place, and it has no steps.
+
+fn grows(mut s: str) { s += "a"; }
+
+pub fn one_byte(s: str) str { ret s[0]; } //! TYP002 `s.as_bytes()[i]` is one byte of a text
+pub fn a_step(s: str) str { ret s[0..4:2]; } //! TYP002 `s.as_bytes()` gives its bytes
+pub fn from_the_back(s: str) str { ret s[-2..]; } //! TYP006 -2
+pub fn assigned(mut s: str) { s[0..2] = "x"; } //! TYP016 `s = s[..a] + new + s[b..];`
+pub fn lent_as_mut(mut s: str) { grows(mut s[0..2]); } //! TYP016 a part of a text cannot be changed
+pub fn changed(mut s: str) { s[0..2].push_str("x"); } //! TYP016 `s[a..b]` is a text of its own
+pub fn other_type(s: str) usize { ret s[0..2]; } //! TYP001 found `str`
+pub fn an_index_of_text(s: str) str { ret s["a"..]; } //! TYP002 an index must be an integer
+pub fn after_it_moved(move s: str) usize { let t = s; ret t.len + s[1..].len; } //! OWN002 `s`
+
+// Nothing proves that the bytes are there.
+@verify(bounds)
+pub fn not_proved(s: str) str { ret s[1..]; } //! BND001 take the part in a function without `@verify(bounds)`
+@verify(bounds)
+pub fn not_proved_of_a_result(s: str, b: usize) str { ret s.trim()[..b]; } //! BND001 nothing proves that a text has these bytes
+
+pub fn fine(s: str, a: usize) str { let mut t = s[a..]; grows(mut t); ret t; }

@@ -1,0 +1,4 @@
+mod use_of_std;
+use std::fs::{read_to_string}; //! MOD002 leave the line out
+use core::*; //! IMP001 wildcard
+fn f() bool { ret true; }
