@@ -2282,6 +2282,7 @@ impl<T: SmpInspect> SmpInspect for [T] {
         format!("[{}]", parts.join(", "))
     }
 }
+impl<T: SmpInspect, const N: usize> SmpInspect for [T; N] { fn smp_inspect(&self) -> String { self[..].smp_inspect() } }
 impl<T: SmpInspect> SmpInspect for Option<T> {
     fn smp_inspect(&self) -> String { match self { Some(v) => format!("Some({})", v.smp_inspect()), None => "None".to_string() } }
 }

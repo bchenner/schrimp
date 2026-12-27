@@ -1072,6 +1072,11 @@ impl RustGen {
         }
         let head = impl_for("SmpWriteJson", &s.name, &s.type_params);
         self.json_writers.push_str(&format!("{head} {{ fn __smp_write_json(&self, __o: &mut String) {{ __o.push('{{'); {write}__o.push('}}'); }} }}\n"));
+        if self.structs_with_len_field.contains(&s.name) {
+            self.names.struct_len_vars.insert("__v".to_string());
+        } else {
+            self.names.struct_len_vars.remove("__v");
+        }
         let tests: String = json_inv(s, "__v")
             .unwrap_or_default()
             .iter()

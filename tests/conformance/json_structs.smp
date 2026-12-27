@@ -22,6 +22,7 @@ const ALL: str = "{\"name\":\"ä\\\"\",\"small\":-128,\"x\":0.1,\"y\":0.1,\"mayb
 struct Page[T] { items: Vec[T], next: T? }
 struct Tree { name: str, kids: Vec[Tree] }
 struct Range { from: u32, to: u32, len: u32 } inv from <= to && len < 100
+struct Few { names: Vec[str] } inv names.len <= 2
 @copy struct Point { x: i32, y: i32 }
 struct Empty {}
 
@@ -90,7 +91,8 @@ fn count(t: Tree) usize { let mut n: usize = 1; for k in t.kids { n += count(k);
 pub fn ranges() bool {
   let good = Range::from_json("{\"from\":1,\"to\":4294967295,\"len\":99}");
   let bad = [Range::from_json("{\"from\":2,\"to\":1,\"len\":0}"), Range::from_json("{\"from\":0,\"to\":1,\"len\":100}")];
-  ret good.is_ok() && bad[0] == err("the `inv` of `Range` does not hold for the object at line 1, column 1") && bad[1].is_err();
+  ret good.is_ok() && bad[0] == err("the `inv` of `Range` does not hold for the object at line 1, column 1") && bad[1].is_err()
+    && Few::from_json("{\"names\":[\"a\",\"b\"]}").is_ok() && Few::from_json("{\"names\":[\"a\",\"b\",\"c\"]}").is_err();
 }
 
 struct Msg { role: str, at: f64?, ..rest }

@@ -242,18 +242,25 @@ fn add_field_inv(inv: &Expr, param: &str, d: &StructDecl, add: &mut impl FnMut(E
 /// The `inv` clauses of a struct on its new value `p`, which is made from a text. `None` if testing one of them could
 /// stop the program: a text with wrong numbers is an `err`.
 pub fn json_inv(d: &StructDecl, p: &str) -> Option<Vec<Expr>> {
-    fn never_stops(e: &Expr) -> bool {
+    fn never_stops(e: &Expr, d: &StructDecl) -> bool {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Ident(_) => true,
             ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
-            ExprKind::Unary(UnOp::Not, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => never_stops(x),
+            // The length of a list, or a field with this name. Deeper inside nothing says which one it is.
+            ExprKind::Field(x, len) if len == "len" => match &x.kind {
+                ExprKind::Field(of, list) if matches!(of.kind, ExprKind::Ident(_)) => d.fields.iter().any(|f| {
+                    f.name == *list && (matches!(&f.ty, TypeExpr::Array(..)) || matches!(&f.ty, TypeExpr::Named(n, _) if n == "Vec" || n == "str"))
+                }),
+                x => matches!(x, ExprKind::Ident(_)),
+            },
+            ExprKind::Unary(UnOp::Not, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => never_stops(x, d),
             ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or, l, r) => {
-                never_stops(l) && never_stops(r)
+                never_stops(l, d) && never_stops(r, d)
             }
             _ => false,
         }
     }
-    d.invariants.iter().map(|c| of_fields(&c.expr, p, d).filter(never_stops)).collect()
+    d.invariants.iter().map(|c| of_fields(&c.expr, p, d).filter(|e| never_stops(e, d))).collect()
 }
 
 /// `inv` with the field names read from the parameter `p`. `None` for code that may bind names itself.
