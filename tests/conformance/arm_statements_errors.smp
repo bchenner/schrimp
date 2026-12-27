@@ -2,12 +2,12 @@ mod arm_statements_errors;
 
 pub fn no_value(o: i32?) i32 {
   let mut n: i32 = 0;
-  let r: i32 = match o { Some(x) => n = x, None => 1 }; //! TYP001
+  let r: i32 = match o { Some(x) => n = x, None => 1 }; //! TYP001 the block has no value
   ret r + n;
 }
 pub fn not_mut(o: i32?) i32 {
   let n: i32 = 0;
-  match o { Some(x) => n = x, None => ret 1 } //! OWN003
+  match o { Some(x) => n = x, None => ret 1 } //! OWN003 immutable
   ret n;
 }
-pub fn no_loop(o: i32?) i32 { match o { Some(x) => ret x, None => break } } //! TYP014
+pub fn no_loop(o: i32?) i32 { match o { Some(x) => ret x, None => break } } //! TYP014 no loop

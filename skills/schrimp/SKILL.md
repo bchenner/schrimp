@@ -251,12 +251,13 @@ test counts {
   if reply.code != 201 { ret err("no: " + reply.text()?); }
   ```
   `reply.header("Location")` gives a `str?`. Write parts of an address with `name.url_encode()`. An error never shows what follows the `?`, so do not print addresses with keys yourself.
-- Both need `allow = ["Exec"]` or `["Net"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
+- `Screen`: `let mut w = screen.open("Title", 640, 480)?;` opens a window (`allow = ["Screen"]` in `Schrimp.toml`). Draw with `w.show(pixels, width)` (`[]u32` of `0xRRGGBB`), read events with `w.next()` or `w.next_in(ms)` (`Event::Close`, `Resize`, `Focus`, `Key`, `KeyUp`, `Text`, `Move`, `Leave`, `Press`, `Release`, `Wheel`), and use `w.width()`, `w.height()`, `w.scale()`, `w.set_title`, `w.set_cursor`, `w.clipboard()`, `w.set_clipboard`. In tests everything is in memory: `dst_screen()`, `dst_click`, `dst_key`, `dst_typed`, `dst_resize`, `dst_quiet`, `dst_event`, `dst_frame()`, `dst_title()`, `dst_cursor()`.
+- `Exec`, `Net` and `Screen` need `allow = ["Exec"]`, `["Net"]` or `["Screen"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
 - Tests ask nobody: `dst_reply(url, HttpReply::new(200, "text"))`, `dst_no_reply(url, "no answer in time")` and `dst_program("git log", ExecOutcome::new(0, "..", ""))` say what comes back, `dst_requests()` and `dst_ran()` what was asked. Several answers for one address come one after the other: test the second try.
 - Tests: `dst_args([..]) dst_input(text) dst_set_env(name, value) dst_disk_room(bytes)` prepare, `dst_output()` and `dst_errors()` look. Test the errors too: a missing file, a full disk, an empty input.
 - Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
 - `println(x)` without `io` is for looking at a value while you work; a test cannot see it.
-- Not there yet: windows, servers.
+- Not there yet: servers, UI widget library.
 
 JSON needs no code of its own (full text: `SPEC.md` section 4, *JSON*):
 ```schrimp

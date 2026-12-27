@@ -35,6 +35,7 @@ func key(_ name: String, _ down: Bool) -> String {
 }
 func run(_ tool: String, _ args: [String]) -> String {
   let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
+  p.standardOutput = FileHandle.nullDevice
   do { try p.run() } catch { return "failed: \(error)" }
   p.waitUntilExit()
   return p.terminationStatus == 0 ? "ok" : "failed: \(tool) \(p.terminationStatus)"

@@ -147,6 +147,9 @@ pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
     const WITH_DEFAULT: &[&str] = &["DetMap", "Sampler", "F16", "Bf16", "F8E4", "F8E5", "SoaVec"];
     let capability = builtins::CAPABILITIES.contains(&name);
     let is_vector = builtins::VECTORS.iter().any(|v| v.name == name);
+    if name == "Window" && can == Can::Show {
+        return Runtime::Yes;
+    }
     if JOBS.contains(&name) {
         return Runtime::No;
     }

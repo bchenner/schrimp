@@ -5,6 +5,12 @@
 #[derive(Clone, Copy, Debug, PartialEq)] pub struct MouseWheel { pub x: f32, pub y: f32 }
 #[derive(Clone, Debug, PartialEq)] pub enum Event { Close, Resize, Focus(bool), Key(KeyPress), KeyUp(KeyPress), Text(String), Move(MouseMove), Leave, Press(MouseButton), Release(MouseButton), Wheel(MouseWheel) }
 #[derive(Clone, Debug, PartialEq)] pub struct Frame { pub width: usize, pub height: usize, pub pixels: Vec<u32> }
+impl SmpInspect for KeyPress { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for MouseMove { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for MouseButton { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for MouseWheel { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Event { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Frame { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 // What the program and the thread with the window tell each other.
 #[derive(Default)]
 struct SmpWindowState {

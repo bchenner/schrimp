@@ -177,6 +177,8 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `Net`: `get(url: str) str!str`, `send(request: HttpRequest) HttpReply!str`
 - `HttpRequest`: functions `get(url: str) HttpRequest`, `post(url: str, body: str) HttpRequest`, `new(method: str, url: str) HttpRequest`
 - `HttpReply`: `text() str!str`, `header(name: str) str?`; functions `new(code: u32, body: str) HttpReply`
+- `Screen`: `open(title: str, width: usize, height: usize) Window!str`
+- `Window`: `next() Event`, `next_in(ms: u32) Event?`, `show(pixels: []u32, width: usize)`, `width height() usize`, `scale() f32`, `set_title(title: str)`, `set_cursor(name: str)`, `clipboard() str`, `set_clipboard(text: str)`
 - `Task[T]`: `join() T`
 - `SmpScopeHandle[T]`: `join() T`
 - `SmpCpuScope`: `spawn[T](body: Fn[T]) SmpScopeHandle[T]`
@@ -224,7 +226,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 `&`, `|`, `^`, `<<` and `>>` work on every integer type, `&`, `|` and `^` also on `bool`. All of them, and `%`, have a compound assignment: `h ^= h << 13;`.
 
 - **Shifts:** `x << k` and `x >> k` have the type of `x`; `k` may have any other integer type. Bits that do not fit are dropped, and `>>` of a signed number copies the sign. A `k` that is negative or not below the width of `x` traps in a debug and in a `--release` build. A literal one is `TYP006`, in `comptime` it is `CMP005`. A literal `k` leaves no test behind. A GPU kernel uses the lowest 5 bits of `k`. `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64` do the same with a `k` of type `u32`.
-- **Order, from loose to tight:** `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in C, `a & 1 == 0` means `a & (1 == 0)`, which is a type error: write `(a & 1) == 0`.
+- **Order, from loose to tight:** `||`, `&&`, `== !=`, `< <= > >=`, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in Rust, `a & 1 == 0` means `(a & 1) == 0`; write `(a < 3) & (b < 4)` when combining comparisons with `&`.
 - **Methods of every integer type** are in the list above. `rotate_left(k)` and `rotate_right(k)` take `k` modulo the width and never trap, and `leading_zeros()` and `trailing_zeros()` of `0` are the width.
 - **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
 - `let h = 5;` and `for i in 0..5` have the type their use gives them anywhere in the function, also after `h.wrapping_mul(3)`. A number that nothing fixes is an `i32` or an `f64`. Standing as an index fixes nothing: `xs[i]` takes an `i` of any integer type, so in `for i in 0..5 { s += xs[i]; }` it is an `i32`.
@@ -360,10 +362,10 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 Schrimp has **zero ambient authority**: there are no global functions for time, random numbers, threads or the GPU, and a call like `fs_read` is `CAP001`.
 
-- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Net` (HTTP and HTTPS), `Exec` (other programs), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
+- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Net` (HTTP and HTTPS), `Exec` (other programs), `Screen` (windows), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
 - **Nothing makes a capability** (`CAP004`): `main` gets it from the system, a `test` from `dst_fs()`, `dst_io()` and the like, a library from its host. So a function without a `cap fs: Fs`, and without a parameter `cap` at all, cannot touch a file, and neither can what it calls. A parameter with such a type needs the word `cap`. Of Rust's own library a program has only `std::mem::swap(mut a, mut b)`, `std::mem::replace(mut a, b)` and `std::mem::take(mut a)`: any other path into it, such as `std::fs::read`, is `CAP004` as well.
 - **`Exec` is all of them at once:** another program does what the user may do, whatever the manifest says about files and the network. Allow it only where a program needs it.
-- **Not built yet:** windows and any other UI, a server, and connections that are not HTTP. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
+- **Not built yet:** a UI widget library, a server, and connections that are not HTTP. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
 - Package manifests (`Schrimp.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
 - **No `async`/`await` coloring and no `Send`/`Sync`:** The same function with a `cap io: Io` runs on threads of the system, or under `smp test --dst --seed=N` in a **simulation on one thread**, where time, random numbers, delays and lost messages come from the seed and each run can be repeated.
 - **`Rng`** gives other numbers in every run of a program, and in a test the ones of the seed. They are not made for keys and passwords. In a library it begins with the same number in every run.
@@ -404,6 +406,48 @@ test counts {
 - Not on wasm: there every file operation, program and request gives an error, and there are no arguments and no input.
 
 `examples/dupes.smp` finds files with the same content. It is written in Schrimp alone, with SHA-256 and tests.
+
+### Windows
+
+```schrimp
+fn run_box(cap screen: Screen) u32!str {
+  let mut w = screen.open("Box", 40, 20)?;
+  let mut clicks: u32 = 0;
+  w.show(vec_filled(0x2060c0, w.width() * w.height()), w.width());
+  while let Some(e) = w.next_in(1000) {
+    match e {
+      Event::Close => break,
+      Event::Press(_) => {
+        clicks += 1;
+        w.set_title(clicks.to_string());
+        w.show(vec_filled(0xe02020, w.width() * w.height()), w.width());
+      }
+      _ => {}
+    }
+  }
+  ret ok(clicks);
+}
+test clicks_in_memory {
+  dst_click(10, 5);
+  assert(run_box(dst_screen()) == ok(1));
+  let f = dst_frame().unwrap();
+  assert(f.width == 40 && f.height == 20 && f.pixels[0] == 0xe02020);
+  assert(dst_title() == "1");
+}
+```
+
+A program with `cap screen: Screen` (`allow = ["Screen"]` in `Schrimp.toml`) opens a window with `screen.open(title, width, height)`. `width` and `height` are in logical pixels (1 to 16,384) and are scaled by `w.scale()`. A size outside that range, a machine without a screen, a missing `libX11` on Linux, or wasm returns `err("cannot open a window: ..")`.
+
+- **Drawing and size:** `w.width()` and `w.height()` give the inner size in physical pixels. `w.show(pixels, width)` draws a row-major `[]u32` of `0xRRGGBB` pixels (the top byte is ignored; `width` must divide `pixels.len` with `width > 0`, or it traps). Pixels outside the drawn image keep the color of its last pixel while resizing.
+- **Events:** `w.next()` waits for the next `Event`; `w.next_in(ms)` waits up to `ms` milliseconds and gives `None` if nothing arrives. `Event` is an enum with `Close`, `Resize`, `Focus(bool)`, `Key(KeyPress)`, `KeyUp(KeyPress)`, `Text(str)`, `Move(MouseMove)`, `Leave`, `Press(MouseButton)`, `Release(MouseButton)` and `Wheel(MouseWheel)`:
+  - `KeyPress { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool, again: bool }`: `key` follows browser names (`"Enter"`, `"Escape"`, `"Backspace"`, `"Tab"`, `"Delete"`, `"Insert"`, `"Home"`, `"End"`, `"PageUp"`, `"PageDown"`, `"ArrowLeft"`..`"ArrowDown"`, `"Shift"`, `"Control"`, `"Alt"`, `"Meta"`, `"CapsLock"`, `"F1"`..`"F12"`, or the unshifted lowercase character). `Text(str)` carries the typed text, including accented and input-method characters.
+  - `MouseMove { x: i32, y: i32 }` (physical pixels from top-left), `MouseButton { x: i32, y: i32, button: u32, times: u32 }` (`0` left, `1` middle, `2` right; `times` counts rapid clicks within 500 ms), `MouseWheel { x: f32, y: f32 }`.
+  - Consecutive `Move`, `Resize` and `Wheel` events coalesce so a slow program does not fall behind.
+- **Title, cursor and clipboard:** `w.set_title(title)`, `w.set_cursor(name)` (`"default"`, `"pointer"`, `"text"`, `"wait"`, `"crosshair"`, `"move"`, `"col-resize"`, `"row-resize"`, `"not-allowed"`; any other name traps), `w.clipboard() str`, `w.set_clipboard(text)`.
+- **Systems:** Windows uses Win32/GDI, macOS uses AppKit/CoreGraphics (the program runs on a worker thread while the first thread runs `NSApplication`; a library inside another macOS program cannot open a window), Linux/Unix loads `libX11` on demand so a program starts without X11 until `open` is called, and wasm returns an error.
+- **In tests:** every `smp test` runs windows in memory and opens no OS window. `dst_screen()` gives a `Screen`; `dst_event(e)`, `dst_key(key)`, `dst_typed(text)`, `dst_click(x, y)`, `dst_resize(w, h)` and `dst_quiet()` (makes `next_in` return `None`) queue events; after the queue is empty, `next()` and `next_in()` give `Event::Close`. `dst_frame()` returns `Frame?` (`struct Frame { width: usize, height: usize, pixels: Vec[u32] }`), `dst_title()` and `dst_cursor()` return the last title and cursor.
+
+`tests/programs/outside/window.smp` shows all of this in one program.
 
 ### JSON
 

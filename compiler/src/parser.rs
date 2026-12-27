@@ -2504,7 +2504,7 @@ mod tests {
         for (text, want) in [
             ("((a + (b * c)) - (d / 2))", "a + b * c - d / 2"),
             ("((a < (b + 1)) && ((c != (d - 1)) && e))", "a < b + 1 && (c != d - 1 && e)"),
-            ("a & b == 0", "a & (b == 0)"),
+            ("a & b == 0", "(a & b) == 0"),
             ("a << 2 + b", "a << (2 + b)"),
             ("a && b || c", "(a && b) || c"),
         ] {
@@ -2512,7 +2512,7 @@ mod tests {
             assert_eq!(format_source(&prog, &line(text), FmtMode::Human), line(want));
         }
         for text in [
-            "a - b - c", "a - (b - c)", "(a + b) * c", "a * (b / c)", "a * b % c", "a && b && c", "a || b || c", "(a & b) == 0", "(a >> 3) & 7",
+            "a - b - c", "a - (b - c)", "(a + b) * c", "a * (b / c)", "a * b % c", "a && b && c", "a || b || c", "(a & b) == 0", "a & (b == 0)", "(a >> 3) & 7",
             "(a + b) >> 8", "(a << 2) + b", "a ^ b ^ c", "(a ^ b) | c", "(a << b) << c", "(a < b) == c", "-(a + b) * c", "!(a && b)", "(a + 1) as u8 * b",
         ] {
             let (prog, _) = parse(lex(&line(text)).0);
