@@ -1337,54 +1337,86 @@ impl<'a> Body<'a> {
     /// Returns what the arm's value borrows, and the name that could still become a value.
     fn arm(&mut self, a: &MatchArm, on: &Place, may_borrow: bool) -> (Vec<Src>, Option<LocalId>) {
         let outer = std::mem::take(&mut self.temps);
-        self.scopes.push(Vec::new());
-        let (name, place) = match &a.pattern {
-            Pattern::Ident(n) => (Some(n), on.clone()),
-            Pattern::EnumVariant { variant, bind: Some(n), .. } => (Some(n), on.clone().step(Step::Field(format!("::{}", variant)))),
-            _ => (None, on.clone()),
-        };
-        let mut bound = None;
-        if let (Some(name), Some(ty)) = (name.filter(|n| *n != "_"), self.facts.bindings.get(&(a.span.start, a.span.end))) {
-            let ty = ty.clone();
-            let from = self.locals[on.local].holder;
-            let id = match self.copies(&ty) {
-                None => {
-                    self.act(Act::Read(place, a.span));
-                    self.local(name, Holder::Open, Origin::Pattern, false, a.span)
-                }
-                Some(true) => {
-                    self.act(Act::Read(place, a.span));
-                    let holder = if matches!(ty, Ty::Slice(_)) { Holder::Ref } else { Holder::Own };
-                    let id = self.local(name, holder, Origin::Pattern, false, a.span);
-                    self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
-                    id
-                }
-                Some(false) if may_borrow => {
-                    let whole = from == Holder::Own && !place.path.iter().any(Step::is_elem);
-                    let srcs = self.borrow_place(place, a.span);
-                    let id = self.local(name, Holder::Ref, Origin::Pattern, false, a.span);
-                    self.act(Act::Hold { local: id, srcs, add: false });
-                    self.ref_arms.insert((a.span.start, a.span.end));
-                    if whole {
-                        self.may_take.insert(id);
-                        bound = Some(id);
-                    }
-                    id
-                }
-                Some(false) => {
-                    self.ref_arms.remove(&(a.span.start, a.span.end));
-                    self.take(place, &ty, a.span, "the arm takes it");
-                    let id = self.local(name, Holder::Own, Origin::Pattern, false, a.span);
-                    self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
-                    id
-                }
-            };
-            self.bind(name, id);
+        if let Some(c) = &a.cond {
+            self.scopes.push(Vec::new());
+            self.arm_name(a, on, Look::InCondition);
+            self.arm_condition(c);
+            self.end_statement();
+            self.end_scope();
         }
+        self.scopes.push(Vec::new());
+        let bound = self.arm_name(a, on, if may_borrow { Look::InArm } else { Look::No });
         let srcs = self.value(&a.body, "it is the value of the `match`");
         let srcs = self.leave_block(srcs, a.body.span);
         self.temps.extend(outer);
         (srcs, bound)
+    }
+
+    /// Makes the name in the pattern of an arm known. Returns it if it could still become a value.
+    fn arm_name(&mut self, a: &MatchArm, on: &Place, look: Look) -> Option<LocalId> {
+        let ty = self.facts.bindings.get(&(a.span.start, a.span.end))?.clone();
+        let name = *a.pattern.names().first()?;
+        let mut places = Vec::new();
+        places_of_name(&a.pattern, on, &mut places);
+        let from = self.locals[on.local].holder;
+        let id = match self.copies(&ty) {
+            None => {
+                places.into_iter().for_each(|p| self.act(Act::Read(p, a.span)));
+                self.local(name, Holder::Open, Origin::Pattern, false, a.span)
+            }
+            Some(true) => {
+                places.into_iter().for_each(|p| self.act(Act::Read(p, a.span)));
+                let holder = if matches!(ty, Ty::Slice(_)) { Holder::Ref } else { Holder::Own };
+                let id = self.local(name, holder, Origin::Pattern, false, a.span);
+                self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
+                id
+            }
+            Some(false) if look != Look::No => {
+                let whole = from == Holder::Own && !on.path.iter().any(Step::is_elem);
+                let srcs = places.into_iter().flat_map(|p| self.borrow_place(p, a.span)).collect();
+                let id = self.local(name, Holder::Ref, Origin::Pattern, false, a.span);
+                self.act(Act::Hold { local: id, srcs, add: false });
+                if look == Look::InArm {
+                    self.ref_arms.insert((a.span.start, a.span.end));
+                    if whole {
+                        self.may_take.insert(id);
+                        self.bind(name, id);
+                        return Some(id);
+                    }
+                }
+                id
+            }
+            Some(false) => {
+                self.ref_arms.remove(&(a.span.start, a.span.end));
+                places.into_iter().for_each(|p| self.take(p, &ty, a.span, "the arm takes it"));
+                let id = self.local(name, Holder::Own, Origin::Pattern, false, a.span);
+                self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
+                id
+            }
+        };
+        self.bind(name, id);
+        None
+    }
+
+    /// The condition of an arm. Rust goes on to the next arm after it, so it leaves all as it is.
+    fn arm_condition(&mut self, c: &Expr) {
+        let (outside, at, acts, nodes) = (self.locals.len(), self.at, self.nodes[self.at].acts.len(), self.nodes.len());
+        self.value(c, "");
+        let new = self.nodes[at].acts[acts..].iter().chain(self.nodes[nodes..].iter().flat_map(|n| &n.acts));
+        let found = new.filter_map(|act| match act {
+            Act::Write(p, span) => Some((p.clone(), *span, true)),
+            Act::Move(p, span, _) => Some((p.clone(), *span, false)),
+            Act::Borrow(l) if self.loans[*l].is_mut => Some((self.loans[*l].place.clone(), self.loans[*l].span, true)),
+            _ => None,
+        });
+        for (p, span, changes) in found.filter(|(p, ..)| p.local < outside).collect::<Vec<_>>() {
+            let shown = self.show(&p);
+            let (code, what, label) = match changes {
+                true => (NOT_MUT, "change", "do it in the arm: `Some(n) => { .. if n > 3 { .. } }`".to_string()),
+                false => (BORROWED, "take", format!("write `copy({})`", shown)),
+            };
+            self.report(code, span, format!("the condition of an arm cannot {} `{}`: it only looks", what, shown), label, None);
+        }
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -2035,6 +2067,25 @@ fn is_map(t: &Ty) -> bool {
 /// The name for the list that a loop with the variable `at` goes over.
 fn held_for(at: &str) -> String {
     format!("__held{}", at)
+}
+
+/// How an arm gets at the value that its pattern names.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    InCondition,
+    InArm,
+    /// The arm takes the value.
+    No,
+}
+
+/// The places in `on` that the name of a pattern stands for: one in each alternative.
+fn places_of_name(p: &Pattern, on: &Place, out: &mut Vec<Place>) {
+    match &p.kind {
+        PatternKind::Name(_) => out.push(on.clone()),
+        PatternKind::Variant { variant, of: Some(p), .. } => places_of_name(p, &on.clone().step(Step::Field(format!("::{}", variant))), out),
+        PatternKind::Any(all) => all.iter().for_each(|p| places_of_name(p, on, out)),
+        _ => {}
+    }
 }
 
 struct Snapshot {

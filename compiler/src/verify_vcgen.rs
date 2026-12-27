@@ -77,6 +77,20 @@ struct Fact {
     def: bool,
 }
 
+fn fact(label: String, formula: Formula, def: bool) -> Rc<Fact> {
+    let mut vars = BTreeSet::new();
+    formula.collect_vars(&mut vars);
+    Rc::new(Fact { a: NamedAssumption { label, formula }, vars, def })
+}
+
+/// What the patterns of one `match` asked already, by the way into the value: `Some::Ok`. Another arm that asks the
+/// same gets the same answer.
+#[derive(Default)]
+struct Seen {
+    tests: HashMap<String, Formula>,
+    held: HashMap<String, V>,
+}
+
 #[derive(Clone)]
 struct Env {
     slots: Vec<Slot>,
@@ -94,9 +108,7 @@ impl Env {
         if formula == Formula::True || (def && self.facts.iter().any(|f| f.def && f.a.formula == formula)) {
             return;
         }
-        let mut vars = BTreeSet::new();
-        formula.collect_vars(&mut vars);
-        self.facts.push(Rc::new(Fact { a: NamedAssumption { label, formula }, vars, def }));
+        self.facts.push(fact(label, formula, def));
     }
 
     fn assume(&mut self, label: impl Into<String>, formula: Formula) {
@@ -2318,10 +2330,76 @@ impl<'a> VcGen<'a> {
         self.join(env, vec![(t, tv), (e, ev)], Some(&c))
     }
 
-    fn is_number(&mut self, v: &V, n: i128) -> Formula {
+    fn against_number(&mut self, op: BinOp, v: &V, n: i128) -> Formula {
         let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(n))) };
         self.unify(&lit.ty, &v.ty);
-        self.compare(BinOp::Eq, v, &lit)
+        self.compare(op, v, &lit)
+    }
+
+    /// What it means that `v` fits a pattern. `names` gets the value of its name in each alternative, with the case in
+    /// which the name has it. `at` is the way into the value that the `match` looks at.
+    fn fits_pattern(&mut self, p: &Pattern, v: &V, at: &str, seen: &mut Seen, names: &mut Vec<(String, Formula, V)>, ghost: bool) -> Formula {
+        let mut same = |this: &mut Self, part: &str| {
+            let new = || Formula::BoolVar(this.fresh("matches", None));
+            seen.tests.entry(format!("{at}{part}")).or_insert_with(new).clone()
+        };
+        match &p.kind {
+            PatternKind::Wildcard => Formula::True,
+            PatternKind::Int(_) | PatternKind::Byte(_) | PatternKind::Range { .. } => match p.numbers().unwrap_or_default() {
+                (Some(a), Some(b)) if a == b => self.against_number(BinOp::Eq, v, a),
+                (from, to) => {
+                    let from = from.map_or(Formula::True, |n| self.against_number(BinOp::Ge, v, n));
+                    let to = to.map_or(Formula::True, |n| self.against_number(BinOp::Le, v, n));
+                    Formula::and_all(vec![from, to])
+                }
+            },
+            PatternKind::Bool(b) => {
+                let f = self.as_bool(v);
+                if *b { f } else { Formula::not(f) }
+            }
+            PatternKind::Str(s) => same(self, &format!("{s:?}")),
+            PatternKind::Variant { variant, of: None, .. } => same(self, variant),
+            PatternKind::Variant { enum_name, variant, of: Some(p) } => {
+                let below = format!("{at}{variant}::");
+                if !seen.held.contains_key(&below) {
+                    let ty = self.payload(enum_name.as_deref(), variant, &v.ty);
+                    let base = p.names().first().map_or("_", |n| n.as_str());
+                    let held = self.unknown(base, &ty, ghost);
+                    seen.held.insert(below.clone(), held);
+                }
+                let test = seen.tests.entry(format!("{at}{variant}")).or_insert_with(|| Formula::BoolVar(self.fresh("matches", None))).clone();
+                let held = seen.held[&below].clone();
+                let first = names.len();
+                let inner = self.fits_pattern(p, &held, &below, seen, names, ghost);
+                for (_, case, _) in &mut names[first..] {
+                    *case = Formula::and_all(vec![test.clone(), case.clone()]);
+                }
+                Formula::and_all(vec![test, inner])
+            }
+            // A constant is compared. Any other name fits everything.
+            PatternKind::Name(n) if self.idx.const_decls.contains_key(n) => {
+                let mut empty = Env { slots: Vec::new(), facts: Vec::new(), dead: false };
+                let c = self.name(n, &mut empty);
+                self.compare(BinOp::Eq, v, &c)
+            }
+            PatternKind::Name(n) if n.starts_with(|c: char| c.is_uppercase()) => same(self, n),
+            PatternKind::Name(n) => {
+                names.push((n.clone(), Formula::True, v.clone()));
+                Formula::True
+            }
+            PatternKind::Any(all) => {
+                let mut tests = Vec::new();
+                for p in all {
+                    let first = names.len();
+                    let test = self.fits_pattern(p, v, at, seen, names, ghost);
+                    for (_, case, _) in &mut names[first..] {
+                        *case = Formula::and_all(vec![test.clone(), case.clone()]);
+                    }
+                    tests.push(test);
+                }
+                Formula::or_all(tests)
+            }
+        }
     }
 
     fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &mut Env, m: Mode) -> V {
@@ -2331,46 +2409,53 @@ impl<'a> VcGen<'a> {
         }
         let s = self.bind("matched", s, env, m != Mode::Run);
         let mut out = Vec::new();
-        let mut earlier: Vec<Formula> = Vec::new();
+        let mut seen = Seen::default();
+        // What the later arms know: the ones before did not run, and what their conditions showed.
+        let mut not_taken: Vec<Formula> = Vec::new();
+        let mut later: Vec<Rc<Fact>> = Vec::new();
+        let mut written: Vec<Write> = Vec::new();
         for a in arms {
             let mut e = env.clone();
             let depth = e.slots.len();
-            let mut bound = None;
-            let test = match &a.pattern {
-                Pattern::Wildcard => Formula::True,
-                Pattern::Int(n) => self.is_number(&s, *n),
-                Pattern::Byte(b) => self.is_number(&s, i128::from(*b)),
-                Pattern::Bool(b) => {
-                    let f = self.as_bool(&s);
-                    if *b { f } else { Formula::not(f) }
-                }
-                Pattern::Str(_) => Formula::BoolVar(self.fresh("matches", None)),
-                Pattern::EnumVariant { enum_name, variant, bind } => {
-                    if let Some(b) = bind {
-                        let ty = self.payload(enum_name.as_deref(), variant, &s.ty);
-                        bound = Some((b.clone(), self.unknown(b, &ty, m != Mode::Run)));
+            e.facts.extend(later.iter().cloned());
+            self.havoc(&written, &mut e);
+            let mut names = Vec::new();
+            let test = self.fits_pattern(&a.pattern, &s, "", &mut seen, &mut names, m != Mode::Run);
+            let bound = match &names[..] {
+                [] => None,
+                [(n, _, v)] => Some((n.clone(), v.clone())),
+                [(n, ..), ..] => {
+                    let vals: Vec<V> = names.iter().map(|(.., v)| v.clone()).collect();
+                    let mut known = vec![Vec::new(); vals.len()];
+                    let v = self.merge(n, &vals, &mut known, None, m != Mode::Run);
+                    for ((_, case, _), known) in names.iter().zip(known) {
+                        e.push("match_name".to_string(), Formula::implies(case.clone(), Formula::and_all(known)), true);
                     }
-                    Formula::BoolVar(self.fresh("matches", None))
-                }
-                // A constant is compared, a variant without payload too. Any other name binds the value.
-                Pattern::Ident(n) if self.idx.const_decls.contains_key(n) => {
-                    let mut empty = Env { slots: Vec::new(), facts: Vec::new(), dead: false };
-                    let c = self.name(n, &mut empty);
-                    self.compare(BinOp::Eq, &s, &c)
-                }
-                Pattern::Ident(n) if n.starts_with(|c: char| c.is_uppercase()) => Formula::BoolVar(self.fresh("matches", None)),
-                Pattern::Ident(n) => {
-                    bound = Some((n.clone(), s.clone()));
-                    Formula::True
+                    Some((n.clone(), v))
                 }
             };
-            let mut all: Vec<Formula> = earlier.iter().map(|f| Formula::not(f.clone())).collect();
+            let mut all = not_taken.clone();
             all.push(test.clone());
             self.guard(&mut e, "match_arm", Formula::and_all(all));
-            earlier.push(test);
             if let Some((n, v)) = bound {
                 e.slots.push(Slot { ghost: m == Mode::Ghost, ..Slot::new(&n, v) });
             }
+            let mut taken = test.clone();
+            if let Some(c) = a.cond.as_ref().filter(|_| !e.dead) {
+                let before = e.facts.len();
+                let v = self.eval(c, &mut e, m);
+                // A condition that does not end leaves nothing for the later arms either.
+                if !e.dead {
+                    let holds = self.as_bool(&v);
+                    for f in &e.facts[before..] {
+                        later.push(if f.def { f.clone() } else { fact(f.a.label.clone(), Formula::implies(test.clone(), f.a.formula.clone()), false) });
+                    }
+                    written.extend(self.writes(|w| walk_expr(w, c)));
+                    self.guard(&mut e, "arm_condition", holds.clone());
+                    taken = Formula::and_all(vec![test, holds]);
+                }
+            }
+            not_taken.push(Formula::not(taken));
             let v = if e.dead { void() } else { self.eval(&a.body, &mut e, m) };
             e.slots.truncate(depth);
             out.push((e, v));

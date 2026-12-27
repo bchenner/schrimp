@@ -1066,7 +1066,11 @@ impl Formatter<'_> {
                         self.out.push(',');
                     }
                     self.write_pattern(&a.pattern);
-                    self.sp();
+                    if let Some(c) = &a.cond {
+                        self.out.push_str(if self.out.ends_with(' ') { "if " } else { " if " });
+                        self.with(false, |f| f.write_expr(c));
+                        self.sp();
+                    }
                     self.out.push_str("=>");
                     self.sp();
                     self.with(false, |f| f.write_expr(&a.body));
@@ -1118,34 +1122,16 @@ impl Formatter<'_> {
         }
     }
 
+    /// With the space behind it. `10..` needs one, or the `=` that follows would belong to it.
     fn write_pattern(&mut self, p: &Pattern) {
-        match p {
-            Pattern::Wildcard => self.out.push('_'),
-            Pattern::Int(n) => self.out.push_str(&n.to_string()),
-            Pattern::Byte(b) => self.out.push_str(&byte_text(*b)),
-            Pattern::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-            Pattern::Str(s) => self.out.push_str(&quoted(s)),
-            Pattern::Ident(id) => self.out.push_str(id),
-            Pattern::EnumVariant { enum_name, variant, bind } => {
-                if let Some(en) = enum_name {
-                    self.out.push_str(en);
-                    self.out.push_str("::");
-                }
-                self.out.push_str(variant);
-                if let Some(b) = bind {
-                    self.out.push('(');
-                    self.out.push_str(b);
-                    self.out.push(')');
-                }
-            }
-        }
+        self.out.push_str(&pattern_text(p, self.mode));
+        if self.out.ends_with("..") { self.out.push(' ') } else { self.sp() }
     }
 
     /// `if let P = x`
     fn write_let_head(&mut self, words: &str, pattern: &Pattern, from: &Expr) {
         self.out.push_str(words);
         self.write_pattern(pattern);
-        self.sp();
         self.out.push('=');
         self.sp();
         self.write_head(from);
@@ -1185,6 +1171,29 @@ impl Formatter<'_> {
             self.with(false, |f| f.write_expr(&a.expr));
         }
         self.out.push(')');
+    }
+}
+
+/// A pattern as it is written in a program.
+pub fn pattern_text(p: &Pattern, mode: FmtMode) -> String {
+    let end = |p: &Option<Box<Pattern>>| p.as_ref().map(|p| pattern_text(p, mode)).unwrap_or_default();
+    match &p.kind {
+        PatternKind::Wildcard => "_".to_string(),
+        PatternKind::Int(n) => n.to_string(),
+        PatternKind::Byte(b) => byte_text(*b),
+        PatternKind::Bool(b) => b.to_string(),
+        PatternKind::Str(s) => quoted(s),
+        PatternKind::Range { from, to, inclusive } => format!("{}{}{}", end(from), if *inclusive { "..=" } else { ".." }, end(to)),
+        PatternKind::Name(n) => n.clone(),
+        PatternKind::Variant { enum_name, variant, of } => {
+            let path = enum_name.as_ref().map(|n| format!("{}::", n)).unwrap_or_default();
+            let of = of.as_ref().map(|p| format!("({})", pattern_text(p, mode))).unwrap_or_default();
+            format!("{}{}{}", path, variant, of)
+        }
+        PatternKind::Any(all) => {
+            let all: Vec<String> = all.iter().map(|p| pattern_text(p, mode)).collect();
+            all.join(if mode == FmtMode::Compact { "|" } else { " | " })
+        }
     }
 }
 

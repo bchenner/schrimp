@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ast::*;
+use crate::fmt::{FmtMode, pattern_text};
 use crate::sha256::sha256_hex;
 use crate::span::{Diagnostic, Span, json_str};
 use crate::verify_gpu::{KernelProofReport, verify_gpu_program};
@@ -1001,12 +1002,12 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
         ExprKind::Match { scrutinee, arms } => {
             collect_refs_expr(scrutinee, out);
             for a in arms {
-                match &a.pattern {
-                    Pattern::Ident(n) => drop(out.insert(n.clone())),
-                    Pattern::EnumVariant { enum_name: Some(n), .. } => drop(out.insert(n.clone())),
-                    _ => {}
-                }
-                collect_refs_expr(&a.body, out);
+                a.pattern.walk(&mut |p| {
+                    if let PatternKind::Name(n) | PatternKind::Variant { enum_name: Some(n), .. } = &p.kind {
+                        out.insert(n.clone());
+                    }
+                });
+                a.exprs().for_each(|e| collect_refs_expr(e, out));
             }
         }
         ExprKind::Supervise { body, on_err } => {
@@ -1292,7 +1293,12 @@ fn canon_expr(e: &Expr, out: &mut String) {
             canon_expr(scrutinee, out);
             out.push_str("){");
             for a in arms {
-                out.push_str(&format!("{:?}=>", a.pattern));
+                out.push_str(&pattern_text(&a.pattern, FmtMode::Compact));
+                if let Some(c) = &a.cond {
+                    out.push_str(" if ");
+                    canon_expr(c, out);
+                }
+                out.push_str("=>");
                 canon_expr(&a.body, out);
                 out.push(',');
             }

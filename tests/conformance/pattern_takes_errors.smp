@@ -1,0 +1,18 @@
+mod pattern_takes_errors;
+// What a nested name and the condition of an arm cannot do with the value.
+
+enum Doc { None, Text(str), Note(str) }
+fn give(move s: str) usize { ret s.len; }
+fn grow(mut v: Vec[u32]) bool { v.push(1); ret v.len > 3; }
+
+pub fn from_a_read_parameter(o: Option[str!str]) usize { ret match o { Some(Ok(s)) => give(move s), _ => 0 }; } //! OWN007 write `copy(s)`
+pub fn from_alternatives(d: Doc) usize { ret match d { Doc::Text(s) | Doc::Note(s) => give(move s), Doc::None => 0 }; } //! OWN007 write `copy(s)`
+pub fn used_after(move d: Doc) usize { let n = match d { Doc::Text(s) | Doc::Note(s) => give(move s), Doc::None => 0 }; ret n + match d { Doc::None => 1, _ => 0 }; } //! OWN002 `d`
+pub fn after_a_condition(move o: Option[str!str]) usize { let n = match o { Some(Ok(s)) if s.len > 3 => give(move s), _ => 0 }; ret n + (if o.is_some() { 1 } else { 0 }); } //! OWN002 `o`
+pub fn takes_in_it(move d: Doc) usize { ret match d { Doc::Text(s) if give(move s) > 3 => 1, _ => 0 }; } //! OWN007 write `copy(s)`
+pub fn takes_another(d: Doc, move t: str) usize { ret match d { Doc::Text(s) if give(move t) > 3 => s.len, _ => 0 }; } //! OWN007 the condition of an arm cannot take `t`
+pub fn changes(n: i32) i32 { let mut k: i32 = 0; ret match n { x if { k += 1; x > 3 } => k, _ => 0 }; } //! OWN003 the condition of an arm cannot change `k`
+pub fn lends_mut(n: i32) usize { let mut v: Vec[u32] = [1, 2]; ret match n { 3 if grow(mut v) => 1, _ => v.len }; } //! OWN003 the condition of an arm cannot change `v`
+pub fn of_a_closure(n: i32) i32 { let mut k: i32 = 0; let mut f = || { k += 1; k > 0 }; ret match n { 3 if f() => 1, _ => 0 }; } //! OWN003 the condition of an arm cannot change
+pub fn only_reads(o: i32?) i32 { match o { Some(x) if x > 3 => { x += 1; ret x; } _ => {} } ret 0; } //! OWN003 write `let mut x = x;`
+pub fn fine(move o: Option[str!str], n: i32) usize { ret match o { Some(Ok(s)) if { let mut k = n; k += 1; k > 3 } => give(move s), Some(Ok(s) | Err(s)) => give(move s), None => 0 }; }

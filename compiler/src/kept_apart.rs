@@ -248,7 +248,7 @@ impl Visit for Rounds<'_> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 walk_expr(self, scrutinee);
-                self.sometimes(|r| arms.iter().for_each(|a| walk_expr(r, &a.body)));
+                self.sometimes(|r| arms.iter().flat_map(|a| a.exprs()).for_each(|e| walk_expr(r, e)));
             }
             ExprKind::Binary(BinOp::And | BinOp::Or, l, r) => {
                 walk_expr(self, l);
@@ -579,10 +579,8 @@ impl Visit for Names<'_, '_> {
         let (on, args) = match &e.kind {
             ExprKind::Match { scrutinee, arms } => {
                 let made = s.made(scrutinee);
-                for a in arms {
-                    if let Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } = &a.pattern {
-                        self.gets(n, made);
-                    }
+                for n in arms.iter().flat_map(|a| a.pattern.names()) {
+                    self.gets(n, made);
                 }
                 return true;
             }
