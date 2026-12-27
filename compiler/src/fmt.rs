@@ -734,6 +734,16 @@ impl Formatter<'_> {
                 value,
                 ..
             } => {
+                if let Some((ArmForm::LetElse, from, first, other)) = short_match(value) {
+                    self.write_let_head("let ", &first.pattern, from);
+                    self.out.push_str(" else");
+                    self.sp();
+                    self.write_block(other);
+                    if self.mode == FmtMode::Human || need_semi_compact {
+                        self.out.push(';');
+                    }
+                    return;
+                }
                 if *is_ghost {
                     self.out.push_str("ghost ");
                 }
@@ -775,23 +785,18 @@ impl Formatter<'_> {
                 self.sp();
                 self.write_block(then_blk);
                 if let Some(eb) = else_blk {
-                    self.sp();
-                    self.out.push_str("else");
-                    match &eb.stmts[..] {
-                        [st @ Stmt::If { .. }] if eb.tail.is_none() => {
-                            self.out.push(' ');
-                            self.write_stmt(st, false);
-                        }
-                        _ => {
-                            self.sp();
-                            self.write_block(eb);
-                        }
-                    }
+                    self.write_else(eb);
                 }
             }
             Stmt::GhostBlock { body, .. } => {
                 self.out.push_str("ghost ");
                 self.write_block(body);
+            }
+            Stmt::While { body: Block { tail: Some(t), .. }, .. } if matches!(short_match(t), Some((ArmForm::WhileLet, ..))) => {
+                let Some((_, from, first, _)) = short_match(t) else { return };
+                self.write_let_head("while let ", &first.pattern, from);
+                self.sp();
+                self.write_expr(&first.body);
             }
             Stmt::While { cond, invariants, decreases, body, .. } => {
                 self.out.push_str("while ");
@@ -1009,17 +1014,16 @@ impl Formatter<'_> {
                 self.write_head(cond);
                 self.sp();
                 self.write_block(then_blk);
+                self.write_else(else_blk);
+            }
+            ExprKind::Match { .. } if short_match(expr).is_some() => {
+                let Some((_, from, first, other)) = short_match(expr) else { return };
+                self.write_let_head("if let ", &first.pattern, from);
                 self.sp();
-                self.out.push_str("else");
-                match &else_blk.tail {
-                    Some(t) if else_blk.stmts.is_empty() && matches!(t.kind, ExprKind::IfExpr { .. }) => {
-                        self.out.push(' ');
-                        self.write_expr(t);
-                    }
-                    _ => {
-                        self.sp();
-                        self.write_block(else_blk);
-                    }
+                self.write_expr(&first.body);
+                // Without an `else` it has no place in the text.
+                if other.span.start < other.span.end {
+                    self.write_else(other);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
@@ -1034,29 +1038,7 @@ impl Formatter<'_> {
                     } else if i > 0 {
                         self.out.push(',');
                     }
-                    match &a.pattern {
-                        Pattern::Wildcard => self.out.push('_'),
-                        Pattern::Int(n) => self.out.push_str(&n.to_string()),
-                        Pattern::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-                        Pattern::Str(s) => self.out.push_str(&quoted(s)),
-                        Pattern::Ident(id) => self.out.push_str(id),
-                        Pattern::EnumVariant {
-                            enum_name,
-                            variant,
-                            bind,
-                        } => {
-                            if let Some(en) = enum_name {
-                                self.out.push_str(en);
-                                self.out.push_str("::");
-                            }
-                            self.out.push_str(variant);
-                            if let Some(b) = bind {
-                                self.out.push('(');
-                                self.out.push_str(b);
-                                self.out.push(')');
-                            }
-                        }
-                    }
+                    self.write_pattern(&a.pattern);
                     self.sp();
                     self.out.push_str("=>");
                     self.sp();
@@ -1109,6 +1091,58 @@ impl Formatter<'_> {
         }
     }
 
+    fn write_pattern(&mut self, p: &Pattern) {
+        match p {
+            Pattern::Wildcard => self.out.push('_'),
+            Pattern::Int(n) => self.out.push_str(&n.to_string()),
+            Pattern::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
+            Pattern::Str(s) => self.out.push_str(&quoted(s)),
+            Pattern::Ident(id) => self.out.push_str(id),
+            Pattern::EnumVariant { enum_name, variant, bind } => {
+                if let Some(en) = enum_name {
+                    self.out.push_str(en);
+                    self.out.push_str("::");
+                }
+                self.out.push_str(variant);
+                if let Some(b) = bind {
+                    self.out.push('(');
+                    self.out.push_str(b);
+                    self.out.push(')');
+                }
+            }
+        }
+    }
+
+    /// `if let P = x`
+    fn write_let_head(&mut self, words: &str, pattern: &Pattern, from: &Expr) {
+        self.out.push_str(words);
+        self.write_pattern(pattern);
+        self.sp();
+        self.out.push('=');
+        self.sp();
+        self.write_head(from);
+    }
+
+    /// `else { .. }`, or `else if ..` where nothing else is in the block.
+    fn write_else(&mut self, b: &Block) {
+        self.sp();
+        self.out.push_str("else");
+        match (&b.stmts[..], &b.tail) {
+            ([st @ Stmt::If { .. }], None) => {
+                self.out.push(' ');
+                self.write_stmt(st, false);
+            }
+            ([], Some(t)) if matches!(t.kind, ExprKind::IfExpr { .. }) || matches!(short_match(t), Some((ArmForm::IfLet, ..))) => {
+                self.out.push(' ');
+                self.write_expr(t);
+            }
+            _ => {
+                self.sp();
+                self.write_block(b);
+            }
+        }
+    }
+
     fn write_call_args(&mut self, args: &[CallArg]) {
         self.out.push('(');
         for (i, a) in args.iter().enumerate() {
@@ -1123,6 +1157,18 @@ impl Formatter<'_> {
             self.with(false, |f| f.write_expr(&a.expr));
         }
         self.out.push(')');
+    }
+}
+
+/// The parts of a `match` that was written as `if let`, `while let` or `let .. else`: what is looked at, the arm
+/// for the pattern, and the block for all else.
+fn short_match(e: &Expr) -> Option<(ArmForm, &Expr, &MatchArm, &Block)> {
+    let ExprKind::Match { scrutinee, arms } = &e.kind else { return None };
+    match &arms[..] {
+        [first, MatchArm { form, body: Expr { kind: ExprKind::Block(other), .. }, .. }] if *form != ArmForm::Arm => {
+            Some((*form, scrutinee, first, other))
+        }
+        _ => None,
     }
 }
 

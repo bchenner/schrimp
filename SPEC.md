@@ -36,6 +36,9 @@ Params     := Param { "," Param } ;
 Param      := [ "cap" | "mut" | "move" | "out" ] Ident ":" Type ;
 Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { "," Expr } ;
 Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
+LetStmt    := "let" [ "mut" ] Ident [ ":" Type ] "=" Expr ";" | "let" Pattern "=" Expr "else" Block ";" ;
+IfStmt     := "if" ( Expr | "let" Pattern "=" Expr ) Block [ "else" ( IfStmt | Block ) ] ;
+WhileLet   := "while" "let" Pattern "=" Expr Block ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
 ForStmt    := [ "@lanes" ] "for" Ident "in" Expr [ ( ".." | "..=" ) Expr ] { "inv" [ Ident ":" ] Expr } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
@@ -58,6 +61,11 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `[]T` (borrowed slice), `[T; N]` (array of a fixed length, a plain value; see *Arrays*), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
   - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`), and `T?!E` for both, a result with an optional in it (`ok(None)`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
+  - One pattern and one way for all else, short for a `match` with two arms:
+    - `if let Some(x) = o { .. } else { .. }`, also in a chain with `else if`. Without a value it needs no `else`.
+    - `while let Some(x) = todo.pop() { .. }` goes on as long as the pattern fits.
+    - `let Some(x) = o else { ret 0; };` keeps the name `x` for what follows. The `else` block has to leave: `ret`, `cont` or `break`.
+    - No other condition stands beside such a `let` (`SYN001`): write an `if` inside.
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` (`N` is a constant or a parameter) is a `usize`. As a parameter of a function with `@verify` it is a contract: `i < N`. Verified callers prove it, all others are stopped at the entry. In a function without `@verify` it promises nothing, and `xs[i]` keeps its check.
 - **Rules enforcing `<50ms` incremental checks & local reasoning:**
@@ -123,7 +131,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `f32`: `to_bits() u32`; functions `from_bits(b: u32) f32`
 - `f64`: `to_bits() u64`; functions `from_bits(b: u64) f64`
 - `bool`: `to_string() str`
-- `str`: `len() usize`, `is_empty() bool`, `to_string as_str to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
+- `str`: `len() usize`, `is_empty() bool`, `to_string as_str url_encode to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
 - `Vec[T]`: `push(x: T)`, `pop() T?`, `insert(i: usize, x: T)`, `remove swap_remove(i: usize) T`, `truncate reserve(n: usize)`, `clear()`, `capacity() usize`, `resize[T: Clone](n: usize, x: T)`, `extend_from_slice[T: Clone](o: []T)`, `split_off(n: usize) Self`, `dedup[T: Eq]()`, `retain(f: Fn[T, bool])`, `as_slice as_mut_slice() []T`; functions `new() Vec[T]`, `with_capacity(n: usize) Vec[T]`
 - `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`, `to_json[T: Json]() str`
 - `[]f32`: `sort_f32()`
@@ -138,6 +146,12 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `Io`: `sleep_ms(dt: u64)`, `send(chan: str, msg: str) bool`, `recv(chan: str, timeout_ms: u64) str!str`, `spawn[T](body: Fn[T]) Task[T]`, `join[T](t: Task[T]) T`, `args() Vec[str]`, `read_line() str?!str`, `read_all() str!str`, `print println eprint eprintln(text: str)`
 - `Env`: `var(name: str) str?`
 - `Fs`: `read_text(path: str) str!str`, `read_bytes(path: str) Vec[u8]!str`, `read_part(path: str, from: u64, most: usize) Vec[u8]!str`, `write_text append_text(path: str, text: str) void!str`, `write_bytes append_bytes(path: str, data: []u8) void!str`, `exists is_dir is_link(path: str) bool`, `size modified_ms(path: str) u64!str`, `list(path: str) Vec[str]!str`, `make_dir delete(path: str) void!str`, `rename(from: str, to: str) void!str`
+- `Exec`: `run(program: str, args: []str) str!str`, `show(program: str, args: []str) void!str`, `outcome(command: Command) ExecOutcome!str`
+- `Command`: functions `new(program: str, args: Vec[str]) Command`
+- `ExecOutcome`: `text() str!str`; functions `new(code: i32, out: str, err: str) ExecOutcome`
+- `Net`: `get(url: str) str!str`, `send(request: HttpRequest) HttpReply!str`
+- `HttpRequest`: functions `get(url: str) HttpRequest`, `post(url: str, body: str) HttpRequest`, `new(method: str, url: str) HttpRequest`
+- `HttpReply`: `text() str!str`, `header(name: str) str?`; functions `new(code: u32, body: str) HttpReply`
 - `Task[T]`: `join() T`
 - `SmpScopeHandle[T]`: `join() T`
 - `SmpCpuScope`: `spawn[T](body: Fn[T]) SmpScopeHandle[T]`
@@ -321,9 +335,10 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 Schrimp has **zero ambient authority**: there are no global functions for time, random numbers, threads or the GPU, and a call like `fs_read` is `CAP001`.
 
-- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
+- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Net` (HTTP and HTTPS), `Exec` (other programs), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
 - **Nothing makes a capability** (`CAP004`): `main` gets it from the system, a `test` from `dst_fs()`, `dst_io()` and the like, a library from its host. So a function without a `cap fs: Fs`, and without a parameter `cap` at all, cannot touch a file, and neither can what it calls. A parameter with such a type needs the word `cap`. Of Rust's own library a program has only `std::mem::swap(mut a, mut b)`, `std::mem::replace(mut a, b)` and `std::mem::take(mut a)`: any other path into it, such as `std::fs::read`, is `CAP004` as well.
-- **Not built yet:** the network, other programs, windows and any other UI. `Net` is only a name: it has no methods. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
+- **`Exec` is all of them at once:** another program does what the user may do, whatever the manifest says about files and the network. Allow it only where a program needs it.
+- **Not built yet:** windows and any other UI, a server, and connections that are not HTTP. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
 - Package manifests (`Schrimp.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
 - **No `async`/`await` coloring and no `Send`/`Sync`:** The same function with a `cap io: Io` runs on threads of the system, or under `smp test --dst --seed=N` in a **simulation on one thread**, where time, random numbers, delays and lost messages come from the seed and each run can be repeated.
 - **`Rng`** gives other numbers in every run of a program, and in a test the ones of the seed. They are not made for keys and passwords. In a library it begins with the same number in every run.
@@ -352,9 +367,16 @@ test counts {
 - **Errors** are texts that begin with what is wrong and end with the path, the same on every system: `no such file or folder`, `it is a folder`, `not a folder`, `there is one with this name`, `a folder cannot go into itself`, `the folder is not empty`, `no permission`, `the disk is full`, `not a text in UTF-8`. Anything else is in the words of the system.
 - **An error cannot get lost:** a call that gives a `T!E` and stands alone is `TYP017`. Hand it on with `?`, look at it with `match`, or write `let _ = f();`.
 - **Input and output:** `read_line()` gives the next line without its end, and `ok(None)` when there is no more. `read_all()` gives the rest. `print` writes at once, so a question is there before the answer. If the reader of the output is gone, as in `tool | head`, the program ends with 0.
-- **In a test all of this is in memory**, in every `smp test`, with or without `--dst`. A test begins with no files, arguments, input and variables. `dst_args([..])`, `dst_input(text)` and `dst_set_env(name, value)` set them, `dst_output()` and `dst_errors()` give what the program printed with `io`, and `dst_disk_room(n)` makes a disk that is full after `n` more bytes: a write that does not fit keeps its first part, as on a real one. Links and permissions are not there.
+- **Other programs** (`Exec`): the arguments are a list, and every one arrives as it is. No shell reads them, so `*`, `|`, `$HOME` and quotes mean nothing, and nothing in a file name can become a command. `run` gives the output as text, and an exit code other than 0 is an error with the last line of the error output: `git ended with 128: fatal: not a git repository`. `show` leaves input and output to the terminal of the user. `outcome` takes a `Command { program: str, args: Vec[str], folder: str, env: Vec[str], input: Vec[u8], shown: bool }` and gives an `ExecOutcome { code: i32, out: Vec[u8], err: str }` whatever the code is: make one with `Command::new(program, args)` and set the other fields. `folder` is where the program works, `env` has variables on top of those of this program, `"CI=1"`, and with `shown` the program uses the terminal and `out` and `err` stay empty. A program ended by a signal has the code 128 plus its number. What cannot start is `no such program: x` or `no permission: x`. A name without `/` is looked up in `PATH`, and a path begins in the folder of this program. A script on Windows has its ending: `npm.cmd`. There is no time limit.
+- **The network** (`Net`): `net.get(url)` gives the text of an answer, and any code but 200 to 299 is an error. `net.send(request)` gives every answer as `HttpReply { code: u32, headers: Vec[str], body: Vec[u8] }`. A request is `HttpRequest { method: str, url: str, headers: Vec[str], body: Vec[u8], seconds: u32, most: usize }`: make it with `HttpRequest::get(url)`, `post(url, body)` or `new(method, url)` and set the other fields. A header is a line, `"Content-Type: application/json"`.
+  - `seconds` (60) is the time for everything together, and `most` (100,000,000) the number of bytes that an answer may have. Both are errors, never a part of an answer; so is a connection that ends too early.
+  - An answer that leads on is followed, 10 times at most, never from https to http. `Authorization` and `Cookie` do not go to another server. A `POST` becomes a `GET` where browsers do that (301, 302, 303).
+  - Certificates are always checked, by the system itself: WinHTTP on Windows, libcurl elsewhere (`curl` must be installed on a small Linux). There is no way to turn it off.
+  - Errors: `no such host`, `cannot connect`, `no answer in time`, `the connection broke`, `no safe connection, the certificate may be wrong`, and then the address without what follows its `?`, because a key may stand there.
+  - An address has only ASCII letters and no spaces, and no name and password. `"a b&c".url_encode()` writes a text for one part of it: `a%20b%26c`.
+- **In a test all of this is in memory**, in every `smp test`, with or without `--dst`. A test begins with no files, arguments, input and variables. `dst_args([..])`, `dst_input(text)` and `dst_set_env(name, value)` set them, `dst_output()` and `dst_errors()` give what the program printed with `io`, and `dst_disk_room(n)` makes a disk that is full after `n` more bytes: a write that does not fit keeps its first part, as on a real one. Links and permissions are not there. No program starts and no server is asked: `dst_program("git status", ExecOutcome::new(0, "all\n", ""))` says what a command that begins with these words gives, and `dst_reply(url, HttpReply::new(200, "text"))` or `dst_no_reply(url, "no answer in time")` what an address does. Of several for the same words or address each is used once, in order, and the last one stays. Without one it is an error. `dst_ran()` gives the `Command`s and `dst_requests()` the requests that there were.
 - `smp run app.smp [--release] -- <arguments>` builds and starts a program; output and exit code are those of the program.
-- Not on wasm: there every file operation gives an error, and there are no arguments and no input.
+- Not on wasm: there every file operation, program and request gives an error, and there are no arguments and no input.
 
 `examples/dupes.smp` finds files with the same content. It is written in Schrimp alone, with SHA-256 and tests.
 

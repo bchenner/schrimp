@@ -201,9 +201,11 @@ Deep engineering closure of every high-ROI formal verification & TCB gap against
 ---
 
 ## 11. Whole Programs
-The aim is a language for whole programs. `Net` is still a name without methods.
+The aim is a language for whole programs.
 - [x] **Files, arguments, environment, keyboard input, exit codes and text for errors**, each behind its `cap` and with a stand-in in memory that every `smp test` uses (`Fs`, `Env`, `Io`). *(verified: `scripts/test-programs.mjs` runs 10,000 random file operations on the disk of each CI system and in the memory of a test, and both must give the same log; `examples/dupes.smp`, a finder of duplicate files with SHA-256, is written in Schrimp alone and runs there on real folders)*
 - [x] **Random numbers that differ from run to run** in a program; a test keeps its seed. *(verified: `scripts/test-programs.mjs`)*
 - [x] **Nothing but `main`, a `test` and the host gives a capability.** Up to 0.8.0 this was said here and was not true: `Rng::default()`, `Rng {}`, `dst_rng()` in any function, a parameter without the word `cap`, and a path into Rust's library such as `std::fs::read("x")` got around the manifest. *(verified: `tests/conformance/capabilities.smp`, `outside_of_schrimp.smp`)*
-- [ ] **The network, HTTP and other programs.**
+- [x] **Other programs** behind `Exec`: arguments that no shell reads, input, both outputs, exit codes. A test starts none, it says what they answer. *(verified: `scripts/test-programs.mjs` starts programs on each CI system, with 3 MB through all three pipes at once, odd arguments, signals, and programs that are not there)*
+- [x] **HTTP and HTTPS** behind `Net`, through the library of the system (WinHTTP, libcurl), with a limit for time and size. A test asks nobody. *(verified: `scripts/test-programs.mjs` asks a server on the same computer that answers late, in parts, too much, not at all, or with another address, and one with a certificate that nobody vouches for, which must be refused; a Rust crate uses both in `scripts/test-targets.mjs`. Real servers are asked only by hand, with `SMP_TEST_INTERNET=1`)*
+- [ ] **A server, and connections that are not HTTP.**
 - [ ] **Windows and user interfaces.**

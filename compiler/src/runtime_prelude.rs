@@ -37,7 +37,6 @@ fn __smp_alloc_arena_id() -> u16 {
     }
 }
 
-#[derive(Clone, Copy, Debug)] pub struct Net;
 #[derive(Clone, Copy, Debug)] pub struct Gpu;
 #[derive(Clone, Copy, Debug)] pub struct CpuPool;
 #[derive(Clone, Copy, Debug)] pub struct Clock;
@@ -318,14 +317,20 @@ struct SmpWorld {
     input: std::io::Cursor<Vec<u8>>,
     out: String,
     err: String,
+    // What programs and addresses answer, and what was asked of them.
+    programs: Vec<(String, ExecOutcome)>,
+    ran: Vec<Command>,
+    replies: Vec<(String, Result<HttpReply, String>)>,
+    requests: Vec<HttpRequest>,
 }
 static SMP_WORLD: std::sync::Mutex<SmpWorld> = std::sync::Mutex::new(SmpWorld {
     files: std::collections::BTreeMap::new(), room: usize::MAX, env: std::collections::BTreeMap::new(), args: Vec::new(), input: std::io::Cursor::new(Vec::new()), out: String::new(), err: String::new(),
+    programs: Vec::new(), ran: Vec::new(), replies: Vec::new(), requests: Vec::new(),
 });
 fn __smp_world() -> std::sync::MutexGuard<'static, SmpWorld> { SMP_WORLD.lock().unwrap_or_else(|e| e.into_inner()) }
 fn __smp_reset_world() {
     let mut w = __smp_world();
-    *w = SmpWorld { files: Default::default(), room: usize::MAX, env: Default::default(), args: Vec::new(), input: Default::default(), out: String::new(), err: String::new() };
+    *w = SmpWorld { files: Default::default(), room: usize::MAX, env: Default::default(), args: Vec::new(), input: Default::default(), out: String::new(), err: String::new(), programs: Vec::new(), ran: Vec::new(), replies: Vec::new(), requests: Vec::new() };
 }
 fn dst_fs() -> Fs { Fs }
 fn dst_env() -> Env { Env }
@@ -447,6 +452,450 @@ fn __smp_mem_rename(from: &str, to: &str) -> Result<(), String> {
 // The variables of the system hold keys and passwords, so they are no part of `Io`.
 #[derive(Clone, Copy, Debug)] pub struct Env;
 impl Env { pub fn var(&self, name: &str) -> Option<String> { if __smp_in_test() { __smp_world().env.get(name).cloned() } else { std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()) } } }
+
+// Other programs. In a test none is started: the test says what they answer.
+#[derive(Clone, Copy, Debug)] pub struct Exec;
+#[derive(Clone, Debug, PartialEq)] pub struct Command { pub program: String, pub args: Vec<String>, pub folder: String, pub env: Vec<String>, pub input: Vec<u8>, pub shown: bool }
+impl Command { pub fn new(program: String, args: Vec<String>) -> Self { Command { program, args, folder: String::new(), env: Vec::new(), input: Vec::new(), shown: false } } }
+#[derive(Clone, Debug, PartialEq)] pub struct ExecOutcome { pub code: i32, pub out: Vec<u8>, pub err: String }
+impl ExecOutcome { pub fn new(code: i32, out: String, err: String) -> Self { ExecOutcome { code, out: out.into_bytes(), err } } }
+impl ExecOutcome { pub fn text(&self) -> Result<String, String> { String::from_utf8(self.out.clone()).map_err(|_| "the output is not a text in UTF-8".to_string()) } }
+impl Exec { pub fn run(&self, program: &str, args: &[String]) -> Result<String, String> { let o = self.outcome(&Command::new(program.to_string(), args.to_vec()))?; __smp_ended(program, &o)?; o.text().map_err(|e| format!("{}: {}", e, program)) } }
+impl Exec { pub fn show(&self, program: &str, args: &[String]) -> Result<(), String> { __smp_ended(program, &self.outcome(&Command { shown: true, ..Command::new(program.to_string(), args.to_vec()) })?) } }
+impl Exec { pub fn outcome(&self, command: &Command) -> Result<ExecOutcome, String> { __smp_check_command(command)?; if __smp_in_test() { __smp_prepared(command) } else { __smp_started(command) } } }
+// The last line of what a program says about an error is mostly the one that tells what is wrong.
+fn __smp_ended(program: &str, o: &ExecOutcome) -> Result<(), String> {
+    let why = o.err.lines().rev().map(str::trim).find(|l| !l.is_empty()).map_or(String::new(), |l| format!(": {}", l));
+    if o.code == 0 { Ok(()) } else { Err(format!("{} ended with {}{}", program, o.code, why)) }
+}
+fn __smp_check_command(c: &Command) -> Result<(), String> {
+    match c.env.iter().find(|e| e.find('=').unwrap_or(0) == 0 || e.contains('\0')) {
+        // The value may be a key.
+        Some(e) => Err(format!("a variable is `NAME=value`: {}", e.split('=').next().unwrap_or(""))),
+        None => Ok(()),
+    }
+}
+fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
+    use std::process::Stdio;
+    let path = __smp_path(&c.program);
+    // `a/../b` is a file, and `b` a name to look up. A file is one of the folder of this program.
+    let file = c.program.contains('/') || (cfg!(windows) && c.program.contains('\\'));
+    let path = if file { std::path::absolute(&*path).unwrap_or_else(|_| (&*path).into()) } else { (&*path).into() };
+    let mut p = std::process::Command::new(path);
+    p.args(&c.args).envs(c.env.iter().filter_map(|e| e.split_once('=')));
+    if !c.folder.is_empty() {
+        let folder = __smp_path(&c.folder);
+        if !std::path::Path::new(&*folder).is_dir() { return Err(format!("no such folder: {}", c.folder)); }
+        p.current_dir(&*folder);
+    }
+    if !c.shown { p.stdout(Stdio::piped()).stderr(Stdio::piped()); }
+    if !c.input.is_empty() { p.stdin(Stdio::piped()); } else if !c.shown { p.stdin(Stdio::null()); }
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("no such program: {}", c.program),
+        std::io::ErrorKind::PermissionDenied => format!("no permission: {}", c.program),
+        _ => format!("{}: {}", e, c.program),
+    };
+    let mut child = p.spawn().map_err(failed)?;
+    let to = child.stdin.take();
+    let done = std::thread::scope(|s| {
+        // A program may print before it has read everything, or end without reading.
+        s.spawn(move || if let Some(mut to) = to { drop(std::io::Write::write_all(&mut to, &c.input)) });
+        child.wait_with_output()
+    }).map_err(failed)?;
+    Ok(ExecOutcome { code: __smp_exit_code(done.status), out: done.stdout, err: String::from_utf8_lossy(&done.stderr).into_owned() })
+}
+fn __smp_exit_code(s: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)] if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&s) { return 128 + signal; }
+    s.code().unwrap_or(-1)
+}
+// The answer whose words begin the command, and of these the longest. Several for the same words come one after the
+// other, and the last one stays.
+fn __smp_prepared(c: &Command) -> Result<ExecOutcome, String> {
+    let line = std::iter::once(&c.program).chain(&c.args).map(|a| &a[..]).collect::<Vec<_>>().join(" ");
+    let mut w = __smp_world();
+    w.ran.push(c.clone());
+    let begins = |words: &str| line.strip_prefix(words).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+    let words = w.programs.iter().map(|(words, _)| words).filter(|words| begins(words)).max_by_key(|words| words.len()).cloned();
+    let Some(o) = words.and_then(|words| __smp_next(&mut w.programs, &words)) else { return Err(format!("no such program: {}", c.program)) };
+    if !c.shown { return Ok(o); }
+    w.out.push_str(&String::from_utf8_lossy(&o.out));
+    w.err.push_str(&o.err);
+    Ok(ExecOutcome { code: o.code, out: Vec::new(), err: String::new() })
+}
+fn __smp_next<T: Clone>(all: &mut Vec<(String, T)>, key: &str) -> Option<T> {
+    let mut of = all.iter().enumerate().filter(|(_, (k, _))| k == key).map(|(i, _)| i);
+    let first = of.next()?;
+    if of.next().is_some() { Some(all.remove(first).1) } else { Some(all[first].1.clone()) }
+}
+fn dst_exec() -> Exec { Exec }
+fn dst_program(words: &str, gives: ExecOutcome) { __smp_world().programs.push((words.to_string(), gives)); }
+fn dst_ran() -> Vec<Command> { __smp_world().ran.clone() }
+
+// The network. In a test there is none: the test says what an address answers.
+#[derive(Clone, Copy, Debug)] pub struct Net;
+#[derive(Clone, Debug, PartialEq)] pub struct HttpRequest { pub method: String, pub url: String, pub headers: Vec<String>, pub body: Vec<u8>, pub seconds: u32, pub most: usize }
+impl HttpRequest { pub fn new(method: String, url: String) -> Self { HttpRequest { method, url, headers: Vec::new(), body: Vec::new(), seconds: 60, most: 100_000_000 } } }
+impl HttpRequest { pub fn get(url: String) -> Self { Self::new("GET".to_string(), url) } }
+impl HttpRequest { pub fn post(url: String, body: String) -> Self { HttpRequest { body: body.into_bytes(), ..Self::new("POST".to_string(), url) } } }
+#[derive(Clone, Debug, PartialEq)] pub struct HttpReply { pub code: u32, pub headers: Vec<String>, pub body: Vec<u8> }
+impl HttpReply { pub fn new(code: u32, body: String) -> Self { HttpReply { code, headers: Vec::new(), body: body.into_bytes() } } }
+impl HttpReply { pub fn text(&self) -> Result<String, String> { String::from_utf8(self.body.clone()).map_err(|_| "the answer is not a text in UTF-8".to_string()) } }
+impl HttpReply { pub fn header(&self, name: &str) -> Option<String> { __smp_header(&self.headers, name).map(str::to_string) } }
+impl Net { pub fn get(&self, url: &str) -> Result<String, String> { let r = self.send(&HttpRequest::get(url.to_string()))?; if (200..300).contains(&r.code) { r.text().map_err(|e| format!("{}: {}", e, __smp_shown(url))) } else { Err(format!("the answer is {}: {}", r.code, __smp_shown(url))) } } }
+impl Net { pub fn send(&self, request: &HttpRequest) -> Result<HttpReply, String> { __smp_send(request.clone()) } }
+fn __smp_header<'a>(headers: &'a [String], name: &str) -> Option<&'a str> {
+    headers.iter().filter_map(|h| h.split_once(':')).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+}
+// What stands behind the `?` may be a key, and errors end up in logs.
+fn __smp_shown(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url) }
+struct SmpUrl<'a> { safe: bool, host: &'a str, port: u16, path: &'a str }
+fn __smp_url(url: &str) -> Result<SmpUrl<'_>, String> {
+    let wrong = |why: &str| format!("{}: {}", why, __smp_shown(url));
+    if !url.bytes().all(|b| (0x21..0x7f).contains(&b)) { return Err(wrong("an address has no spaces and only ASCII letters, `url_encode()` writes the others")); }
+    let (safe, rest) = match url.split_once("://") {
+        Some((s, rest)) if s.eq_ignore_ascii_case("https") => (true, rest),
+        Some((s, rest)) if s.eq_ignore_ascii_case("http") => (false, rest),
+        _ => return Err(wrong("an address begins with https:// or http://")),
+    };
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let end = rest.find(['/', '?', '\\']).unwrap_or(rest.len());
+    let (place, path) = rest.split_at(end);
+    // No name and password in it: `https://bank.com@evil.com` leads to evil.com.
+    if place.contains('@') { return Err("an address has no name and password: use a header `Authorization`".to_string()); }
+    let (host, port) = match place.rsplit_once(':') {
+        Some((h, p)) if !p.ends_with(']') => (h, p.parse().map_err(|_| wrong("not a port"))?),
+        _ => (place, if safe { 443 } else { 80 }),
+    };
+    if host.is_empty() || path.starts_with('\\') { return Err(wrong("no host in the address")); }
+    Ok(SmpUrl { safe, host, port, path })
+}
+// For one part of an address, so `/`, `?`, `&` and `=` are written as well.
+fn __smp_url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { out.push(b as char); } else { out.push_str(&format!("%{:02X}", b)); }
+    }
+    out
+}
+// Where `to` leads from `url`.
+fn __smp_url_from(url: &str, to: &str) -> String {
+    let scheme = url.find("://").map_or(0, |i| i + 3);
+    let top = url[scheme..].find(['/', '?', '#']).map_or(url.len(), |i| scheme + i);
+    let path = &url[..url[top..].find(['?', '#']).map_or(url.len(), |i| top + i)];
+    let folder = path[top..].rfind('/').map_or(format!("{}/", &url[..top]), |i| path[..=top + i].to_string());
+    if to.contains("://") { to.to_string() }
+    else if to.starts_with("//") { format!("{}{}", &url[..scheme - 2], to) }
+    else if to.starts_with('/') { format!("{}{}", &url[..top], to) }
+    else if to.starts_with('?') { format!("{}{}", path, to) }
+    else { folder + to }
+}
+fn __smp_check_request(r: &HttpRequest) -> Result<(), String> {
+    if r.method.is_empty() || !r.method.bytes().all(|b| b.is_ascii_uppercase()) || r.method == "CONNECT" { return Err(format!("not a method: {:?}", r.method)); }
+    for h in &r.headers {
+        let name = h.split_once(':').map_or("", |(n, _)| n);
+        // A line end would begin another header.
+        let fine = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) && h.bytes().all(|b| (0x20..0x7f).contains(&b));
+        if !fine { return Err(format!("a header is `Name: value`, in ASCII and without a line end: {:?}", name)); }
+        if ["content-length", "transfer-encoding", "host", "connection"].iter().any(|n| name.eq_ignore_ascii_case(n)) { return Err(format!("this header is made for you: {}", name)); }
+    }
+    Ok(())
+}
+fn __smp_send(mut r: HttpRequest) -> Result<HttpReply, String> {
+    // Where there is no network there may be no clock either.
+    let began = cfg!(any(unix, windows)).then(std::time::Instant::now);
+    for _ in 0..=10 {
+        __smp_check_request(&r)?;
+        let spent = began.map_or(0, |b| b.elapsed().as_millis());
+        let left = (r.seconds as u128 * 1000).saturating_sub(spent).clamp(1, i32::MAX as u128) as i32;
+        let got = __smp_answer(&r, left)?;
+        let to = if matches!(got.code, 301 | 302 | 303 | 307 | 308) { __smp_header(&got.headers, "location") } else { None };
+        let Some(to) = to else { return Ok(got) };
+        let to = __smp_url_from(&r.url, to);
+        let (a, b) = (__smp_url(&r.url)?, __smp_url(&to)?);
+        if a.safe && !b.safe { return Err(format!("the address leads from https to http: {}", __smp_shown(&r.url))); }
+        // Another server must not get what was meant for this one.
+        let other = !a.host.eq_ignore_ascii_case(b.host) || a.port != b.port;
+        let as_get = got.code == 303 && r.method != "HEAD" || matches!(got.code, 301 | 302) && r.method == "POST";
+        let of = |h: &str, names: &[&str]| h.split_once(':').is_some_and(|(n, _)| names.iter().any(|x| n.eq_ignore_ascii_case(x)));
+        r.headers.retain(|h| !(other && of(h, &["authorization", "cookie"]) || as_get && of(h, &["content-type"])));
+        if as_get {
+            r.method = "GET".to_string();
+            r.body = Vec::new();
+        }
+        r.url = to;
+    }
+    Err(format!("the address leads on more than 10 times: {}", __smp_shown(&r.url)))
+}
+fn __smp_answer(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> { if __smp_in_test() { __smp_test_answer(r) } else { __smp_http(r, ms) } }
+fn __smp_test_answer(r: &HttpRequest) -> Result<HttpReply, String> {
+    __smp_url(&r.url)?;
+    let mut w = __smp_world();
+    w.requests.push(r.clone());
+    __smp_next(&mut w.replies, &r.url).unwrap_or_else(|| Err(format!("this test has no answer for {}: give one with `dst_reply`", r.url)))
+}
+// The headers that every request has, unless the program says something else.
+fn __smp_all_headers(r: &HttpRequest) -> Vec<String> {
+    let mut all = r.headers.clone();
+    for (name, value) in [("Accept", "*/*"), ("User-Agent", "schrimp")] {
+        if __smp_header(&all, name).is_none() { all.push(format!("{}: {}", name, value)); }
+    }
+    all
+}
+fn dst_net() -> Net { Net }
+fn dst_reply(url: &str, reply: HttpReply) { __smp_world().replies.push((url.to_string(), Ok(reply))); }
+fn dst_no_reply(url: &str, why: &str) { __smp_world().replies.push((url.to_string(), Err(format!("{}: {}", why, __smp_shown(url))))); }
+fn dst_requests() -> Vec<HttpRequest> { __smp_world().requests.clone() }
+
+// The connection is that of the system, with its certificates and its updates: WinHTTP on Windows, libcurl elsewhere.
+fn __smp_no_answer(why: &str, r: &HttpRequest) -> String { format!("{}: {}", why, __smp_shown(&r.url)) }
+fn __smp_too_large(r: &HttpRequest) -> String { __smp_no_answer(&format!("the answer has more than {} bytes", r.most), r) }
+#[cfg(not(any(unix, windows)))] fn __smp_http(r: &HttpRequest, _ms: i32) -> Result<HttpReply, String> { Err(__smp_no_answer("there is no network here", r)) }
+#[cfg(unix)]
+struct SmpCurl {
+    init: unsafe extern "C" fn() -> *mut std::ffi::c_void,
+    set: unsafe extern "C" fn(*mut std::ffi::c_void, std::ffi::c_int, ...) -> std::ffi::c_int,
+    perform: unsafe extern "C" fn(*mut std::ffi::c_void) -> std::ffi::c_int,
+    info: unsafe extern "C" fn(*mut std::ffi::c_void, std::ffi::c_int, ...) -> std::ffi::c_int,
+    cleanup: unsafe extern "C" fn(*mut std::ffi::c_void),
+    append: unsafe extern "C" fn(*mut std::ffi::c_void, *const std::ffi::c_char) -> *mut std::ffi::c_void,
+    free_all: unsafe extern "C" fn(*mut std::ffi::c_void),
+}
+#[cfg(unix)]
+fn __smp_curl() -> Option<&'static SmpCurl> {
+    use std::ffi::{c_char, c_int, c_long, c_void};
+    use std::mem::transmute;
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, how: c_int) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    static CURL: std::sync::OnceLock<Option<SmpCurl>> = std::sync::OnceLock::new();
+    CURL.get_or_init(|| {
+        let names = [c"/usr/lib/libcurl.4.dylib", c"libcurl.so.4", c"libcurl-gnutls.so.4"];
+        // 2: every name of the library is looked up now.
+        let lib = names.iter().map(|n| unsafe { dlopen(n.as_ptr(), 2) }).find(|l| !l.is_null())?;
+        let get = |name: &std::ffi::CStr| Some(unsafe { dlsym(lib, name.as_ptr()) }).filter(|f| !f.is_null());
+        // The types are those of curl.h, which have not changed since libcurl 7.
+        unsafe {
+            let global_init = transmute::<*mut c_void, unsafe extern "C" fn(c_long) -> c_int>(get(c"curl_global_init")?);
+            if global_init(3) != 0 { return None; }
+            Some(SmpCurl {
+                init: transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(get(c"curl_easy_init")?),
+                set: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int>(get(c"curl_easy_setopt")?),
+                perform: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> c_int>(get(c"curl_easy_perform")?),
+                info: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int>(get(c"curl_easy_getinfo")?),
+                cleanup: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(get(c"curl_easy_cleanup")?),
+                append: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void>(get(c"curl_slist_append")?),
+                free_all: transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(get(c"curl_slist_free_all")?),
+            })
+        }
+    }).as_ref()
+}
+#[cfg(unix)]
+struct SmpTaken { data: Vec<u8>, most: usize, full: bool }
+#[cfg(unix)]
+unsafe extern "C" fn __smp_curl_takes(from: *const u8, size: usize, n: usize, to: *mut std::ffi::c_void) -> usize {
+    // libcurl hands back the pointer that came with this function, and `n` bytes.
+    let (to, part) = unsafe { (&mut *to.cast::<SmpTaken>(), std::slice::from_raw_parts(from, size * n)) };
+    to.full = part.len() > to.most - to.data.len();
+    if to.full { return 0; }
+    to.data.extend_from_slice(part);
+    part.len()
+}
+#[cfg(unix)]
+fn __smp_http(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> {
+    use std::ffi::{c_int, c_long, c_void, CString};
+    __smp_url(&r.url)?;
+    let Some(curl) = __smp_curl() else { return Err(__smp_no_answer("the network needs libcurl, install `curl`", r)) };
+    let text = |s: &str| CString::new(s).map_err(|_| __smp_no_answer("a zero byte in the request", r));
+    let (url, method) = (text(&r.url)?, text(&r.method)?);
+    // libcurl adds these two by itself, and nobody asked for them.
+    let mut lines = __smp_all_headers(r);
+    lines.push("Expect:".to_string());
+    if __smp_header(&lines, "Content-Type").is_none() { lines.push("Content-Type:".to_string()); }
+    // `Name:` alone would take a header away. `Name;` sends an empty one.
+    let lines = lines.iter().enumerate().map(|(i, h)| match h.split_once(':') { Some((n, v)) if v.trim().is_empty() && i < r.headers.len() => text(&format!("{};", n)), _ => text(h) }).collect::<Result<Vec<_>, _>>()?;
+    let mut head = SmpTaken { data: Vec::new(), most: 1_000_000, full: false };
+    let mut body = SmpTaken { data: Vec::new(), most: r.most, full: false };
+    let mut code: c_long = 0;
+    let takes: unsafe extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize = __smp_curl_takes;
+    // Every pointer lives until `cleanup`. A number is a `long` and a size an `i64`, as curl.h wants it.
+    let done = unsafe {
+        let h = (curl.init)();
+        if h.is_null() { return Err(__smp_no_answer("no memory for a connection", r)); }
+        let list = lines.iter().fold(std::ptr::null_mut(), |list, l| (curl.append)(list, l.as_ptr()));
+        let number = |option: c_int, x: c_long| { (curl.set)(h, option, x); };
+        (curl.set)(h, 10002, url.as_ptr());
+        (curl.set)(h, 10023, list);
+        (curl.set)(h, 20011, takes);
+        (curl.set)(h, 10001, (&raw mut body).cast::<c_void>());
+        (curl.set)(h, 20079, takes);
+        (curl.set)(h, 10029, (&raw mut head).cast::<c_void>());
+        // No signals, only http and https, and the time for all of it.
+        number(99, 1);
+        number(181, 3);
+        number(155, ms as c_long);
+        if r.method == "HEAD" { number(44, 1); }
+        else if r.method != "GET" || !r.body.is_empty() {
+            (curl.set)(h, 30120, r.body.len() as i64);
+            (curl.set)(h, 10015, r.body.as_ptr());
+            (curl.set)(h, 10036, method.as_ptr());
+        }
+        let done = (curl.perform)(h);
+        (curl.info)(h, 0x200002, &raw mut code);
+        (curl.cleanup)(h);
+        (curl.free_all)(list);
+        done
+    };
+    if body.full || head.full { return Err(__smp_too_large(r)); }
+    match done {
+        0 => Ok(HttpReply { code: code as u32, headers: __smp_header_lines(&head.data), body: body.data }),
+        5 | 6 => Err(__smp_no_answer("no such host", r)),
+        7 => Err(__smp_no_answer("cannot connect", r)),
+        28 => Err(__smp_no_answer("no answer in time", r)),
+        35 | 51 | 53 | 54 | 58 | 59 | 60 | 64 | 66 | 77 | 80 | 82 | 83 | 90 | 91 => Err(__smp_no_answer("no safe connection, the certificate may be wrong", r)),
+        _ => Err(__smp_no_answer("the connection broke", r)),
+    }
+}
+// Of several answers the last: `100 Continue` comes before the one that counts.
+fn __smp_header_lines(head: &[u8]) -> Vec<String> {
+    let head = String::from_utf8_lossy(head);
+    let mut out = Vec::new();
+    for l in head.lines() {
+        if l.starts_with("HTTP/") { out.clear(); } else if l.contains(':') { out.push(l.trim_end().to_string()); }
+    }
+    out
+}
+#[cfg(windows)]
+struct SmpWinHttp {
+    open: unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> *mut std::ffi::c_void,
+    connect: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u16, u32) -> *mut std::ffi::c_void,
+    request: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> *mut std::ffi::c_void,
+    times: unsafe extern "system" fn(*mut std::ffi::c_void, i32, i32, i32, i32) -> i32,
+    option: unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const std::ffi::c_void, u32) -> i32,
+    send: unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, u32, *const std::ffi::c_void, u32, u32, usize) -> i32,
+    receive: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32,
+    headers: unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const u16, *mut std::ffi::c_void, *mut u32, *mut u32) -> i32,
+    ready: unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> i32,
+    read: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, u32, *mut u32) -> i32,
+    close: unsafe extern "system" fn(*mut std::ffi::c_void) -> i32,
+}
+#[cfg(windows)]
+fn __smp_winhttp() -> Option<&'static SmpWinHttp> {
+    use std::ffi::c_void;
+    use std::mem::transmute;
+    type H = *mut c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: H, how: u32) -> H;
+        fn GetProcAddress(lib: H, name: *const std::ffi::c_char) -> H;
+    }
+    static LIB: std::sync::OnceLock<Option<SmpWinHttp>> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        let name: Vec<u16> = "winhttp.dll\0".encode_utf16().collect();
+        // 0x800: only from the folder of the system.
+        let lib = Some(unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), 0x800) }).filter(|l| !l.is_null())?;
+        let get = |name: &std::ffi::CStr| Some(unsafe { GetProcAddress(lib, name.as_ptr()) }).filter(|f| !f.is_null());
+        // The types are those of winhttp.h.
+        unsafe {
+            Some(SmpWinHttp {
+                open: transmute::<H, unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> H>(get(c"WinHttpOpen")?),
+                connect: transmute::<H, unsafe extern "system" fn(H, *const u16, u16, u32) -> H>(get(c"WinHttpConnect")?),
+                request: transmute::<H, unsafe extern "system" fn(H, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> H>(get(c"WinHttpOpenRequest")?),
+                times: transmute::<H, unsafe extern "system" fn(H, i32, i32, i32, i32) -> i32>(get(c"WinHttpSetTimeouts")?),
+                option: transmute::<H, unsafe extern "system" fn(H, u32, *const c_void, u32) -> i32>(get(c"WinHttpSetOption")?),
+                send: transmute::<H, unsafe extern "system" fn(H, *const u16, u32, *const c_void, u32, u32, usize) -> i32>(get(c"WinHttpSendRequest")?),
+                receive: transmute::<H, unsafe extern "system" fn(H, H) -> i32>(get(c"WinHttpReceiveResponse")?),
+                headers: transmute::<H, unsafe extern "system" fn(H, u32, *const u16, H, *mut u32, *mut u32) -> i32>(get(c"WinHttpQueryHeaders")?),
+                ready: transmute::<H, unsafe extern "system" fn(H, *mut u32) -> i32>(get(c"WinHttpQueryDataAvailable")?),
+                read: transmute::<H, unsafe extern "system" fn(H, H, u32, *mut u32) -> i32>(get(c"WinHttpReadData")?),
+                close: transmute::<H, unsafe extern "system" fn(H) -> i32>(get(c"WinHttpCloseHandle")?),
+            })
+        }
+    }).as_ref()
+}
+#[cfg(windows)]
+struct SmpHandle(*mut std::ffi::c_void, &'static SmpWinHttp);
+#[cfg(windows)]
+impl Drop for SmpHandle { fn drop(&mut self) { unsafe { (self.1.close)(self.0); } } }
+// WinHTTP looks at its clock every 4 seconds, so the time limit is kept here. The thread ends by itself soon after.
+#[cfg(windows)]
+fn __smp_http(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> {
+    let (to, from) = std::sync::mpsc::channel();
+    let asked = r.clone();
+    let started = std::thread::Builder::new().spawn(move || { let _ = to.send(__smp_winhttp_asks(&asked, ms)); });
+    if started.is_err() { return Err(__smp_no_answer("no memory for a connection", r)); }
+    match from.recv_timeout(std::time::Duration::from_millis(ms as u64)) {
+        Ok(answer) => answer,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(__smp_no_answer("no answer in time", r)),
+        Err(_) => Err(__smp_no_answer("the connection broke", r)),
+    }
+}
+#[cfg(windows)]
+fn __smp_winhttp_asks(r: &HttpRequest, ms: i32) -> Result<HttpReply, String> {
+    use std::ptr::{null, null_mut};
+    let at = __smp_url(&r.url)?;
+    let Some(lib) = __smp_winhttp() else { return Err(__smp_no_answer("this Windows has no WinHTTP", r)) };
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let failed = || {
+        let why = match std::io::Error::last_os_error().raw_os_error() {
+            Some(12007) => "no such host",
+            Some(12029) => "cannot connect",
+            Some(12002) => "no answer in time",
+            Some(12037 | 12038 | 12044 | 12045 | 12055 | 12057 | 12157 | 12169 | 12170 | 12175 | 12179 | 12185) => "no safe connection, the certificate may be wrong",
+            _ => "the connection broke",
+        };
+        __smp_no_answer(why, r)
+    };
+    let handle = |h: *mut std::ffi::c_void| if h.is_null() { Err(failed()) } else { Ok(SmpHandle(h, lib)) };
+    let is = |ok: i32| if ok == 0 { Err(failed()) } else { Ok(()) };
+    let path = if at.path.starts_with('/') { at.path.to_string() } else { format!("/{}", at.path) };
+    let (host, path, method) = (wide(at.host), wide(&path), wide(&r.method));
+    let headers = wide(&(__smp_all_headers(r).join("\r\n") + "\r\n"));
+    let Ok(size) = u32::try_from(r.body.len()) else { return Err(__smp_no_answer("more than 4 GB to send", r)) };
+    let (mut head, mut body) = (Vec::<u16>::new(), Vec::<u8>::new());
+    // The handles close in the other order, the request first. Every text and buffer lives longer than its call.
+    unsafe {
+        // 4: the proxy that the user has set, if any.
+        let session = handle((lib.open)(null(), 4, null(), null(), 0))?;
+        is((lib.times)(session.0, ms, ms, ms, ms))?;
+        let connection = handle((lib.connect)(session.0, host.as_ptr(), at.port, 0))?;
+        // The path goes out as it is, and for https with TLS.
+        let request = handle((lib.request)(connection.0, method.as_ptr(), path.as_ptr(), null(), null(), null(), if at.safe { 0x800040 } else { 0x40 }))?;
+        // No cookies, no following of addresses, no passwords of Windows. And the time until the headers are there.
+        let none_of_these = 7u32;
+        is((lib.option)(request.0, 63, (&raw const none_of_these).cast(), 4))?;
+        is((lib.option)(request.0, 7, (&raw const ms).cast(), 4))?;
+        is((lib.send)(request.0, headers.as_ptr(), headers.len() as u32 - 1, r.body.as_ptr().cast(), size, size, 0))?;
+        is((lib.receive)(request.0, null_mut()))?;
+        // 22: all lines of the head. The first call says how long it is.
+        let mut bytes = 0u32;
+        (lib.headers)(request.0, 22, null(), null_mut(), &raw mut bytes, null_mut());
+        head.resize(bytes as usize / 2 + 1, 0);
+        is((lib.headers)(request.0, 22, null(), head.as_mut_ptr().cast(), &raw mut bytes, null_mut()))?;
+        head.truncate(bytes as usize / 2);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+            if left == 0 { return Err(__smp_no_answer("no answer in time", r)); }
+            is((lib.times)(request.0, left, left, left, left))?;
+            let mut n = 0u32;
+            is((lib.ready)(request.0, &raw mut n))?;
+            if n == 0 { break; }
+            if n as usize > r.most - body.len() { return Err(__smp_too_large(r)); }
+            let from = body.len();
+            body.resize(from + n as usize, 0);
+            is((lib.read)(request.0, body[from..].as_mut_ptr().cast(), n, &raw mut n))?;
+            body.truncate(from + n as usize);
+        }
+    }
+    let head = String::from_utf16_lossy(&head);
+    let code = head.split(' ').nth(1).and_then(|c| c.get(..3)?.parse().ok()).unwrap_or(0);
+    let headers = __smp_header_lines(head.as_bytes());
+    // WinHTTP says nothing when the connection ends before the answer does.
+    let size = if r.method == "HEAD" || matches!(code, 204 | 304) || __smp_header(&headers, "Transfer-Encoding").is_some() { None } else { __smp_header(&headers, "Content-Length") };
+    if size.and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != body.len()) { return Err(__smp_no_answer("the connection broke", r)); }
+    Ok(HttpReply { code, headers, body })
+}
 
 // Arguments, input and output.
 impl Io { pub fn args(&self) -> Vec<String> { if __smp_in_test() { __smp_world().args.clone() } else { std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect() } } }
@@ -1864,6 +2313,10 @@ impl SmpInspect for Tex3D { fn smp_inspect(&self) -> String { format!("{:?}", se
 impl SmpInspect for StorageTex2D { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for PlaneSim { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for DevBuf { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Command { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for ExecOutcome { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for HttpRequest { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for HttpReply { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for GpuGraphNode { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for JsonVal { fn smp_inspect(&self) -> String { self.to_json() } }
 impl SmpInspect for JsonField { fn smp_inspect(&self) -> String { format!("JsonField{{name: {}, value: {}}}", self.name, self.value.to_json()) } }

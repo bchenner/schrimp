@@ -1,0 +1,88 @@
+mod ask;
+
+// The network: `ask <method> <address> [--seconds=5] [--most=100] [--header=Name: value] [--body]`, where the body comes
+// from the input. `scripts/test-programs.mjs` builds it beside a `Schrimp.toml` that allows `Net`.
+fn main(cap io: Io, cap net: Net) void!str {
+  let args = io.args();
+  if args.len < 2 { ret err("ask <method> <address>"); }
+  if args[0] == "text" {
+    io.print(net.get(args[1])?);
+    ret ok();
+  }
+  let mut request = HttpRequest::new(copy(args[0]), copy(args[1]));
+  for arg in args[2..] {
+    let value = arg[arg.find("=").map(|i| i + 1).unwrap_or(arg.len)..];
+    if arg == "--body" { request.body = io.read_all()?.into_bytes(); }
+    if arg.starts_with("--seconds=") { request.seconds = value.parse().ok_or("a number")?; }
+    if arg.starts_with("--most=") { request.most = value.parse().ok_or("a number")?; }
+    if arg.starts_with("--header=") { request.headers.push(value); }
+  }
+  let reply = net.send(request)?;
+  io.println(reply.code.to_string());
+  for name in ["X-One", "x-empty", "Location"] {
+    match reply.header(name) { Some(value) => { io.println(name + "=" + value); } None => {} }
+  }
+  match reply.text() {
+    Ok(text) => { if text.len < 1000 { io.print(text); } else { io.println(text.len.to_string() + " bytes"); } }
+    Err(why) => { io.println(why + ", " + reply.body.len.to_string() + " bytes"); }
+  }
+  ret ok();
+}
+
+test asks_what_it_is_told {
+  let at = "https://here.test/list?key=secret";
+  dst_reply(at, HttpReply::new(200, "one\ntwo\n"));
+  dst_args(["POST", copy(at), "--header=X-One: 1", "--body"]);
+  dst_input("a body");
+  assert(main(dst_io(), dst_net()) == ok());
+  assert(dst_output() == "200\none\ntwo\n");
+  let asked = dst_requests();
+  assert(asked.len == 1);
+  assert(asked[0].method == "POST" && asked[0].url == at && asked[0].headers == ["X-One: 1"]);
+  assert(asked[0].body == "a body".as_bytes());
+}
+
+test follows_and_gives_up {
+  let mut on = HttpReply::new(302, "");
+  on.headers.push("Location: /b?x=1");
+  dst_reply("http://a.test/a", copy(on));
+  dst_reply("http://a.test/b?x=1", HttpReply::new(404, "nothing"));
+  let net = dst_net();
+  let reply = net.send(HttpRequest::get("http://a.test/a")).unwrap();
+  assert(reply.code == 404 && reply.text() == ok("nothing"));
+  assert(net.get("http://a.test/a") == err("the answer is 404: http://a.test/a"));
+  // Several answers of one address come one after the other, and the last one stays.
+  dst_no_reply("http://b.test/", "no answer in time");
+  dst_reply("http://b.test/", HttpReply::new(200, "there"));
+  assert(net.get("http://b.test/") == err("no answer in time: http://b.test/"));
+  assert(net.get("http://b.test/") == ok("there"));
+  assert(net.get("http://b.test/") == ok("there"));
+  // From https to http is no way on, and what is wrong with an address is an error before anything is asked.
+  let mut down = HttpReply::new(301, "");
+  down.headers.push("location: http://a.test/a");
+  dst_reply("https://s.test/", move down);
+  assert(net.get("https://s.test/") == err("the address leads from https to http: https://s.test/"));
+  let before = dst_requests().len;
+  for wrong in ["ftp://a.test/", "a.test", "http://me:secret@a.test/", "http://", "http://a b/", "http://a.test:x/"] {
+    assert(net.get(wrong).is_err(), wrong);
+  }
+  assert(dst_requests().len == before);
+  assert(net.get("http://c.test/?key=1").is_err());
+}
+
+test what_another_server_does_not_get {
+  let mut on = HttpReply::new(307, "");
+  on.headers.push("Location: https://b.test/");
+  dst_reply("https://a.test/", copy(on));
+  dst_reply("https://b.test/", HttpReply::new(200, ""));
+  let mut request = HttpRequest::post("https://a.test/", "text");
+  request.headers = ["Authorization: secret", "cookie: secret", "X-Other: stays"];
+  assert(dst_net().send(request).unwrap().code == 200);
+  let asked = dst_requests();
+  assert(asked[1].method == "POST" && asked[1].headers == ["X-Other: stays"] && asked[1].body.len == 4);
+}
+
+test parts_of_an_address {
+  assert("a b&c=ä/~x".url_encode() == "a%20b%26c%3D%C3%A4%2F~x");
+  assert("".url_encode() == "");
+}

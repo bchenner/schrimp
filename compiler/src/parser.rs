@@ -1000,6 +1000,14 @@ impl Parser {
                     self.eat(&TokenKind::Semi);
                     stmts.push(Stmt::Cont(sp));
                 }
+                TokenKind::If if self.peek_at(1).kind == TokenKind::Let => {
+                    let expr = self.parse_if_let(false);
+                    if self.at(&TokenKind::RBrace) {
+                        tail = Some(Box::new(expr));
+                        break;
+                    }
+                    stmts.push(Stmt::Expr(expr));
+                }
                 TokenKind::If => {
                     let stmt = self.parse_if_stmt();
                     stmts.push(stmt);
@@ -1050,8 +1058,86 @@ impl Parser {
         }
     }
 
+    /// `P = x` of `if let P = x`, as the first arm of a `match` that still needs its body.
+    fn parse_let_head(&mut self) -> (Pattern, Expr) {
+        self.expect(&TokenKind::Let, "`let`");
+        let pattern = self.parse_pattern();
+        self.expect(&TokenKind::Eq, "`=`");
+        let value = self.parse_expr(false);
+        if let ExprKind::Binary(BinOp::And | BinOp::Or, ..) = &value.kind {
+            let hint = "write the other condition as an `if` inside, or use `match`";
+            self.fail(Diagnostic::error("SYN001", "`let` has no `&&` or `||` beside it", value.span, hint));
+        }
+        (pattern, value)
+    }
+
+    fn two_arms(value: Expr, pattern: Pattern, body: Block, other: Block, form: ArmForm, span: Span) -> Expr {
+        let arm = |pattern, b: Block, form| MatchArm { pattern, span: b.span, body: Expr { span: b.span, kind: ExprKind::Block(b) }, form };
+        let arms = vec![arm(pattern, body, ArmForm::Arm), arm(Pattern::Wildcard, other, form)];
+        Expr { kind: ExprKind::Match { scrutinee: Box::new(value), arms }, span }
+    }
+
+    /// `if let P = x { a } else { b }` is `match x { P => { a } _ => { b } }`. Without a value it needs no `else`.
+    fn parse_if_let(&mut self, gives_value: bool) -> Expr {
+        let start = self.expect(&TokenKind::If, "`if`");
+        let (pattern, value) = self.parse_let_head();
+        let body = self.parse_block();
+        let other = if gives_value || self.at(&TokenKind::Else) {
+            self.expect(&TokenKind::Else, "`else` in if-expression");
+            match (&self.peek().kind, &self.peek_at(1).kind) {
+                (TokenKind::If, TokenKind::Let) => Self::only(self.parse_if_let(gives_value)),
+                (TokenKind::If, _) if gives_value => Self::only(self.parse_if_expr()),
+                (TokenKind::If, _) => {
+                    let nested = self.parse_if_stmt();
+                    let span = if let Stmt::If { span, .. } = &nested { *span } else { body.span };
+                    Block { stmts: vec![nested], tail: None, span }
+                }
+                _ => self.parse_block(),
+            }
+        } else {
+            Block { stmts: Vec::new(), tail: None, span: Self::end_of(body.span) }
+        };
+        let span = start.merge(other.span);
+        Self::two_arms(value, pattern, body, other, ArmForm::IfLet, span)
+    }
+
+    /// The place of something that is not in the text. No other expression has it.
+    fn end_of(span: Span) -> Span {
+        Span::new(span.end, span.end)
+    }
+
+    fn only(e: Expr) -> Block {
+        Block { span: e.span, stmts: Vec::new(), tail: Some(Box::new(e)) }
+    }
+
+    /// `let Some(x) = o else { ret 0; };` is `let x = match o { Some(x) => x, _ => { ret 0; } };`.
+    fn parse_let_else(&mut self, start: Span) -> Stmt {
+        let name_span = self.peek().span;
+        let pattern = self.parse_pattern();
+        let name = match &pattern {
+            Pattern::EnumVariant { bind: Some(name), .. } => name.clone(),
+            _ => {
+                let hint = "`if let`, or `match`";
+                self.fail(Diagnostic::error("SYN001", "this pattern gives no name to a value", name_span, hint));
+                "_".to_string()
+            }
+        };
+        self.expect(&TokenKind::Eq, "`=`");
+        let value = self.parse_expr(true);
+        self.expect(&TokenKind::Else, "`else { .. }`, because the pattern may not fit");
+        let other = self.parse_block();
+        let span = start.merge(other.span);
+        self.eat(&TokenKind::Semi);
+        let taken = Self::only(Expr { kind: ExprKind::Ident(name.clone()), span: name_span });
+        let value = Self::two_arms(value, pattern, taken, other, ArmForm::LetElse, span);
+        Stmt::Let { is_mut: false, is_ghost: false, name, name_span, ty: None, value, span }
+    }
+
     fn parse_let(&mut self, is_ghost: bool) -> Stmt {
         let start = self.expect(&TokenKind::Let, "`let`");
+        if !is_ghost && matches!((&self.peek().kind, &self.peek_at(1).kind), (TokenKind::Ident(_), TokenKind::LParen | TokenKind::ColonColon)) {
+            return self.parse_let_else(start);
+        }
         let is_mut = self.eat(&TokenKind::Mut);
         let (name, name_span) = self.expect_ident();
         let ty = if self.eat(&TokenKind::Colon) {
@@ -1080,7 +1166,11 @@ impl Parser {
         let then_blk = self.parse_block();
         let mut end = then_blk.span;
         let else_blk = if self.eat(&TokenKind::Else) {
-            if self.at(&TokenKind::If) {
+            if self.at(&TokenKind::If) && self.peek_at(1).kind == TokenKind::Let {
+                let b = Self::only(self.parse_if_let(false));
+                end = b.span;
+                Some(b)
+            } else if self.at(&TokenKind::If) {
                 let nested = self.parse_if_stmt();
                 let nspan = match &nested {
                     Stmt::If { span, .. } => *span,
@@ -1110,6 +1200,9 @@ impl Parser {
 
     /// `if a { x } else if b { y } else { z }` as a value: every branch gives one, so `else` is required.
     fn parse_if_expr(&mut self) -> Expr {
+        if self.peek_at(1).kind == TokenKind::Let {
+            return self.parse_if_let(true);
+        }
         let start = self.expect(&TokenKind::If, "`if`");
         let cond = self.parse_expr(false);
         let then_blk = self.parse_block();
@@ -1127,6 +1220,16 @@ impl Parser {
 
     fn parse_while(&mut self) -> Stmt {
         let start = self.expect(&TokenKind::While, "`while`");
+        if self.at(&TokenKind::Let) {
+            // `while let P = x { a }` is `while true { match x { P => { a } _ => { break; } } }`.
+            let (pattern, value) = self.parse_let_head();
+            let body = self.parse_block();
+            let span = start.merge(body.span);
+            let other = Block { stmts: vec![Stmt::Break(start)], tail: None, span: Self::end_of(body.span) };
+            let cond = Expr { kind: ExprKind::Bool(true), span: start };
+            let body = Self::only(Self::two_arms(value, pattern, body, other, ArmForm::WhileLet, span));
+            return Stmt::While { cond, invariants: Vec::new(), decreases: Vec::new(), body, span };
+        }
         let cond = self.parse_expr(false);
         let mut invariants = Vec::new();
         let mut decreases = Vec::new();
@@ -1858,6 +1961,7 @@ impl Parser {
                 pattern,
                 body,
                 span: astart.merge(aend),
+                form: ArmForm::Arm,
             });
         }
         let end = self.expect(&TokenKind::RBrace, "`}`");

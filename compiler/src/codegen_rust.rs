@@ -1434,7 +1434,7 @@ impl RustGen {
             self.line("}");
         }
         // The memory of what a test gave its program belongs to no test.
-        let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input(", "dst_set_env("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
+        let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input(", "dst_set_env(", "dst_exec(", "dst_program(", "dst_net(", "dst_reply(", "dst_no_reply("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
         self.line("pub fn __smp_run_tests() {");
         self.indent += 1;
         // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines
@@ -2725,7 +2725,8 @@ impl RustGen {
                             rendered_args.push(self.emit_call_arg(&out, None, None));
                             continue;
                         }
-                        if matches!(name.as_str(), "dst_input" | "dst_set_env") && sig_params.is_none() {
+                        let text = matches!(name.as_str(), "dst_input" | "dst_set_env" | "dst_no_reply") || idx == 0 && matches!(name.as_str(), "dst_program" | "dst_reply");
+                        if text && sig_params.is_none() {
                             rendered_args.push(self.text(&arg.expr));
                             continue;
                         }
@@ -3140,6 +3141,7 @@ impl RustGen {
             ("Iter", "min" | "max" | "find" | "nth") => format!("{}.{}({}){}", r, method, list, owned),
             ("Iter", "collect") => format!("{}{}.collect::<Vec<_>>()", r, owned),
             ("str", "chars") => format!("{}.chars().map(u32::from)", r),
+            ("str", "url_encode") => format!("__smp_url_encode(&{})", r),
             ("str", "strip_prefix" | "strip_suffix") => format!("{}.{}({}).map(str::to_string)", r, method, list),
             ("str", "parse") => {
                 let number = match self.ty(call) {

@@ -614,6 +614,17 @@ pub struct MatchArm {
     pub pattern: Pattern,
     pub body: Expr,
     pub span: Span,
+    pub form: ArmForm,
+}
+
+/// `if let`, `while let` and `let .. else` are a `match` with two arms. The second one, `_ => ..`, says which of
+/// them was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmForm {
+    Arm,
+    IfLet,
+    WhileLet,
+    LetElse,
 }
 
 #[derive(Debug, Clone)]

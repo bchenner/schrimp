@@ -501,6 +501,8 @@ pub fn all(cap fs: Fs, cap io: Io, dir: str) str!str {
   fs.delete(dir)?;
   ret ok(said);
 }
+pub fn asked(cap net: Net, url: str) str!str { ret net.get(url); }
+pub fn started(cap exec: Exec, program: str, args: []str) str!str { ret exec.run(program, args); }
 ` });
     const r = runSmp(['build', src, '--target=rust-module', '-o', out]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -511,14 +513,24 @@ pub fn all(cap fs: Fs, cap io: Io, dir: str) str!str {
         let dir = std::env::args().nth(1).unwrap();
         println!("{:?}", files::all(files::Fs, files::Io, &dir));
         println!("{:?}", files::lines_in(files::Fs, &dir));
+        println!("{:?}", files::asked(files::Net, &"http://127.0.0.1:1/?key".to_string()));
+        println!("{:?}", files::started(files::Exec, &std::env::args().nth(2).unwrap(), &["-p".to_string(), "6 * 7".to_string()]));
       }`;
     fs.writeFileSync(path.join(out, 'main.rs'), host);
     for (const edition of editions()) {
       const bin = path.join(out, `host${edition}${exe}`);
       rustc(`--edition=${edition}`, path.join(out, 'main.rs'), '-o', bin);
-      const h = spawnSync(bin, ['work/deep'], { encoding: 'utf8', input: 'from outside\r\n', cwd: out });
-      assert.deepEqual([h.status, h.stdout], [0, 'two\nOk("from outside 3 9 b.txt")\nErr("no such file or folder: work/deep")\n'], h.stderr);
+      const h = spawnSync(bin, ['work/deep', process.execPath], { encoding: 'utf8', input: 'from outside\r\n', cwd: out });
+      assert.deepEqual([h.status, h.stdout], [0, 'two\nOk("from outside 3 9 b.txt")\nErr("no such file or folder: work/deep")\nErr("cannot connect: http://127.0.0.1:1/")\nOk("42\\n")\n'], h.stderr);
     }
+    // A page has no such things: an error, not a stop.
+    fs.writeFileSync(path.join(out, 'page.rs'), `mod files;
+      #[unsafe(no_mangle)] pub extern "C" fn right() -> bool {
+        files::asked(files::Net, &"http://a.test/".to_string()) == Err("there is no network here: http://a.test/".to_string()) && files::started(files::Exec, &"a".to_string(), &[]).is_err()
+      }`);
+    const wasm = path.join(out, 'page.wasm');
+    rustc('--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-O', path.join(out, 'page.rs'), '-o', wasm);
+    assert.equal(new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(wasm)), {}).exports.right(), 1);
   },
 
   'rust-module: nothing in the text but one module'() {
