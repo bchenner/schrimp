@@ -474,6 +474,9 @@ type M = inner::M;
             assert!(!of("F32x4::splat(x).add(y)").contains(name), "{}", name);
         }
         assert!(!of("sin_f32(x) + sin_f64(y)").contains("F32x4"), "a scalar needs no vectors");
+        for (user, inspects) in [("F32x4::splat(x)", false), ("__smp_inspect_check(x)", true)] {
+            assert!(of(user).contains("SmpInspect for [T]") && of(user).contains("__smp_inspect_arrays!") == inspects, "{}", user);
+        }
     }
 
     #[test]
