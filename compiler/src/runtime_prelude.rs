@@ -496,7 +496,7 @@ fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
         _ => format!("{}: {}", e, c.program),
     };
     let late = || format!("no end after {} seconds: {}", c.seconds, c.program);
-    let mut child = p.spawn().map_err(failed)?;
+    let mut child = __smp_spawn(&mut p).map_err(failed)?;
     // Not before: a page has no clock, and no programs either.
     let until = (c.seconds > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(c.seconds as u64));
     if let Some(mut to) = child.stdin.take() {
@@ -524,6 +524,27 @@ fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
     };
     let (out, err) = (read(out)?.map_err(failed)?, read(err)?.map_err(failed)?);
     Ok(ExecOutcome { code: __smp_exit_code(status), out, err: String::from_utf8_lossy(&err).into_owned() })
+}
+#[cfg(not(windows))]
+fn __smp_spawn(p: &mut std::process::Command) -> std::io::Result<std::process::Child> { p.spawn() }
+// Windows hands a new program all that can be handed on, so also the pipes to which this one prints. Whoever reads those
+// would wait for every program that the new one leaves behind.
+#[cfg(windows)]
+fn __smp_spawn(p: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetHandleInformation(of: *mut std::ffi::c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(of: *mut std::ffi::c_void, which: u32, flags: u32) -> i32;
+    }
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let own = [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()];
+    // 1 is HANDLE_FLAG_INHERIT.
+    let kept = own.map(|h| { let mut f = 0; unsafe { GetHandleInformation(h, &mut f) != 0 && f & 1 == 1 && SetHandleInformation(h, 1, 0) != 0 } });
+    let child = p.spawn();
+    for (h, _) in own.into_iter().zip(kept).filter(|x| x.1) { unsafe { SetHandleInformation(h, 1, 1) }; }
+    child
 }
 fn __smp_reads<R: std::io::Read + Send + 'static>(from: Option<R>) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
     let (to, got) = std::sync::mpsc::channel();
