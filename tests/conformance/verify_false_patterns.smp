@@ -1,0 +1,38 @@
+mod verify_false_patterns;
+// Claims about patterns that do not hold.
+
+enum At { Row(usize), Col(usize), Nowhere }
+
+@verify(bounds)
+pub fn one_too_many(xs: []u32, i: usize) u32 req xs.len == 4 { ret match i { 0..=4 => xs[i], _ => 0 }; } //! BND001 xs
+@verify(bounds)
+pub fn other_alternative(xs: []u32, i: usize) u32 req xs.len == 4 { ret match i { 0 | 7 => xs[i], _ => 0 }; } //! BND001 xs
+@verify(bounds)
+pub fn a_hole(xs: []u32, i: usize) u32 req xs.len == 4 { ret match i { 5.. => 0, k => xs[k] }; } //! BND001 xs
+@verify(bounds)
+pub fn condition_of_another(xs: []u32, i: usize) u32 { ret match i { k if k + 1 < xs.len => 0, k => xs[k] }; } //! BND001 xs
+@verify(bounds)
+// The arm before it is not taken for each of its numbers, only with the condition.
+pub fn arm_with_condition(xs: []u32, i: usize, b: bool) u32 req xs.len == 4 { ret match i { 4.. if b => 0, k => xs[k] }; } //! BND001 xs
+@verify(bounds)
+pub fn one_of_two(xs: []u32, a: At) u32 { ret match a { At::Row(k) if k < xs.len => xs[k], At::Row(k) | At::Col(k) => xs[k], At::Nowhere => 0 }; } //! BND001 xs
+@verify(bounds)
+// What `Row` holds says nothing about what `Col` holds.
+pub fn the_other_one(xs: []u32, a: At) u32 { ret match a { At::Row(k) if k >= xs.len => 0, At::Row(k) => xs[k], At::Col(k) => xs[k], At::Nowhere => 0 }; } //! BND001 xs
+@verify(bounds)
+pub fn nested(xs: []u32, o: Option[usize!usize]) u32 req xs.len >= 10 { ret match o { Some(Ok(10..)) => 0, Some(Ok(k)) | Some(Err(k)) => xs[k], None => 1 }; } //! BND001 xs
+@verify(bounds)
+pub fn a_text(xs: []u32, o: str?, i: usize) u32 { ret match o { Some("a") if i < xs.len => xs[i], Some("a") => xs[i], _ => 0 }; } //! BND001 xs
+@verify(bounds)
+// The arm runs only where `i` is large, and there the claim is false.
+pub fn after_all(i: usize) usize ens result < 10 { ret match i { 0..10 => i, 10..=20 => i - 10, _ => i - 20 }; } //! ENS001 result
+@verify(bounds, arith)
+pub fn too_large(n: u8) u8 { ret match n { 0..=200 => n + 100, _ => 0 }; } //! OVF001 +
+@verify(bounds, arith)
+// The condition itself has to be right for every value that the pattern lets through.
+pub fn in_the_condition(xs: []u32, i: usize) u32 { ret match i { k if xs[k] > 3 => 1, _ => 0 }; } //! BND001 xs
+@verify(bounds, arith)
+pub fn divides(n: u32) u32 { ret match n { k if 10 / k == 3 => 1, _ => 0 }; } //! DIV001 k
+
+@verify(bounds)
+pub fn fine(xs: []u32, i: usize) u32 req xs.len == 4 { ret match i { 0..4 => xs[i], _ => 0 }; }
