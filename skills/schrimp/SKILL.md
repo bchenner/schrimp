@@ -175,7 +175,7 @@ There are no others, whatever Rust has. Names with one signature stand together;
 - Part of a slice into a number: `u32::from_le_bytes(xs[at..at + 4])`. Text into a number: `s.trim().parse().unwrap_or(0)`.
 
 <!-- methods: `smp query methods` -->
-- every type but slices: `clone[Self: Clone]() Self`; functions `default[Self: Default]() Self`
+- every type but slices: `clone[Self: Clone]() Self`, `to_json[Self: Json]() str`; functions `default[Self: Default]() Self`, `from_json[Self: Json](s: str) Self!str`
 - `int`: `wrapping_add wrapping_sub wrapping_mul wrapping_div wrapping_rem saturating_add saturating_sub saturating_mul saturating_div div_euclid rem_euclid min max(o: Self) Self`, `wrapping_neg swap_bytes reverse_bits isqrt() Self`, `wrapping_shl wrapping_shr rotate_left rotate_right(k: u32) Self`, `wrapping_pow saturating_pow pow(e: u32) Self`, `checked_add checked_sub checked_mul checked_div checked_rem(o: Self) Self?`, `checked_neg() Self?`, `checked_shl checked_shr(k: u32) Self?`, `checked_pow(e: u32) Self?`, `count_ones count_zeros leading_zeros leading_ones trailing_zeros trailing_ones ilog2 ilog10() u32`, `ilog(base: Self) u32`, `abs_diff(o: Self) Unsigned`, `clamp(lo: Self, hi: Self) Self`, `to_string() str`; functions `from_str_radix(s: str, radix: u32) Self?`
 - `int` and `float` but `usize` and `isize`: `to_le_bytes to_be_bytes() Bytes`; functions `from_le_bytes from_be_bytes(b: []u8) Self`
 - `signed`: `abs signum wrapping_abs saturating_abs saturating_neg() Self`, `checked_abs() Self?`, `unsigned_abs() Unsigned`, `is_negative is_positive() bool`
@@ -187,7 +187,7 @@ There are no others, whatever Rust has. Names with one signature stand together;
 - `bool`: `to_string() str`
 - `str`: `len() usize`, `is_empty() bool`, `to_string as_str to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
 - `Vec[T]`: `push(x: T)`, `pop() T?`, `insert(i: usize, x: T)`, `remove swap_remove(i: usize) T`, `truncate reserve(n: usize)`, `clear()`, `capacity() usize`, `resize[T: Clone](n: usize, x: T)`, `extend_from_slice[T: Clone](o: []T)`, `split_off(n: usize) Self`, `dedup[T: Eq]()`, `retain(f: Fn[T, bool])`, `as_slice as_mut_slice() []T`; functions `new() Vec[T]`, `with_capacity(n: usize) Vec[T]`
-- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`
+- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`, `to_json[T: Json]() str`
 - `[]f32`: `sort_f32()`
 - `[]f64`: `sort_f64()`
 - `[]str`: `join(sep: str) str`
@@ -237,6 +237,26 @@ test counts {
 - Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
 - `println(x)` without `io` is for looking at a value while you work; a test cannot see it.
 - Not there yet: network, other programs, windows.
+
+JSON needs no code of its own (full text: `SPEC.md` section 4, *JSON*):
+```schrimp
+struct User { name: str, age: u32?, tags: Vec[str], ..rest }
+
+fn older(text: str) str!str {
+  let mut u = User::from_json(text)?;                        // err("field `tags`: missing in the object at line 1, column 1")
+  u.age = u.age.map(|a| a + 1);
+  ret ok(u.to_json());
+}
+fn first(text: str) i64? { ret JsonVal::from_json(text).ok()?.get("ids")?.at(0)?.as_i64(); }
+test reads_and_writes {
+  assert(older("{\"id\": 7, \"name\": \"ann\", \"tags\": []}") == ok("{\"name\":\"ann\",\"tags\":[],\"id\":7}"));
+  assert(first("{\"ids\": [5]}") == some(5) && first("[]").is_none());
+}
+```
+- Numbers, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal` and structs of them have it: `let xs: Vec[User] = Vec::from_json(text)?;`. An enum has none (`TYP013`): keep it as a `str` in the struct for JSON.
+- `T?` for a field that can be missing or `null`; `..rest` keeps fields without a name here, and without it they are read over. An integer field does not take `5.0`.
+- A NaN or an infinity in `to_json()` stops the program: ask `is_finite()` first.
+- `JsonVal` for anything: `Null Bool(bool) Int(i64) UInt(u64) Float(f64) Str(str) List(Vec[JsonVal]) Object(Vec[JsonField])`. `get at as_list as_object` copy: go through a large value with `match` and `for f in fields { .. f.name .. f.value }`.
 
 ## 8. Multi-Target Build Cheat Sheet
 - Native executable: `smp build app.smp --target=native --release -o out`. Build and start: `smp run app.smp -- <arguments>`

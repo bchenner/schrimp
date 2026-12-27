@@ -113,7 +113,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 `smp query methods` prints the list, with `--json` for programs. A test compares it with these lines:
 
 <!-- methods: `smp query methods` -->
-- every type but slices: `clone[Self: Clone]() Self`; functions `default[Self: Default]() Self`
+- every type but slices: `clone[Self: Clone]() Self`, `to_json[Self: Json]() str`; functions `default[Self: Default]() Self`, `from_json[Self: Json](s: str) Self!str`
 - `int`: `wrapping_add wrapping_sub wrapping_mul wrapping_div wrapping_rem saturating_add saturating_sub saturating_mul saturating_div div_euclid rem_euclid min max(o: Self) Self`, `wrapping_neg swap_bytes reverse_bits isqrt() Self`, `wrapping_shl wrapping_shr rotate_left rotate_right(k: u32) Self`, `wrapping_pow saturating_pow pow(e: u32) Self`, `checked_add checked_sub checked_mul checked_div checked_rem(o: Self) Self?`, `checked_neg() Self?`, `checked_shl checked_shr(k: u32) Self?`, `checked_pow(e: u32) Self?`, `count_ones count_zeros leading_zeros leading_ones trailing_zeros trailing_ones ilog2 ilog10() u32`, `ilog(base: Self) u32`, `abs_diff(o: Self) Unsigned`, `clamp(lo: Self, hi: Self) Self`, `to_string() str`; functions `from_str_radix(s: str, radix: u32) Self?`
 - `int` and `float` but `usize` and `isize`: `to_le_bytes to_be_bytes() Bytes`; functions `from_le_bytes from_be_bytes(b: []u8) Self`
 - `signed`: `abs signum wrapping_abs saturating_abs saturating_neg() Self`, `checked_abs() Self?`, `unsigned_abs() Unsigned`, `is_negative is_positive() bool`
@@ -125,7 +125,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `bool`: `to_string() str`
 - `str`: `len() usize`, `is_empty() bool`, `to_string as_str to_uppercase to_lowercase trim trim_start trim_end() str`, `repeat(n: usize) str`, `replace(from: str, to: str) str`, `contains starts_with ends_with(s: str) bool`, `find rfind(s: str) usize?`, `strip_prefix strip_suffix(s: str) str?`, `parse[N: Num]() N?`, `as_bytes() []u8`, `into_bytes() Vec[u8]`, `bytes() Iter[u8]`, `chars() Iter[u32]`, `lines split_whitespace() Iter[str]`, `split(sep: str) Iter[str]`, `clear()`, `truncate(n: usize)`, `push_str(s: str)`; functions `new() str`, `with_capacity(n: usize) str`, `from(s: str) str`, `from_utf8(b: Vec[u8]) str?`
 - `Vec[T]`: `push(x: T)`, `pop() T?`, `insert(i: usize, x: T)`, `remove swap_remove(i: usize) T`, `truncate reserve(n: usize)`, `clear()`, `capacity() usize`, `resize[T: Clone](n: usize, x: T)`, `extend_from_slice[T: Clone](o: []T)`, `split_off(n: usize) Self`, `dedup[T: Eq]()`, `retain(f: Fn[T, bool])`, `as_slice as_mut_slice() []T`; functions `new() Vec[T]`, `with_capacity(n: usize) Vec[T]`
-- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`
+- `[]T`: `len() usize`, `is_empty() bool`, `sort[T: Sort]()`, `sort_by_key[K: Key](f: Fn[T, K])`, `reverse()`, `swap(i: usize, j: usize)`, `first last[T: Clone]() T?`, `get[T: Clone](i: usize) T?`, `contains[T: Eq](x: T) bool`, `starts_with ends_with[T: Eq](o: []T) bool`, `binary_search[T: Sort](x: T) usize!usize`, `partition_point(f: Fn[T, bool]) usize`, `fill[T: Clone](x: T)`, `copy_from_slice[T: Copy](o: []T)`, `clone_from_slice[T: Clone](o: []T)`, `copy_within[T: Copy](from: usize, to: usize, at: usize)`, `rotate_left rotate_right(k: usize)`, `is_sorted[T: Ord]() bool`, `to_vec[T: Clone]() Vec[T]`, `repeat[T: Copy](n: usize) Vec[T]`, `iter[T: Item]() Iter[T]`, `chunks chunks_exact windows(n: usize) Iter[[]T]`, `to_json[T: Json]() str`
 - `[]f32`: `sort_f32()`
 - `[]f64`: `sort_f64()`
 - `[]str`: `join(sep: str) str`
@@ -149,7 +149,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `StridedView1[T: Copy]`: `at(i: usize) T`, `slice(s: isize?, e: isize?, step: isize, inclusive: bool) Self`, `is_c_contiguous() bool`, `to_vec to_owned() Vec[T]`
 - `StridedView2[T: Copy]`: `at(r: usize, c: usize) T`, `row(r: usize) StridedView1[T]`, `is_c_contiguous() bool`, `to_vec to_owned() Vec[T]`, `slice_2d(rs: isize?, re: isize?, rstep: isize, rinc: bool, cs: isize?, ce: isize?, cstep: isize, cinc: bool) Self`
 - `ViewMut[T]`: `len() usize`, `split_at(mid: usize) ViewPair[T]`, `get[T: Copy](i: usize) T`, `set(i: usize, v: T)`
-- `JsonVal`: `to_json as_str() str`
+- `JsonVal`: `get(name: str) JsonVal?`, `at(i: usize) JsonVal?`, `len() usize`, `set(name: str, value: JsonVal) bool`, `is_null() bool`, `as_bool() bool?`, `as_i64() i64?`, `as_u64() u64?`, `as_f64() f64?`, `as_str() str?`, `as_list() Vec[JsonVal]?`, `as_object() Vec[JsonField]?`
 - `Sampler`: functions `linear nearest() Sampler`
 - `Tex2D`: `set_pixel(x: u32, y: u32, v: Vec4)`, `load(xy: Vec2u, lod: u32) Vec4`, `sample_level(s: Sampler, uv: Vec2, lod: f32) Vec4`; functions `new(width: u32, height: u32) Tex2D`, `from_rgba(width: u32, height: u32, data: Vec[Vec4]) Tex2D`
 - `Tex3D`: `set_voxel(x: u32, y: u32, z: u32, v: Vec4)`, `load(xyz: Vec3u, lod: u32) Vec4`, `sample_level(s: Sampler, uvw: Vec3, lod: f32) Vec4`; functions `new(width: u32, height: u32, depth: u32) Tex3D`
@@ -177,7 +177,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `I16x8`: `mul sat_add sat_sub(o: Self) Self`, `neg abs() Self`, `shl shr ushr(k: u32) Self`, `dot(o: Self) I32x4`, `widen_lo widen_hi() I32x4`, `hsum() i32`; functions `narrow(lo: I32x4, hi: I32x4) Self`
 - `U8x16`: `sat_add sat_sub avg(o: Self) Self`, `widen_lo widen_hi() I16x8`, `hsum() u32`; functions `narrow(lo: I16x8, hi: I16x8) Self`
 - `SoaVec[T]`: `len() usize`, `is_empty() bool`, `push(v: T)`, `pop() T?`, `get swap_remove(i: usize) T`, `set(i: usize, v: T)`; functions `new() SoaVec[T]`, `with_capacity(n: usize) SoaVec[T]`
-- a struct with `..rest`: `set_extra(k: str, v: str) bool`, `get_extra(k: str) str?`, `has_extra(k: str) bool`, `to_json() str`; functions `from_json(s: str) Self!str`
+- a struct with `..rest`: `set_extra(k: str, v: str) bool`, `get_extra(k: str) str?`, `has_extra(k: str) bool`
 <!-- end of methods -->
 
 ### Bit Operations (CPU)
@@ -358,6 +358,36 @@ test counts {
 
 `examples/dupes.smp` finds files with the same content. It is written in Schrimp alone, with SHA-256 and tests.
 
+### JSON
+
+```schrimp
+struct User { name: str, age: u32?, tags: Vec[str] }
+
+fn older(text: str) str!str {
+  let mut u = User::from_json(text)?;
+  u.age = u.age.map(|a| a + 1);
+  ret ok(u.to_json());
+}
+fn city(text: str) str? {
+  let v = JsonVal::from_json(text).ok()?;
+  ret v.get("address")?.get("city")?.as_str();
+}
+test reads_and_writes {
+  assert(older("{\"age\": 41, \"name\": \"ann\", \"tags\": [], \"x\": 1}") == ok("{\"name\":\"ann\",\"age\":42,\"tags\":[]}"));
+  assert(older("{\"name\": \"ann\"}") == err("field `tags`: missing in the object at line 1, column 1"));
+  assert(city("{\"address\": {\"city\": \"Ulm\"}}") == some("Ulm"));
+}
+```
+
+`T::from_json(text)` makes a value from a text, `x.to_json()` a text from a value. Nobody writes code for that. These types have JSON: integers, floats, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal`, and every struct with only such fields; a slice has `to_json()`. The type of a list comes from where it goes: `let xs: Vec[User] = Vec::from_json(text)?;`. Any other type is `TYP013`: an enum, a `T??`, a struct that is `@linear`, one with an `inv` that computes something. An `inv` that only compares is tested for every value from a text.
+
+- **Right texts** are those of RFC 8259 and no others: no comma at the end, no comments, no `NaN`, nothing after the value. A wrong text is an `err` that names the field, what is wrong, and the place: ``field `user.tags[2]`: expected a text but found a number at line 3, column 14``. Four things are errors here though the RFC leaves them open: two fields with one name in an object, half a character such as `"\ud83d"` alone, a number too large for an `f64`, and more than 128 lists and objects in one another.
+- **Structs:** the order of the fields does not matter. A `T?` that is missing or `null` is `None`, and a `None` is not written; any other missing field is an error. A field that the struct does not have is read over. With `..rest` it is kept, with all that is in it: `rest` is a `DetMap[str, JsonVal]`, so these fields are written after the others, sorted by name. `..rest: str` takes only texts there, and so on for other types.
+- **Numbers:** an integer field takes whole numbers that fit, `5` but not `5.0` or `5e0`. A float field takes every number, as the nearest value of its type, and is written with the fewest digits that give the same bits back. A NaN or an infinity has no JSON: `to_json()` stops the program, so ask `is_finite()` before.
+- **`JsonVal`** holds any value: `Null`, `Bool(bool)`, `Int(i64)`, `UInt(u64)`, `Float(f64)`, `Str(str)`, `List(Vec[JsonVal])`, `Object(Vec[JsonField])`, with `struct JsonField { name: str, value: JsonVal }` in the order of the text. A whole number is an `Int`, a `UInt` if only `u64` holds it, and a `Float` beyond that; `-0`, `1.0` and `1e3` are `Float`s. `get(name)`, `at(i)` and the `as_..()` methods copy what they give, and give `None` for another kind of value. To go through a large value without copies, take it apart with `match`. `set(name, value)` changes a field or adds one.
+
+`scripts/fuzz-json.mjs` compares all this with `JSON.parse` and `JSON.stringify` of Node, on random texts, right ones and broken ones.
+
 ---
 
 ## 5. GPU Kernels
@@ -426,7 +456,7 @@ Not built, though earlier versions of this section said so: residency in types (
   - **Turnkey AI Agent Workflow Pack:** `smp init --agent [dir]` scaffolds `Schrimp.toml`, `AGENTS.md`, `CLAUDE.md`, `skills/schrimp/SKILL.md`, and `skills/schrimp-gpu/SKILL.md` for Claude, Codex, Gemini, and OpenCode.
   - **Outline-first specs & inline snapshots:** `declare fn ...;` outlines (`--outline`, `DEC001–008`); inline `inspect(val, "...")` snapshots with surgical reverse-byte-order `smp test --update` (`TST001–002`).
   - **Pure sandboxed `comptime`:** fuel-bounded compile-time evaluator (see *Constants, Tables and `comptime`*; `sizeof`/`alignof`, zero I/O, `CMP001–006`).
-  - **Open records & strided views:** `struct Msg { role: str, ..rest }` lossless JSON round-trip (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`). An end past the slice is cut off and a negative end counts from the back. Without a step, `xs[a..b]` is a slice itself: pass it as `[]T`, also as `f(mut xs[a..b])`. Two parts or two elements of one slice in one call are `OWN001` if one is `mut`: indexes are not compared.
+  - **Open records & strided views:** `struct Msg { role: str, ..rest }` keeps the fields it does not name, see *JSON* in section 4 (`GPU005` POD guard); zero-copy multidimensional slicing `a[0..3:2, 1..4:2]`, `[::-1]`, `broadcast_2d` (`SLC001–003`). An end past the slice is cut off and a negative end counts from the back. Without a step, `xs[a..b]` is a slice itself: pass it as `[]T`, also as `f(mut xs[a..b])`. Two parts or two elements of one slice in one call are `OWN001` if one is `mut`: indexes are not compared.
   - **Generics, `DenseArena`, `@linear` & Full DST:** trait-bounded generics (`[T: Ord + Copy]`), generational `Arena[T]` + GPU-contiguous `DenseArena[T]` with 16-bit cross-arena guard, `@linear` handles (`LIN001–004`), deterministic `DetMap`/`FastDetMap`, strict IEEE-754 (`-C target-feature=-fma`), 2-stage `buggify()` swarm profiles (`--dst --runs=K`), lock-free `SmpDebugAllocator` (`DST002`), and zero-color `cpu_scope` / `cap io: Io` / `@linear Task`.
   - **GPU kernels:** auto `+1` bank-conflict-free `@shared_tile` + Descend `split_at` (`GPU004–005`), `Tex2D`/`Tex3D`/`StorageTex2D`/`Sampler` (`GPU006`), `@soa` `SoaVec[T]` (`SOA001–002`) + vector swizzling (`.xy`, `.rgb`, `.zyx`), `@diff` forward/reverse shader AD (`AD001–005`), `plane_*` subgroups (`GPU007`), `unsafe gpu` for tensor cores (`GPU008`), `gpu_graph` (`GPU009`), and `@verify(drf, uniform, bounds)` (`PRF001–003`); see *GPU Kernels*.
   - **Bit-exact low-precision FP & SIMD:** `f16`, `bf16`, `f8e4` (OCP E4M3FN), `f8e5` (OCP E5M2), 128-bit SIMD vectors (see *SIMD Vectors*), and `cpu_parallel_chunks_mut` / `cpu_parallel_for`.

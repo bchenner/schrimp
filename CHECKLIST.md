@@ -17,7 +17,8 @@
 - [x] **Outline-first `declare` spec skeletons** for multi-agent planning (`--outline` mode + `DEC001–008`) *(verified in v0.5 Wave 1)*
 - [x] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** with reverse byte-order surgical patching, FNV-1a staleness guard & `TST001–002` *(verified in v0.5 Wave 1)*
 - [x] **Pure sandboxed `comptime`** (fuel-bounded interpreter, zero I/O, `CMP001–006`, `sizeof`/`alignof`): integers and `f32` behave as at run time, and constants can be tables (`const T: []u32 = table();`) *(tests/conformance/comptime_tables.smp, comptime_numbers.smp, comptime_rejected.smp; random calls in scripts/fuzz-release-diff.mjs)*
-- [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with lossless JSON round-trip & `GPU005` POD guard *(verified in v0.5 Wave 1)*
+- [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with `GPU005` POD guard *(v0.5 Wave 1)*. The JSON of that wave was called lossless and was not: letters outside of ASCII, nested values and numbers like `1e5` came out wrong, and broken texts were taken.
+- [x] **JSON after RFC 8259** for `JsonVal`, structs, lists and maps *(round 13)*: the values, the order of the names in a `JsonVal`, whole numbers of 64 bits and the bits of floats stay the same (`tests/conformance/json_*.smp`, `scripts/fuzz-json.mjs` against Node). Not kept: spaces, the spelling of numbers and escapes, and where the fields of a `..rest` stood.
 - [x] **Zero-copy multidimensional stride slicing (`a[1..5, ::2]`, `[::-1]`)** & broadcasting (`StridedView1`/`StridedView2`, `SLC001–003`) *(verified in v0.5 Wave 1)*
 - [x] **XGrammar 2 / Semantics- & Type-Aware Token Pruning (`schrimp query grammar --ebnf --tag-dispatch --cursor=N`)** pruning out-of-scope & capability-blocked symbols *(verified in v0.5 Wave 1)*
 
