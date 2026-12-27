@@ -40,6 +40,10 @@ Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
 LetStmt    := "let" [ "mut" ] Ident [ ":" Type ] "=" Expr ";" | "let" Pattern "=" Expr "else" Block ";" ;
 IfStmt     := "if" ( Expr | "let" Pattern "=" Expr ) Block [ "else" ( IfStmt | Block ) ] ;
 WhileLet   := "while" "let" Pattern "=" Expr Block ;
+Match      := "match" Expr "{" { Pattern [ "if" Expr ] "=>" ( Block | Expr ) [ "," ] } "}" ;
+Pattern    := OnePattern { "|" OnePattern } ;
+OnePattern := "_" | Ident | [ "-" ] Literal | Path [ "(" Pattern ")" ] | RangeEnd ".." | [ RangeEnd ] ( ".." | "..=" ) RangeEnd ;
+RangeEnd   := [ "-" ] Integer | Byte ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
 ForStmt    := [ "@lanes" ] "for" [ Ident "," ] [ "mut" ] Ident "in" [ "move" ] Expr [ ( ".." | "..=" ) Expr ] { "inv" [ Ident ":" ] Expr } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
@@ -61,12 +65,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
   - `[]T` (borrowed slice), `[T; N]` (array of a fixed length, a plain value; see *Arrays*), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
-  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`), and `T?!E` for both, a result with an optional in it (`ok(None)`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
-  - One pattern and one way for all else, short for a `match` with two arms:
-    - `if let Some(x) = o { .. } else { .. }`, also in a chain with `else if`. Without a value it needs no `else`.
-    - `while let Some(x) = todo.pop() { .. }` goes on as long as the pattern fits.
-    - `let Some(x) = o else { ret 0; };` keeps the name `x` for what follows. The `else` block has to leave: `ret`, `cont` or `break`.
-    - No other condition stands beside such a `let` (`SYN001`): write an `if` inside.
+  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`), and `T?!E` for both, a result with an optional in it (`ok(None)`); patterns are `Some(v)`, `None`, `Ok(v)`, `Err(e)`, see *Patterns*
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` (`N` is a constant or a parameter) is a `usize`. As a parameter of a function with `@verify` it is a contract: `i < N`. Verified callers prove it, all others are stopped at the entry. In a function without `@verify` it promises nothing, and `xs[i]` keeps its check.
 - **Rules enforcing `<50ms` incremental checks & local reasoning:**
@@ -82,8 +81,30 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **No traits and no methods of your own:** `trait` and `impl` are `SYN003`. Write a `fn` that takes the value.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded; `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name; a function of the program may have the name of a built-in one, and then it is the one that is called) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, an iterator outside of a chain is `TYP015`, and a change of something that no variable holds is `TYP016`. Only certain errors are reported: types in proof code are not checked here.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name; a function of the program may have the name of a built-in one, and then it is the one that is called), `NAM010` (a name that not every alternative of a pattern has) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, an iterator outside of a chain is `TYP015`, and a change of something that no variable holds is `TYP016`. An arm that can never run is `TYP018`. Only certain errors are reported: types in proof code are not checked here.
   8. **Bounds of a type parameter:** `Ord` gives `<`, `Eq` gives `==`, `Num` gives `+ - * / %` between two values of the type, and `Copy`, `Clone`, `Debug` and `Default` are as in Rust. Without a bound such an operator on a `T` is `TYP002`. A type that cannot do what a call, a map key, `sort` or `println` asks of it is `TYP013`: a float is no map key and `sort` does not take floats (a `Vec[f64]` has `sort_f64`), and structs and enums have no order.
+
+### Patterns
+
+`match x { pattern => value, .. }` takes the first arm whose pattern fits. A pattern is
+
+- `_`, which fits every value; a name, which fits every value and holds it; a number, a byte, `true`, `false`, a text or a constant of one of these;
+- a variant, `Shape::Dot`, `None`, or with a pattern for its value: `Some(v)`, `Some(0)`, `Err("gone")`, `Some(Ok(v))`, `Some(Shape::Circle(r))`;
+- **a range** of integers or bytes: `0..=9`, `b'a'..=b'z'`, `10..`, `..=-1`, and `0..10` without the 10, as in a `for`. Its ends are written out: for a constant use a condition. With `=>` behind it, `10..` needs a space: `10.. => x`;
+- **alternatives:** `1 | 2 | 3`, `"a" | "b"`, `Some(1..=9 | 20)`. All of them have the same name with the same type in it, or none has one: `Circle(r) | Square(r)`. A name that is missing in one is `NAM010`.
+
+**A condition at an arm** decides too: `Some(n) if n > 3 => ..`. It may use the name of the pattern. It only looks: it changes, moves and lends as `mut` nothing that is outside of it (`OWN003`, `OWN007`). The conditions run from the top to the bottom, up to the arm that is taken.
+
+- **Every value has an arm** (`TYP008`). The error names values without one: ``this `match` has no arm for `Some(Err(_))` ``. Ranges can cover a whole type, so `0 => a, 1.. => b` is enough for a `u32`; for a `usize` or `isize` the last range has to be open, as its largest value is not the same on every target. An arm with a condition counts for nothing here, because the condition can be false. Text and floats need a `_` or a name.
+- **Every arm has a value** (`TYP018`). An arm or an alternative that can never run, because those before it take all of its values, is an error, and so is an empty range such as `9..=0`. It is most often a name that was meant to be a variant: `Dot => ..` takes everything, `Shape::Dot => ..` one value.
+- A name in a pattern looks at the value or takes it, as anywhere else: what does not copy when used is only lent, until the arm moves it out of a variable that owns it.
+- One pattern and one way for all else are short for a `match` with two arms:
+  - `if let Some(x) = o { .. } else { .. }`, also in a chain with `else if`. Without a value it needs no `else`.
+  - `while let Some(x) = todo.pop() { .. }` goes on as long as the pattern fits.
+  - `let Some(x) = o else { ret 0; };` keeps the name `x` for what follows. The `else` block has to leave: `ret`, `cont` or `break`.
+  - No other condition stands beside such a `let` (`SYN001`): write an `if` inside, or a `match` with a condition. A pattern that fits everything has no other way, and is `TYP018`.
+- There are no patterns for structs, lists and arrays, and no `x @ 1..=5`: give the value a name and look at it in a condition, `x if x >= 1 && x <= 5`, or in the arm.
+- In a function with `@verify`, an arm knows what its pattern and its condition say, and that no arm before it took the value.
 
 ### Arrays
 

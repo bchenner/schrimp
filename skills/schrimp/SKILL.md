@@ -30,11 +30,13 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
 | `NAM009` | Two functions, constants, types, fields, variants, parameters or tests with one name, also an own item and an imported one | Rename one of them |
+| `NAM010` | Alternatives with different names: `Circle(r) \| Dot` | The same name in each, `Circle(r) \| Square(r)`, or `_` in all and no name |
 | `IMP004` | `use shared;`, `use shared::twice;` or `shared::twice(x)` | List the name, `use shared::{twice};`, and use it alone: `twice(x)` |
 | `IMP002–003` | An imported name that the file does not have, or has without `pub` | Use one of the names the hint lists, or mark the item `pub` in its file |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
-| `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..` |
+| `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..`. An arm with a condition does not count |
+| `TYP018` | An arm or alternative that can never run, or an empty range | Put it before the arm that takes its values, or remove it. `Dot => ..` is a new name and takes everything: `Shape::Dot => ..` |
 | `TYP009` | Nothing tells the type: `let v = vec_new();` that nobody fills, `None` alone, a closure nobody calls | Write it: `let v: Vec[u32] = vec_new();` |
 | `TYP010` | Array length that is unknown, negative or above 256 KiB, or a literal index past the end | The length is a number or a `const` made of whole numbers; use `Vec[T]` for a length known at run time |
 | `TYP011` | A struct or enum that contains itself | Put it in a `Vec`, or keep an `Id[T]` |
@@ -173,6 +175,7 @@ There are no others, whatever Rust has. Names with one signature stand together;
 - Chains: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. Closures get values, so no `&`, `*`, `.copied()` or `.cloned()`. `min max find nth` give a `T?`: end with `.unwrap_or(0)`. `sum` and `product` trap on overflow.
 - `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`. With the index, a `usize`: `for i, x in xs { out[i] = x * 2.0; }`. To keep the elements, or to join jobs in order: `for job in move jobs { total += io.join(job); }`; `jobs` is gone then.
 - A `DetMap` in the order of its keys, without copies: `for name, price in prices { .. }`.
+- Patterns: `1 | 2`, `0..=9`, `10.. =>`, `..=-1`, `b'a'..=b'z' | b'_'`, `Some(Ok(v))`, `Err("gone")`, `Circle(r) | Square(r)`, and a condition, `Some(n) if n > limit => ..`. Ranges may cover a whole integer type without `_`. Not there: `x @ 1..=5` (`x if x >= 1 && x <= 5`), `ref x`, `&x`, `Point { x, y }`, `[a, b]`, `(a, b)`.
 - One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };`. No `&&` beside such a `let`. All cases: `match`.
 - Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
 - Numbers in a table: `x.to_fixed(2).pad_left(10, " ")`, `name.pad_right(20, " ")`, `n.to_string().pad_left(4, "0")`. The width counts characters. A longer text is not cut.
