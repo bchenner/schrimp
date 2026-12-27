@@ -1287,7 +1287,7 @@ class Fn {
       },
       () => {
         const of = R.pick([STR, U32, vec(STR), type('Item', 'struct')]);
-        return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `copy(${this.part(slice(of))})`])(), of];
+        return [R.pick([() => this.told(vec(of)), () => `copy(${this.part(slice(of))})`])(), of];
       },
     ]);
     const mut = R.chance(0.3);
