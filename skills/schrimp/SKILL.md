@@ -172,6 +172,7 @@ pub fn peak(xs: []f32) f32 {
 There are no others, whatever Rust has. Names with one signature stand together; `Fn[A, R]` is a closure `|a| ..`, written in the call.
 - Chains: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. Closures get values, so no `&`, `*`, `.copied()` or `.cloned()`. `min max find nth` give a `T?`: end with `.unwrap_or(0)`. `sum` and `product` trap on overflow.
 - `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`. With the index, a `usize`: `for i, x in xs { out[i] = x * 2.0; }`. To keep the elements, or to join jobs in order: `for job in move jobs { total += io.join(job); }`; `jobs` is gone then.
+- A `DetMap` in the order of its keys, without copies: `for name, price in prices { .. }`.
 - One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };`. No `&&` beside such a `let`. All cases: `match`.
 - Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
 - Numbers in a table: `x.to_fixed(2).pad_left(10, " ")`, `name.pad_right(20, " ")`, `n.to_string().pad_left(4, "0")`. The width counts characters. A longer text is not cut.
@@ -197,7 +198,7 @@ There are no others, whatever Rust has. Names with one signature stand together;
 - `[]str`: `join(sep: str) str`
 - `Iter[T]`: `map[U](f: Fn[T, U]) Iter[U]`, `filter(f: Fn[T, bool]) Iter[T]`, `enumerate() Pairs[usize, T]`, `zip[U](o: Iter[U]) Pairs[T, U]`, `rev() Iter[T]`, `take skip step_by(n: usize) Iter[T]`, `sum product[T: Num]() T`, `min max[T: Key]() T?`, `count() usize`, `any all(f: Fn[T, bool]) bool`, `fold[A](init: A, f: Fn[A, T, A]) A`, `position(f: Fn[T, bool]) usize?`, `find(f: Fn[T, bool]) T?`, `nth(n: usize) T?`, `collect() Vec[T]`
 - `Pairs[K, V]`: `map[U](f: Fn[K, V, U]) Iter[U]`, `filter(f: Fn[K, V, bool]) Pairs[K, V]`, `rev() Pairs[K, V]`, `take skip step_by(n: usize) Pairs[K, V]`, `count() usize`, `any all(f: Fn[K, V, bool]) bool`, `fold[A](init: A, f: Fn[A, K, V, A]) A`
-- `Option[T]`: `is_some is_none() bool`, `is_some_and(f: Fn[T, bool]) bool`, `unwrap() T`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[T]) T`, `expect(msg: str) T`, `ok_or[E](e: E) T!E`, `or xor(o: Self) Self`, `map[U](f: Fn[T, U]) U?`, `and_then[U](f: Fn[T, Option[U]]) U?`, `take() Self`, `replace(x: T) Self`
+- `Option[T]`: `is_some is_none() bool`, `is_some_and(f: Fn[T, bool]) bool`, `unwrap() T`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[T]) T`, `expect(msg: str) T`, `ok_or[E](e: E) T!E`, `or xor(o: Self) Self`, `map[U](f: Fn[T, U]) U?`, `and_then[U](f: Fn[T, Option[U]]) U?`, `filter(f: Fn[T, bool]) Self`, `take() Self`, `replace(x: T) Self`
 - `Result[T, E]`: `is_ok is_err() bool`, `unwrap[E: Debug]() T`, `unwrap_err[T: Debug]() E`, `unwrap_or(x: T) T`, `unwrap_or_default[T: Default]() T`, `unwrap_or_else(f: Fn[E, T]) T`, `expect[E: Debug](msg: str) T`, `ok() T?`, `err() E?`, `map[U](f: Fn[T, U]) U!E`, `map_err[F](f: Fn[E, F]) T!F`, `and_then[U](f: Fn[T, Result[U, E]]) U!E`
 <!-- end of methods -->
 

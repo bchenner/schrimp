@@ -1555,6 +1555,7 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn len(&self) -> usize { self.inner.len() }
     pub fn is_empty(&self) -> bool { self.inner.is_empty() }
     pub fn keys(&self) -> Vec<K> { self.inner.keys().cloned().collect() }
+    pub fn __smp_each(&self) -> std::collections::btree_map::Iter<'_, K, V> { self.inner.iter() }
     pub fn iter(&self) -> std::collections::btree_map::Iter<'_, K, V> { self.inner.iter() }
 }
 fn det_map_new<K: Ord + Clone, V: Clone>() -> DetMap<K, V> { DetMap::new() }

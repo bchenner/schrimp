@@ -1,0 +1,50 @@
+mod options;
+// Values that may be missing, and lists beside them.
+
+struct Card { name: str, at: [i16; 2] }
+
+fn number(s: str) u32? { ret s.parse(); }
+fn small(s: str) u32? { ret number(s).filter(|n| n < 10); }
+
+//= keeps_what_fits(7) -> 7
+//= keeps_what_fits(12) -> 99
+pub fn keeps_what_fits(x: u32) u32 { ret small(x.to_string()).unwrap_or(99); }
+//= nothing_to_ask(0) -> true
+pub fn nothing_to_ask(x: u32) bool { let mut asked = 0; let none = number("x").filter(|n| { asked += 1; true }); ret none.is_none() && asked == 0; }
+//= texts(0) -> true
+pub fn texts(x: u32) bool {
+  let name: str? = some("Ada");
+  let long: str? = some("Ada Lovelace");
+  ret name.filter(|s| s.len < 5) == some("Ada") && long.filter(|s| s.starts_with("B")).is_none();
+}
+//= lists(3) -> 6
+pub fn lists(n: u32) u32 { let v: Vec[u32]? = some([1, 2, n]); ret match v.filter(|xs| xs.len == 3 && xs[2] > 1) { Some(xs) => xs.iter().sum(), None => 0 }; }
+//= own_types(4) -> 1
+//= own_types(-4) -> 0
+pub fn own_types(x: i16) i32 { let c: Card? = some(Card { name: "c", at: [x, 2] }); ret if c.filter(|c| c.at[0] > 0 && c.name == "c").is_some() { 1 } else { 0 }; }
+//= then(8) -> 4
+//= then(9) -> 0
+pub fn then(x: i64) i64 { let o: i64? = some(x); ret o.filter(|n| n % 2 == 0).map(|n| n / 2).unwrap_or(0); }
+//= floats(2.5) -> 2.5
+//= floats(-1.0) -> 0.0
+pub fn floats(x: f32) f32 { ret some(x).filter(|v| v >= 0.0).unwrap_or(0.0); }
+
+// A list beside an array is an array too.
+fn three(x: u32) [u32; 3]? { ret if x == 0 { None } else { some([1, x, 3]) }; }
+fn two(x: i16) [i16; 2]!str { ret if x < 0 { err("less than 0") } else { ok([x, 1]) }; }
+//= arrays(20) -> true
+//= arrays(21) -> false
+//= arrays(0) -> false
+pub fn arrays(x: u32) bool { ret three(x) == some([1, 20, 3]); }
+//= results(5) -> 1
+//= results(6) -> 0
+//= results(-1) -> 2
+pub fn results(x: i16) i32 { let r = two(x); ret if r == ok([5, 1]) { 1 } else if r == err("less than 0") { 2 } else { 0 }; }
+//= either_side(2) -> 3
+pub fn either_side(x: u32) u32 { let a: [u32; 2] = [x, 3]; let mut n: u32 = 0; if a == [2, 3] { n += 1; } if [2, 3] == a { n += 1; } if [2, 4] != a { n += 1; } if [2, 2] > a { n += 9; } ret n; }
+//= in_each_other(1) -> true
+pub fn in_each_other(x: u8) bool { let a: [[u8; 2]; 2] = [[x, 2], [3, 4]]; ret a == [[1, 2], [3, 4]]; }
+//= a_field(6) -> true
+pub fn a_field(x: i16) bool { let c = Card { name: "", at: [x, -1] }; ret c.at == [6, -1] && c.at != [-1, 6]; }
+//= still_a_vec(1) -> true
+pub fn still_a_vec(x: u32) bool { let v: Vec[u32] = [x, 2]; let o: Vec[u32]? = some(copy(v)); ret v == [1, 2] && [1, 2] == v && o == some([1, 2]); }

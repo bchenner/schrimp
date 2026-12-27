@@ -1,0 +1,15 @@
+mod for_map_errors;
+// What a loop over a map cannot do.
+
+struct S { m: DetMap[str, u32] }
+
+pub fn one_name(m: DetMap[str, u32]) u32 { let mut s: u32 = 0; for x in m { s += 1; } ret s; } //! TYP002 `for k, v in m { .. }`
+pub fn no_order(m: FastDetMap[str, u32]) u32 { let mut s: u32 = 0; for k, v in m { s += v; } ret s; } //! TYP002 a `FastDetMap` has no order in which a loop could go
+pub fn another_type(m: DetMap[str, u32]) u32 { let mut s: u32 = 0; for k, v in m { s += k; } ret s; } //! TYP002 cannot use `+=` on `u32` and `str`
+pub fn kept_key(m: DetMap[str, u32]) Vec[str] { let mut r: Vec[str] = vec_new(); for k, v in m { r.push(k); } ret r; } //! OWN007 write `copy(k)`
+pub fn kept_value(m: DetMap[u32, str]) Vec[str] { let mut r: Vec[str] = vec_new(); for k, v in m { r.push(v); } ret r; } //! OWN007 write `copy(v)`
+pub fn changed_value(mut m: DetMap[u32, u32]) { for k, v in m { v += 1; } } //! OWN003 change
+pub fn changed_map(mut m: DetMap[u32, u32]) { for k, v in m { m.insert(k + 1, v); } } //! OWN008 `m` changes while a loop still goes over it
+pub fn changed_field(mut s: S) { for k, v in s.m { if v > 3 { s.m.remove(k); } } } //! OWN008 `s.m` changes while a loop still goes over it
+pub fn taken(m: DetMap[str, u32]) { for k, v in move copy(m) { } } //! TYP002 only a `Vec` gives them away: leave `move` out
+pub fn in_lanes(m: DetMap[u32, f32]) f32 { let mut s: f32 = 0.0; @lanes for k, v in m { s += v; } ret s; } //! TYP002 a loop with `@lanes` goes over numbers of a list

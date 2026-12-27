@@ -372,6 +372,8 @@ impl State {
                 if *add {
                     self.holds.entry(*local).or_default().extend(new);
                 } else {
+                    // A new value. In a loop the one before may have been taken, and a `cont` leaves with that known.
+                    self.moved.retain(|(l, _), _| l != local);
                     self.holds.insert(*local, new);
                 }
             }
@@ -732,7 +734,8 @@ impl<'a> Body<'a> {
                 self.value(start, "");
                 self.value(end, "");
                 self.scopes.push(Vec::new());
-                if let Some(each) = for_each(st).filter(|each| self.only_looks(each.body)) {
+                let is_map = for_each(st).is_some_and(|each| is_map(&self.ty(each.list)));
+                if let Some(each) = for_each(st).filter(|each| is_map || self.only_looks(each.body)) {
                     let srcs = self.borrow(each.list);
                     self.lent_to(By::Loop, &srcs);
                     let list = self.local("", Holder::Own, Origin::Temp, false, each.list.span);
@@ -742,9 +745,14 @@ impl<'a> Body<'a> {
                 self.end_statement();
                 let from = self.at;
                 let head = self.after(from);
-                let v = self.local(var, Holder::Own, Origin::Loop, false, start.span);
-                self.bind(var, v);
-                self.loop_body(head, head, body);
+                match body.stmts.first() {
+                    Some(Stmt::Let { value: Expr { kind: ExprKind::Index(_, key), .. }, .. }) if is_map => self.map_part(var, var, key, key.span),
+                    _ => {
+                        let v = self.local(var, Holder::Own, Origin::Loop, false, start.span);
+                        self.bind(var, v);
+                    }
+                }
+                self.loop_body(head, self.at, body);
                 self.scopes.pop();
             }
             Stmt::Ret { value, span } => {
@@ -806,8 +814,14 @@ impl<'a> Body<'a> {
                 }
             }
         }
-        if is_loop_item(value) && self.copies(&ty) == Some(false) {
-            return self.loop_item(value, name, name_span);
+        match &value.kind {
+            ExprKind::Index(list, key) if is_loop_item(value) && is_map(&self.ty(list)) => {
+                return self.map_part(name, place_root(key).unwrap_or(""), value, name_span);
+            }
+            // `for k, v in rows[i]`
+            _ if name.starts_with(EACH_IN) && is_map(&ty) && place_root(value).is_some() => return self.loop_item(value, name, name_span),
+            _ if is_loop_item(value) && self.copies(&ty) == Some(false) => return self.loop_item(value, name, name_span),
+            _ => {}
         }
         if matches!(value.kind, ExprKind::Closure { .. }) && !self.passed_on.contains(name) {
             self.staying.insert((value.span.start, value.span.end));
@@ -872,6 +886,26 @@ impl<'a> Body<'a> {
         }
         self.bind(name, id);
         self.lent_items.insert((element.span.start, element.span.end));
+    }
+
+    /// `k` or `v` of `for k, v in m`. The loop needs its map in every round, and a part that does not copy is only
+    /// looked at. `part` has the type of it.
+    fn map_part(&mut self, name: &str, key: &str, part: &Expr, name_span: Span) {
+        let map = self.find(&held_for(key));
+        if let Some(map) = map {
+            self.act(Act::Use(map));
+        }
+        let (holder, origin) = match self.copies(&self.ty(part)) {
+            None => (Holder::Open, Origin::Loop),
+            Some(true) => (Holder::Own, Origin::Loop),
+            Some(false) => (Holder::Ref, Origin::Item),
+        };
+        let id = self.local(name, holder, origin, false, name_span);
+        if origin == Origin::Item {
+            self.act(Act::Hold { local: id, srcs: map.map(Src::Of).into_iter().collect(), add: false });
+            self.lent_items.insert((part.span.start, part.span.end));
+        }
+        self.bind(name, id);
     }
 
     fn lent_to(&mut self, by: By, srcs: &[Src]) {
@@ -1992,6 +2026,10 @@ impl<'a> Body<'a> {
         };
         self.report(IN_USE, span, msg, label, Some((loan.span, "the slice is made here")));
     }
+}
+
+fn is_map(t: &Ty) -> bool {
+    matches!(t, Ty::Named(n, args) if n == "DetMap" && args.len() == 2)
 }
 
 /// The name for the list that a loop with the variable `at` goes over.

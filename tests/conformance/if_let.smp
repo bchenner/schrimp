@@ -85,3 +85,21 @@ pub fn looks_at_a_field(n: usize) usize {
   for i in 0..n { if let Some(f) = p.first { r += f.len * 5; } }
   ret r + p.all.len + p.first.unwrap_or("").len;
 }
+
+// Each pass has a new value to take out of, also after a `cont` that leaves with the one before.
+fn last_with(args: []str) str {
+  let mut last = "none";
+  for a in args {
+    if let Some(r) = a.strip_prefix("x") { last = r; cont; }
+    let Some(r) = a.strip_prefix("y") else { cont; };
+    last = r + "!";
+  }
+  ret last;
+}
+//= takes_in_each_pass(0) -> 2
+//= takes_in_each_pass(1) -> 3
+//= takes_in_each_pass(2) -> 4
+pub fn takes_in_each_pass(k: i32) usize {
+  let args: Vec[str] = if k == 0 { ["xa", "y1", "xbc", "d"] } else if k == 1 { ["yab"] } else { ["a", "b"] };
+  ret last_with(args).len;
+}

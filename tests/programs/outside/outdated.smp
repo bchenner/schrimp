@@ -1,0 +1,146 @@
+mod outdated;
+// Which packages of a `package.json` have a newer version? It reads the files and asks the npm registry.
+//
+// usage: outdated [folder ..] [--json] [--registry=https://..] [--jobs=12]
+// It ends with 0 if there is nothing newer, with 1 if there is, and with 2 if a package has no answer.
+
+struct Package { name: str?, dependencies: DetMap[str, str]?, devDependencies: DetMap[str, str]? }
+struct Latest { version: str }
+struct Newer { project: str, package: str, has: str, latest: str, major: bool }
+struct Answer { package: str, version: str!str }
+struct Options { folders: Vec[str], json: bool, registry: str, jobs: usize }
+
+fn options(args: []str) Options!str {
+  let mut o = Options { folders: [], json: false, registry: "https://registry.npmjs.org", jobs: 12 };
+  for a in args {
+    if a == "--json" { o.json = true; cont; }
+    if let Some(at) = a.strip_prefix("--registry=") { o.registry = at; cont; }
+    if let Some(n) = a.strip_prefix("--jobs=") { o.jobs = n.parse().filter(|n| n > 0).ok_or("not a number of jobs: " + n)?; cont; }
+    if a.starts_with("-") { ret err("unknown option: " + a); }
+    o.folders.push(copy(a));
+  }
+  if o.folders.is_empty() { o.folders.push("."); }
+  ret ok(o);
+}
+
+// The numbers of `^1.2.3`, `~1.2` or `v1.2.3-beta.1`. Anything else, as `*`, a file or an address, has none.
+fn numbers(version: str) [u32; 3]? {
+  let mut out: [u32; 3] = [0, 0, 0];
+  let mut part = 0;
+  let mut digits = 0;
+  for i, b in version.as_bytes() {
+    if (b == b'^' || b == b'~' || b == b'v') && i == 0 { cont; }
+    if b == b'-' || b == b'+' { break; }
+    if b == b'.' && digits > 0 && part < 2 { part += 1; digits = 0; cont; }
+    if b < b'0' || b > b'9' || digits == 9 { ret None; }
+    out[part] = out[part] * 10 + (b - b'0') as u32;
+    digits += 1;
+  }
+  ret if digits > 0 { some(out) } else { None };
+}
+
+fn is_newer(a: [u32; 3], b: [u32; 3]) bool {
+  for i, x in a { if x != b[i] { ret x > b[i]; } }
+  ret false;
+}
+
+fn latest(cap net: Net, registry: str, package: str) str!str {
+  let text = net.get(registry + "/" + package.replace("/", "%2F") + "/latest")?;
+  ret ok(Latest::from_json(text)?.version);
+}
+
+// Every package once, a few at a time.
+fn ask(packages: []str, o: Options, cap io: Io, cap net: Net) DetMap[str, str!str] {
+  let mut out: DetMap[str, str!str] = DetMap::new();
+  let mut at = 0;
+  while at < packages.len {
+    let end = packages.len.min(at + o.jobs);
+    let mut jobs: Vec[Task[Answer]] = [];
+    for p in packages[at..end] {
+      let package = copy(p);
+      let registry = copy(o.registry);
+      jobs.push(io.spawn(|| { let version = latest(net, registry, package); Answer { package: package, version: version } }));
+    }
+    for job in move jobs { let a = io.join(job); out.insert(a.package, a.version); }
+    at = end;
+  }
+  ret out;
+}
+
+fn table(found: []Newer) str {
+  let mut wide = 0;
+  for f in found { wide = wide.max(f.package.len); }
+  let mut out = "";
+  for i, f in found {
+    if i == 0 || found[i - 1].project != f.project { out += f.project + "\n"; }
+    out += "  " + f.package.pad_right(wide, " ") + f.has.pad_left(12, " ") + " -> " + f.latest + (if f.major { "  (major)" } else { "" }) + "\n";
+  }
+  ret out + found.len.to_string() + (if found.len == 1 { " package has" } else { " packages have" }) + " a newer version\n";
+}
+
+fn main(cap fs: Fs, cap io: Io, cap net: Net) i32!str {
+  let o = options(io.args())?;
+  // For each project the packages it uses.
+  let mut projects: Vec[Package] = [];
+  let mut packages: DetMap[str, bool] = DetMap::new();
+  for folder in o.folders {
+    let path = folder + "/package.json";
+    let mut p = Package::from_json(fs.read_text(path)?).map_err(|e| path + ": " + e)?;
+    p.name = some(p.name.unwrap_or(copy(folder)));
+    let mut all = p.dependencies.unwrap_or(DetMap::new());
+    if let Some(dev) = p.devDependencies { for k, v in dev { all.insert(copy(k), copy(v)); } }
+    for k, v in all { packages.insert(copy(k), true); }
+    p.dependencies = some(all);
+    p.devDependencies = None;
+    projects.push(p);
+  }
+  let answers = ask(packages.keys(), o, io, net);
+  let mut failed = 0;
+  for package, answer in answers {
+    if let Err(why) = answer { io.eprintln(package + ": " + why); failed += 1; }
+  }
+  let mut found: Vec[Newer] = [];
+  for p in projects {
+    let Some(uses) = p.dependencies else { cont; };
+    for package, has in uses {
+      let Some(answer) = answers.get(package) else { cont; };
+      let Ok(version) = answer else { cont; };
+      let Some(new) = numbers(version) else { cont; };
+      let Some(old) = numbers(has) else { cont; };
+      if !is_newer(new, old) { cont; }
+      found.push(Newer { project: copy(p.name).unwrap_or(""), package: copy(package), has: copy(has), latest: version, major: new[0] > old[0] });
+    }
+  }
+  if o.json { io.println(found.to_json()); } else { io.print(table(found)); }
+  ret ok(if failed > 0 { 2 } else if found.is_empty() { 0 } else { 1 });
+}
+
+test reads_versions {
+  assert(numbers("^1.20.3") == some([1, 20, 3]) && numbers("~4.1") == some([4, 1, 0]) && numbers("v2") == some([2, 0, 0]));
+  assert(numbers("19.0.0-rc.1") == some([19, 0, 0]) && numbers("1.2.3+build") == some([1, 2, 3]));
+  for other in ["", "*", "latest", "file:../x", "1.", "1..2", "1.2.3.4", ">=1.0", "9999999999"] { assert(numbers(other).is_none(), other); }
+  assert(is_newer([1, 10, 0], [1, 9, 9]) && !is_newer([1, 9, 9], [1, 10, 0]) && !is_newer([1, 2, 3], [1, 2, 3]));
+}
+
+test finds_what_is_newer {
+  dst_fs().make_dir("a").unwrap();
+  dst_fs().make_dir("b").unwrap();
+  dst_fs().write_text("a/package.json", "{\"name\": \"one\", \"dependencies\": {\"x\": \"^1.2.0\", \"@s/y\": \"2.0.0\"}, \"devDependencies\": {\"z\": \"*\"}, \"private\": true}").unwrap();
+  dst_fs().write_text("b/package.json", "{\"dependencies\": {\"x\": \"1.0.0\", \"gone\": \"1.0.0\"}}").unwrap();
+  dst_reply("https://r.test/x/latest", HttpReply::new(200, "{\"name\": \"x\", \"version\": \"1.3.0\"}"));
+  dst_reply("https://r.test/@s%2Fy/latest", HttpReply::new(200, "{\"version\": \"3.0.0\"}"));
+  dst_reply("https://r.test/z/latest", HttpReply::new(200, "{\"version\": \"9.0.0\"}"));
+  dst_reply("https://r.test/gone/latest", HttpReply::new(404, "{}"));
+  dst_args(["a", "b", "--registry=https://r.test", "--jobs=2"]);
+  assert(main(dst_fs(), dst_io(), dst_net()) == ok(2));
+  assert(dst_output() == "one\n  @s/y       2.0.0 -> 3.0.0  (major)\n  x         ^1.2.0 -> 1.3.0\nb\n  x          1.0.0 -> 1.3.0\n3 packages have a newer version\n", dst_output());
+  assert(dst_errors() == "gone: the answer is 404: https://r.test/gone/latest\n");
+}
+
+test says_what_is_wrong {
+  dst_args(["none"]);
+  assert(main(dst_fs(), dst_io(), dst_net()) == err("no such file or folder: none/package.json"));
+  dst_fs().write_text("package.json", "{\"dependencies\": {\"x\": 1}}").unwrap();
+  dst_args([]);
+  assert(main(dst_fs(), dst_io(), dst_net()) == err("./package.json: field `dependencies.x`: expected a text but found a number at line 1, column 24"));
+}

@@ -1,4 +1,4 @@
-//! reject TYP001 x6
+//! reject TYP001 x7
 //! reject TYP010 x1
 //! reject NAM003 x1
 mod arrays_rejected;
@@ -12,6 +12,7 @@ pub fn too_few() f32 { ret takes([1.0, 2.0]); }
 pub fn other_length() f32 { let t: [f32; 2] = [1.0; 2]; ret takes(t); }
 pub fn a_vec() f32 { let t = [1.0, 2.0, 3.0]; ret takes(t); }
 pub fn other_element() i32 { let t: [i32; 2] = [1.5, 2.5]; ret t[0]; }
+pub fn other_side() bool { let t: [i32; 3] = [1, 2, 3]; ret t == [1, 2]; }
 
 pub fn past_the_end() i32 { let t: [i32; 3] = [1, 2, 3]; ret t[3]; }
 pub fn grows() i32 { let mut t: [i32; 3] = [0; 3]; t.push(1); ret t[0]; }

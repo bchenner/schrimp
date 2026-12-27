@@ -19,6 +19,10 @@ function answer(req, res) {
     const text = (code, s, headers = {}) => res.writeHead(code, { 'Content-Type': 'text/plain', ...headers }).end(s);
     switch (url.pathname) {
       case '/hello': return text(200, 'hello\n');
+      // Like a registry of packages, with a field for everything this one says.
+      case '/packages/x/latest': return text(200, '{"name": "x", "version": "1.3.0", "dist": {"size": 1.5e3}, "tags": [null, true]}');
+      case '/packages/@s%2Fy/latest': return text(200, '{"version": "3.0.0-rc.1"}');
+      case '/packages/bad/latest': return text(200, '{"version": 3}');
       // Everything that came in, one thing per line.
       case '/echo': {
         const lines = [`${req.method} ${req.url}`];

@@ -11,7 +11,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
+use crate::counted_loops::Maker;
 use crate::ownership::{Ownership, check_ownership};
+use crate::parser::for_each;
 use crate::span::Span;
 use crate::typeck::{Ty, TypeInfo, check_types, is_known};
 
@@ -272,8 +274,56 @@ impl Types<'_> {
         }
     }
 
+    /// `for k, v in m { .. }` over a map, as Rust can go through it with nothing copied:
+    ///
+    /// ```text
+    /// { let mut __each_v = m.__smp_each(); while let Some(__part_v) = __each_v.next() { let k = .., let v = ..; .. } }
+    /// ```
+    ///
+    /// Later steps know that the variable of a `for` loop is a number below the end, and a key is not.
+    fn over_map(&self, st: &Stmt) -> Option<Stmt> {
+        let Stmt::ForRange { var, body, span, .. } = st else { return None };
+        let each = for_each(st)?;
+        let is_map = matches!(self.of.get(&(each.list.span.start, each.list.span.end)), Some(Ty::Named(n, args)) if n == "DetMap" && args.len() == 2);
+        let (Stmt::Let { name_span, value, .. }, rest) = body.stmts.split_first()? else { return None };
+        let ExprKind::Index(_, key) = &value.kind else { return None };
+        if !is_map {
+            return None;
+        }
+        let mut m = Maker::at(body.span);
+        let (all, one) = (format!("__each_{}", each.var), format!("__part_{}", each.var));
+        let call = |of: Expr, method: &str| ExprKind::MethodCall { receiver: Box::new(of), method: method.to_string(), args: Vec::new() };
+        let bind = |is_mut, name: &str, name_span, value: Expr| Stmt::Let { is_mut, is_ghost: false, name: name.to_string(), name_span, ty: None, value, span: *span };
+        // Both keep their place in the text, by which their types are found.
+        let mut stmts = vec![
+            bind(false, var, key.span, Expr { kind: call(m.name(&one), "__smp_key"), span: key.span }),
+            bind(false, each.var, *name_span, Expr { kind: call(m.name(&one), "__smp_value"), span: value.span }),
+        ];
+        stmts.extend(rest.iter().cloned());
+        let round = m.new(ExprKind::Block(Block { stmts, tail: body.tail.clone(), span: body.span }));
+        let end = m.new(ExprKind::Block(Block { stmts: vec![Stmt::Break(*span)], tail: None, span: body.span }));
+        let some = Pattern::EnumVariant { enum_name: None, variant: "Some".to_string(), bind: Some(one) };
+        let arms = [(some, round), (Pattern::Wildcard, end)].map(|(pattern, body)| MatchArm { pattern, span: body.span, body, form: ArmForm::Arm });
+        let next = call(m.name(&all), "next");
+        let next = m.new(next);
+        let step = m.new(ExprKind::Match { scrutinee: Box::new(next), arms: arms.into() });
+        let rounds = Stmt::While {
+            cond: m.new(ExprKind::Bool(true)),
+            invariants: Vec::new(),
+            decreases: Vec::new(),
+            body: Block { stmts: Vec::new(), tail: Some(Box::new(step)), span: body.span },
+            span: *span,
+        };
+        let begin = m.new(call(each.list.clone(), "__smp_each"));
+        let stmts = vec![bind(true, &all, begin.span, begin), rounds];
+        Some(Stmt::Expr(m.new(ExprKind::Block(Block { stmts, tail: None, span: body.span }))))
+    }
+
     fn block(&self, b: &mut Block) {
         for st in &mut b.stmts {
+            if let Some(over) = self.over_map(st) {
+                *st = over;
+            }
             match st {
                 Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
                 Stmt::Let { ty, value, .. } => {

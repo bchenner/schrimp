@@ -363,6 +363,39 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
     }
   },
 
+  async 'outdated: reads the package.json of projects and asks a registry'() {
+    const file = outside('outdated', ['Fs', 'Io', 'Net']);
+    for (const args of [[], ['--dst', '--seed=5', '--runs=3']]) {
+      const t = runSmp(['test', file, ...args]);
+      assert.equal(t.status, 0, t.stdout + t.stderr);
+    }
+    const outdated = build(file, '--release');
+    const s = await server();
+    const project = (name, text) => {
+      const folder = path.join(tmp, name).replaceAll('\\', '/');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(`${folder}/package.json`, typeof text === 'string' ? text : JSON.stringify(text, null, 2));
+      return folder;
+    };
+    try {
+      const registry = `--registry=${s.at}/packages`;
+      const one = project('one', { name: 'ä one', dependencies: { x: '^1.2.0', '@s/y': '2.0.0' }, scripts: { a: 'b' } });
+      const two = project('two', { devDependencies: { x: '1.3.0' } });
+      const three = project('three', { dependencies: { x: '~1.0', gone: '1.0.0', bad: '1.0.0' } });
+      const table = 'ä one\n  @s/y       2.0.0 -> 3.0.0-rc.1  (major)\n  x         ^1.2.0 -> 1.3.0\n';
+      assert.deepEqual(run(outdated, [one, two, registry]), { code: 1, out: `${table}2 packages have a newer version\n`, err: '' });
+      assert.deepEqual(run(outdated, [two, registry]), { code: 0, out: '0 packages have a newer version\n', err: '' });
+      const r = run(outdated, [three, registry, '--json', '--jobs=1']);
+      assert.equal(r.code, 2);
+      assert.deepEqual(JSON.parse(r.out), [{ project: three, package: 'x', has: '~1.0', latest: '1.3.0', major: false }]);
+      assert.equal(r.err, `bad: field \`version\`: expected a text but found a number at line 1, column 13\ngone: the answer is 404: ${s.at}/packages/gone/latest\n`);
+      assert.match(run(outdated, [project('four', '{"dependencies": ["x"]}'), registry]).err, /^error: .*\/four\/package\.json: field `dependencies`: /);
+      assert.deepEqual(run(outdated, ['--jobs=0']), { code: 1, out: '', err: 'error: not a number of jobs: 0\n' });
+    } finally {
+      s.stop();
+    }
+  },
+
   async 'the network: a certificate that nobody vouches for is refused'() {
     const [key, cert] = ['key.pem', 'cert.pem'].map((f) => path.join(tmp, f));
     const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], LIMIT);

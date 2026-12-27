@@ -24,7 +24,7 @@ use crate::declarations::DEFINED_TWICE;
 use crate::lane_sums::check_lanes;
 use crate::lexer::lex;
 use crate::ownership::BORROWED;
-use crate::parser::{EACH_IN, EACH_OF, Parser};
+use crate::parser::{EACH_IN, EACH_OF, Parser, for_each, is_loop_item};
 use crate::resolver::IMPORT_BY_NAME;
 use crate::sources::Sources;
 use crate::span::{Applicability, Diagnostic, Span};
@@ -669,6 +669,8 @@ enum Site<'a> {
     Cond,
     Branch,
     Elem,
+    /// One side of a comparison.
+    Beside,
     Arg(&'a str, usize, &'a str),
     /// An argument of a closure in a variable.
     Closure(&'a str, usize),
@@ -688,6 +690,7 @@ impl Site<'_> {
             Site::Cond => "a condition must be a `bool`".to_string(),
             Site::Branch => "all branches must have the type of the first one".to_string(),
             Site::Elem => "all elements of a list have one type".to_string(),
+            Site::Beside => "the other side has this type".to_string(),
             Site::Arg(f, i, p) => format!("argument {} (`{}`) of `{}`", i + 1, p, f),
             Site::Closure(f, i) => format!("argument {} of the closure `{}`: another call or its body fixes this type", i + 1, f),
             Site::Field(n) => format!("field `{}` has this type", n),
@@ -1519,6 +1522,7 @@ impl<'w> Checker<'w> {
         }
         let hint = match n {
             "null" | "nil" | "none" => Some("the empty option is `None`".to_string()),
+            "not" => Some("write `!x`".to_string()),
             "req" | "ens" => Some(format!("`{}` stands before the `{{` of the function: `fn f(xs: []f32) f32 {} xs.len > 0 {{ .. }}`", n, n)),
             _ => self.variant_hint(n),
         };
@@ -1834,8 +1838,16 @@ impl<'w> Checker<'w> {
             }
             Stmt::ForRange { var, start, end, invariants, body, .. } => {
                 let t = self.range(start, end);
-                self.scopes.push(vec![(var.clone(), t)]);
-                invariants.iter().for_each(|c| self.contract(c));
+                let key = self.map_key(st);
+                // An `inv` speaks of the rounds that are done, and a key does not tell how many.
+                let sees = key.is_none();
+                if !sees {
+                    invariants.iter().for_each(|c| self.contract(c));
+                }
+                self.scopes.push(vec![(var.clone(), key.unwrap_or(t))]);
+                if sees {
+                    invariants.iter().for_each(|c| self.contract(c));
+                }
                 self.loops += 1;
                 self.loop_body(body);
                 self.loops -= 1;
@@ -1878,6 +1890,36 @@ impl<'w> Checker<'w> {
     }
 
     /// The type of the loop variable of `for i in start..end`.
+    /// The type of `k` in `for k, v in m`, if `m` is a map.
+    fn map_key(&mut self, st: &Stmt) -> Option<Ty> {
+        let each = for_each(st)?;
+        let (keys, _) = self.map_parts(&self.type_of(each.list))?;
+        let Ty::Named(name, _) = self.type_of(each.list) else { return None };
+        let wrong = if name == "FastDetMap" {
+            Some(("a `FastDetMap` has no order in which a loop could go", "a `DetMap` goes from its smallest key to the largest"))
+        } else if each.index.is_none() {
+            Some(("a `DetMap` has a key and a value for each round", "`for k, v in m { .. }`"))
+        } else if each.lanes.is_some() {
+            Some(("a loop with `@lanes` goes over numbers of a list", "leave `@lanes` out"))
+        } else {
+            None
+        };
+        if let Some((message, label)) = wrong {
+            self.report(BAD_OPERAND, message.to_string(), each.list.span, label);
+        }
+        Some(keys)
+    }
+
+    fn map_parts(&self, t: &Ty) -> Option<(Ty, Ty)> {
+        match self.seen(t) {
+            Ty::Named(n, args) if n.ends_with("DetMap") && !self.w.structs.contains_key(&n) => match &args[..] {
+                [k, v] => Some((k.clone(), v.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn range(&mut self, start: &Expr, end: &Expr) -> Ty {
         let (a, b) = (self.infer(start), self.infer(end));
         for (e, t) in [(start, &a), (end, &b)] {
@@ -2154,7 +2196,16 @@ impl<'w> Checker<'w> {
             ExprKind::Call { callee, args } => self.call(callee, args, e.span),
             ExprKind::MethodCall { receiver, method, args } => self.method(receiver, method, args, e.span),
             ExprKind::Field(base, f) => self.field(base, f, e.span),
-            ExprKind::Index(base, idx) => self.element(base, idx, e.span),
+            ExprKind::Index(base, idx) => {
+                let of_map = if is_loop_item(e) { let t = self.infer(base); self.map_parts(&t) } else { None };
+                match of_map {
+                    Some((_, value)) => {
+                        self.infer(idx);
+                        value
+                    }
+                    None => self.element(base, idx, e.span),
+                }
+            }
             ExprKind::SliceIndex { base, args } => self.slice(base, args, e.span),
             ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e.span, &[]),
             ExprKind::ArrayLit(es) => {
@@ -2572,7 +2623,16 @@ impl<'w> Checker<'w> {
             self.diverged = before;
             return Ty::Bool;
         }
-        let (a, b) = (self.infer(l), self.infer(r));
+        let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        // `[1, 2] == a` learns from `a` that it is an array, as `a == [1, 2]` does.
+        let (a, b) = if compares && matches!(l.kind, ExprKind::ArrayLit(_)) {
+            let b = self.infer(r);
+            (self.beside(l, &b), b)
+        } else {
+            let a = self.infer(l);
+            let b = if compares { self.beside(r, &a) } else { self.infer(r) };
+            (a, b)
+        };
         // An operator does not tell Rust the type of a side that is open, except next to a type only Rust knows.
         if self.shallow(&a) == Ty::Unknown || self.shallow(&b) == Ty::Unknown {
             self.loose(&a);
@@ -2589,6 +2649,15 @@ impl<'w> Checker<'w> {
             BinOp::Shl | BinOp::Shr => self.shift(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
             _ => self.arithmetic(op, op.as_str(), (l, &a), (r, &b), span).unwrap_or(Ty::Unknown),
         }
+    }
+
+    /// The type of `e` in a comparison with a value of the type `other`.
+    fn beside(&mut self, e: &Expr, other: &Ty) -> Ty {
+        if !self.has_array(other) || !self.array_value(e, other, Site::Beside) {
+            return self.infer(e);
+        }
+        self.spans.push((e.span, other.clone()));
+        other.clone()
     }
 
     fn bad_operands(&mut self, sign: &str, l: (&Expr, &Ty), r: (&Expr, &Ty), span: Span) {
@@ -2622,6 +2691,7 @@ impl<'w> Checker<'w> {
                 format!("a `{}` has {}", t, has)
             }
             _ if is_number(&a) && is_number(&b) => "convert one side with `as`: numbers are never converted silently".to_string(),
+            _ if (sign == "+" && has_number && b == Ty::Str) || (sign.starts_with('+') && a == Ty::Str && is_number(&b)) => "make a text of the number: `n.to_string()`, or write it all as `f\"{a} and {b}\"`".to_string(),
             _ => "both sides must have a type that has this operator".to_string(),
         };
         self.report(BAD_OPERAND, format!("cannot use `{}` on `{}` and `{}`", sign, a, b), span, label);
@@ -3843,7 +3913,7 @@ pub fn h33(mut xs: Vec[i64], mut fs: Vec[f32], mut ds: Vec[f64], mut names: Vec[
     let s: str = names.join(", ");
 }
 pub fn h34(o: i64?, move t: str?, move r: i64!str, move q: i64!str, move u: str!str) i64? {
-    let a: bool = o.is_some_and(|x| x > 1); let b: i64 = o.unwrap_or_else(|| 3); let c: f64? = o.map(|x| x as f64);
+    let a: bool = o.is_some_and(|x| x > 1); let b: i64 = o.unwrap_or_else(|| 3); let c: f64? = o.map(|x| x as f64); let d: i64? = o.filter(|x| x > 1);
     let d: usize? = t.map(|s| s.len); let e: i64 = r.unwrap_or_else(|e| e.len as i64); let f: i32!str = q.map(|x| x as i32);
     let g: str!usize = u.map_err(|e| e.len);
     ret o.and_then(|x| if x > 0 { some(x) } else { None });

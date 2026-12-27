@@ -3140,6 +3140,9 @@ impl RustGen {
             (_, "floor" | "ceil" | "round" | "trunc" | "round_ties_even") if matches!(on, Ty::Float(_)) => format!("{}.__smp_{}()", r, method),
             (_, "fract") if matches!(on, Ty::Float(_)) => format!("({{ let __x = {}; __x - __x.__smp_trunc() }})", r),
             (_, "to_fixed") if is_float(on) => format!("__smp_to_fixed(({}) as f64, {})", r, list),
+            // The parts of what `__smp_each` gives.
+            (_, "__smp_key") => format!("*{}.0", r),
+            (_, "__smp_value") => format!("*{}.1", r),
             ("DetMap", "iter") => format!("{}.iter().map(|(k, v)| (k.clone(), v.clone()))", r),
             ("Iter", "sum" | "product") => format!("__smp_{}({})", method, r),
             ("Iter", "min") if is_float(element) => format!("__smp_least({})", r),
@@ -3168,6 +3171,8 @@ impl RustGen {
             let element = Some(usize::from(method == "fold"));
             let given = Given { writes: None, element, pairs: class == "Pairs", lent: builtins::lends_to_closure(class, method) };
             self.closure_str(&arg.expr, params, body, given)
+        } else if let (ExprKind::Closure { params, body }, true) = (&arg.expr.kind, builtins::lends_to_closure(class, method)) {
+            self.closure_str(&arg.expr, params, body, Given { element: Some(0), lent: true, ..Given::default() })
         } else if method == "dispatch_1d" && i == 3 {
             self.chunk_closure(&arg.expr)
         } else if arg.mode == ParamMode::Mut {

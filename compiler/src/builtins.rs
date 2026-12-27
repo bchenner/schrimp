@@ -455,6 +455,7 @@ pub const METHODS: &[Methods] = &[
         "fn is_some() bool", "fn is_none() bool", "fn is_some_and(f: Fn[T, bool]) bool", "fn unwrap() T", "fn unwrap_or(x: T) T",
         "fn unwrap_or_default[T: Default]() T", "fn unwrap_or_else(f: Fn[T]) T", "fn expect(msg: str) T", "fn ok_or[E](e: E) T!E",
         "fn or(o: Self) Self", "fn xor(o: Self) Self", "fn map[U](f: Fn[T, U]) U?", "fn and_then[U](f: Fn[T, Option[U]]) U?",
+        "fn filter(f: Fn[T, bool]) Self",
         "fn take() Self", "fn replace(x: T) Self",
     ]),
     on("Result[T, E]", &[
@@ -806,7 +807,7 @@ const INSTEAD: &[(&str, &str, &str)] = &[
     ("Option Result", "iter iter_mut into_iter as_slice as_mut_slice", "it is no list: use `is_some()`, `is_ok()` or a `match`"),
     ("Option", "insert get_or_insert get_or_insert_default get_or_insert_with take_if", "write `if o.is_none() { o = some(x); }`"),
     ("Option Result",
-     "and clamp filter flatten inspect inspect_err is_none_or is_ok_and is_err_and max min transpose zip unzip or expect_err",
+     "and clamp flatten inspect inspect_err is_none_or is_ok_and is_err_and max min transpose zip unzip or expect_err",
      "use a `match`: `match o { Some(x) => .., None => .. }`"),
 ];
 
@@ -841,7 +842,7 @@ pub const SELF_USES: &[(&str, &str, &str)] = &[
     ("str", "clear push_str truncate", "into_bytes"),
     ("Option",
      "take replace",
-     "unwrap unwrap_or unwrap_or_default unwrap_or_else expect ok_or or xor map and_then is_some_and"),
+     "unwrap unwrap_or unwrap_or_default unwrap_or_else expect ok_or or xor map and_then filter is_some_and"),
     ("Result", "", "unwrap unwrap_err unwrap_or unwrap_or_default unwrap_or_else expect ok err map map_err and_then"),
     ("DetMap", "insert remove", ""),
     ("FastDetMap", "insert", ""),
@@ -898,6 +899,7 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
 /// The closure gets a look at each value and not the value: it cannot keep one that does not copy.
 pub fn lends_to_closure(on: &str, method: &str) -> bool {
     matches!(on, "Vec" | "[]" | "Iter" | "Pairs") && matches!(method, "retain" | "sort_by_key" | "partition_point" | "filter" | "find")
+        || on == "Option" && method == "filter"
 }
 
 /// Functions that only look at their arguments.

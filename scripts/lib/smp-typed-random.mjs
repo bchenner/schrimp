@@ -715,6 +715,7 @@ class Fn {
           },
           () => { const of = this.p.copyType(1); return `${this.readable1(opt(of))}.map(${this.closure([of], () => this.given(t.of))})`; },
           () => `${this.readable1(t)}.${R.pick(['or', 'xor'])}(${e(t)})`,
+          () => `${this.readable1(t)}.filter(${this.closure([t.of], () => this.cond(0))})`,
           () => { const { t: from } = this.placeToRead((x) => x.k === 'opt'); return `${this.readable1(from)}.and_then(${this.closure([from.of], () => this.given(t))})`; },
           () => this.inArena(t.of, (id) => `get(${id})`),
           () => `${this.result((x) => x.of === t.of)[0]}.ok()`,
@@ -1193,12 +1194,12 @@ class Fn {
     let after = null;
     const made = this.scoped(() => {
       // No other variable has the name of a counter: the end of the loop needs it.
-      const { name = this.fresh(), index, head, bind, first = [], last = () => [], kept } = this.loopHead();
+      const { name = this.fresh(), index, key = { t: USIZE }, head, bind, first = [], last = () => [], kept } = this.loopHead();
       if (kept) after = { name, t: kept };
       this.loops++;
       try {
         return this.scoped(() => {
-          if (index) this.bind({ name: index, t: USIZE });
+          if (index) this.bind({ name: index, ...key });
           if (bind) this.bind({ name, ...bind });
           const body = [...first.map(line), ...this.stmts(1 + R.int(3), d - 1)];
           if (R.chance(0.2)) body.push({ parts: [{ head: `if ${this.cond(0)} {`, body: [line(R.pick(['break;', 'cont;']))] }] });
@@ -1231,6 +1232,7 @@ class Fn {
       () => this.eachHead(this.fresh()),
       () => this.eachHead(this.fresh()),
       () => this.takingHead(this.fresh()),
+      () => this.mapHead(this.fresh(), this.fresh()),
       () => ({ head: `while ${this.cond(1)}`, last: () => ['break;'] }),
       () => ({ head: 'while true', last: () => [`if ${this.cond(0)} { break; }`] }),
       () => {
@@ -1273,6 +1275,18 @@ class Fn {
     let index = R.chance(0.3) ? this.fresh() : '';
     if (index === name || text.split(/\W/)[0] === index) index = '';
     return { name, index, head: `for ${index ? `${index}, ` : ''}${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: !lent, roots: new Set(lent ? roots ?? [] : []) } };
+  }
+
+  /// `for k, v in m`. The map is lent to the end of the loop.
+  mapHead(key, val) {
+    if (key === val) throw new Stuck();
+    const p = this.placeToRead((x) => x.k === 'map' && !x.fast);
+    const roots = [p.root, ...p.root.roots];
+    const text = this.use(p, 'read');
+    if (text.split(/\W/).some((w) => w === key || w === val)) throw new Stuck();
+    this.bind({ name: '', t: slice(p.t.val), roots: new Set(roots) });
+    const part = (t) => ({ t, own: this.copies(t), roots: new Set(this.copies(t) ? [] : roots) });
+    return { name: val, index: key, key: part(p.t.key), head: `for ${key}, ${val} in ${text}`, bind: part(p.t.val) };
   }
 
   /// `for x in move xs`. The list is gone, and each element is a value of its own.
