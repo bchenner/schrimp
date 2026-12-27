@@ -712,7 +712,7 @@ pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
                 match &mut a.pattern {
                     Pattern::Ident(n) => v.name(n),
                     Pattern::EnumVariant { enum_name, bind, .. } => enum_name.iter_mut().chain(bind).for_each(|n| v.name(n)),
-                    Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
+                    Pattern::Wildcard | Pattern::Int(_) | Pattern::Byte(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
                 }
                 v.expr(&mut a.body);
             }

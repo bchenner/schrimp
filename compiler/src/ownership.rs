@@ -16,13 +16,13 @@ use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, ve
 use crate::builtins::{self, SelfUse};
 use crate::check::copies_implicitly;
 use crate::codegen_rust::{is_copy_value_type, parse_swizzle_lanes, returned_slice_has_owner};
-use crate::parser::{EACH_IN, for_each, is_loop_item};
+use crate::parser::{EACH_IN, EACH_OF, for_each, is_loop_item};
 use crate::span::{Applicability, Diagnostic, Span};
 use crate::typeck::{Ty, TypeInfo, closure_block};
 
 const MOVED: &str = "OWN002";
 const NOT_MUT: &str = "OWN003";
-const BORROWED: &str = "OWN007";
+pub const BORROWED: &str = "OWN007";
 const IN_USE: &str = "OWN008";
 const OUTLIVES: &str = "OWN009";
 
@@ -170,6 +170,8 @@ struct Local {
     same_as: Option<LocalId>,
     /// Declared outside of the closure whose body this is.
     outside: bool,
+    /// The `x` of `for x in xs` where `for x in move xs` is allowed too.
+    may_come_out: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -517,6 +519,7 @@ impl<'a> Body<'a> {
             is_slice: false,
             same_as: None,
             outside: false,
+            may_come_out: false,
         });
         self.locals.len() - 1
     }
@@ -784,6 +787,7 @@ impl<'a> Body<'a> {
         };
         let mut srcs = None;
         let mut same_as = None;
+        let of_taken = name.starts_with(EACH_OF);
         if let ExprKind::Ident(from) = &value.kind {
             if let Some(l) = self.find(from) {
                 let from = self.locals[l].holder;
@@ -793,7 +797,7 @@ impl<'a> Body<'a> {
                     self.act(Act::Move(same, value.span, "the variable takes over the `mut` slice"));
                     srcs = Some(vec![Src::Of(l)]);
                     holder = Holder::MutRef;
-                } else if from == Holder::Ref && !has_type && self.copies(&ty) == Some(false) && !(is_mut && self.arm_that_may_take(l).is_some()) {
+                } else if from == Holder::Ref && !has_type && !of_taken && self.copies(&ty) == Some(false) && !(is_mut && self.arm_that_may_take(l).is_some()) {
                     // Another name for a read parameter.
                     self.act(Act::Read(same, value.span));
                     srcs = Some(vec![Src::Of(l)]);
@@ -812,7 +816,7 @@ impl<'a> Body<'a> {
         let keeps = self.is_lent_vec(value);
         let srcs = match srcs {
             Some(s) => s,
-            None => self.value(value, "the variable takes it"),
+            None => self.value(value, if of_taken { "the loop takes it" } else { "the variable takes it" }),
         };
         let kept: Vec<LocalId> = srcs
             .iter()
@@ -857,9 +861,11 @@ impl<'a> Body<'a> {
     fn loop_item(&mut self, element: &Expr, name: &str, name_span: Span) {
         let srcs = self.borrow(element);
         self.lent_to(By::Item, &srcs);
+        let own = srcs.iter().any(|s| matches!(s, Src::Loan(l) if self.locals[self.loans[*l].place.local].holder == Holder::Own));
         let id = self.local(name, Holder::Ref, Origin::Item, false, name_span);
         self.act(Act::Hold { local: id, srcs, add: false });
-        if let ExprKind::Index(_, at) = &element.kind {
+        if let ExprKind::Index(list, at) = &element.kind {
+            self.locals[id].may_come_out = own && matches!(self.ty(list), Ty::Vec(_));
             if let Some(list) = place_root(at).and_then(|at| self.find(&held_for(at))) {
                 self.act(Act::Use(list));
             }
@@ -979,14 +985,14 @@ impl<'a> Body<'a> {
             (_, Origin::Param) => format!("declare the parameter `mut {}`, or `move {}` to change your own", l.name, l.name),
             (_, Origin::Temp) => "the value has no name".to_string(),
             (_, Origin::Pattern | Origin::Loop | Origin::Item) => format!("the name only reads: write `let mut x = {};` first", l.name),
-            (_, Origin::Let) => "declare it with `let mut`".to_string(),
+            (_, Origin::Let) => format!("declare it as `mut {}`", l.name),
         };
         if !self.reported.insert((NOT_MUT.to_string(), span.start)) {
             return;
         }
         let mut d = Diagnostic::error(NOT_MUT, msg, span, label).with_secondary(l.decl, "declared here");
         if let (Some(at), Holder::Own) = (l.add_mut, l.holder) {
-            d = d.with_suggestion(format!("add `mut` to `let {}`", l.name), Applicability::MachineApplicable, Span::new(at, at), "mut ");
+            d = d.with_suggestion(format!("write `mut {}` where it is declared", l.name), Applicability::MachineApplicable, Span::new(at, at), "mut ");
         }
         self.diags.push(d);
     }
@@ -1033,7 +1039,14 @@ impl<'a> Body<'a> {
                 format!("cannot take `{}` out of the read parameter `{}`", shown, l.name),
                 format!("write `copy({})`, or declare the parameter `move {}`", shown, l.name),
             ),
-            (Holder::Ref, Origin::Item) => (format!("cannot take `{}`: the loop only looks at the elements of its list", shown), format!("write `copy({})`", shown)),
+            (Holder::Ref, Origin::Item) => (
+                format!("cannot take `{}`: the loop only looks at the elements of its list", shown),
+                if l.may_come_out {
+                    format!("write `copy({})`, or let the loop take the list: `for {} in move ..`", shown, l.name)
+                } else {
+                    format!("write `copy({})`", shown)
+                },
+            ),
             (Holder::MutRef, _) => (
                 format!("cannot take `{}`: a `mut` parameter must keep a value", shown),
                 format!("write `copy({})`, or put another value in its place first", shown),
@@ -1409,7 +1422,7 @@ impl<'a> Body<'a> {
             ExprKind::Ident(n) => n.as_str(),
             ExprKind::Path(segs) => {
                 let reads = vector_load(callee, args).is_some() || vector_gather(callee, args).is_some();
-                let text = matches!(segs.as_slice(), [t, _] if builtins::is_number_type(t));
+                let text = builtins::reads_text(segs);
                 let uses: Vec<ArgUse> = args
                     .iter()
                     .enumerate()

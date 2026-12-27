@@ -17,7 +17,8 @@
 - [x] **Outline-first `declare` spec skeletons** for multi-agent planning (`--outline` mode + `DEC001–008`) *(verified in v0.5 Wave 1)*
 - [x] **Inline snapshot / expect testing (`inspect(val, "...")` + `schrimp test --update`)** with reverse byte-order surgical patching, FNV-1a staleness guard & `TST001–002` *(verified in v0.5 Wave 1)*
 - [x] **Pure sandboxed `comptime`** (fuel-bounded interpreter, zero I/O, `CMP001–006`, `sizeof`/`alignof`): integers and `f32` behave as at run time, and constants can be tables (`const T: []u32 = table();`) *(tests/conformance/comptime_tables.smp, comptime_numbers.smp, comptime_rejected.smp; random calls in scripts/fuzz-release-diff.mjs)*
-- [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with lossless JSON round-trip & `GPU005` POD guard *(verified in v0.5 Wave 1)*
+- [x] **Structural open records (`struct Msg { role: str, ..rest }`)** with `GPU005` POD guard *(v0.5 Wave 1)*. The JSON of that wave was called lossless and was not: letters outside of ASCII, nested values and numbers like `1e5` came out wrong, and broken texts were taken.
+- [x] **JSON after RFC 8259** for `JsonVal`, structs, lists and maps *(round 13)*: the values, the order of the names in a `JsonVal`, whole numbers of 64 bits and the bits of floats stay the same (`tests/conformance/json_*.smp`, `scripts/fuzz-json.mjs` against Node). Not kept: spaces, the spelling of numbers and escapes, and where the fields of a `..rest` stood.
 - [x] **Zero-copy multidimensional stride slicing (`a[1..5, ::2]`, `[::-1]`)** & broadcasting (`StridedView1`/`StridedView2`, `SLC001–003`) *(verified in v0.5 Wave 1)*
 - [x] **XGrammar 2 / Semantics- & Type-Aware Token Pruning (`schrimp query grammar --ebnf --tag-dispatch --cursor=N`)** pruning out-of-scope & capability-blocked symbols *(verified in v0.5 Wave 1)*
 
@@ -29,6 +30,10 @@
 - [x] **Borrowed values, slices in use and slices that outlive their owner (`OWN007–009`)** *(tests/conformance/borrowed_values.smp, slices_in_use.smp, slices_outlive.smp)*
 - [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
 - [x] **`for x in xs`** over slices, lists and arrays, also of text, lists and structs, which the loop only looks at *(tests/conformance/for_each.smp, for_each_lent.smp, for_each_lent_errors.smp; random typed programs)*
+- [x] **`for i, x in xs`** with the index beside the element. It is read as the loop over the indexes, so it is as fast *(a unit test compares the two; tests/conformance/for_index.smp, for_index_errors.smp, for_index_use_errors.smp; random typed programs)*
+- [x] **`for x in move xs`**, a loop that takes the elements out of a `Vec` from the first to the last, also those that cannot be copied, such as jobs *(tests/conformance/for_move.smp, for_move_errors.smp, for_move_syntax_errors.smp, tests/programs/outside/links.smp; random typed programs)*
+- [x] **A literal for a byte, `b'='`, a `u8`** *(tests/conformance/bytes.smp, byte_errors.smp, byte_type_errors.smp; random programs)*
+- [x] **Numbers with a fixed number of decimals, `x.to_fixed(2)`, and text filled up to a width, `s.pad_left(8, " ")`** *(tests/conformance/text_width.smp, whose numbers come from exact decimal arithmetic; text_width_errors.smp)*
 - [x] **A part of a text, `s[a..b]`** *(tests/conformance/text_parts.smp, text_parts_errors.smp; random typed programs)*
 - [x] **`min_T`, `max_T` and `clamp_T` for every integer type**, also at compile time and in shaders; proofs and overflow checks know the limits *(tests/conformance/integer_limits.smp, verify_proved.smp, verify_false_methods.smp; random programs)*
 - [x] **A type may have the name of a runtime type**: `struct Net`, `struct Vec3`, `enum Result` *(tests/conformance/names_of_types.smp)*

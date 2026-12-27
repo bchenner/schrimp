@@ -239,6 +239,30 @@ fn add_field_inv(inv: &Expr, param: &str, d: &StructDecl, add: &mut impl FnMut(E
     }
 }
 
+/// The `inv` clauses of a struct on its new value `p`, which is made from a text. `None` if testing one of them could
+/// stop the program: a text with wrong numbers is an `err`.
+pub fn json_inv(d: &StructDecl, p: &str) -> Option<Vec<Expr>> {
+    fn never_stops(e: &Expr, d: &StructDecl) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Ident(_) => true,
+            ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+            // The length of a list, or a field with this name. Deeper inside nothing says which one it is.
+            ExprKind::Field(x, len) if len == "len" => match &x.kind {
+                ExprKind::Field(of, list) if matches!(of.kind, ExprKind::Ident(_)) => d.fields.iter().any(|f| {
+                    f.name == *list && (matches!(&f.ty, TypeExpr::Array(..)) || matches!(&f.ty, TypeExpr::Named(n, _) if n == "Vec" || n == "str"))
+                }),
+                x => matches!(x, ExprKind::Ident(_)),
+            },
+            ExprKind::Unary(UnOp::Not, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => never_stops(x, d),
+            ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or, l, r) => {
+                never_stops(l, d) && never_stops(r, d)
+            }
+            _ => false,
+        }
+    }
+    d.invariants.iter().map(|c| of_fields(&c.expr, p, d).filter(|e| never_stops(e, d))).collect()
+}
+
 /// `inv` with the field names read from the parameter `p`. `None` for code that may bind names itself.
 fn of_fields(e: &Expr, p: &str, d: &StructDecl) -> Option<Expr> {
     let sub = |x: &Expr| of_fields(x, p, d).map(Box::new);
@@ -489,7 +513,7 @@ fn only_reads(method: &str) -> bool {
             | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits" | "capacity" | "is_sorted" | "starts_with" | "ends_with"
             | "binary_search" | "partition_point" | "windows" | "chunks" | "chunks_exact" | "join" | "repeat" | "as_str" | "as_bytes" | "bytes"
             | "chars" | "lines" | "split" | "split_whitespace" | "find" | "rfind" | "strip_prefix" | "strip_suffix" | "parse" | "trim"
-            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase"
+            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase" | "to_fixed" | "pad_left" | "pad_right" | "to_json"
     )
 }
 
@@ -2293,6 +2317,12 @@ impl<'a> VcGen<'a> {
         self.join(env, vec![(t, tv), (e, ev)], Some(&c))
     }
 
+    fn is_number(&mut self, v: &V, n: i128) -> Formula {
+        let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(n))) };
+        self.unify(&lit.ty, &v.ty);
+        self.compare(BinOp::Eq, v, &lit)
+    }
+
     fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &mut Env, m: Mode) -> V {
         let s = self.eval(scrutinee, env, m);
         if env.dead {
@@ -2307,11 +2337,8 @@ impl<'a> VcGen<'a> {
             let mut bound = None;
             let test = match &a.pattern {
                 Pattern::Wildcard => Formula::True,
-                Pattern::Int(n) => {
-                    let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(*n))) };
-                    self.unify(&lit.ty, &s.ty);
-                    self.compare(BinOp::Eq, &s, &lit)
-                }
+                Pattern::Int(n) => self.is_number(&s, *n),
+                Pattern::Byte(b) => self.is_number(&s, i128::from(*b)),
                 Pattern::Bool(b) => {
                     let f = self.as_bool(&s);
                     if *b { f } else { Formula::not(f) }

@@ -1,0 +1,26 @@
+mod json_errors;
+// A type without JSON is an error in the program and not in the text.
+
+enum Kind { A, B(u32) }
+struct WithKind { id: u32, kinds: Vec[Kind] }
+struct Around { of: WithKind? }
+struct Sum { a: u32, b: u32 } inv a + b < 100
+@linear struct Door { id: u32 }
+struct Counts { ..of: u32 }
+struct Fine[T] { of: Vec[T] }
+
+fn an_enum(k: Kind) str { ret k.to_json(); } //! TYP013 `Kind` has no JSON
+fn in_a_field(t: str) WithKind!str { ret WithKind::from_json(t); } //! TYP013 `Kind` has no JSON: numbers, `bool`, `str`
+fn deeper(a: Around) str { ret a.to_json(); } //! TYP013 `Kind` has no JSON
+fn as_an_argument(t: str) usize { let p: Fine[Kind] = Fine::from_json(t).unwrap(); ret p.of.len; } //! TYP013 `Kind` has no JSON
+fn could_stop(t: str) Sum!str { ret Sum::from_json(t); } //! TYP013 `Sum` has no JSON
+fn a_door(t: str) bool { let d: Door!str = Door::from_json(t); ret d.is_ok(); } //! TYP013 `Door` has no JSON
+fn two_nulls(t: str) bool { let x: Vec[Option[u32?]] = Vec::from_json(t).unwrap(); ret x.is_empty(); } //! TYP013 has no JSON
+fn number_as_a_name(m: DetMap[u32, str]) str { ret m.to_json(); } //! TYP013 has no JSON
+fn a_vector(v: Vec3) str { ret v.to_json(); } //! TYP013 `Vec3` has no JSON
+fn any_type[T](x: T) str { ret x.to_json(); } //! TYP013 `T` has no JSON
+fn a_list(xs: []Kind) str { ret xs.to_json(); } //! TYP013 `Kind` has no JSON
+fn not_a_text(n: u32) Fine[u32]!str { ret Fine::from_json(n); } //! TYP001 str
+fn may_be_another_kind(v: JsonVal) str { ret v.as_str(); } //! TYP001 str?
+fn extra_is_text(mut c: Counts) bool { ret c.set_extra("a", "b"); } //! NAM003 `x.of.insert(name, value)`
+fn whole(c: Counts, d: DetMap[str, u8?], f: Fine[[u8; 3]]) str { ret c.to_json() + d.to_json() + f.to_json(); }

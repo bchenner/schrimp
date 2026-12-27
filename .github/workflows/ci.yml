@@ -165,6 +165,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-math.mjs
 
+      - name: JSON of random values and broken texts, next to what Node says
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: node scripts/fuzz-json.mjs --seed=${{ strategy.job-index }}1 --seconds=30
+
       - name: Random programs must do the same in an interpreter, debug, --release and as a Rust module
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash

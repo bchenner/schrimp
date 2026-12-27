@@ -1,0 +1,7 @@
+mod text_width_errors;
+// `to_fixed` is for floats, and the padding says what it fills with.
+
+pub fn a_whole_number(n: u32) str { ret n.to_fixed(2); } //! NAM003 undefined method `to_fixed` on `u32`
+pub fn a_float_width(s: str) str { ret s.pad_left(2.5, " "); } //! TYP001 argument 1 (`width`) of `pad_left`
+pub fn no_fill(s: str) str { ret s.pad_left(8); } //! TYP003 `pad_left` takes 2 arguments, 1 given
+pub fn a_number(x: f64) str { ret x.pad_left(8, " "); } //! NAM003 undefined method `pad_left` on `f64`

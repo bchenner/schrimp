@@ -2,7 +2,7 @@
 //! program: `what_the_formatter_writes_is_read_as_the_same` in parser.rs.
 
 use crate::ast::*;
-use crate::lexer::lex_all;
+use crate::lexer::{byte_text, lex_all};
 use crate::parser::for_each;
 use crate::span::Span;
 use crate::typeck::closure_block;
@@ -39,6 +39,21 @@ fn is_open(e: &Expr) -> bool {
 
 fn ends_open(e: &Expr) -> bool {
     is_open(e) || matches!(&e.kind, ExprKind::Binary(_, _, last) if ends_open(last))
+}
+
+/// `b'a'` is a number with its type, and both have the same place.
+fn byte_of(e: &Expr) -> Option<u8> {
+    match &e.kind {
+        ExprKind::Cast(x, _) if x.span == e.span => match x.kind {
+            ExprKind::Int(n) => u8::try_from(n).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_cast(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Cast(..)) && byte_of(e).is_none()
 }
 
 /// Whether `a of b op c` (`first`) or `a op b of c` needs no brackets around the part with `of`. Leaving them out
@@ -218,7 +233,7 @@ impl Formatter<'_> {
 
     /// What stands before `.name`, `(..)`, `[..]` or `?`.
     fn write_base(&mut self, e: &Expr) {
-        self.in_brackets(is_open(e) || matches!(e.kind, ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Cast(..)), e);
+        self.in_brackets(is_open(e) || is_cast(e) || matches!(e.kind, ExprKind::Unary(..) | ExprKind::Binary(..)), e);
     }
 
     /// Between `if`, `while`, `match`, `in`, `req` and the like and the `{`.
@@ -716,8 +731,16 @@ impl Formatter<'_> {
         if let Some(each) = for_each(st) {
             self.write_loop_attr(each.lanes);
             self.out.push_str("for ");
+            if let Some(index) = each.index {
+                self.out.push_str(index);
+                self.out.push(',');
+                self.sp();
+            }
+            if each.is_mut {
+                self.out.push_str("mut ");
+            }
             self.out.push_str(each.var);
-            self.out.push_str(" in ");
+            self.out.push_str(if each.takes { " in move " } else { " in " });
             self.write_head(each.list);
             self.write_loop_invariants(each.invariants);
             self.sp();
@@ -888,7 +911,7 @@ impl Formatter<'_> {
                     UnOp::Neg => '-',
                     UnOp::Not => '!',
                 });
-                self.in_brackets(is_open(inner) || matches!(inner.kind, ExprKind::Binary(..) | ExprKind::Cast(..)), inner);
+                self.in_brackets(is_open(inner) || is_cast(inner) || matches!(inner.kind, ExprKind::Binary(..)), inner);
             }
             ExprKind::Binary(op, l, r) => {
                 self.in_brackets(ends_open(l) || matches!(l.kind, ExprKind::Binary(of, ..) if !joins(of, *op, true)), l);
@@ -898,6 +921,9 @@ impl Formatter<'_> {
                 self.in_brackets(matches!(r.kind, ExprKind::Binary(of, ..) if !joins(of, *op, false)), r);
             }
             ExprKind::Cast(inner, ty) => {
+                if let Some(b) = byte_of(expr) {
+                    return self.out.push_str(&byte_text(b));
+                }
                 self.in_brackets(is_open(inner) || matches!(inner.kind, ExprKind::Binary(..)), inner);
                 self.out.push_str(" as ");
                 self.out.push_str(&ty.format());
@@ -1096,6 +1122,7 @@ impl Formatter<'_> {
         match p {
             Pattern::Wildcard => self.out.push('_'),
             Pattern::Int(n) => self.out.push_str(&n.to_string()),
+            Pattern::Byte(b) => self.out.push_str(&byte_text(*b)),
             Pattern::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
             Pattern::Str(s) => self.out.push_str(&quoted(s)),
             Pattern::Ident(id) => self.out.push_str(id),

@@ -1,0 +1,34 @@
+mod for_move_errors;
+// What `for x in move xs` cannot take, and what is gone after it.
+
+struct Order { name: str, tags: Vec[str] }
+fn names() Vec[str] { ret ["ann", "bo"]; }
+fn gone(move s: str) usize { ret s.len; }
+
+pub fn after_the_loop() usize { let xs = names(); for x in move xs { } ret xs.len; } //! OWN002 use of moved value `xs`
+pub fn inside_the_loop() usize { let xs = names(); let mut n: usize = 0; for x in move xs { n += xs.len; } ret n; } //! OWN002 use of moved value `xs`
+pub fn of_numbers(move xs: Vec[u32]) usize { for x in move xs { } ret xs.len; } //! OWN002 write `copy(xs)` where it moves, to keep it
+pub fn after_a_break(move xs: Vec[str]) usize { for x in move xs { break; } ret xs.len; } //! OWN002 write `copy(xs)` where it moves, to keep it
+pub fn a_field_later(move o: Order) usize { for x in move o.tags { } ret o.tags.len; } //! OWN002 write `copy(o.tags)` where it moves, to keep it
+pub fn twice(move xs: Vec[str]) { for i in 0..2 { for x in move xs { } } } //! OWN002 `xs`
+pub fn an_element_later() usize { let mut n: usize = 0; for x in move names() { n += gone(move x) + x.len; } ret n; } //! OWN002 use of moved value `x`
+
+pub fn a_slice(xs: []str) { for x in move xs { } } //! OWN007 write `move copy(..)`, or leave `move` out
+pub fn a_part(move xs: Vec[str]) { for x in move xs[1..] { } } //! OWN007 it is only borrowed
+pub fn a_read_parameter(xs: Vec[str]) { for x in move xs { } } //! OWN007 write `copy(xs)`, or declare the parameter `move xs`
+pub fn a_mut_parameter(mut xs: Vec[str]) { for x in move xs { } } //! OWN007 a `mut` parameter must keep a value
+pub fn a_field_of_one(o: Order) { for x in move o.tags { } } //! OWN007 out of the read parameter `o`
+pub fn a_row(move rows: Vec[Vec[str]]) { for x in move rows[0] { } } //! OWN007 write `copy(..)` around it
+pub fn an_element_of_a_loop(rows: []Vec[str]) { for row in rows { for x in move row { } } } //! OWN007 the loop only looks at the elements
+
+pub fn an_array() { let xs: [str; 2] = ["a", "b"]; for x in move xs { } } //! TYP002 only a `Vec` gives them away
+pub fn a_text(move s: str) { for x in move s { } } //! TYP002 only a `Vec` gives them away
+pub fn a_number(n: usize) { for i, x in move n { } } //! TYP002 only a `Vec` gives them away
+
+pub fn changed() { for x in move names() { x += "!"; } } //! OWN003 cannot mutate immutable binding `x`
+pub fn emptied() { for x in move names() { x.clear(); } } //! OWN003 declare it as `mut x`
+pub fn a_changed_index() { for i, x in move names() { i += 1; } } //! OWN003 cannot mutate immutable binding `i`
+
+// Where the loop could take the list, the error for a kept element says so.
+pub fn kept() Vec[str] { let xs = names(); let mut v: Vec[str] = []; for x in xs { v.push(x); } ret v; } //! OWN007 write `copy(x)`, or let the loop take the list: `for x in move ..`
+pub fn kept_of_a_call() Vec[str] { let mut v: Vec[str] = []; for i, x in names() { v.push(x); } ret v; } //! OWN007 `for x in move ..`

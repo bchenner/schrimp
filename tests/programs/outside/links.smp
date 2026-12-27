@@ -110,11 +110,11 @@ fn main(cap fs: Fs, cap io: Io, cap exec: Exec, cap net: Net) i32!str {
       let seconds = o.seconds;
       jobs.push(io.spawn(|| wrong(net, url, seconds)));
     }
-    for i in at..end {
-      let why = io.join(jobs.remove(0));
+    for i, job in move jobs {
+      let why = io.join(job);
       if why.is_empty() { cont; }
       dead += 1;
-      io.println(why + "  " + links[i].url + "\n    " + links[i].places.join("\n    "));
+      io.println(why + "  " + links[at + i].url + "\n    " + links[at + i].places.join("\n    "));
     }
     at = end;
   }

@@ -1178,7 +1178,7 @@ fn check_block_with_ghost(
                             .with_secondary(info.decl_span, "declared immutable here");
                             if let Some(pos) = info.insert_mut_at {
                                 d = d.with_suggestion(
-                                    format!("add `mut` to `let {}`", root),
+                                    format!("write `mut {}` where it is declared", root),
                                     Applicability::MachineApplicable,
                                     Span::new(pos, pos),
                                     "mut ",

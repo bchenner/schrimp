@@ -572,32 +572,23 @@ fn find_schrimp_gpu() -> Option<PathBuf> {
 fn parse_inspect_patch_line(line: &str) -> Option<(String, usize, usize, bool, String)> {
     fn extract_str(s: &str, key: &str) -> Option<String> {
         let pat = format!("\"{}\":\"", key);
-        let start = s.find(&pat)? + pat.len();
-        let bytes = s.as_bytes();
-        let mut i = start;
+        let mut chars = s[s.find(&pat)? + pat.len()..].chars();
         let mut out = String::new();
-        while i < bytes.len() {
-            let b = bytes[i];
-            i += 1;
-            if b == b'"' {
-                return Some(out);
-            }
-            if b == b'\\' && i < bytes.len() {
-                let esc = bytes[i];
-                i += 1;
-                match esc {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    other => out.push(other as char),
-                }
-            } else {
-                out.push(b as char);
-            }
+        loop {
+            out.push(match chars.next()? {
+                '"' => return Some(out),
+                '\\' => match chars.next()? {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'u' => char::from_u32(u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok()?)?,
+                    other => other,
+                },
+                c => c,
+            });
         }
-        None
     }
     fn extract_usize(s: &str, key: &str) -> Option<usize> {
         let pat = format!("\"{}\":", key);

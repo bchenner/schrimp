@@ -81,6 +81,7 @@ const TEXTS = ['""', '"a"', '"x y"', '"abc"'];
 class Stuck {}
 
 const line = (text) => ({ text });
+const BYTES = ["b'a'", "b'b'", "b'\\n'", "b'\\''", "b'\\xff'"];
 const base = (t) => t.s.split('[')[0];
 /// The type as text. The length of an array may be a constant.
 const shown = (t, R) => (R.chance(0.2) ? t.s.replaceAll('; 3]', '; THREE]') : t.s);
@@ -445,7 +446,7 @@ class Fn {
   leaf(t) {
     const { R } = this;
     switch (t.k) {
-      case 'int': return R.chance(0.1) ? `${t.s}::MAX` : R.chance(0.15) && t.s[0] === 'i' ? `-${1 + R.int(9)}` : String(R.int(100));
+      case 'int': return t.s === 'u8' && R.chance(0.3) ? R.pick(BYTES) : R.chance(0.1) ? `${t.s}::MAX` : R.chance(0.15) && t.s[0] === 'i' ? `-${1 + R.int(9)}` : String(R.int(100));
       case 'float': return R.pick(['0.0', '1.5', '-2.0', '100.0']);
       case 'bool': return R.pick(['true', 'false']);
       case 'str': return R.chance(0.2) ? 'TITLE' : R.pick(TEXTS);
@@ -668,6 +669,7 @@ class Fn {
         () => `(${this.value(R.pick(INTS))}).to_string()`,
         () => this.textPart(),
         () => `${this.someText()}.${R.pick(['to_uppercase', 'to_lowercase', 'trim'])}()`,
+        () => `${this.someText()}.${R.pick(['pad_left', 'pad_right'])}(${R.int(9)}, ${this.text()})`,
         () => `${this.someText()}.replace(${this.text()}, ${this.text()})`,
         () => `${this.use(this.placeToRead(listOf(STR)), 'read')}.join(${this.text()})`,
       ];
@@ -900,7 +902,7 @@ class Fn {
       case 'bool': return [on, all([{ pattern: 'true' }, { pattern: 'false' }])];
       case 'str': return [on, [{ pattern: '"a"' }, { pattern: '"b"' }, R.chance(0.3) ? { pattern: name, bind: bindTo(STR) } : { pattern: '_' }]];
       default: {
-        const low = t.s[0] === 'i' && R.chance(0.3) ? '-1' : '7';
+        const low = t.s === 'u8' ? R.pick(BYTES) : t.s[0] === 'i' && R.chance(0.3) ? '-1' : '7';
         return [on, [{ pattern: '0' }, { pattern: low }, R.chance(0.5) ? { pattern: name, bind: bindTo(t) } : { pattern: '_' }]];
       }
     }
@@ -1191,11 +1193,12 @@ class Fn {
     let after = null;
     const made = this.scoped(() => {
       // No other variable has the name of a counter: the end of the loop needs it.
-      const { name = this.fresh(), head, bind, first = [], last = () => [], kept } = this.loopHead();
+      const { name = this.fresh(), index, head, bind, first = [], last = () => [], kept } = this.loopHead();
       if (kept) after = { name, t: kept };
       this.loops++;
       try {
         return this.scoped(() => {
+          if (index) this.bind({ name: index, t: USIZE });
           if (bind) this.bind({ name, ...bind });
           const body = [...first.map(line), ...this.stmts(1 + R.int(3), d - 1)];
           if (R.chance(0.2)) body.push({ parts: [{ head: `if ${this.cond(0)} {`, body: [line(R.pick(['break;', 'cont;']))] }] });
@@ -1227,6 +1230,7 @@ class Fn {
       },
       () => this.eachHead(this.fresh()),
       () => this.eachHead(this.fresh()),
+      () => this.takingHead(this.fresh()),
       () => ({ head: `while ${this.cond(1)}`, last: () => ['break;'] }),
       () => ({ head: 'while true', last: () => [`if ${this.cond(0)} { break; }`] }),
       () => {
@@ -1266,7 +1270,30 @@ class Fn {
     part &&= roots !== null;
     if (roots && (part || row || looks)) this.bind({ name: '', t: slice(of), roots: new Set(roots) });
     const lent = looks || of.k === 'slice';
-    return { name, head: `for ${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: !lent, roots: new Set(lent ? roots ?? [] : []) } };
+    let index = R.chance(0.3) ? this.fresh() : '';
+    if (index === name || text.split(/\W/)[0] === index) index = '';
+    return { name, index, head: `for ${index ? `${index}, ` : ''}${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: !lent, roots: new Set(lent ? roots ?? [] : []) } };
+  }
+
+  /// `for x in move xs`. The list is gone, and each element is a value of its own.
+  takingHead(name) {
+    const { R } = this;
+    const [text, of] = this.oneOf([
+      () => {
+        const p = this.placeToRead((t) => t.k === 'vec');
+        if (!this.may(!p.path.includes('[') && this.takeable(p.root))) throw new Stuck();
+        p.root.moved = true;
+        return [this.use(p, 'read'), p.t.of];
+      },
+      () => {
+        const of = R.pick([STR, U32, vec(STR), type('Item', 'struct')]);
+        return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `copy(${this.part(slice(of))})`])(), of];
+      },
+    ]);
+    const mut = R.chance(0.3);
+    let index = R.chance(0.3) ? this.fresh() : '';
+    if (index === name) index = '';
+    return { name, index, head: `for ${index ? `${index}, ` : ''}${mut ? 'mut ' : ''}${name} in move ${text}`, bind: { t: of, mut } };
   }
 
   matchStmt(d) {
