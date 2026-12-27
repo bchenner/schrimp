@@ -1,0 +1,81 @@
+mod text_width;
+// Numbers with a fixed number of decimals, and text filled up to a width.
+
+struct Case { x: f64, decimals: usize, text: str }
+
+// What exact decimal arithmetic gives, with a tie going to the even digit.
+//= first_wrong() -> -1
+pub fn first_wrong() i32 {
+  let cases = [
+    Case { x: 0.0, decimals: 0, text: "0" },
+    Case { x: 0.0, decimals: 3, text: "0.000" },
+    Case { x: 1.0, decimals: 2, text: "1.00" },
+    Case { x: 0.5, decimals: 0, text: "0" },
+    Case { x: 1.5, decimals: 0, text: "2" },
+    Case { x: 2.5, decimals: 0, text: "2" },
+    Case { x: -2.5, decimals: 0, text: "-2" },
+    Case { x: 0.125, decimals: 2, text: "0.12" },
+    Case { x: 0.375, decimals: 2, text: "0.38" },
+    Case { x: 0.25, decimals: 1, text: "0.2" },
+    Case { x: -1.25, decimals: 1, text: "-1.2" },
+    Case { x: 1.35, decimals: 1, text: "1.4" },
+    Case { x: 1.005, decimals: 2, text: "1.00" },
+    Case { x: 2.675, decimals: 2, text: "2.67" },
+    Case { x: 9.995, decimals: 2, text: "9.99" },
+    Case { x: 99.995, decimals: 2, text: "100.00" },
+    Case { x: 0.05, decimals: 1, text: "0.1" },
+    Case { x: 999.9999, decimals: 2, text: "1000.00" },
+    Case { x: 1e21, decimals: 1, text: "1000000000000000000000.0" },
+    Case { x: 123456789.125, decimals: 2, text: "123456789.12" },
+    Case { x: 5e-324, decimals: 3, text: "0.000" },
+    Case { x: 0.1, decimals: 25, text: "0.1000000000000000055511151" },
+    Case { x: 0.3333333333333333, decimals: 17, text: "0.33333333333333331" },
+    Case { x: 4503599627370498.0, decimals: 0, text: "4503599627370498" },
+    Case { x: -0.001, decimals: 2, text: "-0.00" },
+  ];
+  for i, c in cases { if c.x.to_fixed(c.decimals) != c.text { ret i as i32; } }
+  ret -1;
+}
+//= narrow_floats() -> true
+pub fn narrow_floats() bool {
+  let xs: [f32; 3] = [0.1, 2.675, 16777217.0];
+  ret xs[0].to_fixed(10) == "0.1000000015" && xs[1].to_fixed(2) == "2.67" && xs[2].to_fixed(1) == "16777216.0" && 0.3.to_fixed(1) == "0.3";
+}
+//= no_numbers() -> true
+pub fn no_numbers() bool { ret f64::NAN.to_fixed(2) == "NaN" && f64::INFINITY.to_fixed(2) == "inf" && f32::NEG_INFINITY.to_fixed(0) == "-inf"; }
+//= signs() -> true
+pub fn signs() bool { let x: f64 = 2.5; ret (-x).to_fixed(1) == "-2.5" && (x - 5.0).to_fixed(2) == "-2.50" && (-0.0).to_fixed(1) == "-0.0"; }
+// More digits than Rust writes at once, and more than there are.
+//= many_decimals(70000) -> 70002
+//= many_decimals(1100) -> 1102
+//= many_decimals(1101) -> 1103
+pub fn many_decimals(n: usize) usize { let t = f64::MIN_POSITIVE.to_fixed(n); ret if t.starts_with("0.000") && t.ends_with("0") { t.len } else { 0 }; }
+
+//= padded(0) -> true
+//= padded(1) -> true
+//= padded(2) -> true
+//= padded(3) -> true
+//= padded(4) -> true
+//= padded(5) -> true
+//= padded(6) -> true
+pub fn padded(i: usize) bool {
+  ret [
+    "7".pad_left(3, "0") == "007" && "7".pad_right(3, " ") == "7  ",
+    "long".pad_left(3, " ") == "long" && "long".pad_right(4, " ") == "long",
+    "".pad_left(2, "-") == "--" && "a".pad_left(0, "-") == "a",
+    // The width counts characters, not bytes.
+    "ä€".pad_left(4, "ö") == "ööä€" && "ä€".pad_right(3, "ab") == "ä€a",
+    // More than one character is repeated from its start, and nothing cannot fill.
+    "x".pad_left(6, "abc") == "abcabx" && "x".pad_right(6, "abc") == "xabcab" && "x".pad_left(6, "") == "x",
+    1.5.to_fixed(2).pad_left(8, " ") + "|" == "    1.50|",
+    [1, 20, 300].iter().map(|n| n.to_string().pad_left(3, "0")).collect().join(",") == "001,020,300",
+  ][i];
+}
+//= a_table() -> true
+pub fn a_table() bool {
+  let names = ["ann", "bo"];
+  let sums: [f64; 2] = [12.345, 1000.0];
+  let mut t = "";
+  for i, name in names { t += name.pad_right(5, ".") + sums[i].to_fixed(1).pad_left(8, " ") + "\n"; }
+  ret t == "ann..    12.3\nbo...  1000.0\n";
+}

@@ -669,6 +669,7 @@ class Fn {
         () => `(${this.value(R.pick(INTS))}).to_string()`,
         () => this.textPart(),
         () => `${this.someText()}.${R.pick(['to_uppercase', 'to_lowercase', 'trim'])}()`,
+        () => `${this.someText()}.${R.pick(['pad_left', 'pad_right'])}(${R.int(9)}, ${this.text()})`,
         () => `${this.someText()}.replace(${this.text()}, ${this.text()})`,
         () => `${this.use(this.placeToRead(listOf(STR)), 'read')}.join(${this.text()})`,
       ];

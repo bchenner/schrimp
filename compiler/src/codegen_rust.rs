@@ -3139,6 +3139,7 @@ impl RustGen {
             ("Vec" | "[]", "copy_within") if a.len() == 3 => format!("{}.copy_within({}..{}, {})", r, a[0], a[1], a[2]),
             (_, "floor" | "ceil" | "round" | "trunc" | "round_ties_even") if matches!(on, Ty::Float(_)) => format!("{}.__smp_{}()", r, method),
             (_, "fract") if matches!(on, Ty::Float(_)) => format!("({{ let __x = {}; __x - __x.__smp_trunc() }})", r),
+            (_, "to_fixed") if is_float(on) => format!("__smp_to_fixed(({}) as f64, {})", r, list),
             ("DetMap", "iter") => format!("{}.iter().map(|(k, v)| (k.clone(), v.clone()))", r),
             ("Iter", "sum" | "product") => format!("__smp_{}({})", method, r),
             ("Iter", "min") if is_float(element) => format!("__smp_least({})", r),
@@ -3146,6 +3147,7 @@ impl RustGen {
             ("Iter", "min" | "max" | "find" | "nth") => format!("{}.{}({}){}", r, method, list, owned),
             ("Iter", "collect") => format!("{}{}.collect::<Vec<_>>()", r, owned),
             ("str", "chars") => format!("{}.chars().map(u32::from)", r),
+            ("str", "pad_left" | "pad_right") => format!("__smp_{}(&{}, {})", method, r, list),
             ("str", "url_encode") => format!("__smp_url_encode(&{})", r),
             ("str", "strip_prefix" | "strip_suffix") => format!("{}.{}({}).map(str::to_string)", r, method, list),
             ("str", "parse") => {

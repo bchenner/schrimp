@@ -569,6 +569,16 @@ fn __smp_url(url: &str) -> Result<SmpUrl<'_>, String> {
     if host.is_empty() || path.starts_with('\\') { return Err(wrong("no host in the address")); }
     Ok(SmpUrl { safe, host, port, path })
 }
+// The nearest text with so many decimals, and in the middle between two the one with an even last digit, as `{:.2}` of
+// Rust. That takes only 65535 of them, and an `f64` has zeros from the 1075th on.
+fn __smp_to_fixed(x: f64, decimals: usize) -> String {
+    let mut out = format!("{:.*}", decimals.min(1100), x);
+    if x.is_finite() { out.extend((1100..decimals).map(|_| '0')); }
+    out
+}
+fn __smp_fill(s: &str, width: usize, fill: &str) -> String { fill.chars().cycle().take(width.saturating_sub(s.chars().count())).collect() }
+fn __smp_pad_left(s: &str, width: usize, fill: &str) -> String { __smp_fill(s, width, fill) + s }
+fn __smp_pad_right(s: &str, width: usize, fill: &str) -> String { s.to_string() + &__smp_fill(s, width, fill) }
 // For one part of an address, so `/`, `?`, `&` and `=` are written as well.
 fn __smp_url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

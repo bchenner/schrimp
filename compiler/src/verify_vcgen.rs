@@ -513,7 +513,7 @@ fn only_reads(method: &str) -> bool {
             | "count_ones" | "leading_zeros" | "trailing_zeros" | "to_bits" | "capacity" | "is_sorted" | "starts_with" | "ends_with"
             | "binary_search" | "partition_point" | "windows" | "chunks" | "chunks_exact" | "join" | "repeat" | "as_str" | "as_bytes" | "bytes"
             | "chars" | "lines" | "split" | "split_whitespace" | "find" | "rfind" | "strip_prefix" | "strip_suffix" | "parse" | "trim"
-            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase"
+            | "trim_start" | "trim_end" | "to_string" | "to_uppercase" | "to_lowercase" | "to_fixed" | "pad_left" | "pad_right" | "to_json"
     )
 }
 

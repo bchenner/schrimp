@@ -391,6 +391,7 @@ pub const METHODS: &[Methods] = &[
         "fn div_euclid(o: Self) Self", "fn rem_euclid(o: Self) Self",
         "fn is_nan() bool", "fn is_finite() bool", "fn is_infinite() bool", "fn is_normal() bool",
         "fn is_sign_negative() bool", "fn is_sign_positive() bool", "fn flush() Self", "fn to_string() str",
+        "fn to_fixed(decimals: usize) str",
     ]),
     Methods { on: "f32", rows: &["fn to_bits() u32"], statics: &["fn from_bits(b: u32) f32"] },
     Methods { on: "f64", rows: &["fn to_bits() u64"], statics: &["fn from_bits(b: u64) f64"] },
@@ -400,6 +401,7 @@ pub const METHODS: &[Methods] = &[
         rows: &[
             "fn len() usize", "fn is_empty() bool", "fn to_string() str", "fn as_str() str", "fn url_encode() str", "fn to_uppercase() str", "fn to_lowercase() str",
             "fn repeat(n: usize) str", "fn trim() str", "fn trim_start() str", "fn trim_end() str", "fn replace(from: str, to: str) str",
+            "fn pad_left(width: usize, fill: str) str", "fn pad_right(width: usize, fill: str) str",
             "fn contains(s: str) bool", "fn starts_with(s: str) bool", "fn ends_with(s: str) bool",
             "fn find(s: str) usize?", "fn rfind(s: str) usize?", "fn strip_prefix(s: str) str?", "fn strip_suffix(s: str) str?",
             "fn parse[N: Num]() N?", "fn as_bytes() []u8", "fn into_bytes() Vec[u8]",
@@ -877,6 +879,7 @@ pub fn self_use(on: &str, method: &str) -> SelfUse {
 /// The argument is only read, so codegen passes `&x`: keys that are looked up, and text.
 pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
     match on {
+        "str" if matches!(method, "pad_left" | "pad_right") => i == 1,
         "str" => matches!(
             method,
             "contains" | "starts_with" | "ends_with" | "push_str" | "find" | "rfind" | "split" | "strip_prefix" | "strip_suffix" | "replace"
