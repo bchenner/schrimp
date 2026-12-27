@@ -495,9 +495,10 @@ fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
         std::io::ErrorKind::PermissionDenied => format!("no permission: {}", c.program),
         _ => format!("{}: {}", e, c.program),
     };
-    let until = std::time::Instant::now().checked_add(std::time::Duration::from_secs(c.seconds as u64)).filter(|_| c.seconds > 0);
     let late = || format!("no end after {} seconds: {}", c.seconds, c.program);
     let mut child = p.spawn().map_err(failed)?;
+    // Not before: a page has no clock, and no programs either.
+    let until = (c.seconds > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(c.seconds as u64));
     if let Some(mut to) = child.stdin.take() {
         // A program may print before it has read everything, or end without reading.
         let input = c.input.clone();
