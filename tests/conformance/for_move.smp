@@ -44,6 +44,13 @@ pub fn structs() bool {
 pub fn options() usize { let xs: Vec[str?] = [None, some("a"), None]; let mut n: usize = 0; for x in move xs { if let Some(s) = x { n += ends(s).len - 1; } } ret n; }
 //= in_a_match() -> 12
 pub fn in_a_match() usize { let r: Vec[str]!str = ok(names()); let mut n: usize = 0; match r { Ok(xs) => { for x in move xs { n += ends(x).len; } } Err(_) => {} } ret n; }
+//= written_out() -> 6
+pub fn written_out() usize { let mut n: usize = 0; for i, mut x in move [names(), ["d"]] { x.push("e"); n += x.len * (i + 1) - i; } ret n - 1; }
+@verify(bounds, arith)
+fn each_in_its_place(move xs: Vec[u32], mut out: []u32) req out.len >= xs.len { for i, x in move xs { out[i] = x; } }
+//= placed([7, 8], [0, 0, 5]) -> void; out=[7, 8, 5]
+//= placed([7, 8], [0]) -> trap
+pub fn placed(xs: []u32, mut out: []u32) { each_in_its_place(copy(xs), mut out); }
 //= one_name() -> 12
 pub fn one_name() usize { let mut n: usize = 0; for x in move names() { for x in move and_y(x) { n += x.len; } } ret n; }
 @verify(bounds, arith)

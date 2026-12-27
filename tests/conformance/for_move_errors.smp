@@ -21,7 +21,7 @@ pub fn a_field_of_one(o: Order) { for x in move o.tags { } } //! OWN007 out of t
 pub fn a_row(move rows: Vec[Vec[str]]) { for x in move rows[0] { } } //! OWN007 write `copy(..)` around it
 pub fn an_element_of_a_loop(rows: []Vec[str]) { for row in rows { for x in move row { } } } //! OWN007 the loop only looks at the elements
 
-pub fn an_array() { let xs = ["a", "b"]; for x in move xs { } } //! TYP002 only a `Vec` gives them away
+pub fn an_array() { let xs: [str; 2] = ["a", "b"]; for x in move xs { } } //! TYP002 only a `Vec` gives them away
 pub fn a_text(move s: str) { for x in move s { } } //! TYP002 only a `Vec` gives them away
 pub fn a_number(n: usize) { for i, x in move n { } } //! TYP002 only a `Vec` gives them away
 

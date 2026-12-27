@@ -2219,7 +2219,7 @@ mod tests {
     #[test]
     fn a_loop_that_takes_a_list_goes_from_its_first_element_to_the_last() {
         let read = |body: &str| {
-            let (prog, errors) = parse(lex(&format!("fn f(move xs: Vec[str]) {{ {} }}", body)).0);
+            let (prog, errors) = parse(lex(&format!("fn f(move xs: Vec[str]) {{ {} ret; }}", body)).0);
             assert!(errors.is_empty(), "{}", errors[0].message);
             tree(&prog)
         };
