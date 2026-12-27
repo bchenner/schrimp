@@ -9,11 +9,11 @@ const ONE: u32 = comptime { value(b'1') * 10 + value(b'0') + value(b'x') };
 struct Rule { sign: u8, power: u32 }
 
 //= all_of_them() -> [32, 97, 90, 48, 126, 10, 13, 9, 0, 92, 39, 34, 34, 0, 27, 255, 171, 47]
-pub fn all_of_them() Vec[u8] {
-  ret [b' ', b'a', b'Z', b'0', b'~', b'\n', b'\r', b'\t', b'\0', b'\\', b'\'', b'\"', b'"', b'\x00', b'\x1b', b'\xff', b'\xAb', b'/'].to_vec();
+pub fn all_of_them() [u8; 18] {
+  ret [b' ', b'a', b'Z', b'0', b'~', b'\n', b'\r', b'\t', b'\0', b'\\', b'\'', b'\"', b'"', b'\x00', b'\x1b', b'\xff', b'\xAb', b'/'];
 }
 //= constants() -> [10, 43, 47, 26, 19]
-pub fn constants() Vec[u32] { ret [NEWLINE as u32, SIGNS[0] as u32, SIGNS[3] as u32, LETTERS, ONE].to_vec(); }
+pub fn constants() [u32; 5] { ret [NEWLINE as u32, SIGNS[0] as u32, SIGNS[3] as u32, LETTERS, ONE]; }
 //= its_type() -> 4294967295
 pub fn its_type() u32 { let x = b'\xff'; ret (x as i8) as i32 as u32; }
 //= past_its_type(1) -> 255
@@ -41,7 +41,7 @@ pub fn in_an_option(i: usize) u32 {
   ret 0;
 }
 //= without_as() -> [98, 98, 1, 0]
-pub fn without_as() Vec[u8] { let mut xs = [b'a'; 4]; xs.fill(b'b'); xs[2] = b'b' - b'a'; xs[3] = b'a'.wrapping_sub(b'a'); ret xs.to_vec(); }
+pub fn without_as() [u8; 4] { let mut xs = [b'a'; 4]; xs.fill(b'b'); xs[2] = b'b' - b'a'; xs[3] = b'a'.wrapping_sub(b'a'); ret xs; }
 //= in_a_struct(42) -> 2
 //= in_a_struct(43) -> 1
 pub fn in_a_struct(c: u8) u32 { for r in [Rule { sign: b'+', power: 1 }, Rule { sign: b'*', power: 2 }] { if r.sign == c { ret r.power; } } ret 0; }
