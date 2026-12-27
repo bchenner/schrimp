@@ -495,8 +495,8 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
         }
         ExprKind::Match { scrutinee, arms } => {
             fold_expr(scrutinee, ctx, fuel_budget);
-            for a in arms {
-                fold_expr(&mut a.body, ctx, fuel_budget);
+            for e in arms.iter_mut().flat_map(|a| a.exprs_mut()) {
+                fold_expr(e, ctx, fuel_budget);
             }
         }
         ExprKind::Supervise { body, on_err } => {
@@ -866,6 +866,28 @@ impl<'a> EvalCtx<'a> {
         }
     }
 
+    fn fits(&mut self, p: &Pattern, on: &ComptimeVal, env: &Env) -> Option<bool> {
+        Some(match (&p.kind, on) {
+            (PatternKind::Wildcard, _) => true,
+            (PatternKind::Bool(b), ComptimeVal::Bool(v)) => b == v,
+            (PatternKind::Str(s), ComptimeVal::Str(v)) => s == v,
+            (PatternKind::Name(n), _) if n != "None" => !self.decls.contains_key(n.as_str()) || self.eval_name(n, p.span, env)? == *on,
+            (PatternKind::Any(all), _) => {
+                for q in all {
+                    if self.fits(q, on, env)? {
+                        return Some(true);
+                    }
+                }
+                false
+            }
+            (_, ComptimeVal::Int(v)) if p.numbers().is_some() => {
+                let (from, to) = p.numbers()?;
+                from.is_none_or(|n| n <= *v) && to.is_none_or(|n| *v <= n)
+            }
+            _ => return self.cannot("this pattern", p.span),
+        })
+    }
+
     fn eval_args(&mut self, args: &[CallArg], env: &mut Env) -> Option<Vec<ComptimeVal>> {
         args.iter().map(|a| self.eval_expr(&a.expr, env)).collect()
     }
@@ -1003,23 +1025,18 @@ impl<'a> EvalCtx<'a> {
             ExprKind::Match { scrutinee, arms } => {
                 let on = self.eval_expr(scrutinee, env)?;
                 for a in arms {
-                    let hit = match (&a.pattern, &on) {
-                        (Pattern::Wildcard, _) => true,
-                        (Pattern::Int(n), ComptimeVal::Int(v)) => n == v,
-                        (Pattern::Byte(b), ComptimeVal::Int(v)) => i128::from(*b) == *v,
-                        (Pattern::Bool(b), ComptimeVal::Bool(v)) => b == v,
-                        (Pattern::Str(s), ComptimeVal::Str(v)) => s == v,
-                        (Pattern::Ident(n), _) if self.decls.contains_key(n.as_str()) => self.eval_name(n, a.span, env)? == on,
-                        (Pattern::Ident(n), _) if n != "None" => {
-                            let before = env.insert(n.clone(), on);
-                            let v = self.eval_expr(&a.body, env);
-                            set_or_remove(env, n.clone(), before);
-                            return v;
-                        }
-                        _ => return self.cannot("this pattern", a.span),
-                    };
-                    if hit {
-                        return self.eval_expr(&a.body, env);
+                    if !self.fits(&a.pattern, &on, env)? {
+                        continue;
+                    }
+                    let name = a.pattern.names().into_iter().find(|n| !self.decls.contains_key(n.as_str()));
+                    let before = name.map(|n| (n, env.insert(n.clone(), on.clone())));
+                    let taken = a.cond.as_ref().map_or(Some(true), |c| self.eval_bool(c, env));
+                    let v = if taken == Some(true) { self.eval_expr(&a.body, env) } else { None };
+                    if let Some((n, before)) = before {
+                        set_or_remove(env, n.clone(), before);
+                    }
+                    if taken? {
+                        return v;
                     }
                 }
                 self.cannot("a `match` without an arm for the value", expr.span)

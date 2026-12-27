@@ -1,0 +1,195 @@
+mod patterns;
+// Alternatives, ranges, patterns in one another, and a condition at an arm.
+
+enum Kind { Word, Number, Sign, End }
+enum Shape { Dot, Circle(f32), Square(f32) }
+enum Step { Go(i32), Turn(Shape), Say(str), Many(Vec[i32]) }
+const LIMIT: i32 = 20;
+const NAME: str = "abc";
+
+// --- alternatives ---
+
+//= days(2) -> 28
+//= days(4) -> 30
+//= days(11) -> 30
+//= days(12) -> 31
+pub fn days(month: u32) u32 { ret match month { 2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31 }; }
+//= spaces([97, 32, 98, 9, 99, 10]) -> 3
+pub fn spaces(s: []u8) usize { let mut n: usize = 0; for b in s { match b { b' ' | b'\t' | b'\n' => { n += 1; } _ => {} } } ret n; }
+//= word(0) -> 1
+//= word(1) -> 1
+//= word(2) -> 0
+//= word(3) -> 7
+//= word(4) -> -1
+pub fn word(i: usize) i32 { let all = ["yes", "on", "no", "abc", "yess"]; ret match all[i] { "yes" | "on" => 1, "no" | "off" => 0, NAME | "xyz" => 7, _ => -1 }; }
+fn kind(n: i32) Kind { ret match n { 0 => Kind::Word, 1 => Kind::Number, 2 => Kind::Sign, _ => Kind::End }; }
+//= has_text(0) -> true
+//= has_text(1) -> true
+//= has_text(2) -> false
+//= has_text(9) -> false
+pub fn has_text(n: i32) bool { ret match kind(n) { Kind::Word | Kind::Number => true, Kind::Sign | Kind::End => false }; }
+fn shape(n: i32, r: f32) Shape { ret match n { 0 => Shape::Dot, 1 => Shape::Circle(r), _ => Shape::Square(r) }; }
+//= size(0, 2.5) -> 0.0
+//= size(1, 2.5) -> 2.5
+//= size(2, 2.5) -> 2.5
+pub fn size(n: i32, r: f32) f32 { ret match shape(n, r) { Shape::Circle(r) | Shape::Square(r) => r, Shape::Dot => 0.0 }; }
+//= in_a_let(2, 1.5) -> 3.0
+//= in_a_let(0, 1.5) -> -1.0
+pub fn in_a_let(n: i32, r: f32) f32 { let Shape::Circle(r) | Shape::Square(r) = shape(n, r) else { ret -1.0; }; ret r * 2.0; }
+//= in_an_if(7) -> 1
+//= in_an_if(8) -> 0
+pub fn in_an_if(n: i32) i32 { if let 1 | 3 | 5 | 7 | 9 = n { ret 1; } ret 0; }
+//= both(true) -> 5
+pub fn both(b: bool) i32 { ret match b { true | false => 5 }; }
+
+// --- ranges ---
+
+//= grade(100) -> 1
+//= grade(90) -> 1
+//= grade(89) -> 2
+//= grade(50) -> 2
+//= grade(49) -> 3
+//= grade(0) -> 3
+//= grade(101) -> 0
+//= grade(-1) -> 0
+pub fn grade(n: i32) i32 { ret match n { 90..=100 => 1, 50..90 => 2, 0..=49 => 3, _ => 0 }; }
+//= every_byte(0) -> 0
+//= every_byte(47) -> 0
+//= every_byte(48) -> 1
+//= every_byte(57) -> 1
+//= every_byte(58) -> 2
+//= every_byte(127) -> 2
+//= every_byte(128) -> 3
+//= every_byte(255) -> 3
+pub fn every_byte(b: u8) u32 { ret match b { 0..b'0' => 0, b'0'..=b'9' => 1, 58..=127 => 2, 128.. => 3 }; }
+//= sign(-2147483648) -> -1
+//= sign(-1) -> -1
+//= sign(0) -> 0
+//= sign(1) -> 1
+//= sign(2147483647) -> 1
+pub fn sign(n: i32) i32 { ret match n { ..=-1 => -1, 0 => 0, 1.. => 1 }; }
+//= below(-6) -> 1
+//= below(-5) -> 2
+//= below(5) -> 2
+//= below(6) -> 3
+pub fn below(n: i32) i32 { ret match n { ..-5 => 1, -5..=5 => 2, 6.. => 3 }; }
+//= of_size([]) -> 0
+//= of_size([7]) -> 1
+//= of_size([7, 8, 9]) -> 2
+pub fn of_size(xs: []u32) u32 { ret match xs.len { 0 => 0, 1 => 1, 2.. => 2 }; }
+//= letter(81) -> 2
+//= letter(113) -> 1
+//= letter(95) -> 1
+//= letter(55) -> 0
+pub fn letter(b: u8) i32 { ret match b { b'a'..=b'z' | b'_' => 1, b'A'..=b'Z' => 2, _ => 0 }; }
+//= the_same(5) -> 1
+//= the_same(4) -> 0
+pub fn the_same(n: i64) i32 { ret match n { 5..=5 => 1, _ => 0 }; }
+
+// --- patterns in one another ---
+
+fn read(n: i32) Option[i32!str] { ret if n < 0 { None } else if n < 10 { some(ok(n)) } else if n < 20 { some(err("large")) } else { some(err("gone")) }; }
+//= nested(-1) -> -1
+//= nested(0) -> 100
+//= nested(3) -> 3
+//= nested(12) -> 5
+//= nested(25) -> 404
+pub fn nested(n: i32) i32 {
+  ret match read(n) { None => -1, Some(Ok(0)) => 100, Some(Ok(v)) => v, Some(Err("gone")) => 404, Some(Err(why)) => why.len as i32 };
+}
+fn half(n: i32) i32? { ret if n % 2 == 0 { some(n / 2) } else { None }; }
+//= numbers_in_it(0) -> 1
+//= numbers_in_it(18) -> 2
+//= numbers_in_it(40) -> 2
+//= numbers_in_it(20) -> 3
+//= numbers_in_it(-2) -> 3
+//= numbers_in_it(7) -> 4
+pub fn numbers_in_it(n: i32) i32 { ret match half(n) { Some(0) => 1, Some(1..=9 | LIMIT) => 2, Some(_) => 3, None => 4 }; }
+//= deep(1) -> 1.5
+//= deep(2) -> 3.0
+//= deep(0) -> 0.0
+//= deep(5) -> -1.0
+pub fn deep(n: i32) f32 {
+  let o = if n > 4 { None } else { some(shape(n, 1.5)) };
+  ret match o { Some(Shape::Circle(r)) => r, Some(Shape::Square(r)) => r * 2.0, Some(Shape::Dot) => 0.0, None => -1.0 };
+}
+fn step(n: i32) Step {
+  ret match n { 0 => Step::Go(3), 1 => Step::Turn(Shape::Circle(2.0)), 2 => Step::Turn(Shape::Dot), 3 => Step::Say("stop"), 4 => Step::Say("abc"), 5 => Step::Say("?"), _ => Step::Many([1, 2, 3]) };
+}
+//= steps(0) -> 3
+//= steps(1) -> 20
+//= steps(2) -> 1
+//= steps(3) -> 2
+//= steps(4) -> 2
+//= steps(5) -> 4
+//= steps(6) -> 9
+pub fn steps(n: i32) i32 {
+  ret match step(n) {
+    Step::Go(x) => x,
+    Step::Turn(Shape::Circle(r) | Shape::Square(r)) => (r * 10.0) as i32,
+    Step::Turn(Shape::Dot) => 1,
+    Step::Say("stop" | NAME) => 2,
+    Step::Say(_) => 4,
+    Step::Many(_) => 9,
+  };
+}
+//= text_or_none(0) -> 1
+//= text_or_none(1) -> 1
+//= text_or_none(2) -> 2
+// An arm with a text in it and with an alternative that has none: together they still cover everything.
+pub fn text_or_none(n: i32) i32 { let o: str? = match n { 0 => None, 1 => some("a"), _ => some("b") }; ret match o { Some("a") | None => 1, Some(_) => 2 }; }
+//= flags(1) -> 1
+//= flags(2) -> 2
+//= flags(3) -> 3
+pub fn flags(n: i32) i32 { let o = match n { 1 => some(true), 2 => some(false), _ => None }; ret match o { Some(true) => 1, Some(false) => 2, None => 3 }; }
+//= first_ok(4) -> 2
+//= first_ok(12) -> -5
+//= first_ok(-3) -> -9
+pub fn first_ok(n: i32) i32 {
+  if let Some(Err(why)) = read(n) { ret 0 - why.len as i32; }
+  let Some(Ok(v)) = read(n) else { ret -9; };
+  ret v / 2;
+}
+//= until_bad(3) -> 6
+pub fn until_bad(n: i32) i32 { let mut i = n; let mut sum: i32 = 0; while let Some(Ok(v)) = read(i) { sum += v; i -= 1; } ret sum; }
+
+// --- a condition at an arm ---
+
+//= with_condition(8) -> 4
+//= with_condition(4) -> -2
+//= with_condition(3) -> 0
+pub fn with_condition(n: i32) i32 { ret match half(n) { Some(h) if h > 3 => h, Some(h) => 0 - h, None => 0 }; }
+//= other_names(3, 4) -> 1
+//= other_names(5, 4) -> 2
+//= other_names(9, 4) -> 3
+pub fn other_names(n: i32, k: i32) i32 { ret match n { 1..=4 if k == 4 => 1, x if x == k + 1 => 2, _ => 3 }; }
+//= of_text(0) -> 4
+//= of_text(1) -> 0
+//= of_text(2) -> 9
+pub fn of_text(i: usize) i32 { let all = ["abcd", "ab", "b"]; let s = copy(all[i]); ret match s { t if t.len > 3 => t.len as i32, "b" | "c" if s.len == 1 => 9, _ => 0 }; }
+//= text_and_condition(1, true) -> 1
+//= text_and_condition(1, false) -> 2
+//= text_and_condition(2, true) -> 2
+pub fn text_and_condition(n: i32, b: bool) i32 { let o = if n == 1 { some("a") } else { some("b") }; ret match o { Some("a") if b => 1, _ => 2 }; }
+//= order(1) -> 2
+// The conditions run from top to bottom, and none after the arm that is taken.
+pub fn order(n: i32) i32 { ret match n { x if x > 5 => 1, x if 10 / x == 10 => 2, x if 1 / (x - 1) == 0 => 3, _ => 4 }; }
+//= order_traps(0) -> trap
+pub fn order_traps(n: i32) i32 { ret match n { x if 10 / x == 10 => 2, _ => 4 }; }
+//= in_alternatives(1, 4.0) -> 1
+//= in_alternatives(2, 4.0) -> 1
+//= in_alternatives(2, 1.0) -> 0
+//= in_alternatives(0, 9.0) -> 0
+pub fn in_alternatives(n: i32, r: f32) i32 { ret match shape(n, r) { Shape::Circle(r) | Shape::Square(r) if r > 2.0 => 1, _ => 0 }; }
+//= in_a_closure([1, 2, 3, 4, 50]) -> 3
+pub fn in_a_closure(xs: []i32) usize { ret xs.iter().filter(|x| match x { 1 | 2 => true, n if n > 40 => true, _ => false }).count(); }
+
+comptime fn code(n: i32) i32 { ret match n { 0 | 1 => 10, 2..=5 => 20, x if x % 2 == 0 => x, LIMIT => 1, 21.. => 30, _ => 40 }; }
+const CODES: [i32; 6] = [code(1), code(3), code(8), code(9), code(21), code(-7)];
+//= codes(0) -> 10
+//= codes(1) -> 20
+//= codes(2) -> 8
+//= codes(3) -> 40
+//= codes(4) -> 30
+//= codes(5) -> 40
+pub fn codes(i: usize) i32 { ret CODES[i]; }

@@ -39,9 +39,8 @@ fn addresses(line: str) Vec[str] {
     let mut end = start + head;
     let mut open: usize = 0;
     while end < bytes.len && !ends(bytes[end]) {
-      if bytes[end] == 40 { open += 1; }
       // `(see https://a.test/b)`, but `https://a.test/b_(c)`.
-      if bytes[end] == 41 { if open == 0 { break; } open -= 1; }
+      match bytes[end] { b'(' => { open += 1; } b')' if open == 0 => { break; } b')' => { open -= 1; } _ => {} }
       end += 1;
     }
     at = end;

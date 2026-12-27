@@ -302,8 +302,10 @@ impl Types<'_> {
         stmts.extend(rest.iter().cloned());
         let round = m.new(ExprKind::Block(Block { stmts, tail: body.tail.clone(), span: body.span }));
         let end = m.new(ExprKind::Block(Block { stmts: vec![Stmt::Break(*span)], tail: None, span: body.span }));
-        let some = Pattern::EnumVariant { enum_name: None, variant: "Some".to_string(), bind: Some(one) };
-        let arms = [(some, round), (Pattern::Wildcard, end)].map(|(pattern, body)| MatchArm { pattern, span: body.span, body, form: ArmForm::Arm });
+        let pattern = |kind| Pattern { kind, span: *span };
+        let some = PatternKind::Variant { enum_name: None, variant: "Some".to_string(), of: Some(Box::new(pattern(PatternKind::Name(one)))) };
+        let arms = [(some, round), (PatternKind::Wildcard, end)]
+            .map(|(kind, body)| MatchArm { pattern: pattern(kind), cond: None, span: body.span, body, form: ArmForm::Arm });
         let next = call(m.name(&all), "next");
         let next = m.new(next);
         let step = m.new(ExprKind::Match { scrutinee: Box::new(next), arms: arms.into() });
@@ -435,10 +437,10 @@ impl Types<'_> {
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 // An arm may give it a name and call a method on that.
-                if self.is_open(scrutinee) && arms.iter().any(|a| matches!(a.pattern, Pattern::Ident(_))) {
+                if self.is_open(scrutinee) && arms.iter().any(|a| matches!(a.pattern.kind, PatternKind::Name(_))) {
                     self.cast(scrutinee);
                 }
-                arms.iter_mut().for_each(|a| self.expr(&mut a.body));
+                arms.iter_mut().flat_map(|a| a.exprs_mut()).for_each(|e| self.expr(e));
             }
             ExprKind::Supervise { body, on_err } => {
                 self.block(body);

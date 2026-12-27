@@ -162,8 +162,8 @@ pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
         }
         ExprKind::Match { scrutinee, arms } => {
             walk_expr(v, scrutinee);
-            for a in arms {
-                walk_expr(v, &a.body);
+            for e in arms.iter().flat_map(|a| a.exprs()) {
+                walk_expr(v, e);
             }
         }
         ExprKind::Supervise { body, on_err } => {
@@ -445,17 +445,7 @@ fn effects(uses: ParamUses, walk: impl FnOnce(&mut dyn Visit)) -> NameEffects {
                 }
                 ExprKind::Closure { params, .. } => self.fx.bound.extend(params.iter().cloned()),
                 ExprKind::Match { arms, .. } => {
-                    for a in arms {
-                        match &a.pattern {
-                            Pattern::Ident(n) => {
-                                self.fx.bound.insert(n.clone());
-                            }
-                            Pattern::EnumVariant { bind: Some(b), .. } => {
-                                self.fx.bound.insert(b.clone());
-                            }
-                            _ => {}
-                        }
-                    }
+                    self.fx.bound.extend(arms.iter().flat_map(|a| a.pattern.names()).cloned());
                 }
                 _ => {}
             }
@@ -653,6 +643,18 @@ pub fn walk_stmt_mut(v: &mut impl VisitMut, st: &mut Stmt) {
     }
 }
 
+fn walk_pattern_mut(v: &mut impl VisitMut, p: &mut Pattern) {
+    match &mut p.kind {
+        PatternKind::Name(n) => v.name(n),
+        PatternKind::Variant { enum_name, of, .. } => {
+            enum_name.iter_mut().for_each(|n| v.name(n));
+            of.iter_mut().for_each(|p| walk_pattern_mut(v, p));
+        }
+        PatternKind::Any(all) => all.iter_mut().for_each(|p| walk_pattern_mut(v, p)),
+        PatternKind::Wildcard | PatternKind::Int(_) | PatternKind::Byte(_) | PatternKind::Bool(_) | PatternKind::Str(_) | PatternKind::Range { .. } => {}
+    }
+}
+
 pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
     let span = e.span;
     match &mut e.kind {
@@ -709,12 +711,8 @@ pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
         ExprKind::Match { scrutinee, arms } => {
             v.expr(scrutinee);
             for a in arms {
-                match &mut a.pattern {
-                    Pattern::Ident(n) => v.name(n),
-                    Pattern::EnumVariant { enum_name, bind, .. } => enum_name.iter_mut().chain(bind).for_each(|n| v.name(n)),
-                    Pattern::Wildcard | Pattern::Int(_) | Pattern::Byte(_) | Pattern::Bool(_) | Pattern::Str(_) => {}
-                }
-                v.expr(&mut a.body);
+                walk_pattern_mut(v, &mut a.pattern);
+                a.exprs_mut().for_each(|e| v.expr(e));
             }
         }
         ExprKind::Supervise { body, on_err } => {

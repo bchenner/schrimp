@@ -437,6 +437,10 @@ fn is_array_type(t: &TypeExpr) -> bool {
     matches!(t, TypeExpr::Slice(_) | TypeExpr::Array(..)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec")
 }
 
+fn variant_path(enum_name: &Option<String>, variant: &str) -> String {
+    enum_name.as_ref().map_or_else(|| variant.to_string(), |n| format!("{}::{}", n, variant))
+}
+
 fn makes_vec(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Call { callee, .. } => matches!(callee_name(callee), "vec_new" | "vec_filled" | "vec_with_cap"),
@@ -3208,56 +3212,94 @@ impl RustGen {
         let value = self.compared(scrutinee, false);
         let (before, on) = if is_text && !is_place { (format!("let __on = {}; ", value), "__on".to_string()) } else { (String::new(), value) };
         let mut s = if is_text { format!("{}match &{}[..] {{ ", before, on) } else { format!("match {} {{ ", on) };
+        let mut all_seen = true;
         for a in arms {
             let borrows = self.facts.is_ref_arm(&self.current_fn_name, a.span);
-            let as_ref = if borrows { "ref " } else { "" };
-            let named = match &a.pattern {
-                Pattern::Ident(n) if n != "None" && !self.facts.is_const(n) => Some(n),
-                Pattern::EnumVariant { bind: Some(n), .. } => Some(n),
-                _ => None,
-            };
-            let mut body = match named {
-                Some(n) => {
-                    let mut g = self.sub_gen();
-                    g.nums.bind_unknown(n);
-                    g.names.hide(n);
-                    if borrows {
-                        g.names.refs.insert(n.clone());
-                    }
-                    if matches!(self.facts.binding(&self.current_fn_name, a.span), Ty::Slice(_)) {
-                        g.names.slice_params.insert(n.clone());
-                    }
-                    g.expr_str(&a.body)
+            let named = a.pattern.names().into_iter().find(|n| !self.facts.is_const(n));
+            let with_name = |n: &String, borrows: bool| {
+                let mut g = self.sub_gen();
+                g.nums.bind_unknown(n);
+                g.names.hide(n);
+                if borrows {
+                    g.names.refs.insert(n.clone());
                 }
-                None => self.expr_str(&a.body),
-            };
-            let pat = match &a.pattern {
-                Pattern::Wildcard => "_".to_string(),
-                Pattern::Int(n) => n.to_string(),
-                Pattern::Byte(b) => b.to_string(),
-                Pattern::Bool(b) => b.to_string(),
-                Pattern::Str(st) => format!("{:?}", st),
-                Pattern::Ident(n) if is_text && named.is_some() => {
-                    body = format!("{{ let {} = {}{}; {} }}", n, if borrows { "&" } else { "" }, on, body);
-                    "_".to_string()
+                if matches!(self.facts.binding(&self.current_fn_name, a.span), Ty::Slice(_)) {
+                    g.names.slice_params.insert(n.clone());
                 }
-                Pattern::Ident(n) if named.is_some() => format!("{}{}", as_ref, n),
-                Pattern::Ident(n) => n.clone(),
-                Pattern::EnumVariant { enum_name, variant, bind } => {
-                    let base = match enum_name {
-                        Some(en) => format!("{}::{}", en, variant),
-                        None => variant.clone(),
-                    };
-                    match bind {
-                        Some(b) => format!("{}({}{})", base, as_ref, b),
-                        None => base,
-                    }
-                }
+                g
             };
-            s.push_str(&format!("{} => {}, ", pat, body));
+            let inner = named.map(|n| with_name(n, borrows));
+            let g = inner.as_ref().unwrap_or(self);
+            let mut body = g.expr_str(&a.body);
+            let mut cond = a.cond.as_ref().map(|c| g.expr_str(c));
+            let mut pat = self.pattern_str(&a.pattern, borrows);
+            if let (true, Some(n)) = (is_text, named) {
+                body = format!("{{ let {} = {}{}; {} }}", n, if borrows { "&" } else { "" }, on, body);
+                cond = a.cond.as_ref().map(|c| format!("{{ let {} = &{}; {} }}", n, on, with_name(n, true).expr_str(c)));
+                pat = "_".to_string();
+            }
+            if let Some((test, only_texts)) = self.text_inside(&a.pattern).filter(|_| !is_text) {
+                all_seen &= only_texts || cond.is_some();
+                pat = "ref __on".to_string();
+                cond = Some(cond.map_or(test.clone(), |c| format!("({}) && {}", test, c)));
+            }
+            let cond = cond.map(|c| format!(" if {}", c)).unwrap_or_default();
+            s.push_str(&format!("{}{} => {}, ", pat, cond, body));
+        }
+        if !all_seen {
+            s.push_str("_ => unreachable!(), ");
         }
         s.push('}');
         if before.is_empty() { s } else { format!("{{ {} }}", s) }
+    }
+
+    /// `borrows`: the new name in it is a reference.
+    fn pattern_str(&self, p: &Pattern, borrows: bool) -> String {
+        match &p.kind {
+            PatternKind::Wildcard => "_".to_string(),
+            PatternKind::Int(n) => n.to_string(),
+            PatternKind::Byte(b) => b.to_string(),
+            PatternKind::Bool(b) => b.to_string(),
+            PatternKind::Str(st) => format!("{:?}", st),
+            PatternKind::Range { .. } => {
+                let (from, to) = p.numbers().unwrap_or_default();
+                format!("{}..{}", from.map(|n| n.to_string()).unwrap_or_default(), to.map(|n| format!("={}", n)).unwrap_or_default())
+            }
+            PatternKind::Name(n) if borrows && n != "None" && !self.facts.is_const(n) => format!("ref {}", n),
+            PatternKind::Name(n) => n.clone(),
+            PatternKind::Variant { enum_name, variant, of } => {
+                let of = of.as_ref().map(|p| format!("({})", self.pattern_str(p, borrows))).unwrap_or_default();
+                variant_path(enum_name, variant) + &of
+            }
+            PatternKind::Any(all) => all.iter().map(|p| self.pattern_str(p, borrows)).collect::<Vec<_>>().join(" | "),
+        }
+    }
+
+    /// Rust has no pattern for the text in a `String`. So `Some("a") | None` becomes a test of `*__on`, and rustc does
+    /// not see what it covers. Such a pattern has no name in it. The second value: all its alternatives have a text.
+    fn text_inside(&self, p: &Pattern) -> Option<(String, bool)> {
+        let ways = p.alternatives();
+        let is_text = |p: &Pattern| match &p.kind {
+            PatternKind::Str(_) => true,
+            PatternKind::Name(n) => self.str_consts.contains(n),
+            _ => false,
+        };
+        let test = |way: &Pattern| {
+            let (mut end, mut open, mut close) = (way, String::new(), String::new());
+            while let PatternKind::Variant { enum_name, variant, of: Some(p) } = &end.kind {
+                open += &format!("{}(", variant_path(enum_name, variant));
+                close += ")";
+                end = p;
+            }
+            if is_text(end) {
+                (format!("matches!(*__on, {}ref __text{} if &__text[..] == {})", open, close, self.pattern_str(end, false)), true)
+            } else {
+                (format!("matches!(*__on, {})", self.pattern_str(way, false)), false)
+            }
+        };
+        let tests: Vec<(String, bool)> = ways.iter().map(test).collect();
+        let texts = tests.iter().filter(|(_, is_text)| *is_text).count();
+        (texts > 0).then(|| (tests.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" || "), texts == tests.len()))
     }
 
     /// Whether a value of this type copies by itself in the function at hand.

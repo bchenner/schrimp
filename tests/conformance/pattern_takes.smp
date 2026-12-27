@@ -1,0 +1,64 @@
+mod pattern_takes;
+// A name in a nested pattern lends or takes the value as one level does. A condition only looks at it.
+
+enum Doc { None, Text(str), Note(str), List(Vec[str]) }
+struct Page { doc: Doc, name: str }
+
+fn give(move s: str) usize { ret s.len; }
+fn read(n: i32) Option[str!Vec[u32]] { ret if n < 0 { None } else if n < 5 { some(ok("ab" + n.to_string())) } else { some(err([1, 2, 3])) }; }
+fn doc(n: i32) Doc { ret match n { 0 => Doc::Text("abc"), 1 => Doc::Note("de"), 2 => Doc::List(["x", "yz"]), _ => Doc::None }; }
+
+//= looks(3) -> 3
+//= looks(5) -> 13
+//= looks(-1) -> 0
+pub fn looks(n: i32) usize {
+  let o = read(n);
+  let a = match o { Some(Ok(s)) => s.len, Some(Err(v)) => v.len + 10, None => 0 };
+  // `o` is still there.
+  ret if o.is_some() { a } else { 0 };
+}
+//= takes(3) -> 4
+//= takes(7) -> 4
+//= takes(-1) -> 0
+pub fn takes(n: i32) usize {
+  ret match read(n) { Some(Ok(s)) => { let mut own = s; own += "!"; own.len } Some(Err(v)) => { let mut own = v; own.push(n as u32); own.len } None => 0 };
+}
+fn moved(move o: Option[str!Vec[u32]]) usize { ret match o { Some(Ok(s)) => give(move s), Some(Err(v)) => { let w = v; w.len } None => 0 }; }
+//= takes_a_parameter(3) -> 3
+//= takes_a_parameter(9) -> 3
+pub fn takes_a_parameter(n: i32) usize { ret moved(read(n)); }
+//= alternatives(0) -> 3
+//= alternatives(1) -> 2
+//= alternatives(2) -> 0
+pub fn alternatives(n: i32) usize {
+  let d = doc(n);
+  let looked = match d { Doc::Text(s) | Doc::Note(s) => s.len, _ => 0 };
+  let taken = match d { Doc::Text(s) | Doc::Note(s) => give(move s), _ => 0 };
+  ret if looked == taken { taken } else { 99 };
+}
+//= with_condition(0) -> 103
+//= with_condition(1) -> 2
+//= with_condition(2) -> 2
+//= with_condition(3) -> 9
+pub fn with_condition(n: i32) usize {
+  ret match doc(n) { Doc::Text(s) if s.starts_with("a") => give(move s) + 100, Doc::Text(s) | Doc::Note(s) => give(move s), Doc::List(v) if v.len > 1 && v[1] == "yz" => v.len, _ => 9 };
+}
+fn size(p: Page) usize { ret match p.doc { Doc::Text("abc") => 1, Doc::Text(s) | Doc::Note(s) if s.len > 1 => s.len + p.name.len, Doc::List(v) => v[0].len, _ => 0 }; }
+//= of_a_parameter(0) -> 1
+//= of_a_parameter(1) -> 6
+//= of_a_parameter(2) -> 1
+//= of_a_parameter(3) -> 0
+pub fn of_a_parameter(n: i32) usize { let p = Page { doc: doc(n), name: "page" }; let k = size(p); ret if size(p) == k { k } else { 99 }; }
+//= whole_text(4) -> 5
+//= whole_text(2) -> 2
+pub fn whole_text(n: usize) usize { let t = "a".repeat(n); ret match t { x if x.len > 3 => { let mut own = x; own += "e"; own.len } y => y.len }; }
+//= in_a_list(2) -> 6
+pub fn in_a_list(n: usize) usize {
+  let ds = [doc(0), doc(1), doc(2), doc(9)];
+  let mut sum: usize = 0;
+  for d in ds { if let Doc::Text(s) | Doc::Note(s) = d { sum += s.len; } }
+  let first = match ds[0] { Doc::Text(s) if s.len == 3 => 1, _ => 0 };
+  ret sum + first * (n - 1);
+}
+//= copies(4) -> 6
+pub fn copies(n: i32) i32 { let o: i32?!str = ok(some(n)); let k = match o { Ok(Some(x)) if x > 3 => x + 1, Ok(Some(x)) => x, _ => 0 }; ret if o.is_ok() { k + 1 } else { 0 }; }

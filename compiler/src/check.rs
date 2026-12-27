@@ -1958,16 +1958,13 @@ fn check_expr_with_ghost(
             let before = env.clone();
             for a in arms {
                 let mut a_env = before.clone();
-                let bound = match &a.pattern {
-                    Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => Some(n),
-                    _ => None,
-                };
-                if let Some(n) = bound {
-                    a_env.remove(n);
+                let bound = a.pattern.names();
+                a_env.retain(|n, _| !bound.contains(&n));
+                for e in a.exprs() {
+                    check_expr_with_ghost(e, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, &mut a_env, active_caps, fns, linear_structs, diags);
                 }
-                check_expr_with_ghost(&a.body, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, &mut a_env, active_caps, fns, linear_structs, diags);
                 // `ownership.rs` follows the other values.
-                for (name, b) in env.iter_mut().filter(|(name, b)| b.is_linear && Some(*name) != bound) {
+                for (name, b) in env.iter_mut().filter(|(name, b)| b.is_linear && !bound.contains(name)) {
                     b.moved_at = b.moved_at.or(a_env.get(name).and_then(|x| x.moved_at));
                 }
             }
@@ -2282,16 +2279,8 @@ fn check_reserved_names(prog: &Program, diags: &mut Vec<Diagnostic>) {
         fn expr(&mut self, e: &Expr) -> bool {
             match &e.kind {
                 ExprKind::Closure { params, .. } => self.locals.extend(params.iter().map(|p| (p.clone(), e.span))),
-                ExprKind::Match { arms, .. } => {
-                    for a in arms {
-                        match &a.pattern {
-                            // The name of a constant is compared with it.
-                            Pattern::Ident(n) => self.others.push((n.clone(), a.span)),
-                            Pattern::EnumVariant { bind: Some(n), .. } => self.locals.push((n.clone(), a.span)),
-                            _ => {}
-                        }
-                    }
-                }
+                // The name of a constant is compared with it.
+                ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.others.extend(a.pattern.names().into_iter().map(|n| (n.clone(), a.pattern.span)))),
                 _ => {}
             }
             true

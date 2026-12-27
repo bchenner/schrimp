@@ -37,8 +37,8 @@ fn work(cap fs: Fs, cap io: Io, root: str, seed: u64, steps: usize) {
     let data = "xyz".repeat(below(mut s, 4)) + step.to_string();
     let part = below(mut s, 6);
     let to = other + ": ";
-    let line = match [0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 9, 11, 12, 12, 14, 15][below(mut s, 16)] {
-      0 => "write_text: " + shown(fs.write_text(p, data), root),
+    let line = match below(mut s, 16) {
+      0 | 1 => "write_text: " + shown(fs.write_text(p, data), root),
       2 => "write_bytes: " + shown(fs.write_bytes(p, data.as_bytes()), root),
       3 => "append_text: " + shown(fs.append_text(p, data), root),
       4 => "append_bytes: " + shown(fs.append_bytes(p, data.as_bytes()), root),
@@ -46,11 +46,11 @@ fn work(cap fs: Fs, cap io: Io, root: str, seed: u64, steps: usize) {
       6 => "read_bytes: " + bytes(fs.read_bytes(p), root),
       7 => "read_part: " + bytes(fs.read_part(p, part as u64, below(mut s, 5)), root),
       8 => "size: " + number(fs.size(p), root),
-      9 => "make_dir: " + shown(fs.make_dir(p), root),
+      9 | 10 => "make_dir: " + shown(fs.make_dir(p), root),
       11 => "delete: " + shown(fs.delete(p), root),
-      12 => "rename to " + to + shown(fs.rename(p, q), root),
+      12 | 13 => "rename to " + to + shown(fs.rename(p, q), root),
       14 => "list: " + names(fs.list(p), root),
-      _ => "exists, is_dir, is_link: " + yes(fs.exists(p)) + " " + yes(fs.is_dir(p)) + " " + yes(fs.is_link(p)),
+      15.. => "exists, is_dir, is_link: " + yes(fs.exists(p)) + " " + yes(fs.is_dir(p)) + " " + yes(fs.is_link(p)),
     };
     io.println(step.to_string() + " " + name + " " + line);
   }

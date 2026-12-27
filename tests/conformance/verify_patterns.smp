@@ -1,0 +1,56 @@
+mod verify_patterns;
+// What the verifier knows in an arm: its pattern, its condition, and that no arm before it was taken.
+
+enum At { Row(usize), Col(usize), Both(bool), Nowhere }
+
+@verify(bounds, arith)
+//= by_range([5, 6, 7, 8], 2) -> 7
+//= by_range([5, 6, 7, 8], 4) -> 0
+pub fn by_range(xs: []u32, i: usize) u32 req xs.len >= 4 { ret match i { 0..=1 | 2..4 => xs[i], _ => 0 }; }
+@verify(bounds, arith)
+//= by_the_others([5, 6, 7, 8], 9) -> 0
+//= by_the_others([5, 6, 7, 8], 3) -> 8
+pub fn by_the_others(xs: []u32, i: usize) u32 req xs.len == 4 { ret match i { 4.. => 0, k => xs[k] }; }
+@verify(bounds, arith)
+//= by_condition([5, 6], 1) -> 6
+//= by_condition([5, 6], 2) -> 0
+pub fn by_condition(xs: []u32, i: usize) u32 { ret match i { k if k < xs.len => xs[k], _ => 0 }; }
+@verify(bounds, arith)
+//= after_a_condition([5, 6], 1) -> 6
+//= after_a_condition([5, 6], 2) -> 0
+pub fn after_a_condition(xs: []u32, i: usize) u32 { ret match i { k if k >= xs.len => 0, _ => xs[i] }; }
+fn at(n: usize) At { ret match n { 0 => At::Nowhere, 1 => At::Both(true), 2..=9 => At::Row(n), _ => At::Col(n - 10) }; }
+@verify(bounds, arith)
+//= of_a_name([5, 6, 7, 8], 2) -> 7
+//= of_a_name([5, 6, 7, 8], 9) -> 0
+//= of_a_name([5, 6, 7, 8], 13) -> 8
+//= of_a_name([5, 6, 7, 8], 1) -> 5
+//= of_a_name([5, 6, 7, 8], 0) -> 1
+// The name has the value of the alternative that fits, and the same value is asked again in the next arm.
+pub fn of_a_name(xs: []u32, n: usize) u32 req xs.len > 0 {
+  ret match at(n) { At::Row(k) | At::Col(k) if k < xs.len => xs[k], At::Row(_) | At::Col(_) => 0, At::Both(true) => xs[0], At::Both(false) | At::Nowhere => 1 };
+}
+@verify(bounds, arith)
+//= in_alternatives([5, 6, 7, 8], 3) -> 8
+//= in_alternatives([5, 6, 7, 8], 4) -> 0
+//= in_alternatives([5, 6, 7, 8], 11) -> 6
+pub fn in_alternatives(xs: []u32, n: usize) u32 req xs.len == 4 { ret match at(n) { At::Row(4..) | At::Col(4..) => 0, At::Row(k) | At::Col(k) => xs[k], _ => 1 }; }
+@verify(bounds, arith)
+fn found(o: Option[usize!u32], xs: []u32) usize ens result == 0 || result < xs.len { ret match o { Some(Ok(k)) if k < xs.len => k, Some(Err(0..=5)) | None => 0, _ => 0 }; }
+@verify(bounds, arith)
+fn nested(o: Option[usize!u32], xs: []u32) u32 req xs.len >= 10 { ret match o { Some(Ok(10..)) => 0, Some(Ok(k)) => xs[k], Some(Err(e)) => e / 2, None => 1 }; }
+//= calls([1, 2, 3, 4, 5, 6, 7, 8, 9, 9], 2) -> 5
+//= calls([1, 2, 3, 4, 5, 6, 7, 8, 9, 9], 12) -> 0
+pub fn calls(xs: []u32, k: usize) u32 { ret nested(some(ok(k)), xs) + found(some(ok(k)), xs) as u32; }
+@verify(bounds, arith)
+//= signs(-5) -> 5
+//= signs(0) -> 0
+//= signs(7) -> 7
+pub fn signs(n: i32) i32 req n > -2147483648 ens result >= 0 { ret match n { ..=-1 => 0 - n, _ => n }; }
+@verify(bounds, arith)
+//= while_it_fits([3, 1, 2, 9]) -> 6
+pub fn while_it_fits(xs: []usize) usize {
+  let mut sum: usize = 0;
+  for x in xs { match x { 0..=3 if sum < 1000 => { sum += x; } _ => {} } }
+  ret sum;
+}

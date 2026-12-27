@@ -604,11 +604,8 @@ impl<'a> Scanner<'a, '_> {
                 self.expr(scrutinee);
                 self.maybe(|s| {
                     for a in arms {
-                        let bound: &[&str] = match &a.pattern {
-                            Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => &[n],
-                            _ => &[],
-                        };
-                        s.scoped(bound, |s| s.expr(&a.body));
+                        let bound: Vec<&str> = a.pattern.names().into_iter().map(|n| n.as_str()).collect();
+                        s.scoped(&bound, |s| a.exprs().for_each(|e| s.expr(e)));
                     }
                 });
             }

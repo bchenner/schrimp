@@ -841,16 +841,16 @@ class Fn {
     const [on, arms] = this.matchOn(d);
     const short = this.isShort(arms);
     const texts = this.branches(arms.map((a) => () => {
-      const body = a.bind ? this.scoped(() => { a.bind(); return this.expr(t, d - 1); }) : this.expr(t, d - 1);
+      const [cond, body] = this.scoped(() => { if (a.bind) a.bind(); return [this.armCond(a), this.expr(t, d - 1)]; });
       if (short) return `{ ${body} }`;
-      return `${a.pattern} => ${R.chance(0.15) ? `{ ${body} }` : body}`;
+      return `${a.pattern}${cond} => ${R.chance(0.15) ? `{ ${body} }` : body}`;
     }));
     return short ? `(if let ${arms[0].pattern} = ${on} ${texts.join(' else ')})` : `(match ${on} { ${texts.join(', ')} })`;
   }
 
   /// Whether two arms are written as `if let .. else ..`.
   isShort(arms) {
-    return arms.length === 2 && ['_', 'None'].includes(arms[1].pattern) && !/^[a-z]\w*$/.test(arms[0].pattern) && this.R.chance(0.5);
+    return arms.length === 2 && !arms[0].cond && ['_', 'None'].includes(arms[1].pattern) && !/^[a-z]\w*$/.test(arms[0].pattern) && this.R.chance(0.5);
   }
 
   /// What was moved in one branch is gone afterwards, but still there in the other branches.
@@ -891,23 +891,46 @@ class Fn {
       if (place && takes) place.root.moved = true;
       return this.bind({ name, t: of, own: takes || this.copies(of), roots: new Set(place && !takes && !this.copies(of) ? [place.root, ...place.root.roots] : []) });
     };
-    const all = (rows) => {
-      if (rows.length > 1 && R.chance(0.25)) return [...rows.slice(0, 1 + R.int(rows.length - 1)), R.chance(0.6) ? { pattern: '_' } : { pattern: name, bind: bindTo(t) }];
-      return this.may(false) ? rows.slice(1) : rows;
-    };
-    const holds = (head, of) => (R.chance(0.85) ? { pattern: `${head}(${name})`, bind: bindTo(of) } : { pattern: `${head}(_)` });
-    switch (t.k) {
-      case 'enum': return [on, all(this.p.variants(t).map((v) => (v.t ? holds(`${base(t)}::${v.name}`, v.t) : { pattern: `${base(t)}::${v.name}` })))];
-      case 'opt': return [on, all([holds('Some', t.of), { pattern: 'None' }])];
-      case 'res': return [on, all([holds('Ok', t.of), holds('Err', t.err)])];
-      case 'bool': return [on, all([{ pattern: 'true' }, { pattern: 'false' }])];
-      case 'str': return [on, [{ pattern: '"a"' }, { pattern: '"b"' }, R.chance(0.3) ? { pattern: name, bind: bindTo(STR) } : { pattern: '_' }]];
-      default: {
-        const low = t.s === 'u8' ? R.pick(BYTES) : t.s[0] === 'i' && R.chance(0.3) ? '-1' : '7';
-        return [on, [{ pattern: '0' }, { pattern: low }, R.chance(0.5) ? { pattern: name, bind: bindTo(t) } : { pattern: '_' }]];
+    // Patterns that cover all of a type, each value once. `of` is the type of the name in it.
+    const covers = (t, deep) => {
+      const rest = () => (R.chance(0.5) ? { pattern: name, of: t } : { pattern: '_' });
+      const holds = (head, of) => {
+        if (deep > 0 && fits(of) && R.chance(0.35)) return covers(of, deep - 1).map((r) => ({ ...r, pattern: `${head}(${r.pattern})` }));
+        return [R.chance(0.85) ? { pattern: `${head}(${name})`, of } : { pattern: `${head}(_)` }];
+      };
+      switch (t.k) {
+        case 'enum': return this.p.variants(t).flatMap((v) => (v.t ? holds(`${base(t)}::${v.name}`, v.t) : [{ pattern: `${base(t)}::${v.name}` }]));
+        case 'opt': return [...holds('Some', t.of), { pattern: 'None' }];
+        case 'res': return [...holds('Ok', t.of), ...holds('Err', t.err)];
+        case 'bool': return [{ pattern: 'true' }, { pattern: 'false' }];
+        case 'str': return [{ pattern: '"a"' }, { pattern: '"b"' }, rest()];
+        default: {
+          const [low, high] = [1 + R.int(9), 10 + R.int(90)];
+          if (R.chance(0.3)) return [t.s[0] === 'i' ? '..=-1' : '0', t.s[0] === 'i' ? `0..${low}` : `1..=${low}`, `${low + (t.s[0] === 'i' ? 0 : 1)}..`].map((pattern) => ({ pattern }));
+          const second = t.s === 'u8' ? R.pick(BYTES) : t.s[0] === 'i' && R.chance(0.3) ? '-1' : R.pick(['7', `${low}..=${high}`, `${high}..`]);
+          return [{ pattern: '0' }, { pattern: second }, rest()];
+        }
       }
+    };
+    let rows = covers(t, 1);
+    if (rows.length > 1 && R.chance(0.25)) rows = [...rows.slice(0, 1 + R.int(rows.length - 1)), R.chance(0.6) ? { pattern: '_' } : { pattern: name, of: t }];
+    else if (this.may(false)) rows = rows.slice(1);
+    // `p | q`, where both have the same name in them or none.
+    for (let i = rows.length - 2; i >= 0; i--) {
+      const [p, q] = [rows[i], rows[i + 1]];
+      if (p.of === q.of && !['_', name].includes(q.pattern) && R.chance(0.15)) rows.splice(i, 2, { ...p, pattern: `${p.pattern} | ${q.pattern}` });
     }
+    // An arm with a condition leaves its values to the arms behind it.
+    if (R.chance(0.2)) {
+      const i = R.int(rows.length);
+      const left = i < rows.length - 1 && ['_', name].includes(rows.at(-1).pattern);
+      rows.splice(i, left ? 1 : 0, { ...rows[i], cond: true });
+    }
+    return [on, rows.map((r) => ({ ...r, bind: r.of && bindTo(r.of) }))];
   }
+
+  /// The condition of an arm only looks.
+  armCond(a) { return a.cond ? ` if ${this.compare(0)}` : ''; }
 
   // --- calls ---
 
@@ -1315,7 +1338,7 @@ class Fn {
     const short = this.isShort(arms);
     const parts = this.branches(arms.map((a) => () => this.scoped(() => {
       if (a.bind) a.bind();
-      return { head: `${a.pattern} => {`, body: this.stmts(1 + this.R.int(2), d - 1) };
+      return { head: `${a.pattern}${this.armCond(a)} => {`, body: this.stmts(1 + this.R.int(2), d - 1) };
     })));
     if (short) {
       parts[0].head = `if let ${arms[0].pattern} = ${on} {`;
@@ -1444,6 +1467,11 @@ class Fn {
       ['TYP007', () => 'let zz1 = Duo { left: 1 };'],
       ['TYP008', () => { const v = enumOf(); return `match ${v.name} { ${base(v.t)}::V0 => {} }`; }],
       ['TYP008', () => `let zz1 = match ${ints()} { 0 => 1, 1 => 2 };`],
+      ['TYP008', () => `let zz1 = match ${ints()} { 0..=9 => 1, 11.. => 2, zz2 if zz2 == 10 => 3 };`],
+      ['TYP008', () => `let zz1 = match some(${ints()}) { Some(0..=9 | 11..) => 1, None => 2 };`],
+      ['TYP018', () => `let zz1 = match ${ints()} { 0..=9 => 1, 3 | 9 => 2, _ => 3 };`],
+      ['TYP018', () => { const v = enumOf(); return `match ${v.name} { zz1 => {} ${base(v.t)}::V0 => {} }`; }],
+      ['NAM010', () => `let zz1 = match some(${ints()}) { Some(zz2) | None => 1 };`],
       ['TYP014', () => R.pick(['break;', 'if true { cont; }'])],
     ];
     for (let i = 0; i < 40; i++) {

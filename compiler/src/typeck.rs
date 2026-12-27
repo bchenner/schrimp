@@ -21,10 +21,12 @@ use crate::builtins::{self, Operators, Place};
 use crate::capabilities::NOT_GIVEN;
 use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
+use crate::fmt::{FmtMode, pattern_text};
 use crate::lane_sums::check_lanes;
 use crate::lexer::lex;
 use crate::ownership::BORROWED;
 use crate::parser::{EACH_IN, EACH_OF, Parser, for_each, is_loop_item};
+use crate::patterns::{Values, adds, left_out, ways};
 use crate::resolver::IMPORT_BY_NAME;
 use crate::sources::Sources;
 use crate::span::{Applicability, Diagnostic, Span};
@@ -36,6 +38,7 @@ pub const UNDEFINED_METHOD: &str = "NAM003";
 pub const UNDEFINED_FIELD: &str = "NAM004";
 pub const UNDEFINED_TYPE: &str = "NAM005";
 pub const UNDEFINED_VARIANT: &str = "NAM006";
+pub const MISSING_NAME: &str = "NAM010";
 pub const MISMATCH: &str = "TYP001";
 pub const BAD_OPERAND: &str = "TYP002";
 pub const ARGUMENT_COUNT: &str = "TYP003";
@@ -50,6 +53,7 @@ pub const NO_LOOP: &str = "TYP014";
 pub const LOOSE_ITERATOR: &str = "TYP015";
 pub const NOT_A_PLACE: &str = "TYP016";
 pub const LOST_ERROR: &str = "TYP017";
+pub const NEVER_RUNS: &str = "TYP018";
 
 pub fn is_typeck_code(code: &str) -> bool {
     code.starts_with("NAM") || code.starts_with("TYP")
@@ -508,6 +512,8 @@ struct World {
     structs: HashMap<String, StructInfo>,
     enums: HashMap<String, EnumInfo>,
     consts: HashMap<String, Ty>,
+    /// Those that are a number, a `bool` or a text, as patterns.
+    values: HashMap<String, PatternKind>,
     lemmas: HashSet<String>,
     diff_fns: HashSet<String>,
     /// Functions that are declared somewhere, but not as a Schrimp function in this program.
@@ -547,6 +553,7 @@ impl World {
             structs: HashMap::new(),
             enums: HashMap::new(),
             consts: HashMap::new(),
+            values: HashMap::new(),
             lemmas: HashSet::new(),
             diff_fns: HashSet::new(),
             loose_fns: HashSet::new(),
@@ -595,7 +602,16 @@ impl World {
                     let (bounds, copy) = (bounds(&e.type_params, Can::of_bound), has_attr(&e.attrs, "copy"));
                     w.enums.insert(e.name.clone(), EnumInfo { tps, bounds, copy, variants });
                 }
-                Item::Const(c) => drop(w.consts.insert(c.name.clone(), lower(&c.ty, &[], &w.names))),
+                Item::Const(c) => {
+                    w.consts.insert(c.name.clone(), lower(&c.ty, &[], &w.names));
+                    let value = match &c.value.kind {
+                        ExprKind::Int(n) => PatternKind::Int(*n),
+                        ExprKind::Bool(b) => PatternKind::Bool(*b),
+                        ExprKind::Str(s) => PatternKind::Str(s.clone()),
+                        _ => continue,
+                    };
+                    w.values.insert(c.name.clone(), value);
+                }
                 Item::PluginInterface(p) => w.loose_fns.extend(p.sigs.iter().map(|s| s.name.clone())),
                 Item::ExternC { others, .. } => w.of_c.extend(others.iter().cloned()),
                 Item::Declare(_) | Item::Spec(_) | Item::Test(_) => {}
@@ -748,6 +764,14 @@ struct Waiting {
     scopes: Vec<Vec<(String, Ty)>>,
 }
 
+/// A `match`, until its types are known: what it looks at, and of each arm the pattern, whether a condition stands
+/// behind it, and its form.
+struct Match {
+    on: Ty,
+    span: Span,
+    arms: Vec<(Pattern, bool, ArmForm)>,
+}
+
 struct Checker<'w> {
     w: &'w World,
     diags: Vec<Diagnostic>,
@@ -770,6 +794,7 @@ struct Checker<'w> {
     selects: Vec<(Span, String, Ty)>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
+    matches: Vec<Match>,
     tps: Vec<String>,
     /// What the bounds in `tps` give.
     bounds: Vec<(String, Can)>,
@@ -817,6 +842,7 @@ impl<'w> Checker<'w> {
             later: Vec::new(),
             selects: Vec::new(),
             shifts: Vec::new(),
+            matches: Vec::new(),
             tps: Vec::new(),
             bounds: Vec::new(),
             loose_params: false,
@@ -952,6 +978,9 @@ impl<'w> Checker<'w> {
                     self.report(LITERAL_RANGE, msg, span, format!("`{}` has {} bits: write 0 to {}", n, bits, bits - 1));
                 }
             }
+        }
+        for m in std::mem::take(&mut self.matches) {
+            self.every_case(&m, complete);
         }
         self.types_that_nothing_tells();
         self.missing_abilities();
@@ -1589,10 +1618,8 @@ impl<'w> Checker<'w> {
                 self.proof(scrutinee);
                 for a in arms {
                     self.scopes.push(Vec::new());
-                    if let Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } = &a.pattern {
-                        self.bind(n, Ty::Unknown);
-                    }
-                    self.proof(&a.body);
+                    a.pattern.names().into_iter().for_each(|n| self.bind(n, Ty::Unknown));
+                    a.exprs().for_each(|e| self.proof(e));
                     self.scopes.pop();
                 }
             }
@@ -2341,10 +2368,19 @@ impl<'w> Checker<'w> {
         let before = self.diverged;
         let mut all_diverge = !arms.is_empty();
         let mut ty = Ty::Never;
+        let mut fits = true;
         for a in arms {
             self.diverged = before;
             self.scopes.push(Vec::new());
-            self.pattern(&a.pattern, &on, a.span);
+            let errors = self.diags.len();
+            if let Some((name, ty)) = self.pattern(&a.pattern, &on) {
+                self.bindings.push((a.span, ty.clone()));
+                self.bind(&name, ty);
+            }
+            fits &= self.diags.len() == errors;
+            if let Some(c) = &a.cond {
+                self.check(c, &Ty::Bool, Site::Cond);
+            }
             let known = !matches!(self.shallow(&ty), Ty::Unknown | Ty::Never);
             let t = match want {
                 Some((w, site)) => self.check_arm(&a.body, w, site),
@@ -2359,50 +2395,89 @@ impl<'w> Checker<'w> {
         }
         self.diverged = before || all_diverge;
         self.one_closure(&ty, scrutinee.span);
-        self.every_case(&on, arms, scrutinee.span);
+        if fits {
+            let arms = arms.iter().map(|a| (a.pattern.clone(), a.cond.is_some(), a.form)).collect();
+            self.matches.push(Match { on, span: scrutinee.span, arms });
+        }
         ty
     }
 
-    /// A `match` needs an arm for every value.
-    fn every_case(&mut self, on: &Ty, arms: &[MatchArm], span: Span) {
-        let is_name = |n: &str| n != "None" && !self.w.consts.contains_key(n);
-        if arms.iter().any(|a| matches!(&a.pattern, Pattern::Wildcard) || matches!(&a.pattern, Pattern::Ident(n) if is_name(n))) {
-            return;
-        }
-        let has = |v: &str| {
-            arms.iter().any(|a| match &a.pattern {
-                Pattern::EnumVariant { variant, .. } => variant == v,
-                Pattern::Ident(n) => n == v,
-                Pattern::Bool(b) => b.to_string() == v,
-                _ => false,
-            })
-        };
-        let seen = self.seen(on);
-        let cases: Vec<(String, bool)> = match &seen {
-            Ty::Bool => ["true", "false"].map(|v| (v.to_string(), false)).to_vec(),
-            Ty::Option(_) => vec![("Some".to_string(), true), ("None".to_string(), false)],
-            Ty::Result(..) => ["Ok", "Err"].map(|v| (v.to_string(), true)).to_vec(),
-            Ty::Named(n, _) => match self.w.enums.get(n) {
-                Some(e) => e.variants.iter().map(|(v, p)| (v.clone(), p.is_some())).collect(),
-                None => return,
-            },
-            // Enough arms can cover an `i8` or `u8`.
-            Ty::Int(_) | Ty::AnyInt | Ty::Str if arms.len() < 256 => {
-                let msg = format!("this `match` on `{}` does not cover every value", self.deep(&seen));
-                self.report(MISSING_ARM, msg, span, "add an arm `_ => ..` for all other values");
-                return;
+    /// A `match` needs an arm for every value, and an arm a value that is not taken before.
+    fn every_case(&mut self, m: &Match, complete: bool) {
+        let w = self.w;
+        let constant = |n: &str| w.consts.contains_key(n).then(|| w.values.get(n).cloned());
+        let values = |t: &Ty| self.values(t, complete);
+        let mut taken = Vec::new();
+        let mut idle = Vec::new();
+        for (p, has_cond, form) in &m.arms {
+            let before = taken.len();
+            let mut spans = Vec::new();
+            for way in ways(p, &constant) {
+                if !adds(&m.on, &taken, &way, &values) {
+                    spans.push(way.span);
+                }
+                taken.push(way);
             }
-            _ => return,
-        };
-        let of = if let Ty::Named(n, _) = &seen { format!("{}::", n) } else { String::new() };
-        let missing: Vec<String> = cases
-            .iter()
-            .filter(|(v, _)| !has(v))
-            .map(|(v, holds)| format!("`{}{}{}`", of, v, if *holds { "(x)" } else { "" }))
-            .collect();
-        if !missing.is_empty() {
-            let msg = format!("this `match` has no arm for {}", missing.join(", "));
-            self.report(MISSING_ARM, msg, span, "add the arm, or `_ => ..` for all other values");
+            if spans.len() == taken.len() - before {
+                idle.push((p.span, "arm", *form));
+            } else {
+                idle.extend(spans.into_iter().map(|s| (s, "alternative", *form)));
+            }
+            if *has_cond {
+                taken.truncate(before);
+            }
+        }
+        let left = left_out(&m.on, &taken, &values);
+        let names = m.arms.iter().flat_map(|(p, ..)| p.names()).filter(|n| !w.consts.contains_key(*n));
+        // `Dot => ..` where `Shape::Dot => ..` was meant.
+        let variant = names.filter_map(|n| Some((n, self.variant_hint(n)?))).next();
+        for (span, what, form) in idle {
+            if form != ArmForm::Arm {
+                let hint = "there is no other case: write `let x = ..;`, or a `match` with this one arm";
+                self.report(NEVER_RUNS, "this pattern fits every value".to_string(), span, hint);
+                continue;
+            }
+            let hint = match &variant {
+                Some((n, write)) => format!("`{}` is a new name, which takes every value: {}", n, write),
+                None => "what stands before it takes every value that it fits: leave it out".to_string(),
+            };
+            self.report(NEVER_RUNS, format!("this {} never runs", what), span, hint);
+        }
+        if let [all] = &left[..] && all == "_" {
+            let msg = format!("this `match` on `{}` does not cover every value", self.deep(&m.on));
+            self.report(MISSING_ARM, msg, m.span, "add an arm `_ => ..` for all other values");
+        } else if !left.is_empty() {
+            let more = if left.len() > 4 { " and more" } else { "" };
+            let left: Vec<String> = left.iter().take(4).map(|p| format!("`{}`", p)).collect();
+            let msg = format!("this `match` has no arm for {}{}", left.join(", "), more);
+            self.report(MISSING_ARM, msg, m.span, "add the arm, or `_ => ..` for all other values");
+        }
+    }
+
+    fn values(&self, t: &Ty, complete: bool) -> Values<Ty> {
+        let variants = |of: &[(&str, Option<&Ty>)]| Values::Variants(String::new(), of.iter().map(|(n, t)| (n.to_string(), t.cloned())).collect());
+        match self.seen(t) {
+            Ty::Bool => variants(&[("true", None), ("false", None)]),
+            Ty::Option(t) => variants(&[("Some", Some(&t)), ("None", None)]),
+            Ty::Result(t, e) => variants(&[("Ok", Some(&t)), ("Err", Some(&e))]),
+            Ty::Int(n) => {
+                let (lo, hi) = int_type_range(n).expect("INTS have a range");
+                // rustc has it that a `usize` may be larger somewhere: `0..` covers it, and `0..=18446744073709551615` not.
+                let more = i128::from(n.ends_with("size"));
+                Values::Numbers(if lo < 0 { lo - more } else { lo }, hi + more)
+            }
+            Ty::AnyInt if complete => Values::Numbers(i128::from(i32::MIN), i128::from(i32::MAX)),
+            Ty::AnyInt => Values::AtLeast(0, 127),
+            Ty::Unknown | Ty::Never => Values::AtLeast(1, 0),
+            Ty::Named(n, args) => {
+                let own = self.w.enums.get(&n).map(|e| (&e.tps, &e.variants));
+                let Some((tps, all)) = own.or(index().types.get(n.as_str()).filter(|t| !t.variants.is_empty()).map(|t| (&t.tps, &t.variants))) else {
+                    return if self.w.structs.contains_key(&n) { Values::Open } else { Values::AtLeast(1, 0) };
+                };
+                let map: Vec<(&str, Ty)> = tps.iter().map(|s| s.as_str()).zip(args).collect();
+                Values::Variants(format!("{}::", n), all.iter().map(|(v, held)| (v.clone(), held.as_ref().map(|t| subst(t, &map)))).collect())
+            }
+            _ => Values::Open,
         }
     }
 
@@ -2412,51 +2487,71 @@ impl<'w> Checker<'w> {
         if self.diverged { Ty::Never } else { t }
     }
 
-    fn pattern(&mut self, p: &Pattern, on: &Ty, span: Span) {
-        let seen = self.seen(on);
-        let wrong = |c: &mut Self, what: &str| {
-            let msg = format!("mismatched types: a `{}` pattern on a value of type `{}`", what, c.deep(on));
-            c.report(MISMATCH, msg, span, "the pattern can never match");
+    /// Checks a pattern and returns the name it gives, with its type.
+    fn pattern(&mut self, p: &Pattern, on: &Ty) -> Option<(String, Ty)> {
+        let (want, what) = match &p.kind {
+            PatternKind::Wildcard => return None,
+            PatternKind::Name(n) if n == "None" => {
+                self.variant_pattern(None, n, false, on, p.span);
+                return None;
+            }
+            PatternKind::Name(n) => match self.w.consts.get(n) {
+                // It is compared.
+                Some(t) => (t.clone(), format!("`{}`", n)),
+                None => return Some((n.clone(), on.clone())),
+            },
+            PatternKind::Variant { enum_name, variant, of } => {
+                let payload = self.variant_pattern(enum_name.as_deref(), variant, of.is_some(), on, p.span);
+                return of.as_ref().and_then(|p| self.pattern(p, &payload));
+            }
+            PatternKind::Any(all) => return self.alternatives(all, on),
+            PatternKind::Range { from, to, .. } => {
+                for end in [from, to].into_iter().flatten() {
+                    self.pattern(end, on);
+                }
+                if let Some((Some(a), Some(b))) = p.numbers() && a > b {
+                    let msg = format!("no value is in the range `{}`", pattern_text(p, FmtMode::Human));
+                    self.report(NEVER_RUNS, msg, p.span, "the smaller number stands first, and `a..b` ends before `b`");
+                }
+                return None;
+            }
+            PatternKind::Int(v) => {
+                self.lits.push(Lit { span: p.span, ty: on.clone(), value: LitValue::Int(*v) });
+                (self.fresh(Kind::Int), "number".to_string())
+            }
+            PatternKind::Byte(_) => (Ty::Int("u8"), "`u8`".to_string()),
+            PatternKind::Bool(_) => (Ty::Bool, "`bool`".to_string()),
+            // A text is compared as one, which tells rustc nothing about its type.
+            PatternKind::Str(_) if self.seen(on) == Ty::Unknown => return None,
+            PatternKind::Str(_) => (Ty::Str, "`str`".to_string()),
         };
-        match p {
-            Pattern::Wildcard => {}
-            Pattern::Ident(n) => {
-                // A constant or `None` is compared, any other name is bound.
-                if n != "None" && !self.w.consts.contains_key(n) {
-                    self.bindings.push((span, on.clone()));
-                    self.bind(n, on.clone());
+        if !self.unify(on, &want) {
+            let msg = format!("mismatched types: a {} pattern on a value of type `{}`", what, self.deep(on));
+            self.report(MISMATCH, msg, p.span, "the pattern can never match");
+        }
+        None
+    }
+
+    /// One of them fits, so each has to give the name that the arm uses.
+    fn alternatives(&mut self, all: &[Pattern], on: &Ty) -> Option<(String, Ty)> {
+        let found: Vec<_> = all.iter().map(|p| self.pattern(p, on)).collect();
+        let (name, ty) = found.iter().flatten().next()?.clone();
+        for (p, found) in all.iter().zip(&found) {
+            let text = pattern_text(p, FmtMode::Human);
+            match found {
+                Some((n, t)) if *n == name => {
+                    if !self.unify(&ty, t) {
+                        let msg = format!("`{}` is a `{}` in one alternative and a `{}` in `{}`", name, self.deep(&ty), self.deep(t), text);
+                        self.report(MISMATCH, msg, p.span, "write an arm of its own for it");
+                    }
                 }
-            }
-            Pattern::Int(v) => {
-                if is_plain(&seen) || matches!(seen, Ty::Float(_) | Ty::AnyFloat | Ty::Named(..)) {
-                    wrong(self, "number");
-                } else {
-                    self.lits.push(Lit { span, ty: on.clone(), value: LitValue::Int(*v) });
-                }
-            }
-            Pattern::Byte(_) => {
-                if !self.unify(on, &Ty::Int("u8")) {
-                    wrong(self, "u8");
-                }
-            }
-            Pattern::Bool(_) => {
-                if is_number(&seen) || matches!(seen, Ty::Named(..)) || (is_plain(&seen) && seen != Ty::Bool) {
-                    wrong(self, "bool");
-                }
-            }
-            Pattern::Str(_) => {
-                if is_number(&seen) || matches!(seen, Ty::Named(..)) || (is_plain(&seen) && seen != Ty::Str) {
-                    wrong(self, "str");
-                }
-            }
-            Pattern::EnumVariant { enum_name, variant, bind } => {
-                let payload = self.variant_pattern(enum_name.as_deref(), variant, bind.is_some(), on, span);
-                if let Some(b) = bind {
-                    self.bindings.push((span, payload.clone()));
-                    self.bind(b, payload);
+                _ => {
+                    let msg = format!("the name `{}` is missing in the alternative `{}`", name, text);
+                    self.report(MISSING_NAME, msg, p.span, "every alternative gives the same name; `_` stands where none is needed");
                 }
             }
         }
+        Some((name, ty))
     }
 
     /// Checks an enum pattern and returns the type of its payload.
