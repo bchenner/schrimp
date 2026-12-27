@@ -7,6 +7,8 @@
 // Statements and expressions are plain objects with a kind `k`, and the same keys as in smp-random.mjs:
 // `smallerFn` shrinks them. Every expression has its type `ty`.
 
+import { fitText } from './smp-random.mjs';
+
 export const INT = { u8: [0, 8], i8: [1, 8], u16: [0, 16], i16: [1, 16], u32: [0, 32], i32: [1, 32], u64: [0, 64], i64: [1, 64], usize: [0, 0] };
 export const isInt = (t) => t in INT;
 /// The limits of a type when `usize` has `word` bits.
@@ -377,8 +379,18 @@ function genFn(R, cfg, name, helpers) {
       const y = pickOf(scalars());
       if (y) {
         const n = BigInt(R.int(4));
-        const arm = nested(() => expr(ty, d - 1), () => { const z = byId(y.id); z.lo = z.hi = n; for (const a of sc) if (a.array && a.min > Number(n)) z.lt.add(a.id); });
-        return { k: 'match', x: v(y), ty, ...full(ty), arms: [[n, arm]], d: expr(ty, d - 1) };
+        const [from, to] = R.pick([[n, n], [n, n], [n, n + BigInt(R.range(1, 4))], [n + 1n, null], [null, n]]);
+        const t = R.chance(0.3) ? test() : null;
+        const arm = nested(() => expr(ty, d - 1), () => {
+          const z = byId(y.id);
+          narrow(z, from, to);
+          for (const a of sc) if (a.array && from !== null && to !== null && a.min > Number(to)) z.lt.add(a.id);
+          t?.yes();
+        });
+        // Without a condition, the other arm has the numbers that are left over.
+        const rest = () => { if (!t && to === null) narrow(byId(y.id), null, from - 1n); if (!t && from === null) narrow(byId(y.id), to + 1n, null); };
+        const last = to !== null && near() ? to + 1n : to;
+        return { k: 'match', x: v(y), ty, ...full(ty), arms: [[[{ from, to: last }], arm, t?.c]], d: nested(() => expr(ty, d - 1), rest) };
       }
     }
     return call(ty) ?? (x ? v(x) : value(ty));
@@ -810,7 +822,7 @@ export function printVerified(prog, marks = []) {
     if (!bare(e)) return ex(e);
     if (e.k === 'lit') return `(${ex(e)} as ${e.ty})`;
     const own = { k: 'typed', e };
-    if (e.k === 'match') return ex({ ...e, arms: e.arms.map(([n, a], i) => [n, i ? a : { ...own, e: a }]) });
+    if (e.k === 'match') return ex({ ...e, arms: e.arms.map(([fit, a, c], i) => [fit, i ? a : { ...own, e: a }, c]) });
     return ex(e.k === 'bin' ? { ...e, l: { ...own, e: e.l } } : e.k === 'neg' ? { ...e, x: { ...own, e: e.x } } : { ...e, a: { ...own, e: e.a } });
   };
   const ex = (e) => {
@@ -834,7 +846,7 @@ export function printVerified(prog, marks = []) {
       case 'meth': if (e.word) return `${e.m}_${e.ty}(${[e.x, ...e.args].map((a) => ex(a)).join(', ')})`;
         return `${typed(e.x)}.${e.m}(${e.args.map(ex).join(', ')})`;
       case 'ifx': return `(if ${ex(e.c)} { ${ex(e.a)} } else { ${ex(e.b)} })`;
-      case 'match': return `(match ${ex(e.x)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
+      case 'match': return `(match ${ex(e.x)} { ${e.arms.map(([fit, a, c]) => `${fitText(fit)}${c ? ` if ${ex(c)}` : ''} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'call': return `${e.fn}(${e.args.map(ex).join(', ')})`;
       default: throw new Error(e.k);
     }

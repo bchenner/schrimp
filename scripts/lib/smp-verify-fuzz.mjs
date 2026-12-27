@@ -38,7 +38,7 @@ export function wellFormed(f, helpers) {
     if (e.k === 'part' && look(sc, e.arr, e.mut) !== e.ty) ok = false;
     if (e.k === 'len' && !look(sc, e.arr)?.startsWith('[]')) ok = false;
     if (e.k === 'call') args(sc, e);
-    for (const c of [e.l, e.r, e.x, e.c, e.a, e.b, e.i, e.d, ...(e.k === 'call' ? [] : e.args ?? []), ...(e.arms ?? []).map(([, a]) => a)]) if (c?.k) ex(sc, c);
+    for (const c of [e.l, e.r, e.x, e.c, e.a, e.b, e.i, e.d, ...(e.k === 'call' ? [] : e.args ?? []), ...(e.arms ?? []).flatMap(([, a, c]) => [a, c])]) if (c?.k) ex(sc, c);
   };
   const args = (sc, e) => {
     const h = known.get(e.fn);
