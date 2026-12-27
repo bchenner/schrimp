@@ -1088,7 +1088,7 @@ impl<'a> Body<'a> {
             // `let Some(x) = o else { .. }` takes `x` where it names it.
             _ if l.decl == span => (
                 format!("cannot keep `{}`: the value behind the `=` is only borrowed", shown),
-                "write `copy(..)` around that value".to_string(),
+                "write `copy(..)` around that value, or look at it in its place: `if let Some(x) = .. { .. }`".to_string(),
             ),
             _ => (format!("cannot take `{}`: it is only borrowed here", shown), format!("write `copy({})`", shown)),
         };

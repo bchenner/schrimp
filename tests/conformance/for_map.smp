@@ -49,9 +49,9 @@ pub fn changes_another(n: u32) u32 { let a = squares(n); let mut b = copy(a); fo
 //= the_last_statement(3) -> 14
 pub fn the_last_statement(n: u32) u32 { let mut s: u32 = 0; add_all(squares(n), mut s); ret s; }
 fn add_all(m: DetMap[u32, u32], mut s: u32) { for k, v in m { s += v; } }
-//= any_key(0) -> 3
-pub fn any_key(x: i32) usize { ret longest(words("a bbb cc")).len + longest(squares(1)).len; }
-fn longest[K: Ord + Clone, V: Clone](m: DetMap[K, V]) Vec[K] { let mut r: Vec[K] = vec_new(); for k, v in m { if r.len < 2 { r.push(copy(k)); } } ret r; }
+//= any_value(0) -> 4
+pub fn any_value(x: i32) usize { ret two_keys(words("a bbb cc")).len + two_keys(shop().stock).len; }
+fn two_keys[V: Clone](m: DetMap[str, V]) Vec[str] { let mut r: Vec[str] = []; for k, v in m { if r.len < 2 { r.push(copy(k)); } } ret r; }
 
 // A proof knows the type of a key, and nothing else.
 //= proved(3) -> 9
