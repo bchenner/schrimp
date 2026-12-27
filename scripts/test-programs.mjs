@@ -1,6 +1,8 @@
 // Whole programs with real files, arguments, input and exit codes.
 //
 // usage: node scripts/test-programs.mjs [part of a name]
+//
+// With `SMP_TEST_INTERNET=1` it also asks real servers, which may be away.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,7 +21,7 @@ function build(file, ...args) {
   const key = [file, ...args].join(' ');
   if (!built.has(key)) {
     const out = path.join(tmp, `out${built.size}`);
-    const r = runSmp(['build', path.join(ROOT, file), '-o', out, ...args]);
+    const r = runSmp(['build', path.resolve(ROOT, file), '-o', out, ...args]);
     assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
     built.set(key, path.join(out, path.basename(file, '.smp') + exe));
   }
@@ -37,6 +39,17 @@ const run = (program, args = [], input = '') => {
   const r = spawnSync(program, args, { ...LIMIT, input });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };
+// A program that needs more than the packages of this repo may do.
+function outside(name, caps) {
+  const text = fs.readFileSync(path.join(ROOT, `tests/programs/outside/${name}.smp`), 'utf8');
+  return written(name, text, `[package]\nname = "${name}"\n[caps]\nallow = [${caps.map((c) => `"${c}"`).join(', ')}]\n`);
+}
+// A web server in a process of its own, with its address.
+async function server(...args) {
+  const p = spawn(process.execPath, [path.join(ROOT, 'scripts/lib/test-server.mjs'), ...args], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const port = String(await new Promise((ok) => p.stdout.once('data', ok))).trim();
+  return { port, at: `http${args.length ? 's' : ''}://127.0.0.1:${port}`, stop: () => p.stdin.end() };
+}
 const refused = (file) => {
   const r = runSmp(['check', file]);
   assert.notEqual(r.status, 0, 'smp check must refuse it');
@@ -182,6 +195,139 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
     assert.match(refused(written('novars', text.replace('mod vars', 'mod novars'), '[package]\nname = "novars"\n[caps]\nallow = ["Io"]\n')), /CAP003/);
   },
 
+  'other programs: arguments, input, both outputs, exit codes and what is wrong'() {
+    const t = runSmp(['test', outside('start', ['Io', 'Exec'])]);
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+    const node = process.execPath;
+    for (const args of [[], ['--release']]) {
+      const start = build(outside('start', ['Io', 'Exec']), ...args);
+      const js = (how, code, ...rest) => [how, node, '-e', code, ...rest];
+      const words = ['two words', '', 'a"b', '$HOME %PATH% *', 'back\\', 'ä ✓', '--x=1', "it's", 'a\nb'];
+      assert.deepEqual(run(start, js('run', 'console.log(JSON.stringify(process.argv.slice(1)))', '--', ...words)), { code: 0, out: `${JSON.stringify(words)}\n`, err: '' });
+      // Without an input there is none, so nobody waits for the keyboard.
+      assert.equal(run(start, js('run', 'console.log(require("fs").readFileSync(0).length)'), 'mine').out, '0\n');
+      const zeros = `process.stdin.on('data', (d) => process.stdout.write(d)); process.stdin.on('end', () => process.stdout.write(Buffer.from([0, 255, 10])))`;
+      assert.equal(run(start, js('bytes', zeros), 'a\0b').out, '6 bytes, sum 460\n');
+      assert.deepEqual(run(start, js('run', zeros)), { code: 1, out: '', err: `error: the output is not a text in UTF-8: ${node}\n` });
+      // More than a pipe holds, in all three directions at once.
+      const all = `process.stdin.on('data', (d) => { process.stdout.write(d); process.stderr.write(d); })`;
+      assert.equal(run(start, js('outcome', all), 'x'.repeat(3_000_000)).out, 'code 0\n3000000 and 3000000\n');
+      // And it may end without reading any of it.
+      assert.equal(run(start, js('outcome', 'process.exit(3)'), 'x'.repeat(3_000_000)).out, 'code 3\nout \nerr \n');
+      const bad = `console.log('out'); console.error('first\\nthe reason\\n'); process.exitCode = 7`;
+      assert.equal(run(start, js('outcome', bad)).out, 'code 7\nout out\n\nerr first\nthe reason\n\n\n');
+      assert.deepEqual(run(start, js('run', bad)), { code: 1, out: '', err: `error: ${node} ended with 7: the reason\n` });
+      assert.deepEqual(run(start, js('show', 'console.log("seen"); console.error("this too")')), { code: 0, out: 'seen\nafter\n', err: 'this too\n' });
+      assert.deepEqual(run(start, js('show', 'process.exit(2)')), { code: 1, out: '', err: `error: ${node} ended with 2\n` });
+      assert.equal(run(start, js('show', 'process.stdin.pipe(process.stdout)'), 'for the other').out, 'for the other' + 'after\n');
+      for (const how of ['run', 'show']) assert.equal(run(start, [how, 'no-such-program-here']).err, 'error: no such program: no-such-program-here\n');
+      if (process.platform !== 'win32') {
+        assert.equal(run(start, js('run', 'process.kill(process.pid, "SIGKILL")')).err, `error: ${node} ended with 137\n`);
+        assert.equal(run(start, ['run', '/etc/hosts']).err, 'error: no permission: /etc/hosts\n');
+      }
+      // Nothing of the words is a command for a shell.
+      assert.equal(run(start, ['run', `${node} --version`]).code, 1);
+    }
+  },
+
+  async 'the network: what a server gets and what comes back'() {
+    const file = outside('ask', ['Io', 'Net']);
+    for (const args of [[], ['--dst', '--seed=3', '--runs=2']]) {
+      const t = runSmp(['test', file, ...args]);
+      assert.equal(t.status, 0, t.stdout + t.stderr);
+    }
+    const ask = build(outside('ask', ['Io', 'Net']), '--release');
+    const [here, other] = [await server(), await server()];
+    const { at } = here;
+    const out = (method, url, args = [], input = '') => {
+      const r = run(ask, [method, url, ...args], input);
+      assert.deepEqual([r.code, r.err], [0, ''], `${method} ${url}`);
+      return r.out;
+    };
+    const why = (method, url, ...args) => {
+      const r = run(ask, [method, url, ...args]);
+      assert.deepEqual([r.code, r.out], [1, ''], `${method} ${url}`);
+      return r.err.replace(/^error: /, '').trimEnd().replace(at, '');
+    };
+    // What the server saw, without the headers that only one of the systems sends.
+    const seen = (...args) => out(...args).split('\n').filter((l) => !/^connection: keep-alive$/i.test(l)).join('\n');
+    const usual = ['accept: */*', 'user-agent: schrimp'];
+    const got = (first, headers, body) => ['200', ...[first, ...headers].sort(), `body ${body}`, ''].join('\n');
+    try {
+      assert.equal(run(ask, ['text', `${at}/hello`]).out, 'hello\n');
+      assert.equal(run(ask, ['text', `${at}/status?code=404&key=secret`]).err, `error: the answer is 404: ${at}/status\n`);
+      assert.equal(seen('GET', `${at}/echo?a=1&b=%20x#part`), got('GET /echo?a=1&b=%20x', usual, ''));
+      assert.equal(out('GET', at), '404\nnot here');
+      assert.equal(out('GET', `${at}?a`), '404\nnot here');
+      assert.equal(seen('GET', `${at}/echo`, ['--header=X-Mine: a: b', '--header=accept: text/html', '--header=X-Empty:']),
+        got('GET /echo', ['accept: text/html', 'user-agent: schrimp', 'x-empty: ', 'x-mine: a: b'], ''));
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'GET']) {
+        assert.equal(seen(method, `${at}/echo`, ['--body', '--header=Content-Type: text/x'], 'a\0ä'),
+          got(`${method} /echo`, [...usual, 'content-length: 4', 'content-type: text/x'], '6100c3a4'), method);
+      }
+      assert.equal(seen('POST', `${at}/echo`), got('POST /echo', [...usual, 'content-length: 0'], ''));
+      const long = 'y'.repeat(3_000_000);
+      assert.match(out('POST', `${at}/echo`, ['--body'], long), /^200\n6000\d{3} bytes\n$/);
+      assert.equal(out('HEAD', `${at}/hello`), '200\n');
+      for (const code of [400, 401, 403, 404, 407, 418, 500, 503]) assert.equal(out('GET', `${at}/status?code=${code}`), `${code}\nwhat it says`);
+      for (const code of [204, 304]) assert.equal(out('GET', `${at}/status?code=${code}`), `${code}\n`);
+      assert.equal(out('GET', `${at}/headers`), '200\nX-One=a: b\nx-empty=\nx');
+      assert.equal(out('GET', `${at}/bytes`), '200\nthe answer is not a text in UTF-8, 5 bytes\n');
+      assert.equal(out('GET', `${at}/many?n=3000000`, ['--most=3000000']), '200\n3000000 bytes\n');
+
+      // Addresses that lead on.
+      const to = (url, code = 302) => `${at}/to?code=${code}&url=${encodeURIComponent(url)}`;
+      for (const url of ['/hello', 'hello', `//127.0.0.1:${here.port}/hello`, `${at}/hello`, './hello#x']) assert.equal(out('GET', to(url)), '200\nhello\n', url);
+      const secrets = ['--header=Authorization: mine', '--header=Cookie: c=1', '--header=X-A: b', '--header=Content-Type: text/x'];
+      const kept = [...usual, 'authorization: mine', 'cookie: c=1', 'x-a: b'];
+      for (const code of [301, 302, 303]) assert.equal(seen('POST', to('/echo', code), [...secrets, '--body'], 'x'), got('GET /echo', kept, ''), code);
+      for (const code of [307, 308]) assert.equal(seen('POST', to('/echo', code), [...secrets, '--body'], 'x'), got('POST /echo', [...kept, 'content-length: 1', 'content-type: text/x'], '78'), code);
+      assert.equal(seen('GET', to(`${other.at}/echo`), secrets), got('GET /echo', [...usual, 'x-a: b', 'content-type: text/x'], ''));
+      assert.equal(why('GET', `${at}/loop`), 'the address leads on more than 10 times: /loop');
+      assert.match(why('GET', to('file:///etc/passwd')), /^an address begins with/);
+
+      // What goes wrong.
+      const since = Date.now();
+      assert.equal(why('GET', `${at}/late`, '--seconds=1'), 'no answer in time: /late');
+      assert.equal(why('GET', `${at}/drip`, '--seconds=1'), 'no answer in time: /drip');
+      assert.ok(Date.now() - since < 4000, `${Date.now() - since} ms for two seconds`);
+      assert.equal(why('GET', `${at}/many?n=3000000`, '--most=2999999'), 'the answer has more than 2999999 bytes: /many');
+      for (const p of ['/cut', '/cut?parts', '/nothing']) assert.equal(why('GET', at + p), `the connection broke: ${p.split('?')[0]}`);
+      assert.equal(why('GET', 'http://127.0.0.1:1/x?key=secret'), 'cannot connect: http://127.0.0.1:1/x');
+      assert.equal(why('GET', 'http://no-such-host.invalid/?key=secret'), 'no such host: http://no-such-host.invalid/');
+      assert.match(why('GET', `${at}/hello`, '--header=X: a\r\nY: b'), /^a header is `Name: value`/);
+      assert.match(why('GET', `${at}/hello`, '--header=Host: b'), /made for you/);
+      assert.match(why('GET', `${at}/hello /x`), /no spaces/);
+      assert.match(why('GET', 'http://me:secret@127.0.0.1/'), /^an address has no name and password: use a header `Authorization`$/);
+      for (const m of ['get', 'CONNECT', '', 'GET /']) assert.match(why(m, `${at}/hello`), /^not a method/);
+    } finally {
+      here.stop();
+      other.stop();
+    }
+  },
+
+  async 'the network: a certificate that nobody vouches for is refused'() {
+    const [key, cert] = ['key.pem', 'cert.pem'].map((f) => path.join(tmp, f));
+    const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], LIMIT);
+    if (made.error && !process.env.CI) return console.log('     no openssl here, not tested');
+    assert.equal(made.status, 0, made.stderr);
+    const ask = build(outside('ask', ['Io', 'Net']), '--release');
+    const s = await server(key, cert);
+    try {
+      const r = run(ask, ['GET', `${s.at}/hello`]);
+      assert.deepEqual([r.code, r.out, r.err], [1, '', `error: no safe connection, the certificate may be wrong: ${s.at}/hello\n`]);
+    } finally {
+      s.stop();
+    }
+    if (process.env.SMP_TEST_INTERNET !== '1') return;
+    assert.match(run(ask, ['text', 'https://example.com/']).out, /Example Domain/);
+    assert.match(run(ask, ['GET', 'http://github.com/']).out, /^200\n/);
+    for (const host of ['expired', 'wrong.host', 'self-signed', 'untrusted-root']) {
+      assert.match(run(ask, ['GET', `https://${host}.badssl.com/`]).err, /^error: no safe connection/, host);
+    }
+    console.log('     real servers too');
+  },
+
   'the programs in the docs are right, and their tests pass'() {
     let blocks = 0;
     for (const doc of ['SPEC.md', 'skills/schrimp/SKILL.md', 'skills/schrimp-gpu/SKILL.md']) {
@@ -221,14 +367,21 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       'the one of a test, in a constant': 'const F: bool = dst_fs().exists("x");',
       'the library of Rust': 'fn f() bool { ret std::fs::read("x").is_ok(); }',
       'what the compiler puts beside the program': 'fn f() bool { ret __smp_disk_file("x"); }',
+      'the network, by its name': 'fn f() bool { ret Net.get("http://a.test/").is_ok(); }',
+      'the network of a test': 'fn f() bool { ret dst_net().get("http://a.test/").is_ok(); }',
+      'other programs, by their name': 'fn f() bool { ret Exec.run("a", []).is_ok(); }',
+      'other programs, of a test': 'fn f() bool { ret dst_exec().run("a", []).is_ok(); }',
+      'the library of Rust, for programs': 'fn f() bool { ret std::process::Command::new("a").status().is_ok(); }',
     };
     for (const [what, text] of Object.entries(holes)) {
       const said = refused(written('hole', `mod hole;\n${text}\n`, '[package]\nname = "hole"\n[caps]\nallow = ["Clock"]\n'));
       assert.match(said, /CAP004|TYP013|CMP001|NAM00/, `${what}: ${said}`);
     }
     // What a package may do is in its manifest, whatever the file says.
-    const said = refused(written('hole', 'mod hole;\nfn f(cap files: Fs) bool { ret files.exists("x"); }\n', '[package]\nname = "hole"\n[caps]\nallow = ["Clock"]\n'));
-    assert.match(said, /CAP003/);
+    for (const use of ['files: Fs) bool { ret files.exists("x"); }', 'net: Net) bool { ret net.get("x").is_ok(); }', 'exec: Exec) bool { ret exec.run("x", []).is_ok(); }']) {
+      const said = refused(written('hole', `mod hole;\nfn f(cap ${use}\n`, '[package]\nname = "hole"\n[caps]\nallow = ["Clock"]\n'));
+      assert.match(said, /CAP003/);
+    }
   },
 };
 

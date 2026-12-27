@@ -1,0 +1,55 @@
+mod start;
+
+// Other programs: `start <how> <program> [..]`. `scripts/test-programs.mjs` builds it beside a `Schrimp.toml` that
+// allows `Exec`.
+fn main(cap io: Io, cap exec: Exec) void!str {
+  let args = io.args();
+  if args.len < 2 { ret err("start <how> <program> [..]"); }
+  let program = copy(args[1]);
+  let rest = args[2..].to_vec();
+  match args[0].as_str() {
+    "run" => { io.print(exec.run(program, rest)?); }
+    "bytes" => {
+      let got = exec.run_bytes(program, rest, io.read_all()?.as_bytes())?;
+      let mut sum: u64 = 0;
+      for b in got { sum += b as u64; }
+      io.println(got.len.to_string() + " bytes, sum " + sum.to_string());
+    }
+    "outcome" => {
+      let o = exec.outcome(program, rest, io.read_all()?)?;
+      io.println("code " + o.code.to_string());
+      if o.out.len > 1000 { io.println(o.out.len.to_string() + " and " + o.err.len.to_string()); }
+      else { io.println("out " + o.out + "\nerr " + o.err); }
+    }
+    "show" => { exec.show(program, rest)?; io.println("after"); }
+    _ => { ret err("start <how>"); }
+  }
+  ret ok();
+}
+
+test says_what_programs_say {
+  dst_program("git status", ExecOutcome { code: 0, out: "all of it\n", err: "" });
+  dst_program("git status --short", ExecOutcome { code: 0, out: "M a\n", err: "" });
+  dst_program("git", ExecOutcome { code: 128, out: "", err: "a hint\nfatal: not this\n\n" });
+  dst_args(["run", "git", "status", "--short", "x"]);
+  assert(main(dst_io(), dst_exec()) == ok());
+  assert(dst_output() == "M a\n");
+  let exec = dst_exec();
+  assert(exec.run("git", ["status"]) == ok("all of it\n"));
+  assert(exec.run("git", ["stat"]) == err("git ended with 128: fatal: not this"));
+  assert(exec.outcome("git", [], "").unwrap().code == 128);
+  assert(exec.run("gi", []) == err("no such program: gi"));
+  assert(dst_ran() == ["git status --short x", "git status", "git stat", "git", "gi"]);
+}
+
+// Several answers for the same words come one after the other, and the last one stays.
+test one_after_the_other {
+  for code in [1, 0] { dst_program("ready", ExecOutcome { code: code, out: "", err: "wait" }); }
+  let exec = dst_exec();
+  assert(exec.show("ready", []) == err("ready ended with 1"));
+  assert(dst_errors() == "wait");
+  assert(exec.show("ready", []) == ok());
+  assert(exec.show("ready", []) == ok());
+}
+
+test begins_without_programs { assert(dst_ran().is_empty() && dst_exec().run("git", []).is_err()); }

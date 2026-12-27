@@ -98,6 +98,8 @@ impl Visit for OutsideOfTests<'_> {
                     "dst_gpu" => "gpu: Gpu",
                     "dst_fs" | "dst_disk_room" => "fs: Fs",
                     "dst_env" | "dst_set_env" => "env: Env",
+                    "dst_exec" | "dst_program" | "dst_ran" => "exec: Exec",
+                    "dst_net" | "dst_reply" | "dst_no_reply" | "dst_requests" => "net: Net",
                     _ => "io: Io",
                 };
                 let hint = format!("take it as a parameter, `cap {}`: only `main` and a test have one to give", cap);

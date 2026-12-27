@@ -19,7 +19,7 @@
 
 /// The runtime types that let a program do something outside of its own numbers. Only `main`, a `test` and the
 /// host have one to give, see `capabilities.rs`.
-pub const CAPABILITIES: &[&str] = &["Fs", "Env", "Net", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
+pub const CAPABILITIES: &[&str] = &["Fs", "Env", "Net", "Exec", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
 
 /// Where a function may be called.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,6 +125,9 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn dst_fs() Fs", "fn dst_disk_room(bytes: usize)",
         "fn dst_env() Env", "fn dst_set_env(name: str, value: str)",
         "fn dst_args(args: []str)", "fn dst_input(text: str)", "fn dst_output() str", "fn dst_errors() str",
+        "fn dst_exec() Exec", "fn dst_program(words: str, gives: ExecOutcome)", "fn dst_ran() Vec[str]",
+        "fn dst_net() Net", "fn dst_reply(url: str, reply: HttpReply)", "fn dst_no_reply(url: str, why: str)",
+        "fn dst_requests() Vec[HttpRequest]",
     ]),
     group("CPU threads", &[
         "fn cpu_scope[R](cpu: CpuPool, body: Fn[SmpCpuScope, R]) R",
@@ -180,7 +183,10 @@ pub const GPU_VARS: &[&str] =
 
 /// Runtime types with the fields user code can read. A type without fields here has private ones.
 pub const TYPES: &[&str] = &[
-    "struct Fs {}", "struct Env {}", "struct Net {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
+    "struct Fs {}", "struct Env {}", "struct Net {}", "struct Exec {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
+    "struct ExecOutcome { code: i32, out: str, err: str }",
+    "struct HttpRequest { method: str, url: str, headers: Vec[str], body: Vec[u8], seconds: u32, most: usize }",
+    "struct HttpReply { code: u32, headers: Vec[str], body: Vec[u8] }",
     "struct Task[T] {}", "struct SmpScopeHandle[T] {}", "struct SmpCpuScope {}",
     "struct Vec2 { x: f32, y: f32 }", "struct Vec3 { x: f32, y: f32, z: f32 }",
     "struct Vec4 { x: f32, y: f32, z: f32, w: f32 }",
@@ -386,7 +392,7 @@ pub const METHODS: &[Methods] = &[
     Methods {
         on: "str",
         rows: &[
-            "fn len() usize", "fn is_empty() bool", "fn to_string() str", "fn as_str() str", "fn to_uppercase() str", "fn to_lowercase() str",
+            "fn len() usize", "fn is_empty() bool", "fn to_string() str", "fn as_str() str", "fn url_encode() str", "fn to_uppercase() str", "fn to_lowercase() str",
             "fn repeat(n: usize) str", "fn trim() str", "fn trim_start() str", "fn trim_end() str", "fn replace(from: str, to: str) str",
             "fn contains(s: str) bool", "fn starts_with(s: str) bool", "fn ends_with(s: str) bool",
             "fn find(s: str) usize?", "fn rfind(s: str) usize?", "fn strip_prefix(s: str) str?", "fn strip_suffix(s: str) str?",
@@ -466,6 +472,24 @@ pub const METHODS: &[Methods] = &[
         "fn size(path: str) u64!str", "fn modified_ms(path: str) u64!str", "fn list(path: str) Vec[str]!str",
         "fn make_dir(path: str) void!str", "fn delete(path: str) void!str", "fn rename(from: str, to: str) void!str",
     ]),
+    on("Exec", &[
+        "fn run(program: str, args: []str) str!str", "fn run_bytes(program: str, args: []str, input: []u8) Vec[u8]!str",
+        "fn outcome(program: str, args: []str, input: str) ExecOutcome!str", "fn show(program: str, args: []str) void!str",
+    ]),
+    on("ExecOutcome", &[]),
+    on("Net", &["fn get(url: str) str!str", "fn send(request: HttpRequest) HttpReply!str"]),
+    Methods {
+        on: "HttpRequest",
+        rows: &[],
+        statics: &[
+            "fn get(url: str) HttpRequest", "fn post(url: str, body: str) HttpRequest", "fn new(method: str, url: str) HttpRequest",
+        ],
+    },
+    Methods {
+        on: "HttpReply",
+        rows: &["fn text() str!str", "fn header(name: str) str?"],
+        statics: &["fn new(code: u32, body: str) HttpReply"],
+    },
     on("Task[T]", &["fn join() T"]),
     on("SmpScopeHandle[T]", &["fn join() T"]),
     on("SmpCpuScope", &["fn spawn[T](body: Fn[T]) SmpScopeHandle[T]"]),
@@ -853,7 +877,7 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
         "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
         "Vec" | "[]" => matches!(method, "contains" | "binary_search" | "join"),
         "Io" => matches!(method, "send" | "print" | "println" | "eprint" | "eprintln") || (method == "recv" && i == 0),
-        "Env" => true,
+        "Env" | "Exec" | "Net" | "HttpReply" => true,
         "Fs" => !(method == "read_part" && i > 0),
         _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
     }
@@ -866,12 +890,12 @@ pub fn lends_to_closure(on: &str, method: &str) -> bool {
 
 /// Functions that only look at their arguments.
 pub fn reads_args(name: &str) -> bool {
-    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input" | "dst_set_env")
+    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input" | "dst_set_env" | "dst_no_reply")
 }
 
 /// Functions that only look at their first argument.
 pub fn reads_first(name: &str) -> bool {
-    name.starts_with("tex_") && name != "tex_store_2d"
+    (name.starts_with("tex_") && name != "tex_store_2d") || matches!(name, "dst_program" | "dst_reply")
 }
 
 pub fn is_number_type(name: &str) -> bool {
@@ -886,7 +910,7 @@ pub fn copies(name: &str) -> Option<bool> {
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",
-        "GpuGraphBuilder", "GpuGraph", "JsonVal",
+        "GpuGraphBuilder", "GpuGraph", "JsonVal", "ExecOutcome", "HttpRequest", "HttpReply",
     ];
     if CAPABILITIES.contains(&name) || COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
         Some(true)
