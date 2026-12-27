@@ -7,37 +7,48 @@
 
 use std::collections::{HashMap, HashSet};
 
-struct Item<'a> {
+/// Every build cuts the prelude anew, and most of its thousands of items stay out: so an item has short lists and no
+/// sets, and what it uses is looked at when it is kept.
+struct Item<'t, 'a> {
     text: &'a str,
     /// Using any of these keeps the item.
-    defines: HashSet<&'a str>,
+    defines: Vec<&'a str>,
     /// An `impl` is kept once every one of these is kept: its trait and its type.
-    needs: Option<HashSet<&'a str>>,
+    needs: Option<Vec<&'a str>>,
     /// What an `impl` without a trait has: it is only kept if one of these is used.
-    methods: HashSet<&'a str>,
-    refs: HashSet<&'a str>,
+    methods: Vec<&'a str>,
+    uses: &'t [Tok<'a>],
+}
+
+impl<'a> Item<'_, 'a> {
+    /// The name after `fn` is not a use: another type can have a method of that name.
+    fn refs(&self) -> impl Iterator<Item = &'a str> {
+        let t = self.uses;
+        (0..t.len()).filter(move |&k| t[k].kind == Kind::Ident && (k == 0 || t[k - 1].text != "fn")).map(move |k| t[k].text)
+    }
 }
 
 /// The items of `prelude` that `user` reaches, in their original order.
 pub fn prelude_for(prelude: &str, user: &str) -> String {
-    let items = split_items(prelude);
+    let toks = tokens(prelude);
+    let mut items = split_items(prelude, &toks);
     let defined: HashSet<&str> = items.iter().flat_map(|i| i.defines.iter().chain(&i.methods).copied()).collect();
     let mut used: HashSet<&str> = idents(user).into_iter().filter(|n| defined.contains(n)).collect();
+    for needs in items.iter_mut().filter_map(|i| i.needs.as_mut()) {
+        needs.retain(|n| defined.contains(n));
+    }
     let mut kept = vec![false; items.len()];
     loop {
         let mut changed = false;
-        for (k, it) in items.iter().enumerate() {
+        for (k, it) in items.iter().enumerate().filter(|(k, _)| !kept[*k]).collect::<Vec<_>>() {
             let reached = match &it.needs {
-                Some(needs) => {
-                    needs.iter().filter(|n| defined.contains(*n)).all(|n| used.contains(n))
-                        && (it.methods.is_empty() || it.methods.iter().any(|n| used.contains(n)))
-                }
+                Some(needs) => needs.iter().all(|n| used.contains(n)) && (it.methods.is_empty() || it.methods.iter().any(|n| used.contains(n))),
                 None => it.defines.iter().any(|n| used.contains(n)),
             };
-            if !kept[k] && reached {
+            if reached {
                 kept[k] = true;
                 changed = true;
-                used.extend(it.refs.iter().filter(|n| defined.contains(*n)));
+                used.extend(it.refs().filter(|n| defined.contains(n)));
                 // One method of a trait keeps the trait, so its name counts as used too.
                 used.extend(it.defines.iter());
             }
@@ -77,7 +88,7 @@ pub fn idents(src: &str) -> HashSet<&str> {
 fn tokens(src: &str) -> Vec<Tok<'_>> {
     let b = src.as_bytes();
     let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(b.len() / 3);
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -105,7 +116,7 @@ fn tokens(src: &str) -> Vec<Tok<'_>> {
                 }
             }
             continue;
-        } else if let Some(end) = string_end(b, i) {
+        } else if matches!(c, b'"' | b'b' | b'r') && let Some(end) = string_end(b, i) {
             i = end;
             Kind::Other
         } else if c == b'\'' {
@@ -176,16 +187,15 @@ fn string_end(b: &[u8], i: usize) -> Option<usize> {
     Some(b.len())
 }
 
-fn split_items(src: &str) -> Vec<Item<'_>> {
-    let toks = tokens(src);
-    let items = item_ends(&toks);
+fn split_items<'t, 'a>(src: &'a str, toks: &'t [Tok<'a>]) -> Vec<Item<'t, 'a>> {
+    let items = item_ends(toks);
 
     // A macro that writes `impl Trait for $t` is needed exactly when the trait is.
-    let mut macro_needs: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut macro_needs: HashMap<&str, Vec<&str>> = HashMap::new();
     for &(a, z) in &items {
         let t = &toks[a..=z];
         if let Some(name) = macro_name(t) {
-            let mut needs = HashSet::new();
+            let mut needs = Vec::new();
             for (k, x) in t.iter().enumerate() {
                 if x.text == "impl" {
                     needs.extend(impl_header(&t[k..]));
@@ -200,7 +210,7 @@ fn split_items(src: &str) -> Vec<Item<'_>> {
         .flat_map(|&(a, z)| {
             let whole = classify(src, &toks[a..=z], &macro_needs);
             match toks[a..z].windows(3).position(|w| w[0].text == "mod" && w[2].text == "{") {
-                Some(k) if whole.defines.contains(toks[a + k + 1].text) => module_parts(src, &toks[a..=z], k),
+                Some(k) if whole.defines.contains(&toks[a + k + 1].text) => module_parts(src, &toks[a..=z], k),
                 _ => vec![whole],
             }
         })
@@ -209,20 +219,20 @@ fn split_items(src: &str) -> Vec<Item<'_>> {
 
 /// `mod m {`, what is in it, and `}`. An `impl` without a trait and a `static` in it are items like those outside,
 /// so a program gets only what it uses. The others belong to `m`.
-fn module_parts<'a>(src: &'a str, t: &[Tok<'a>], at: usize) -> Vec<Item<'a>> {
+fn module_parts<'t, 'a>(src: &'a str, t: &'t [Tok<'a>], at: usize) -> Vec<Item<'t, 'a>> {
     let (name, open, close) = (t[at + 1].text, at + 2, t.len() - 1);
     let inner = &t[open + 1..close];
-    let part = |t: &[Tok<'a>]| {
+    let part = |t: &'t [Tok<'a>]| {
         let it = classify(src, t, &HashMap::new());
         let own = !it.methods.is_empty() || t.iter().find(|x| x.kind == Kind::Ident).is_some_and(|x| x.text == "static");
-        if own { it } else { Item { defines: HashSet::from([name]), needs: None, methods: HashSet::new(), ..it } }
+        if own { it } else { Item { defines: vec![name], needs: None, methods: Vec::new(), ..it } }
     };
     let edge = |t: &[Tok<'a>]| Item {
         text: &src[t[0].start..t[t.len() - 1].end],
-        defines: HashSet::from([name]),
+        defines: vec![name],
         needs: None,
-        methods: HashSet::new(),
-        refs: HashSet::new(),
+        methods: Vec::new(),
+        uses: &[],
     };
     let mut parts = vec![edge(&t[..=open])];
     parts.extend(item_ends(inner).into_iter().map(|(a, z)| part(&inner[a..=z])));
@@ -272,15 +282,13 @@ fn macro_name<'a>(t: &[Tok<'a>]) -> Option<&'a str> {
     (t.get(k + 1)?.text == "!").then(|| t[k + 2].text)
 }
 
-fn impl_header<'a>(t: &[Tok<'a>]) -> HashSet<&'a str> {
+fn impl_header<'a>(t: &[Tok<'a>]) -> Vec<&'a str> {
     t.iter().take_while(|x| x.text != "{").filter(|x| x.kind == Kind::Ident).map(|x| x.text).collect()
 }
 
-fn classify<'a>(src: &'a str, t: &[Tok<'a>], macro_needs: &HashMap<&'a str, HashSet<&'a str>>) -> Item<'a> {
+fn classify<'t, 'a>(src: &'a str, t: &'t [Tok<'a>], macro_needs: &HashMap<&'a str, Vec<&'a str>>) -> Item<'t, 'a> {
     let text = &src[t[0].start..t[t.len() - 1].end];
-    // The name after `fn` is not a use: another type can have a method of that name.
-    let refs = (0..t.len()).filter(|&k| t[k].kind == Kind::Ident && (k == 0 || t[k - 1].text != "fn")).map(|k| t[k].text).collect();
-    let mut defines = HashSet::new();
+    let mut defines = Vec::new();
 
     // The first keyword outside attributes and brackets says what the item is.
     let mut depth = 0;
@@ -300,41 +308,41 @@ fn classify<'a>(src: &'a str, t: &[Tok<'a>], macro_needs: &HashMap<&'a str, Hash
     }
     let kw = t[head].text;
     let is_call = t.get(head + 1).is_some_and(|x| x.text == "!");
-    let methods = HashSet::new();
+    let methods = Vec::new();
     if kw == "impl" {
         let needs = impl_header(&t[head..]);
-        let methods = if needs.contains("for") { methods } else { names_inside(t) };
-        return Item { text, defines, needs: Some(needs), methods, refs };
+        let methods = if needs.contains(&"for") { methods } else { names_inside(t) };
+        return Item { text, defines, needs: Some(needs), methods, uses: t };
     }
     if kw == "macro_rules" {
-        defines.insert(t[head + 2].text);
+        defines.push(t[head + 2].text);
     } else if let (true, Some(needs)) = (is_call, macro_needs.get(kw)) {
         // The types it is called with are needed too.
-        return Item { text, defines, needs: Some(needs | &impl_header(&t[head + 1..])), methods, refs };
+        return Item { text, defines, needs: Some([&needs[..], &impl_header(&t[head + 1..])].concat()), methods, uses: t };
     } else if kw == "const" && t[head + 1].text == "fn" {
-        defines.insert(t[head + 2].text);
+        defines.push(t[head + 2].text);
     } else if is_call || kw == "trait" {
         // `thread_local! { static A .. }` defines its statics, a trait its methods as well.
         let inner = if is_call { "static" } else { "fn" };
         defines.extend(t.windows(2).filter(|w| w[0].text == inner).map(|w| w[1].text));
         if kw == "trait" {
-            defines.insert(t[head + 1].text);
+            defines.push(t[head + 1].text);
         }
     } else {
-        defines.insert(t[head + 1].text);
+        defines.push(t[head + 1].text);
     }
-    Item { text, defines, needs: None, methods, refs }
+    Item { text, defines, needs: None, methods, uses: t }
 }
 
 /// The functions and constants right inside the braces of an `impl`.
-fn names_inside<'a>(t: &[Tok<'a>]) -> HashSet<&'a str> {
+fn names_inside<'a>(t: &[Tok<'a>]) -> Vec<&'a str> {
     let mut depth = 0;
-    let mut names = HashSet::new();
+    let mut names = Vec::new();
     for w in t.windows(2) {
         match w[0].text {
             "{" | "(" | "[" => depth += 1,
             "}" | ")" | "]" => depth -= 1,
-            "fn" | "const" if depth == 1 && w[1].text != "fn" => drop(names.insert(w[1].text)),
+            "fn" | "const" if depth == 1 && w[1].text != "fn" => names.push(w[1].text),
             _ => {}
         }
     }
@@ -356,7 +364,15 @@ pub fn answered(prelude: &str, question: &str, yes: bool) -> String {
         let ends = &b[b.trim_end_matches(" }").len()..];
         Some(if yes { format!("{}{}{}", head, a, ends) } else { format!("{}{}", head, b) })
     };
-    prelude.lines().map(|l| short(l).unwrap_or_else(|| l.to_string()) + "\n").collect()
+    let mut out = String::with_capacity(prelude.len());
+    for l in prelude.lines() {
+        match short(l) {
+            Some(s) => out.push_str(&s),
+            None => out.push_str(l),
+        }
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -482,10 +498,11 @@ type M = inner::M;
     #[test]
     fn whole_prelude_splits_without_losing_text() {
         let src = crate::runtime_prelude::CORE_RUNTIME_PRELUDE;
-        let items = split_items(src);
+        let toks = tokens(src);
+        let items = split_items(src, &toks);
         assert!(items.len() > 200, "only {} items", items.len());
         let joined: usize = items.iter().map(|i| tokens(i.text).len()).sum();
-        assert_eq!(joined, tokens(src).len());
+        assert_eq!(joined, toks.len());
         assert!(items.iter().all(|i| i.needs.is_some() || !i.defines.is_empty()));
     }
 }
