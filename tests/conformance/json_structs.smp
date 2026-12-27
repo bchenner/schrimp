@@ -1,0 +1,148 @@
+mod json_structs;
+// Structs from JSON and back, without code written for them.
+
+struct Inner { id: u64, on: bool }
+struct All {
+  name: str,
+  small: i8,
+  x: f64,
+  y: f32,
+  maybe: u32?,
+  inner: Inner,
+  list: Vec[Inner],
+  pair: [i16; 2],
+  grid: [[u8; 2]; 2],
+  words: Vec[str],
+  gaps: Vec[f64?],
+  counts: DetMap[str, i32?],
+  any: JsonVal,
+}
+const ALL: str = "{\"name\":\"ä\\\"\",\"small\":-128,\"x\":0.1,\"y\":0.1,\"maybe\":4294967295,\"inner\":{\"id\":18446744073709551615,\"on\":true},\"list\":[{\"id\":1,\"on\":false},{\"id\":2,\"on\":true}],\"pair\":[-1,2],\"grid\":[[1,2],[3,4]],\"words\":[\"a\",\"\"],\"gaps\":[1.5,null,2.0],\"counts\":{\"a\":null,\"b\":2},\"any\":{\"z\":[1,null],\"a\":2}}";
+
+struct Page[T] { items: Vec[T], next: T? }
+struct Tree { name: str, kids: Vec[Tree] }
+struct Range { from: u32, to: u32, len: u32 } inv from <= to && len < 100
+@copy struct Point { x: i32, y: i32 }
+struct Empty {}
+
+fn wrong(text: str) str { ret match All::from_json(text) { Ok(_) => "none", Err(e) => e }; }
+
+//= there_and_back() -> true
+pub fn there_and_back() bool {
+  let a = All::from_json(ALL).unwrap();
+  let b = All::from_json(a.to_json()).unwrap();
+  ret a.to_json() == ALL && a == b && a.name == "ä\"" && a.y == 0.1 && a.inner.id == 18446744073709551615 && a.list[1].on && a.gaps[1].is_none();
+}
+
+// A field that is a `T?` may be missing or `null`, and `None` is not written. Other names and any order are fine.
+//= options() -> 0
+pub fn options() usize {
+  let texts = ["{\"items\":[]}", "{\"items\":[],\"next\":null}", "{\"other\":[{\"items\":1}],\"next\" : null, \"items\":[ ]}"];
+  for i in 0..texts.len {
+    let p: Page[str] = Page::from_json(texts[i]).unwrap();
+    if p.next.is_some() || p.items.len != 0 || p.to_json() != "{\"items\":[]}" { ret i + 1; }
+  }
+  let p: Page[Point] = Page::from_json("{\"items\":[{\"y\":2,\"x\":1}],\"next\":{\"x\":3,\"y\":4}}").unwrap();
+  if p.next != some(Point { x: 3, y: 4 }) || p.to_json() != "{\"items\":[{\"x\":1,\"y\":2}],\"next\":{\"x\":3,\"y\":4}}" { ret 10; }
+  ret 0;
+}
+
+struct Case { text: str, want: str }
+// Each error says which field is wrong, and where in the text.
+//= errors() -> 0
+pub fn errors() usize {
+  let cases = [
+    Case { text: "[]", want: "expected an object but found a list at line 1, column 1" },
+    Case { text: "{}", want: "field `name`: missing in the object at line 1, column 1" },
+    Case { text: "{\"name\":null}", want: "field `name`: expected a text but found `null` at line 1, column 9" },
+    Case { text: "{\"small\":128}", want: "field `small`: `128` does not fit in `i8` at line 1, column 10" },
+    Case { text: "{\"small\":1.0}", want: "field `small`: expected a whole number (`i8`) but found `1.0` at line 1, column 10" },
+    Case { text: "{\"small\":1e2}", want: "field `small`: expected a whole number (`i8`) but found `1e2` at line 1, column 10" },
+    Case { text: "{\"x\":\"1\"}", want: "field `x`: expected a number (`f64`) but found a text at line 1, column 6" },
+    Case { text: "{\"y\":1e39}", want: "field `y`: `1e39` does not fit in `f32` at line 1, column 6" },
+    Case { text: "{\"maybe\":-1}", want: "field `maybe`: `-1` does not fit in `u32` at line 1, column 10" },
+    Case { text: "{\"inner\":{\"id\":1}}", want: "field `inner.on`: missing in the object at line 1, column 10" },
+    Case { text: "{\n \"list\": [{\"id\":1,\"on\":true},\n {\"id\":2,\"on\":0}]}", want: "field `list[1].on`: expected `true` or `false` but found a number at line 3, column 15" },
+    Case { text: "{\"pair\":[1]}", want: "field `pair`: expected a list with 2 elements but found one with 1 at line 1, column 9" },
+    Case { text: "{\"grid\":[[1,2],[3,4,5]]}", want: "field `grid[1]`: expected a list with 2 elements but found one with 3 at line 1, column 16" },
+    Case { text: "{\"counts\":{\"a\":\"b\"}}", want: "field `counts.a`: expected a whole number (`i32`) but found a text at line 1, column 16" },
+    Case { text: "{\"name\":\"a\",\"name\":\"b\"}", want: "second `name` in one object at line 1, column 13" },
+    // The rest of the text counts as well.
+    Case { text: "{\"other\":[1,tru]}", want: "field `other[1]`: expected a value but found `t` at line 1, column 13" },
+    Case { text: "{\"other\":{\"a\":1,\"a\":1}}", want: "field `other`: second `a` in one object at line 1, column 17" },
+    Case { text: "{\"name\":\"a\"", want: "expected `,` or `}` but found the end of the text at line 1, column 12" },
+  ];
+  for i in 0..cases.len { if wrong(cases[i].text) != cases[i].want { ret i + 1; } }
+  if Empty::from_json("{} {}").is_ok() || Empty::from_json("{\"a\":1}").unwrap().to_json() != "{}" { ret 100; }
+  ret 0;
+}
+
+//= trees() -> 4
+pub fn trees() usize {
+  let text = "{\"name\":\"a\",\"kids\":[{\"name\":\"b\",\"kids\":[]},{\"name\":\"c\",\"kids\":[{\"name\":\"d\",\"kids\":[]}]}]}";
+  let t = Tree::from_json(text).unwrap();
+  ret if t.to_json() == text { count(t) } else { 0 };
+}
+fn count(t: Tree) usize { let mut n: usize = 1; for k in t.kids { n += count(k); } ret n; }
+
+// The proofs take the `inv` of a struct for granted, so no text gets around it.
+//= ranges() -> true
+pub fn ranges() bool {
+  let good = Range::from_json("{\"from\":1,\"to\":4294967295,\"len\":99}");
+  let bad = [Range::from_json("{\"from\":2,\"to\":1,\"len\":0}"), Range::from_json("{\"from\":0,\"to\":1,\"len\":100}")];
+  ret good.is_ok() && bad[0] == err("the `inv` of `Range` does not hold for the object at line 1, column 1") && bad[1].is_err();
+}
+
+struct Msg { role: str, at: f64?, ..rest }
+struct Tags { id: u32, ..tags: str }
+struct Scores { ..of: Vec[u8] }
+
+// An open record keeps every field it does not name, with all that is in it. They are written in the order of their names.
+//= kept() -> 0
+pub fn kept() usize {
+  let mut m = Msg::from_json("{\"z\":[1,{\"b\":2.50,\"a\":\"\\u00e4\\/\"}],\"role\":\"user\",\"n\":9007199254740993,\"e\":1e5,\"none\":null}").unwrap();
+  if m.to_json() != "{\"role\":\"user\",\"e\":100000.0,\"n\":9007199254740993,\"none\":null,\"z\":[1,{\"b\":2.5,\"a\":\"ä/\"}]}" { ret 1; }
+  if m.get_extra("z") != some("[1,{\"b\":2.5,\"a\":\"ä/\"}]") || m.get_extra("role").is_some() || !m.has_extra("none") { ret 2; }
+  if m.rest.get("n").unwrap().as_i64() != some(9007199254740993) { ret 3; }
+  if m.set_extra("role", "x") || !m.set_extra("z", "\n") || m.get_extra("z") != some("\n") { ret 4; }
+  m.rest.insert("n", JsonVal::List([JsonVal::Bool(true)]));
+  m.at = some(-0.5);
+  if m.to_json() != "{\"role\":\"user\",\"at\":-0.5,\"e\":100000.0,\"n\":[true],\"none\":null,\"z\":\"\\n\"}" { ret 5; }
+  ret 0;
+}
+// `..rest: T` takes only values of that type.
+//= of_one_type() -> 0
+pub fn of_one_type() usize {
+  let mut t = Tags::from_json("{\"b\":\"2\",\"id\":1,\"a\":\"\\\"\"}").unwrap();
+  if !t.set_extra("c", "3") || t.get_extra("b") != some("2") || t.to_json() != "{\"id\":1,\"a\":\"\\\"\",\"b\":\"2\",\"c\":\"3\"}" { ret 1; }
+  let no = match Tags::from_json("{\"id\":1,\"a\":1}") { Ok(_) => "", Err(e) => e };
+  if no != "field `a`: expected a text but found a number at line 1, column 13" { ret 2; }
+  let s = Scores::from_json("{\"ann\":[1,2],\"bob\":[]}").unwrap();
+  if s.of.get("ann").unwrap().len != 2 || s.to_json() != "{\"ann\":[1,2],\"bob\":[]}" { ret 3; }
+  ret 0;
+}
+
+// What is not a struct has JSON too.
+//= others() -> 0
+pub fn others() usize {
+  let xs: Vec[Point] = Vec::from_json("[{\"x\":1,\"y\":2}]").unwrap();
+  let m: DetMap[str, Vec[bool]] = DetMap::from_json("{\"b\":[true],\"a\":[]}").unwrap();
+  let o: u8? = Option::from_json(" null ").unwrap();
+  let line = "id=7;name=\"ann\"";
+  if xs.to_json() != "[{\"x\":1,\"y\":2}]" || xs[..].to_json() != xs.to_json() || xs[1..].to_json() != "[]" { ret 1; }
+  if m.to_json() != "{\"a\":[],\"b\":[true]}" || o.to_json() != "null" || o.is_some() { ret 2; }
+  if u8::from_json(line[3..4]) != ok(7) || String::from_json(line[10..]) != ok("ann") || line[10..].to_json() != "\"\\\"ann\\\"\"" { ret 3; }
+  if [1.5, 2.0].to_json() != "[1.5,2.0]" || 5.to_json() != "5" || true.to_json() != "true" || "\t".to_json() != "\"\\t\"" { ret 4; }
+  if i64::from_json("5 5").is_ok() || bool::from_json("True").is_ok() || f32::from_json("").is_ok() { ret 5; }
+  ret 0;
+}
+
+fn port(text: str) u16!str {
+  let v = JsonVal::from_json(text)?;
+  let p: u16 = u16::from_json(v.get("port").ok_or("no port")?.to_json())?;
+  ret ok(p);
+}
+//= passed_on() -> true
+pub fn passed_on() bool {
+  ret port("{\"port\":80}") == ok(80) && port("{\"port\":70000}").is_err() && port("{}") == err("no port") && port("{").is_err();
+}

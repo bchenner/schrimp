@@ -1,0 +1,201 @@
+mod json_values;
+// What `JsonVal::from_json(text)` takes, what it says about a wrong text, and what `to_json()` writes. scripts/fuzz-json.mjs
+// asks Node about many more texts.
+
+struct Case { text: str, want: str }
+
+fn read(text: str) str {
+  ret match JsonVal::from_json(text) { Ok(v) => v.to_json(), Err(e) => e };
+}
+
+fn first_wrong(cases: []Case) usize {
+  for i in 0..cases.len { if read(cases[i].text) != cases[i].want { ret i + 1; } }
+  ret 0;
+}
+
+//= right_texts() -> 0
+pub fn right_texts() usize {
+  ret first_wrong([
+    Case { text: "null", want: "null" },
+    Case { text: "true", want: "true" },
+    Case { text: "false", want: "false" },
+    Case { text: "0", want: "0" },
+    Case { text: "-1", want: "-1" },
+    Case { text: "\"a\"", want: "\"a\"" },
+    Case { text: "[]", want: "[]" },
+    Case { text: "{}", want: "{}" },
+    Case { text: " \t\r\n[ 1 , [ ] ,\n{ \"a\" : { } , \"b\":2 } ] ", want: "[1,[],{\"a\":{},\"b\":2}]" },
+    // whole numbers stay as they are, up to the ends of `i64` and `u64`
+    Case { text: "[9223372036854775807,9223372036854775808,18446744073709551615,-9223372036854775808]", want: "[9223372036854775807,9223372036854775808,18446744073709551615,-9223372036854775808]" },
+    Case { text: "[9007199254740993,-9007199254740993]", want: "[9007199254740993,-9007199254740993]" },
+    Case { text: "18446744073709551616", want: "1.8446744073709552e19" },
+    Case { text: "-9223372036854775809", want: "-9.223372036854776e18" },
+    Case { text: "-0", want: "-0.0" },
+    Case { text: "[1e5,1E+2,1e-2,-1.50,0e9]", want: "[100000.0,100.0,0.01,-1.5,0.0]" },
+    Case { text: "[0.1,5e-324,1.7976931348623157e308,2.225073858507201e-308,1e23]", want: "[0.1,5e-324,1.7976931348623157e308,2.225073858507201e-308,1e23]" },
+    Case { text: "1e-999", want: "0.0" },
+    Case { text: "0.333333333333333333333333333333333333333333333333333333333333", want: "0.3333333333333333" },
+    // text
+    Case { text: "\"ä € 😀   \"", want: "\"ä € 😀   \"" },
+    Case { text: "\"\\u00e4\\u20ac\\ud83d\\ude00\\uD83D\\uDE00\\u0041\"", want: "\"ä€😀😀A\"" },
+    Case { text: "\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0000 \\u001f \\u007f\"", want: "\"\\\" \\\\ / \\b \\f \\n \\r \\t \\u0000 \\u001f \"" },
+    // the names of an object stay in their order
+    Case { text: "{\"\":1,\" a\":2,\"ä\\n\":3}", want: "{\"\":1,\" a\":2,\"ä\\n\":3}" },
+    Case { text: "{\"b\":1,\"a\":2,\"10\":3,\"9\":4,\"A\":5}", want: "{\"b\":1,\"a\":2,\"10\":3,\"9\":4,\"A\":5}" },
+    Case { text: "{\"a\":{\"a\":{\"a\":1}},\"b\":{\"a\":1}}", want: "{\"a\":{\"a\":{\"a\":1}},\"b\":{\"a\":1}}" },
+  ]);
+}
+
+//= wrong_texts() -> 0
+pub fn wrong_texts() usize {
+  ret first_wrong([
+    Case { text: "", want: "expected a value but found the end of the text at line 1, column 1" },
+    Case { text: " \n ", want: "expected a value but found the end of the text at line 2, column 2" },
+    Case { text: "txyz", want: "expected a value but found `t` at line 1, column 1" },
+    Case { text: "truex", want: "expected the end of the text but found `x` at line 1, column 5" },
+    Case { text: "Null", want: "expected a value but found `N` at line 1, column 1" },
+    Case { text: "NaN", want: "expected a value but found `N` at line 1, column 1" },
+    Case { text: "[1] [2]", want: "expected the end of the text but found a list at line 1, column 5" },
+    Case { text: "'a'", want: "expected a value but found `\\'` at line 1, column 1" },
+    Case { text: "﻿1", want: "expected a value but found `\\u{feff}` at line 1, column 1" },
+    Case { text: " 1", want: "expected a value but found `\\u{a0}` at line 1, column 1" },
+    // numbers
+    Case { text: "01", want: "wrong number `01` at line 1, column 1" },
+    Case { text: "-01", want: "wrong number `-01` at line 1, column 1" },
+    Case { text: "[1.]", want: "element `[0]`: wrong number `1.` at line 1, column 2" },
+    Case { text: "-", want: "wrong number `-` at line 1, column 1" },
+    Case { text: "1e", want: "wrong number `1e` at line 1, column 1" },
+    Case { text: "1.5e+", want: "wrong number `1.5e+` at line 1, column 1" },
+    Case { text: "1.e3", want: "wrong number `1.e3` at line 1, column 1" },
+    Case { text: ".5", want: "expected a value but found `.` at line 1, column 1" },
+    Case { text: "+1", want: "expected a value but found `+` at line 1, column 1" },
+    Case { text: "0x1F", want: "expected the end of the text but found `x` at line 1, column 2" },
+    Case { text: "1e400", want: "`1e400` does not fit in `f64` at line 1, column 1" },
+    Case { text: "[1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111]", want: "element `[0]`: `1111111111111111111111111111111111111111..` does not fit in `f64` at line 1, column 2" },
+    // lists and objects
+    Case { text: "[1,]", want: "element `[1]`: expected a value but found `]` at line 1, column 4" },
+    Case { text: "[,1]", want: "element `[0]`: expected a value but found `,` at line 1, column 2" },
+    Case { text: "[1 2]", want: "expected `,` or `]` but found a number at line 1, column 4" },
+    Case { text: "[1", want: "expected `,` or `]` but found the end of the text at line 1, column 3" },
+    Case { text: "[1}", want: "expected `,` or `]` but found `}` at line 1, column 3" },
+    Case { text: "{\"a\":1,}", want: "expected a name in `\"` but found `}` at line 1, column 8" },
+    Case { text: "{a:1}", want: "expected a name in `\"` but found `a` at line 1, column 2" },
+    Case { text: "{\"a\" 1}", want: "expected `:` but found a number at line 1, column 6" },
+    Case { text: "{\"a\":1 \"b\":2}", want: "expected `,` or `}` but found a text at line 1, column 8" },
+    Case { text: "{\"a\":[1,{\"b\":[true,nul]}]}", want: "field `a[1].b[1]`: expected a value but found `n` at line 1, column 20" },
+    Case { text: "[\n  \"ä\", /* no */ 1]", want: "element `[1]`: expected a value but found `/` at line 2, column 8" },
+    Case { text: "{\"a\":1,\"b\":2,\"a\":3}", want: "second `a` in one object at line 1, column 14" },
+    Case { text: "[{\"a\":1,\"\\u0061\":2}]", want: "element `[0]`: second `a` in one object at line 1, column 9" },
+    // text
+    Case { text: "\"abc", want: "text without an end at line 1, column 1" },
+    Case { text: "\"abc\\\"", want: "text without an end at line 1, column 1" },
+    Case { text: "\"a\nb\"", want: "control character in a text, where it is written `\\u000a`, at line 1, column 3" },
+    Case { text: "[\"\t\"]", want: "element `[0]`: control character in a text, where it is written `\\u0009`, at line 1, column 3" },
+    Case { text: "\"\\x41\"", want: "unknown escape in a text at line 1, column 2" },
+    Case { text: "\"\\U0041\"", want: "unknown escape in a text at line 1, column 2" },
+    Case { text: "\"\\", want: "unknown escape in a text at line 1, column 2" },
+    Case { text: "\"\\u12\"", want: "`\\u` without four hex digits at line 1, column 2" },
+    Case { text: "\"\\u+123\"", want: "`\\u` without four hex digits at line 1, column 2" },
+    Case { text: "\"\\u00ä\"", want: "`\\u` without four hex digits at line 1, column 2" },
+    Case { text: "\"\\ud83d\"", want: "half a character without its other half at line 1, column 2" },
+    Case { text: "\"\\ude00\"", want: "half a character without its other half at line 1, column 2" },
+    Case { text: "\"\\ud83d\\u0041\"", want: "half a character without its other half at line 1, column 2" },
+    Case { text: "\"\\ud83dx\\ude00\"", want: "half a character without its other half at line 1, column 2" },
+  ]);
+}
+
+// Each level takes some of the stack, and a text from outside may have any number of them.
+//= levels(127) -> true
+//= levels(128) -> true
+//= levels(129) -> false
+//= levels(50000) -> false
+pub fn levels(n: usize) bool {
+  let lists = JsonVal::from_json("[".repeat(n) + "]".repeat(n)).is_ok();
+  let objects = JsonVal::from_json("{\"a\":".repeat(n) + "1" + "}".repeat(n)).is_ok();
+  let left_out: Holder!str = Holder::from_json("{\"n\":1,\"x\":" + "[".repeat(n - 1) + "]".repeat(n - 1) + "}");
+  assert(lists == objects && objects == left_out.is_ok(), "the same limit everywhere");
+  ret lists;
+}
+struct Holder { n: u8 }
+
+//= floats(0) -> 0
+//= floats(1) -> trap
+//= floats(2) -> trap
+//= floats(3) -> trap
+pub fn floats(which: usize) usize {
+  let xs = [1.5, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0];
+  let written = JsonVal::List([JsonVal::Float(xs[which])]).to_json();
+  ret if written == "[1.5]" { 0 } else { 1 };
+}
+
+// A float comes back with the same bits, and as a float.
+//= same_bits(0x3fb999999999999an) -> true
+//= same_bits(0x8000000000000000n) -> true
+//= same_bits(0x0000000000000001n) -> true
+//= same_bits(0x7fefffffffffffffn) -> true
+//= same_bits(0x4340000000000001n) -> true
+//= same_bits(0x4000000000000000n) -> true
+//= same_bits(0x444b1ae4d6e2ef50n) -> true
+pub fn same_bits(bits: u64) bool {
+  let x = f64::from_bits(bits);
+  let back: f64 = f64::from_json(x.to_json()).unwrap();
+  let val = JsonVal::from_json(x.to_json()).unwrap();
+  ret back.to_bits() == bits && val.to_json() == x.to_json() && val == JsonVal::Float(x);
+}
+//= same_bits_f32(0x3dcccccd) -> true
+//= same_bits_f32(0x7f7fffff) -> true
+//= same_bits_f32(0x00000001) -> true
+//= same_bits_f32(0x80000000) -> true
+pub fn same_bits_f32(bits: u32) bool {
+  let back: f32 = f32::from_json(f32::from_bits(bits).to_json()).unwrap();
+  ret back.to_bits() == bits;
+}
+
+fn sample() JsonVal {
+  ret JsonVal::from_json("{\"name\":\"ann\",\"list\":[1,-2,2.5,\"x\",null],\"in\":{\"on\":true,\"big\":18446744073709551615}}").unwrap();
+}
+
+// Each way to look into a value gives `None` for another kind of value.
+//= taken_apart() -> 0
+pub fn taken_apart() usize {
+  let v = sample();
+  let list = v.get("list").unwrap();
+  let inner = v.get("in").unwrap();
+  let right = [
+    v.get("name").unwrap().as_str() == some("ann"), v.get("Name").is_none(), list.get("name").is_none(), v.at(0).is_none(),
+    list.at(0) == some(JsonVal::Int(1)), list.at(5).is_none(), v.len() == 3, list.len() == 5, list.at(3).unwrap().len() == 0,
+    list.at(0).unwrap().as_i64() == some(1), list.at(0).unwrap().as_u64() == some(1), list.at(0).unwrap().as_f64() == some(1.0),
+    list.at(1).unwrap().as_u64().is_none(), list.at(1).unwrap().as_i64() == some(-2),
+    list.at(2).unwrap().as_i64().is_none(), list.at(2).unwrap().as_f64() == some(2.5), list.at(3).unwrap().as_f64().is_none(),
+    list.at(4).unwrap().is_null(), !list.is_null(), list.at(4).unwrap().as_str().is_none(),
+    inner.get("on").unwrap().as_bool() == some(true), inner.get("big").unwrap().as_bool().is_none(),
+    inner.get("big").unwrap().as_u64() == some(18446744073709551615), inner.get("big").unwrap().as_i64().is_none(),
+    v.as_list().is_none(), list.as_list().unwrap().len == 5, list.as_object().is_none(),
+    v.as_object().unwrap()[1].name == "list", v.get("in").and_then(|x| x.get("on")).is_some(),
+  ];
+  for i in 0..right.len { if !right[i] { ret i + 1; } }
+  ret 0;
+}
+
+// `match` only looks at the value, so nothing in it is copied.
+fn total(v: JsonVal) f64 {
+  ret match v {
+    JsonVal::Int(n) => n as f64,
+    JsonVal::Float(x) => x,
+    JsonVal::List(xs) => { let mut sum = 0.0; for x in xs { sum += total(x); } sum },
+    JsonVal::Object(fs) => { let mut sum = 0.0; for f in fs { if f.name != "skip" { sum += total(f.value); } } sum },
+    _ => 0.0,
+  };
+}
+//= totals() -> 13.5
+pub fn totals() f64 {
+  ret total(JsonVal::from_json("{\"a\":[1,2,{\"b\":2.5}],\"skip\":100,\"c\":8,\"d\":\"9\"}").unwrap());
+}
+
+//= built() -> true
+pub fn built() bool {
+  let mut v = JsonVal::Object([JsonField { name: "a", value: JsonVal::Null }]);
+  let set = v.set("b", JsonVal::List([JsonVal::Bool(false), JsonVal::Str("q\"")])) && v.set("a", JsonVal::UInt(7));
+  let mut no = JsonVal::List([]);
+  ret set && !no.set("a", JsonVal::Null) && v.to_json() == "{\"a\":7,\"b\":[false,\"q\\\"\"]}" && no.to_json() == "[]";
+}

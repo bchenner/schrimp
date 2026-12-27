@@ -1,0 +1,35 @@
+mod json;
+// Reads texts with a NUL between them and tells what each of them is. scripts/fuzz-json.mjs compares that with what Node says.
+
+struct Inner { id: u64, on: bool }
+struct Rec {
+  name: str,
+  n: i64,
+  small: i8,
+  x: f64,
+  y: f32,
+  maybe: u32?,
+  words: Vec[str],
+  at: [f64; 3],
+  inner: Inner,
+  list: Vec[Inner?],
+  counts: DetMap[str, i32],
+  any: JsonVal,
+  ..rest
+}
+
+fn value(text: str) str { ret match JsonVal::from_json(text) { Ok(v) => "ok " + v.to_json(), Err(e) => "err " + e }; }
+fn record(text: str) str { ret match Rec::from_json(text) { Ok(r) => "ok " + r.to_json(), Err(e) => "err " + e }; }
+
+fn main(cap io: Io) void!str {
+  let all = io.read_all()?;
+  let texts: Vec[str] = all.split("\0").collect();
+  for text in texts { io.print((if text.starts_with("r") { record(text[1..]) } else { value(text[1..]) }) + "\0"); }
+  ret ok();
+}
+
+test says_what_it_is {
+  dst_input("v[1, 2.50]\0v[1\0r{}");
+  assert(main(dst_io()).is_ok());
+  assert(dst_output() == "ok [1,2.5]\0err expected `,` or `]` but found the end of the text at line 1, column 3\0err field `name`: missing in the object at line 1, column 1\0");
+}
