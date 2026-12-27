@@ -1574,10 +1574,20 @@ impl RustGen {
                 let mut_kw = if *is_mut { "mut " } else { "" };
                 let rank = ty.as_ref().and_then(vec_rank_of_type).or_else(|| self.infer_vec_rank(value));
                 let has_len = self.expr_or_ty_has_len_field(ty.as_ref(), value);
-                let ty_str = ty
-                    .as_ref()
-                    .map(|t| format!(": {}", rust_type(t, ParamMode::Move)))
-                    .unwrap_or_default();
+                let is_let_else_ref = match &value.kind {
+                    ExprKind::Match { arms, .. } => matches!(
+                        &arms[..],
+                        [first, second] if second.form == ArmForm::LetElse && self.facts.is_ref_arm(&self.current_fn_name, first.span)
+                    ),
+                    _ => false,
+                };
+                let ty_str = if is_let_else_ref {
+                    String::new()
+                } else {
+                    ty.as_ref()
+                        .map(|t| format!(": {}", rust_type(t, ParamMode::Move)))
+                        .unwrap_or_default()
+                };
                 let from = if let ExprKind::Ident(n) = &value.kind { n.as_str() } else { "" };
                 // `let mut a = xs;` of a `mut` slice takes it over; any other name for it only reads.
                 let takes_over = *is_mut && ty.is_none() && self.names.mut_params.contains(from) && self.names.slice_params.contains(from);
@@ -1605,7 +1615,7 @@ impl RustGen {
                     _ => false,
                 };
                 self.names.hide(name);
-                if same_ref || is_item {
+                if same_ref || is_item || is_let_else_ref {
                     self.names.refs.insert(name.clone());
                 }
                 if takes_over {
@@ -1614,7 +1624,7 @@ impl RustGen {
                 if is_slice {
                     self.names.slice_params.insert(name.clone());
                 }
-                if is_part || (is_item && matches!(self.ty(value), Ty::Vec(_) | Ty::Array(..))) || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
+                if is_part || ((is_item || is_let_else_ref) && matches!(self.ty(value), Ty::Vec(_) | Ty::Array(..))) || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
                     self.names.arrays.insert(name.clone());
                 }
                 if let Some(rank) = rank {
@@ -4127,5 +4137,20 @@ mod tests {
             }",
         );
         assert!(code.contains("__smp_contains_str") && code.contains("__smp_insert_mut") && code.contains("__smp_at_mut_str"), "{code}");
+    }
+
+    #[test]
+    fn let_else_borrows_in_place() {
+        let code = release_code(
+            "struct Boxed { name: str?, items: Vec[u32]? }
+            pub fn f(b: Boxed) usize {
+                let Some(s) = b.name else { ret 0; };
+                let Some(xs) = b.items else { ret s.len; };
+                ret s.len + xs.len;
+            }",
+        );
+        assert!(code.contains("Some(ref s)"), "{code}");
+        assert!(code.contains("Some(ref xs)"), "{code}");
+        assert!(!code.contains(": Vec<u32> = match"), "ref let-else must not annotate owned Vec: {code}");
     }
 }

@@ -647,12 +647,22 @@ impl<'a> Body<'a> {
     }
 
     fn statements(&mut self, b: &Block) -> Vec<Src> {
+        self.statements_from(b, 0)
+    }
+
+    fn statements_from(&mut self, b: &Block, start: usize) -> Vec<Src> {
         let mut srcs = Vec::new();
-        for (i, st) in b.stmts.iter().enumerate() {
+        for i in start..b.stmts.len() {
+            let st = &b.stmts[i];
             match st {
                 // Rust reads an `if` at the end of a block as its value.
                 Stmt::If { cond, then_blk, else_blk: Some(e), .. } if b.tail.is_none() && i + 1 == b.stmts.len() => {
                     srcs = self.if_value(cond, then_blk, e);
+                }
+                Stmt::Let { is_ghost: false, value: Expr { kind: ExprKind::Match { scrutinee, arms }, span }, .. }
+                    if matches!(&arms[..], [_, second] if second.form == ArmForm::LetElse) =>
+                {
+                    return self.let_else_rest(scrutinee, &arms[0], &arms[1], *span, b, i + 1);
                 }
                 _ => {
                     self.stmt(st);
@@ -664,6 +674,59 @@ impl<'a> Body<'a> {
             srcs = self.value(t, "it is the value of the block");
         }
         srcs
+    }
+
+    /// `let Some(x) = expr else { .. };` followed by the rest of its block: looks at `x` in its place
+    /// when the statements after it only read `x`, and takes it when they take it out of an owned value.
+    fn let_else_rest(&mut self, scrutinee: &Expr, first: &MatchArm, other: &MatchArm, span: Span, b: &Block, next: usize) -> Vec<Src> {
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. });
+        let (on, extra) = if is_place {
+            match self.place_info(scrutinee, false) {
+                Some(info) => {
+                    for kt in info.key_temps {
+                        self.act(Act::Use(kt));
+                    }
+                    (info.place, info.default_temps)
+                }
+                None => {
+                    let t = self.temp(Vec::new(), scrutinee.span);
+                    (Place { local: t, path: Vec::new() }, Vec::new())
+                }
+            }
+        } else {
+            let srcs = self.value(scrutinee, "");
+            (Place { local: self.temp(srcs, scrutinee.span), path: Vec::new() }, Vec::new())
+        };
+        let is_place = is_place && self.locals[on.local].origin != Origin::Temp;
+        self.act(Act::Read(on.clone(), scrutinee.span));
+        let from = self.at;
+        let out = self.local("", Holder::Own, Origin::Temp, false, span);
+
+        self.after(from);
+        let (else_srcs, _) = self.arm(other, &on, &extra, false);
+        self.act(Act::Hold { local: out, srcs: else_srcs, add: false });
+        let else_end = self.at;
+
+        let key = (first.span.start, first.span.end);
+        loop {
+            let undo = self.snapshot();
+            self.after(from);
+            let look = if is_place && !self.value_arms.contains(&key) { Look::InArm } else { Look::No };
+            let bound = self.arm_name(first, &on, &extra, look);
+            self.end_statement();
+            let rest_srcs = self.statements_from(b, next);
+            if bound.is_some_and(|id| self.taken.contains(&id)) {
+                self.undo(undo);
+                self.value_arms.insert(key);
+                continue;
+            }
+            self.act(Act::Hold { local: out, srcs: rest_srcs, add: false });
+            break;
+        }
+        let then_end = self.at;
+        self.join(&[else_end, then_end]);
+        self.temps.push(out);
+        vec![Src::Of(out)]
     }
 
     /// The variables of a block die, its value stays.
@@ -1471,6 +1534,7 @@ impl<'a> Body<'a> {
                 places.into_iter().for_each(|p| self.act(Act::Read(p, a.span)));
                 let holder = if matches!(ty, Ty::Slice(_)) { Holder::Ref } else { Holder::Own };
                 let id = self.local(name, holder, Origin::Pattern, false, a.span);
+                self.locals[id].is_slice = matches!(ty, Ty::Slice(_));
                 let mut srcs = vec![Src::Of(on.local)];
                 srcs.extend(extra.iter().map(|t| Src::Of(*t)));
                 self.act(Act::Hold { local: id, srcs, add: false });
@@ -1535,6 +1599,10 @@ impl<'a> Body<'a> {
             temps: self.temps.clone(),
             diags: self.diags.len(),
             reported: self.reported.clone(),
+            ref_arms: self.ref_arms.clone(),
+            lent_items: self.lent_items.clone(),
+            taking: self.taking.clone(),
+            copied: self.copied.clone(),
         }
     }
 
@@ -1550,6 +1618,10 @@ impl<'a> Body<'a> {
         self.temps = s.temps;
         self.diags.truncate(s.diags);
         self.reported = s.reported;
+        self.ref_arms = s.ref_arms;
+        self.lent_items = s.lent_items;
+        self.taking = s.taking;
+        self.copied = s.copied;
     }
 
     // --- calls ---
@@ -2224,6 +2296,10 @@ struct Snapshot {
     temps: Vec<LocalId>,
     diags: usize,
     reported: HashSet<(String, usize)>,
+    ref_arms: HashSet<ArmSpan>,
+    lent_items: HashSet<ArmSpan>,
+    taking: HashSet<ArmSpan>,
+    copied: HashSet<ArmSpan>,
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -103,3 +103,61 @@ pub fn takes_in_each_pass(k: i32) usize {
   let args: Vec[str] = if k == 0 { ["xa", "y1", "xbc", "d"] } else if k == 1 { ["yab"] } else { ["a", "b"] };
   ret last_with(args).len;
 }
+
+// `let .. else` borrows in place when the value is only read afterwards, like `if let`.
+struct Package { name: str?, deps: DetMap[str, str]?, tags: Vec[str]? }
+
+fn borrowed_field_len(p: Package) usize {
+  let Some(name) = p.name else { ret 0; };
+  let Some(deps) = p.deps else { ret name.len; };
+  let Some(tags) = p.tags else { ret name.len + deps.len; };
+  let mut total = name.len + tags.len;
+  for k, v in deps { total += k.len + v.len; }
+  ret total;
+}
+
+//= let_else_borrows_field() -> 12
+pub fn let_else_borrows_field() usize {
+  let mut deps: DetMap[str, str] = DetMap::new();
+  deps["ab"] = "cde";
+  let p = Package { name: some("hi"), deps: some(deps), tags: some(["x", "y", "z"]) };
+  // `p` is borrowed by `borrowed_field_len`, and still usable afterwards.
+  let a = borrowed_field_len(p);
+  let Some(n) = p.name else { ret 0; };
+  ret a + n.len;
+}
+
+//= let_else_in_loop() -> 7
+pub fn let_else_in_loop() usize {
+  let ps: Vec[Package] = [
+    Package { name: some("one"), deps: None, tags: some(["a", "b"]) },
+    Package { name: None, deps: None, tags: None },
+    Package { name: some("four"), deps: None, tags: None },
+  ];
+  let mut total: usize = 0;
+  for p in ps {
+    let Some(name) = p.name else { cont; };
+    total += name.len;
+  }
+  ret total;
+}
+
+//= let_else_owned_and_borrowed() -> 11
+pub fn let_else_owned_and_borrowed() usize {
+  let o: str? = some("hello");
+  let Some(s) = o else { ret 0; };
+  // `s` is only read, so `o` is still alive.
+  let n = s.len + (if o.is_some() { 1 } else { 0 });
+  // Now take `s2` out of `o` by moving it.
+  let Some(s2) = o else { ret 0; };
+  let owned: Vec[str] = [s2];
+  ret n + owned[0].len;
+}
+
+//= let_else_from_map() -> 5
+pub fn let_else_from_map() usize {
+  let mut m: DetMap[str, str?] = DetMap::new();
+  m["a"] = some("world");
+  let Some(s) = m["a"] else { ret 0; };
+  ret s.len;
+}
