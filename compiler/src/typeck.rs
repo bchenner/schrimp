@@ -2666,6 +2666,7 @@ impl<'w> Checker<'w> {
         let is_float = |t: &Ty| matches!(t, Ty::Float(_) | Ty::AnyFloat);
         let lane = [&a, &b].iter().find_map(|t| self.operators(t)).map_or("", |o| o.lane);
         let has_number = is_number(&a) || is_number(&b);
+        let compares = |sign: &str| matches!(sign, "==" | "!=" | "<" | "<=" | ">" | ">=");
         let label = match (l.0, r.0) {
             _ if sign.ends_with('=') && !lane.is_empty() && is_number(&a) => "the result is a vector: give it a name of its own".to_string(),
             _ if lane.starts_with('f') && has_number && ![&a, &b].contains(&&Ty::AnyInt) && "+-*/".contains(&sign[..1]) => {
@@ -2674,16 +2675,19 @@ impl<'w> Checker<'w> {
             _ if lane.starts_with(['i', 'u']) && "+-*".contains(&sign[..1]) => {
                 "integer lanes wrap around in silence, so these are methods: `a.add(b)`, `a.sub(b)`, `a.mul(b)`".to_string()
             }
-            _ if matches!(sign, "==" | "!=" | "<" | "<=" | ">" | ">=") && [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
+            _ if compares(sign) && [&a, &b].iter().any(|t| matches!(t, Ty::Named(n, _) if simd_type(n).is_some())) => {
                 "lanes are compared with methods that give a mask: `a.lt(b)`, `a.eq(b)`".to_string()
             }
             _ if sign.starts_with("<<") || sign.starts_with(">>") => {
                 "a shift works on an integer by any integer, and on `I32x4`, `U32x4` and `I16x8` by a `u32`; the bits of a float are `x.to_bits()`".to_string()
             }
-            // `n & 1 == 0`: as in C, and unlike Rust.
-            (_, Expr { kind: ExprKind::Binary(op, ..), .. }) if matches!(sign, "&" | "|" | "^") && b == Ty::Bool && matches!(a, Ty::Int(_) | Ty::AnyInt) => {
-                format!("`{0}` comes before `{1}` here: write `(a {1} b) {0} c`", op.as_str(), sign)
-            }
+            // `a < b < c`, and `a < b & c < d`, where `b & c` is one side.
+            (Expr { kind: ExprKind::Binary(first, _, middle), .. }, _) if a == Ty::Bool && compares(sign) && compares(first.as_str()) => match middle.kind {
+                ExprKind::Binary(of @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor), ..) => {
+                    format!("`{0}` goes before `{1}`: write `(a {1} b) {0} (c {2} d)`", of.as_str(), first.as_str(), sign)
+                }
+                _ => format!("two comparisons are `a {} b && b {} c`", first.as_str(), sign),
+            },
             (_, e) | (e, _) if int_literal(e) && (is_float(&a) || is_float(&b) || lane.starts_with('f')) => "write the number with a decimal point: `2.0`".to_string(),
             _ if self.is_param(&a) || self.is_param(&b) => {
                 let t = if self.is_param(&a) { &a } else { &b };

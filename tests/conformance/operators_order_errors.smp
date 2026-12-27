@@ -1,0 +1,7 @@
+mod operators_order_errors;
+// `&`, `^` and `|` go before comparisons, and a comparison has two sides.
+
+pub fn two_pairs(a: u32, b: u32) bool { ret a < 3 & b < 4; } //! TYP002 `&` goes before `<`: write `(a < b) & (c < d)`
+pub fn either(a: u32, b: u32) bool { ret a == 3 | b != 4; } //! TYP002 `|` goes before `==`: write `(a == b) | (c != d)`
+pub fn between(a: u32) bool { ret 1 < a <= 4; } //! TYP002 two comparisons are `a < b && b <= c`
+pub fn all_the_same(a: u32) bool { ret 1 == a == 4; } //! TYP002 two comparisons are `a == b && b == c`

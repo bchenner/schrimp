@@ -104,3 +104,6 @@ pub fn same_as_run_time(x: u32, k: u32) bool {
 }
 //= without_brackets(2882400018, [5, 6, 7]) -> 501
 pub fn without_brackets(p: u32, t: []u32) u32 { ret (p >> 8 & 255 | 1 << 8) + t[(p >> 4 & 1) as usize] + (p & 255 >> 7); }
+//= before_comparing(6) -> 9
+//= before_comparing(3) -> 14
+pub fn before_comparing(n: u32) u32 { let mut r: u32 = 0; if n & 1 == 0 { r += 1; } if 1 == n & 1 { r += 2; } if n | 1 != 7 { r += 4; } if n ^ 2 < 5 && n >> 1 & 1 == 1 { r += 8; } ret r; }

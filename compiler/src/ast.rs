@@ -478,16 +478,17 @@ pub enum BinOp {
 }
 
 impl BinOp {
-    /// How tightly it binds, the tightest most. Equal ones go from left to right.
+    /// How tightly it binds, the tightest most. Equal ones go from left to right. As in Rust, Python and Go, `&`, `^` and
+    /// `|` go before comparisons, so `n & 1 == 0` asks for the last bit.
     pub fn binds(self) -> u8 {
         match self {
             BinOp::Or => 1,
             BinOp::And => 3,
-            BinOp::BitOr => 5,
-            BinOp::BitXor => 7,
-            BinOp::BitAnd => 9,
-            BinOp::Eq | BinOp::Ne => 11,
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 13,
+            BinOp::Eq | BinOp::Ne => 5,
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 7,
+            BinOp::BitOr => 9,
+            BinOp::BitXor => 11,
+            BinOp::BitAnd => 13,
             BinOp::Shl | BinOp::Shr => 15,
             BinOp::Add | BinOp::Sub => 17,
             BinOp::Mul | BinOp::Div | BinOp::Mod => 19,
