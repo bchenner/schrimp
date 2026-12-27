@@ -455,8 +455,8 @@ impl Env { pub fn var(&self, name: &str) -> Option<String> { if __smp_in_test() 
 
 // Other programs. In a test none is started: the test says what they answer.
 #[derive(Clone, Copy, Debug)] pub struct Exec;
-#[derive(Clone, Debug, PartialEq)] pub struct Command { pub program: String, pub args: Vec<String>, pub folder: String, pub env: Vec<String>, pub input: Vec<u8>, pub shown: bool }
-impl Command { pub fn new(program: String, args: Vec<String>) -> Self { Command { program, args, folder: String::new(), env: Vec::new(), input: Vec::new(), shown: false } } }
+#[derive(Clone, Debug, PartialEq)] pub struct Command { pub program: String, pub args: Vec<String>, pub folder: String, pub env: Vec<String>, pub input: Vec<u8>, pub shown: bool, pub seconds: u32 }
+impl Command { pub fn new(program: String, args: Vec<String>) -> Self { Command { program, args, folder: String::new(), env: Vec::new(), input: Vec::new(), shown: false, seconds: 0 } } }
 #[derive(Clone, Debug, PartialEq)] pub struct ExecOutcome { pub code: i32, pub out: Vec<u8>, pub err: String }
 impl ExecOutcome { pub fn new(code: i32, out: String, err: String) -> Self { ExecOutcome { code, out: out.into_bytes(), err } } }
 impl ExecOutcome { pub fn text(&self) -> Result<String, String> { String::from_utf8(self.out.clone()).map_err(|_| "the output is not a text in UTF-8".to_string()) } }
@@ -495,14 +495,43 @@ fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
         std::io::ErrorKind::PermissionDenied => format!("no permission: {}", c.program),
         _ => format!("{}: {}", e, c.program),
     };
+    let until = std::time::Instant::now().checked_add(std::time::Duration::from_secs(c.seconds as u64)).filter(|_| c.seconds > 0);
+    let late = || format!("no end after {} seconds: {}", c.seconds, c.program);
     let mut child = p.spawn().map_err(failed)?;
-    let to = child.stdin.take();
-    let done = std::thread::scope(|s| {
+    if let Some(mut to) = child.stdin.take() {
         // A program may print before it has read everything, or end without reading.
-        s.spawn(move || if let Some(mut to) = to { drop(std::io::Write::write_all(&mut to, &c.input)) });
-        child.wait_with_output()
-    }).map_err(failed)?;
-    Ok(ExecOutcome { code: __smp_exit_code(done.status), out: done.stdout, err: String::from_utf8_lossy(&done.stderr).into_owned() })
+        let input = c.input.clone();
+        std::thread::spawn(move || drop(std::io::Write::write_all(&mut to, &input)));
+    }
+    let (out, err) = (__smp_reads(child.stdout.take()), __smp_reads(child.stderr.take()));
+    let mut pause = std::time::Duration::from_millis(1);
+    let status = loop {
+        let Some(until) = until else { break child.wait().map_err(failed)? };
+        if let Some(s) = child.try_wait().map_err(failed)? { break s; }
+        if std::time::Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(late());
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_millis(20));
+    };
+    // What it has started itself may still write.
+    let read = |from: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| match until {
+        None => from.recv().map_err(|_| late()),
+        Some(u) => from.recv_timeout(u.saturating_duration_since(std::time::Instant::now()).max(std::time::Duration::from_millis(100))).map_err(|_| late()),
+    };
+    let (out, err) = (read(out)?.map_err(failed)?, read(err)?.map_err(failed)?);
+    Ok(ExecOutcome { code: __smp_exit_code(status), out, err: String::from_utf8_lossy(&err).into_owned() })
+}
+fn __smp_reads<R: std::io::Read + Send + 'static>(from: Option<R>) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (to, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let done = from.map_or(Ok(0), |mut f| std::io::Read::read_to_end(&mut f, &mut all));
+        let _ = to.send(done.map(|_| all));
+    });
+    got
 }
 fn __smp_exit_code(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)] if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&s) { return 128 + signal; }

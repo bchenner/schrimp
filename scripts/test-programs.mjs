@@ -224,11 +224,20 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       const there = path.join(tmp, 'a folder');
       fs.mkdirSync(there, { recursive: true });
       const where = 'console.log(require("path").basename(process.cwd()), process.env.SMP_TEST_X, process.env.SMP_TEST_Y)';
-      const inside = (...args) => spawnSync(start, ['in', ...args, node, '-e', where], { ...LIMIT, env: { ...process.env, SMP_TEST_X: 'x', SMP_TEST_Y: 'y' } });
+      const inside = (...args) => spawnSync(start, ['in', ...args, '30', node, '-e', where], { ...LIMIT, env: { ...process.env, SMP_TEST_X: 'x', SMP_TEST_Y: 'y' } });
       assert.equal(inside(there, 'SMP_TEST_Y=a=b ä', 'kept').stdout, '0[a folder x a=b ä\n]\n');
       assert.equal(inside(there, 'SMP_TEST_Y=', 'shown').stdout, 'a folder x \n0[]\n');
       assert.equal(inside(`${there}/none`, 'A=', 'kept').stderr, `error: no such folder: ${there}/none\n`);
       assert.equal(inside(there, 'KEY', 'kept').stderr, 'error: a variable is `NAME=value`: KEY\n');
+      // One that does not end, and one that ends while something it has started still holds its output.
+      const slow = 'setTimeout(() => {}, 8000)';
+      const leaves = `require("child_process").spawn(process.execPath, ["-e", "${slow}"], { stdio: "inherit", detached: true }).unref()`;
+      for (const code of [slow, leaves]) {
+        const since = Date.now();
+        const r = run(start, ['in', '.', 'A=', 'kept', '1', node, '-e', code]);
+        assert.deepEqual([r.code, r.err], [1, `error: no end after 1 seconds: ${node}\n`]);
+        assert.ok(Date.now() - since < 5000, `${Date.now() - since} ms`);
+      }
       for (const how of ['run', 'show']) assert.equal(run(start, [how, 'no-such-program-here']).err, 'error: no such program: no-such-program-here\n');
       if (process.platform !== 'win32') {
         assert.equal(run(start, js('run', 'process.kill(process.pid, "SIGKILL")')).err, `error: ${node} ended with 137\n`);
@@ -243,7 +252,7 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       const nowhere = path.join(tmp, 'none');
       const said = windows ? 'it got "a&b"\r\n' : 'it got a&b\n';
       for (const r of [from('', tmp), from('./', nowhere), from('none/../', nowhere), from(`${tmp}/`, nowhere)]) assert.deepEqual([r.stdout, r.stderr], [said, '']);
-      const elsewhere = spawnSync(start, ['in', there, 'A=', 'kept', `./${path.basename(tool)}`, 'x'], { ...LIMIT, cwd: tmp });
+      const elsewhere = spawnSync(start, ['in', there, 'A=', 'kept', '0', `./${path.basename(tool)}`, 'x'], { ...LIMIT, cwd: tmp });
       assert.equal(elsewhere.stdout, `0[it got x${windows ? '\r' : ''}\n]\n`, elsewhere.stderr);
       assert.equal(from('', nowhere).stderr, `error: no such program: ${path.basename(tool)}\n`);
       // Nothing of the words is a command for a shell.

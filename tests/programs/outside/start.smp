@@ -20,12 +20,13 @@ fn main(cap io: Io, cap exec: Exec) void!str {
       for b in o.out { sum += b as u64; }
       io.println("out " + o.text().unwrap_or("no text") + "\nsum " + sum.to_string() + "\nerr " + o.err);
     }
-    // `start in <folder> <variable> <shown> <program> [..]`
+    // `start in <folder> <variable> <shown> <seconds> <program> [..]`
     "in" => {
-      let mut c = Command::new(copy(args[4]), args[5..].to_vec());
+      let mut c = Command::new(copy(args[5]), args[6..].to_vec());
       c.folder = copy(args[1]);
       c.env.push(copy(args[2]));
       c.shown = args[3] == "shown";
+      c.seconds = args[4].parse().ok_or("a number")?;
       let o = exec.outcome(c)?;
       io.println(o.code.to_string() + "[" + o.text()? + "]");
     }
