@@ -437,6 +437,11 @@ fn fold_expr(expr: &mut Expr, ctx: &mut EvalCtx<'_>, fuel_budget: u64) {
             fold_expr(l, ctx, fuel_budget);
             fold_expr(r, ctx, fuel_budget);
         }
+        ExprKind::IndexOr { base, key, default } => {
+            fold_expr(base, ctx, fuel_budget);
+            fold_expr(key, ctx, fuel_budget);
+            fold_expr(default, ctx, fuel_budget);
+        }
         ExprKind::SliceIndex { base, args } => {
             fold_expr(base, ctx, fuel_budget);
             for a in args {
@@ -585,6 +590,7 @@ impl<'a> EvalCtx<'a> {
             }
             ExprKind::Path(segs) => number_constant(segs).is_some(),
             ExprKind::Unary(_, x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) | ExprKind::Repeat(x, _) => self.has_value(x),
+            ExprKind::IndexOr { .. } => false,
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => self.has_value(l) && self.has_value(r),
             ExprKind::ArrayLit(es) => es.iter().all(|x| self.has_value(x)),
             // Rust has no text of its own in a constant, so a part of one must be worked out here.

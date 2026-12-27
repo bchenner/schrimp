@@ -66,7 +66,7 @@ pub fn vector_number(v: Vec3) u32 { ret v as u32; } //! TYP002 convert the parts
 pub fn vector_part(v: Vec3) f32 { ret v[0]; } //! TYP002 its parts are `v.x`, `v.y` and so on
 pub fn lanes_number(v: F32x4) u32 { ret v as u32; } //! TYP002 one lane: `v.lane(0)`
 pub fn lane_part(v: F32x4) f32 { ret v[0]; } //! TYP002 write `v.lane(i)`
-pub fn map_part(m: DetMap[str, i32]) i32 { ret m["a"]; } //! TYP002 write `m.get(k)`
+pub fn list_default(xs: []i32) i32 { ret xs[0, default: 1]; } //! TYP002 only `DetMap` and `FastDetMap` take `m[k, default: v]`
 pub fn half_float(x: F16) f32 { ret x as f32; } //! TYP002 use `x.to_f32()`
 pub fn method_of_struct(p: P) u32 { ret p.len(); } //! NAM003 `len` is a field
 pub fn text_as_type(s: str) str { ret str::from("a"); } //! NAM002 written with `String`

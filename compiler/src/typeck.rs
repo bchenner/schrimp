@@ -218,6 +218,8 @@ pub struct TypeInfo {
     pub as_slices: HashMap<String, HashSet<(usize, usize)>>,
     /// The functions, tests and constants with a report in `diags`, by the same names.
     pub with_errors: HashSet<String>,
+    /// Per function: spans of `m[k]` whose key type implements `Debug` (so missing key traps show the key).
+    pub showable_keys: HashMap<String, HashSet<(usize, usize)>>,
     /// The structs with `to_json` and `from_json`.
     pub json: HashSet<String>,
 }
@@ -642,6 +644,14 @@ pub fn check_types(prog: &Program) -> TypeInfo {
             }
             info.bindings.insert(name.clone(), std::mem::take(&mut c.bindings).into_iter().map(|(s, t)| ((s.start, s.end), c.deep(&t))).collect());
             info.as_slices.insert(name.clone(), std::mem::take(&mut c.as_slices));
+            let showable = std::mem::take(&mut c.show_keys)
+                .into_iter()
+                .filter_map(|(s, t)| {
+                    let t = c.deep(&t);
+                    (is_known(&t) && c.lacks(&t, Can::Show).is_none()).then_some((s.start, s.end))
+                })
+                .collect();
+            info.showable_keys.insert(name.clone(), showable);
             info.types.insert(name, types);
         }
         c.diags.sort_by_key(|d| d.span.start);
@@ -693,6 +703,8 @@ enum Site<'a> {
     Field(&'a str),
     /// The value of a closure that this method takes.
     Gives(&'a str),
+    Key,
+    Default,
 }
 
 impl Site<'_> {
@@ -711,6 +723,8 @@ impl Site<'_> {
             Site::Closure(f, i) => format!("argument {} of the closure `{}`: another call or its body fixes this type", i + 1, f),
             Site::Field(n) => format!("field `{}` has this type", n),
             Site::Gives(f) => format!("the closure of `{}` must give this type", f),
+            Site::Key => "the key of the map has this type".to_string(),
+            Site::Default => "the default value for the map has this type".to_string(),
         }
     }
 }
@@ -794,6 +808,8 @@ struct Checker<'w> {
     selects: Vec<(Span, String, Ty)>,
     /// `x << 3`: the place and value of the amount, and the type of `x`.
     shifts: Vec<(Span, i128, Ty)>,
+    /// `m[k]`: the place and key type, to check whether missing-key traps can show the key.
+    show_keys: Vec<(Span, Ty)>,
     matches: Vec<Match>,
     tps: Vec<String>,
     /// What the bounds in `tps` give.
@@ -842,6 +858,7 @@ impl<'w> Checker<'w> {
             later: Vec::new(),
             selects: Vec::new(),
             shifts: Vec::new(),
+            show_keys: Vec::new(),
             matches: Vec::new(),
             tps: Vec::new(),
             bounds: Vec::new(),
@@ -1585,6 +1602,11 @@ impl<'w> Checker<'w> {
                 self.proof(l);
                 self.proof(r);
             }
+            ExprKind::IndexOr { base, key, default } => {
+                self.proof(base);
+                self.proof(key);
+                self.proof(default);
+            }
             ExprKind::Call { callee, args } => {
                 if !matches!(callee.kind, ExprKind::Ident(_)) {
                     self.proof(callee);
@@ -2233,6 +2255,7 @@ impl<'w> Checker<'w> {
                     None => self.element(base, idx, e.span),
                 }
             }
+            ExprKind::IndexOr { base, key, default } => self.map_default(base, key, default, e.span),
             ExprKind::SliceIndex { base, args } => self.slice(base, args, e.span),
             ExprKind::StructLit { name, fields, rest } => self.struct_lit(name, fields, rest.as_deref(), e.span, &[]),
             ExprKind::ArrayLit(es) => {
@@ -3532,7 +3555,7 @@ impl<'w> Checker<'w> {
                 ExprKind::Index(base, _) if matches!(base.kind, ExprKind::SliceIndex { .. }) => {
                     return self.report(NOT_A_PLACE, "this changes an element of a part of a list".to_string(), at.span, "index the list itself: `xs[a + i]` for `xs[a..b][i]`");
                 }
-                ExprKind::Index(base, _) | ExprKind::SliceIndex { base, .. } => base,
+                ExprKind::Index(base, _) | ExprKind::IndexOr { base, .. } | ExprKind::SliceIndex { base, .. } => base,
                 _ if assigned => {
                     return self.report(NOT_A_PLACE, "only a variable, or a part of one, can be assigned".to_string(), at.span, "this is a value without a name: `let mut v = ..;` gives it one");
                 }
@@ -3548,6 +3571,11 @@ impl<'w> Checker<'w> {
 
     fn element(&mut self, base: &Expr, idx: &Expr, span: Span) -> Ty {
         let t = self.infer(base);
+        if let Some((key_ty, val_ty)) = self.map_parts(&t) {
+            self.check(idx, &key_ty, Site::Key);
+            self.show_keys.push((span, key_ty));
+            return val_ty;
+        }
         self.index_value(idx, "usize");
         match self.seen(&t) {
             Ty::Array(of, n) => {
@@ -3566,16 +3594,32 @@ impl<'w> Checker<'w> {
                 let label = match &t {
                     Ty::Named(n, _) if simd_type(n).is_some() => "write `v.lane(i)`",
                     Ty::Named(n, _) if n.starts_with("Vec") => "its parts are `v.x`, `v.y` and so on",
-                    Ty::Named(n, _) if n.ends_with("Map") => "write `m.get(k)`",
                     Ty::Named(n, _) if n == "StridedView2" => "write `v[i, j]`",
                     Ty::Str => "`s.as_bytes()[i]` is one byte of a text",
-                    _ => "only a slice or a `Vec` has elements",
+                    _ => "only a slice, a `Vec`, an array or a map has elements",
                 };
                 self.report(BAD_OPERAND, msg, span, label);
                 Ty::Unknown
             }
             _ => Ty::Unknown,
         }
+    }
+
+    fn map_default(&mut self, base: &Expr, key: &Expr, default: &Expr, span: Span) -> Ty {
+        let t = self.infer(base);
+        if let Some((key_ty, val_ty)) = self.map_parts(&t) {
+            self.check(key, &key_ty, Site::Key);
+            self.check(default, &val_ty, Site::Default);
+            return val_ty;
+        }
+        self.infer(key);
+        self.infer(default);
+        let seen = self.seen(&t);
+        if !matches!(seen, Ty::Unknown | Ty::Var(_)) {
+            let msg = format!("cannot use `default:` with `{}`", self.deep(&seen));
+            self.report(BAD_OPERAND, msg, span, "only `DetMap` and `FastDetMap` take `m[k, default: v]`");
+        }
+        Ty::Unknown
     }
 
     /// Codegen casts an index, so any number works, except a literal that does not fit.

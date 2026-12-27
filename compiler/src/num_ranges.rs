@@ -655,6 +655,7 @@ impl NumEnv {
                 _ => Ty::Unknown,
             },
             ExprKind::Path(_)
+            | ExprKind::IndexOr { .. }
             | ExprKind::SliceIndex { .. }
             | ExprKind::ArrayLit(_)
             | ExprKind::Repeat(..)

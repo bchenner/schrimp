@@ -1659,7 +1659,18 @@ impl Parser {
             if self.eat(&TokenKind::LBracket) {
                 let mut slice_args = Vec::new();
                 let mut is_multi_or_range = false;
+                let mut map_default = None;
                 while !self.at(&TokenKind::RBracket) && !self.at(&TokenKind::Eof) {
+                    if slice_args.len() == 1
+                        && matches!(slice_args[0], SliceArg::Index(_))
+                        && matches!(&self.peek().kind, TokenKind::Ident(s) if s == "default")
+                        && self.peek_at(1).kind == TokenKind::Colon
+                    {
+                        self.advance();
+                        self.advance();
+                        map_default = Some(self.parse_expr(true));
+                        break;
+                    }
                     let arg = self.parse_slice_arg();
                     if matches!(arg, SliceArg::Range { .. }) {
                         is_multi_or_range = true;
@@ -1673,6 +1684,19 @@ impl Parser {
                 }
                 let end = self.expect(&TokenKind::RBracket, "`]`");
                 let span = lhs.span.merge(end);
+                if let Some(default) = map_default {
+                    if let SliceArg::Index(key) = slice_args.remove(0) {
+                        lhs = Expr {
+                            kind: ExprKind::IndexOr {
+                                base: Box::new(lhs),
+                                key: Box::new(key),
+                                default: Box::new(default),
+                            },
+                            span,
+                        };
+                        continue;
+                    }
+                }
                 if !is_multi_or_range && slice_args.len() == 1 {
                     if let SliceArg::Index(idx) = slice_args.remove(0) {
                         lhs = Expr {

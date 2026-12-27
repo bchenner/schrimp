@@ -1,0 +1,28 @@
+mod map_entries_errors;
+// Every line with a mistake ends with the error it must produce.
+
+struct Pair { a: Vec[u32], b: u32 }
+fn use_both(mut a: Vec[u32], b: Vec[u32]) usize { a.push(1); ret b.len; }
+fn bump_vec(mut xs: Vec[u32]) { xs.push(1); }
+
+pub fn wrong_key(m: DetMap[str, u32]) u32 { ret m[5]; } //! TYP001 the key of the map has this type
+pub fn wrong_default(m: DetMap[str, u32]) u32 { ret m["a", default: "no"]; } //! TYP001 the default value for the map has this type
+pub fn default_on_vec(xs: Vec[u32]) u32 { ret xs[0, default: 1]; } //! TYP002 only `DetMap` and `FastDetMap` take `m[k, default: v]`
+pub fn default_on_array(xs: [u32; 2]) u32 { ret xs[0, default: 1]; } //! TYP002 only `DetMap` and `FastDetMap` take `m[k, default: v]`
+
+pub fn set_immutable(m: DetMap[str, u32]) { m["a"] = 1; } //! OWN003 cannot
+pub fn add_immutable(m: DetMap[str, u32]) { m["a"] += 1; } //! OWN003 cannot
+pub fn add_default_immutable(m: DetMap[str, u32]) { m["a", default: 0] += 1; } //! OWN003 cannot
+pub fn push_immutable(m: DetMap[str, Vec[u32]]) { m["a"].push(1); } //! OWN003 cannot
+pub fn push_default_immutable(m: DetMap[str, Vec[u32]]) { m["a", default: []].push(1); } //! OWN003 cannot
+pub fn mut_arg_immutable(m: DetMap[str, Vec[u32]]) { bump_vec(mut m["a"]); } //! OWN003 cannot
+
+pub fn take_from_map(m: DetMap[str, Vec[u32]]) Vec[u32] { ret m["a"]; } //! OWN007 out of its map
+pub fn take_default_from_map(m: DetMap[str, Vec[u32]]) Vec[u32] { ret m["a", default: []]; } //! OWN007 out of its map
+pub fn alias_entries(mut m: DetMap[str, Vec[u32]]) usize { ret use_both(mut m["a"], m["b"]); } //! OWN001 exclusive aliasing
+pub fn slice_in_use(mut m: DetMap[str, Vec[u32]]) u32 { let s: []u32 = m["a"]; m["b"] = [1]; ret s[0]; } //! OWN008 changes while a slice
+pub fn field_in_use(mut m: DetMap[str, Pair]) u32 { let s: []u32 = m["a"].a; m["a"].b += 1; ret s[0]; } //! OWN008 an entry borrows all of its map
+pub fn loop_mutates_map(mut m: DetMap[str, Vec[u32]]) { for x in m["a"] { m["b"].push(x); } } //! OWN008 changes while a loop
+pub fn key_from_self(mut m: DetMap[str, str]) { m[m["a"]] = "x"; } //! OWN008
+pub fn default_slice_outlives(m: DetMap[str, Vec[u32]]) usize { let s: []u32 = m["a", default: []]; ret s.len; } //! OWN009 ends with this statement
+pub fn push_str_from_self(mut m: DetMap[str, str]) { m["a"].push_str(m["b"]); } //! OWN008

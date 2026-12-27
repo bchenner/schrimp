@@ -517,6 +517,7 @@ impl<'a> Walk<'_, 'a> {
                 }
             }
             ExprKind::Str(_)
+            | ExprKind::IndexOr { .. }
             | ExprKind::SliceIndex { .. }
             | ExprKind::StructLit { .. }
             | ExprKind::ArrayLit(_)
@@ -780,6 +781,7 @@ impl Visit for Quiet<'_, '_> {
                 }
             }
             ExprKind::Str(_)
+            | ExprKind::IndexOr { .. }
             | ExprKind::SliceIndex { .. }
             | ExprKind::StructLit { .. }
             | ExprKind::ArrayLit(_)

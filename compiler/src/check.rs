@@ -1034,7 +1034,7 @@ fn check_fn(
 fn root_ident(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(name) => Some(name.clone()),
-        ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::SliceIndex { base, .. } => root_ident(base),
+        ExprKind::Field(base, _) | ExprKind::Index(base, _) | ExprKind::IndexOr { base, .. } | ExprKind::SliceIndex { base, .. } => root_ident(base),
         _ => None,
     }
 }
@@ -1428,6 +1428,11 @@ fn collect_mutated_roots(expr: &Expr, out: &mut HashSet<String>) {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             collect_mutated_roots(l, out);
             collect_mutated_roots(r, out);
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            collect_mutated_roots(base, out);
+            collect_mutated_roots(key, out);
+            collect_mutated_roots(default, out);
         }
         ExprKind::Unary(_, e) | ExprKind::Cast(e, _) | ExprKind::Field(e, _) | ExprKind::Try(e) => {
             collect_mutated_roots(e, out);
@@ -1895,6 +1900,11 @@ fn check_expr_with_ghost(
         ExprKind::Index(base, idx) => {
             check_expr_with_ghost(base, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
             check_expr_with_ghost(idx, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            check_expr_with_ghost(base, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(key, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
+            check_expr_with_ghost(default, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);
         }
         ExprKind::SliceIndex { base, args } => {
             check_expr_with_ghost(base, in_gpu, in_comptime, in_ghost, non_uniform_gpu_branch, env, active_caps, fns, linear_structs, diags);

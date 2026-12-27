@@ -576,6 +576,12 @@ pub enum ExprKind {
     },
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    /// `m[k, default: v]` on a `DetMap` or `FastDetMap`.
+    IndexOr {
+        base: Box<Expr>,
+        key: Box<Expr>,
+        default: Box<Expr>,
+    },
     SliceIndex {
         base: Box<Expr>,
         args: Vec<SliceArg>,

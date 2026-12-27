@@ -1540,6 +1540,23 @@ fn signal<T: PartialEq + Clone>(v: T) -> Signal<T> { Signal::new(v) }
 // Deterministic ordered DetMap (BTreeMap) + DST-seeded O(1) FastDetMap (FxHash)
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct DetMap<K: Ord, V> { inner: std::collections::BTreeMap<K, V> }
+impl<K: Ord, V> DetMap<K, V> {
+    pub fn __smp_at(&self, k: &K) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_mut(&mut self, k: &K) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_show(&self, k: &K) -> &V where K: std::fmt::Debug { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_show(&mut self, k: &K) -> &mut V where K: std::fmt::Debug { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_insert_mut(&mut self, k: K, v: V) -> &mut V { self.inner.entry(k).or_insert(v) }
+    pub fn __smp_set_ref(&mut self, k: &K, v: V) where K: Clone { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.clone(), v); } }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
+}
+impl<V> DetMap<String, V> {
+    pub fn __smp_at_str(&self, k: &str) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_str(&mut self, k: &str) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref_str(&self, k: &str) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_contains_str(&self, k: &str) -> bool { self.inner.contains_key(k) }
+    pub fn __smp_set_str(&mut self, k: &str, v: V) { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.to_string(), v); } }
+}
 impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn new() -> Self { Self { inner: std::collections::BTreeMap::new() } }
     pub fn insert(&mut self, k: K, v: V) -> Option<V> { self.inner.insert(k, v) }
@@ -1550,7 +1567,6 @@ impl<K: Ord + Clone, V: Clone> DetMap<K, V> {
     pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
     pub fn __smp_get_or(&self, k: &K, default: V) -> V { self.inner.get(k).cloned().unwrap_or(default) }
     pub fn __smp_remove(&mut self, k: &K) -> Option<V> { self.inner.remove(k) }
-    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
     pub fn is_empty(&self) -> bool { self.inner.is_empty() }
@@ -1577,6 +1593,23 @@ impl std::hash::BuildHasher for SmpFxBuildHasher {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct FastDetMap<K: Eq + std::hash::Hash, V> { inner: std::collections::HashMap<K, V, SmpFxBuildHasher> }
+impl<K: Eq + std::hash::Hash, V> FastDetMap<K, V> {
+    pub fn __smp_at(&self, k: &K) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_mut(&mut self, k: &K) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map")) }
+    pub fn __smp_at_show(&self, k: &K) -> &V where K: std::fmt::Debug { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_show(&mut self, k: &K) -> &mut V where K: std::fmt::Debug { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref(&self, k: &K) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_insert_mut(&mut self, k: K, v: V) -> &mut V { self.inner.entry(k).or_insert(v) }
+    pub fn __smp_set_ref(&mut self, k: &K, v: V) where K: Clone { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.clone(), v); } }
+    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
+}
+impl<V> FastDetMap<String, V> {
+    pub fn __smp_at_str(&self, k: &str) -> &V { self.inner.get(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_at_mut_str(&mut self, k: &str) -> &mut V { self.inner.get_mut(k).unwrap_or_else(|| panic!("key not found in map: {:?}", k)) }
+    pub fn __smp_get_ref_str(&self, k: &str) -> Option<&V> { self.inner.get(k) }
+    pub fn __smp_contains_str(&self, k: &str) -> bool { self.inner.contains_key(k) }
+    pub fn __smp_set_str(&mut self, k: &str, v: V) { if let Some(s) = self.inner.get_mut(k) { *s = v; } else { self.inner.insert(k.to_string(), v); } }
+}
 impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn new() -> Self {
         let seed = if __smp_dst_on() { Rng.next_u64() } else { 0x9E3779B97F4A7C15 };
@@ -1587,7 +1620,6 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> FastDetMap<K, V> {
     pub fn get_or(&self, k: K, def: V) -> V { self.inner.get(&k).cloned().unwrap_or(def) }
     pub fn __smp_get(&self, k: &K) -> Option<V> { self.inner.get(k).cloned() }
     pub fn __smp_get_or(&self, k: &K, def: V) -> V { self.inner.get(k).cloned().unwrap_or(def) }
-    pub fn __smp_contains_key(&self, k: &K) -> bool { self.inner.contains_key(k) }
     pub fn contains_key(&self, k: K) -> bool { self.inner.contains_key(&k) }
     pub fn len(&self) -> usize { self.inner.len() }
 }

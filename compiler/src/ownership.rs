@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::ast_walk::{comptime_fns_called, mentions, place_root, plain_range, vector_gather, vector_load, vector_store};
+use crate::ast_walk::{comptime_fns_called, field_path, mentions, place_root, plain_range, vector_gather, vector_load, vector_store};
 use crate::builtins::{self, SelfUse};
 use crate::check::copies_implicitly;
 use crate::codegen_rust::{is_copy_value_type, parse_swizzle_lanes, returned_slice_has_owner};
@@ -189,11 +189,17 @@ enum Step {
     Elem,
     /// An element of a `Vec`: Rust borrows all of the `Vec` to get there.
     VecElem,
+    /// An entry of a map: Rust borrows all of the map to get there.
+    MapElem,
 }
 
 impl Step {
     fn is_elem(&self) -> bool {
-        matches!(self, Step::Elem | Step::VecElem)
+        matches!(self, Step::Elem | Step::VecElem | Step::MapElem)
+    }
+
+    fn borrows_whole(&self) -> bool {
+        matches!(self, Step::VecElem | Step::MapElem)
     }
 }
 
@@ -212,7 +218,7 @@ impl Place {
     /// Which element an index means is not known, so two of them may be the same one.
     fn overlaps(&self, o: &Place) -> bool {
         let mut steps = self.path.iter().zip(&o.path);
-        let parts = steps.find(|(a, b)| **a == Step::VecElem || **b == Step::VecElem || a != b);
+        let parts = steps.find(|(a, b)| a.borrows_whole() || b.borrows_whole() || a != b);
         self.local == o.local && parts.is_none_or(|(a, b)| a.is_elem() && b.is_elem())
     }
 
@@ -577,7 +583,7 @@ impl<'a> Body<'a> {
                     s.push('.');
                     s.push_str(f);
                 }
-                Step::Elem | Step::VecElem => s.push_str("[..]"),
+                Step::Elem | Step::VecElem | Step::MapElem => s.push_str("[..]"),
             }
         }
         s
@@ -920,12 +926,16 @@ impl<'a> Body<'a> {
         let is_str = op != AssignOp::Set && self.ty(target) == Ty::Str;
         let srcs = if is_str { self.borrow(value) } else { self.value(value, "the assignment takes it") };
         let held = (!srcs.is_empty()).then(|| self.temp(srcs, value.span));
-        let Some(place) = self.place(target) else { return };
+        let Some(info) = self.place_info(target, true) else { return };
+        let place = info.place;
         let l = &self.locals[place.local];
         let through_ref = place.path.is_empty() && l.holder == Holder::MutRef;
         if place.path.is_empty() && l.holder == Holder::Ref && l.is_slice && l.origin == Origin::Let && op == AssignOp::Set {
             // Another slice for the variable. Whether it is `mut` is checked in check.rs.
             self.act(Act::Hold { local: place.local, srcs: held.map(Src::Of).into_iter().collect(), add: false });
+            for kt in info.key_temps {
+                self.act(Act::Use(kt));
+            }
             return;
         }
         // check.rs reports the other names that are not `mut`.
@@ -937,6 +947,9 @@ impl<'a> Body<'a> {
             self.act(Act::Read(place.clone(), target.span));
         }
         self.act(Act::Write(place.clone(), span));
+        for kt in info.key_temps {
+            self.act(Act::Use(kt));
+        }
         match held {
             Some(h) if !is_str => self.act(Act::Hold { local: place.local, srcs: vec![Src::Of(h)], add: !place.path.is_empty() }),
             // `a[0] += part` reads `part` while `a[0]` grows. `a[0] += a[1]` makes the new text first.
@@ -949,28 +962,83 @@ impl<'a> Body<'a> {
 
     /// The variable and the way into it that `e` stands for. `None` for a constant. Any other value gets
     /// a place of its own.
-    fn place(&mut self, e: &Expr) -> Option<Place> {
+    fn place_info(&mut self, e: &Expr, for_mut: bool) -> Option<PlaceInfo> {
         match &e.kind {
-            ExprKind::Ident(n) => self.find(n).map(|local| Place { local, path: Vec::new() }),
+            ExprKind::Ident(n) => self.find(n).map(|local| PlaceInfo::of(Place { local, path: Vec::new() })),
             ExprKind::Field(b, f) => {
-                let p = self.place(b)?;
+                let mut info = self.place_info(b, for_mut)?;
                 let is_vector = matches!(self.ty(b), Ty::Named(n, _) if matches!(n.as_str(), "Vec2" | "Vec3" | "Vec4"));
-                Some(match parse_swizzle_lanes(f).filter(|_| is_vector) {
+                info.place = match parse_swizzle_lanes(f).filter(|_| is_vector) {
                     // `v.r` is `v.x`, and `v.xy` may be any lanes.
-                    Some(lanes) if lanes.len() == 1 => p.step(Step::Field(lanes[0].to_string())),
-                    Some(_) => p,
-                    None => p.step(Step::Field(f.clone())),
-                })
+                    Some(lanes) if lanes.len() == 1 => info.place.step(Step::Field(lanes[0].to_string())),
+                    Some(_) => info.place,
+                    None => info.place.step(Step::Field(f.clone())),
+                };
+                Some(info)
             }
             ExprKind::Index(b, i) => {
-                let p = self.place(b)?;
-                let p = self.through_slice(p, b);
-                self.value(i, "");
-                Some(p.step(if matches!(self.ty(b), Ty::Vec(_)) { Step::VecElem } else { Step::Elem }))
+                let mut info = self.place_info(b, for_mut)?;
+                info.place = self.through_slice(info.place, b);
+                if is_any_map(&self.ty(b)) {
+                    let ksrcs = self.borrow(i);
+                    if !ksrcs.is_empty() {
+                        info.key_temps.push(self.temp(ksrcs, i.span));
+                    }
+                    info.place = info.place.step(Step::MapElem);
+                } else {
+                    self.value(i, "");
+                    info.place = info.place.step(if matches!(self.ty(b), Ty::Vec(_)) { Step::VecElem } else { Step::Elem });
+                }
+                Some(info)
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                let mut info = self.place_info(base, for_mut)?;
+                info.place = self.through_slice(info.place, base);
+                if for_mut {
+                    // A complex base (`maps[i][k, default: d]`) borrows `&mut maps[i]` before running `key` and `default`.
+                    let held_base = if field_path(base).is_none() && self.locals[info.place.local].holder != Holder::Open {
+                        let l = self.loan(info.place.clone(), true, base.span, By::Slice);
+                        Some(self.temp(vec![l, Src::Of(info.place.local)], base.span))
+                    } else {
+                        None
+                    };
+                    let ksrcs = self.borrow(key);
+                    if !ksrcs.is_empty() {
+                        info.key_temps.push(self.temp(ksrcs, key.span));
+                    }
+                    let from = self.at;
+                    self.after(from);
+                    let dsrcs = self.value(default, "the map takes it");
+                    if !dsrcs.is_empty() {
+                        let dh = self.temp(dsrcs, default.span);
+                        self.act(Act::Hold { local: info.place.local, srcs: vec![Src::Of(dh)], add: true });
+                    }
+                    let end = self.at;
+                    self.join(&[from, end]);
+                    if let Some(mt) = held_base {
+                        self.act(Act::Use(mt));
+                    }
+                } else {
+                    let ksrcs = self.borrow(key);
+                    if !ksrcs.is_empty() {
+                        info.key_temps.push(self.temp(ksrcs, key.span));
+                    }
+                    let from = self.at;
+                    self.after(from);
+                    let dsrcs = self.value(default, "the default value takes it");
+                    let d_temp = self.temp(dsrcs, default.span);
+                    let d_loan = self.loan(Place { local: d_temp, path: Vec::new() }, false, default.span, By::Slice);
+                    let d_holder = self.temp(vec![d_loan, Src::Of(d_temp)], default.span);
+                    let end = self.at;
+                    self.join(&[from, end]);
+                    info.default_temps.push(d_holder);
+                }
+                info.place = info.place.step(Step::MapElem);
+                Some(info)
             }
             _ => {
                 let srcs = self.plain_value(e, "");
-                Some(Place { local: self.temp(srcs, e.span), path: Vec::new() })
+                Some(PlaceInfo::of(Place { local: self.temp(srcs, e.span), path: Vec::new() }))
             }
         }
     }
@@ -1053,6 +1121,7 @@ impl<'a> Body<'a> {
             return;
         }
         let in_elem = p.path.iter().any(Step::is_elem);
+        let in_map = p.path.contains(&Step::MapElem);
         if l.holder == Holder::Own && !in_elem {
             self.act(Act::Move(p, span, how));
             return;
@@ -1061,6 +1130,10 @@ impl<'a> Body<'a> {
         let shown = self.show(&p);
         let whole = p.path.is_empty();
         let (msg, label) = match (l.holder, l.origin) {
+            _ if in_map => (
+                format!("cannot take `{}` out of its map", shown),
+                format!("a `{}` does not copy by itself: write `copy(..)` around it", ty),
+            ),
             _ if in_elem => (
                 format!("cannot take `{}` out of its `Vec` or slice", shown),
                 format!("a `{}` does not copy by itself: write `copy(..)` around it", ty),
@@ -1109,9 +1182,14 @@ impl<'a> Body<'a> {
 
     /// `&e`
     fn borrow(&mut self, e: &Expr) -> Vec<Src> {
-        let Some(p) = self.place(e) else { return Vec::new() };
-        let p = self.through_slice(p, e);
-        self.borrow_place(p, e.span)
+        let Some(info) = self.place_info(e, false) else { return Vec::new() };
+        let p = self.through_slice(info.place, e);
+        let mut srcs = self.borrow_place(p, e.span);
+        for kt in info.key_temps {
+            self.act(Act::Use(kt));
+        }
+        srcs.extend(info.default_temps.into_iter().map(Src::Of));
+        srcs
     }
 
     fn borrow_place(&mut self, p: Place, span: Span) -> Vec<Src> {
@@ -1140,16 +1218,23 @@ impl<'a> Body<'a> {
             self.slice_ends(args);
             e = base;
         }
-        let Some(p) = self.place(e) else { return (Vec::new(), None) };
-        let p = if matches!(self.ty(e), Ty::Slice(_)) { self.through_slice(p, e) } else { p };
+        let Some(info) = self.place_info(e, true) else { return (Vec::new(), None) };
+        let p = if matches!(self.ty(e), Ty::Slice(_)) { self.through_slice(info.place, e) } else { info.place };
         if !self.can_change(&p) {
             self.not_mut(&p, e.span);
         }
         if self.locals[p.local].holder == Holder::Open {
             self.act(Act::Read(p.clone(), e.span));
+            for kt in info.key_temps {
+                self.act(Act::Use(kt));
+            }
             return (Vec::new(), Some(p));
         }
-        (vec![self.loan(p.clone(), true, e.span, By::Slice), Src::Of(p.local)], Some(p))
+        let loan = self.loan(p.clone(), true, e.span, By::Slice);
+        for kt in info.key_temps {
+            self.act(Act::Use(kt));
+        }
+        (vec![loan, Src::Of(p.local)], Some(p))
     }
 
     fn slice_ends(&mut self, args: &[SliceArg]) {
@@ -1177,25 +1262,40 @@ impl<'a> Body<'a> {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Path(_) => Vec::new(),
             ExprKind::Field(b, f) if f == "len" && self.ty(e) == Ty::Int("usize") => {
-                if let Some(p) = self.place(b) {
-                    self.act(Act::Read(p, e.span));
+                if let Some(info) = self.place_info(b, false) {
+                    self.act(Act::Read(info.place, e.span));
+                    for kt in info.key_temps {
+                        self.act(Act::Use(kt));
+                    }
                 }
                 Vec::new()
             }
-            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => {
-                let Some(p) = self.place(e) else { return Vec::new() };
+            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. } => {
+                let Some(info) = self.place_info(e, false) else { return Vec::new() };
+                let p = info.place;
                 let (ty, local) = (self.ty(e), p.local);
                 let l = &self.locals[local];
                 if l.holder == Holder::MutRef && p.path.is_empty() && matches!(ty, Ty::Slice(_)) {
                     // Codegen writes `&*xs`.
-                    return vec![self.loan(p, false, e.span, By::Slice), Src::Of(local)];
+                    let res = vec![self.loan(p, false, e.span, By::Slice), Src::Of(local)];
+                    for kt in info.key_temps {
+                        self.act(Act::Use(kt));
+                    }
+                    return res;
                 }
                 if l.closure.is_some_and(|c| c.once || c.changes) {
                     self.act(Act::Move(p, e.span, how));
                 } else {
                     self.take(p, &ty, e.span, how);
                 }
-                if Self::may_borrow(&ty) || ty == Ty::Unknown { vec![Src::Of(local)] } else { Vec::new() }
+                for kt in info.key_temps {
+                    self.act(Act::Use(kt));
+                }
+                if Self::may_borrow(&ty) || ty == Ty::Unknown {
+                    std::iter::once(Src::Of(local)).chain(info.default_temps.into_iter().map(Src::Of)).collect()
+                } else {
+                    Vec::new()
+                }
             }
             ExprKind::Unary(_, x) | ExprKind::Cast(x, _) => {
                 self.value(x, how);
@@ -1291,21 +1391,24 @@ impl<'a> Body<'a> {
     }
 
     fn match_value(&mut self, scrutinee: &Expr, arms: &[MatchArm]) -> Vec<Src> {
-        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
-        let on = if is_place {
-            let Some(p) = self.place(scrutinee) else {
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. });
+        let (on, extra) = if is_place {
+            let Some(info) = self.place_info(scrutinee, false) else {
                 let t = self.temp(Vec::new(), scrutinee.span);
-                return self.arms(Place { local: t, path: Vec::new() }, scrutinee.span, false, arms);
+                return self.arms(Place { local: t, path: Vec::new() }, &[], scrutinee.span, false, arms);
             };
-            p
+            for kt in info.key_temps {
+                self.act(Act::Use(kt));
+            }
+            (info.place, info.default_temps)
         } else {
             let srcs = self.value(scrutinee, "");
-            Place { local: self.temp(srcs, scrutinee.span), path: Vec::new() }
+            (Place { local: self.temp(srcs, scrutinee.span), path: Vec::new() }, Vec::new())
         };
-        self.arms(on, scrutinee.span, is_place, arms)
+        self.arms(on, &extra, scrutinee.span, is_place, arms)
     }
 
-    fn arms(&mut self, on: Place, span: Span, is_place: bool, arms: &[MatchArm]) -> Vec<Src> {
+    fn arms(&mut self, on: Place, extra: &[LocalId], span: Span, is_place: bool, arms: &[MatchArm]) -> Vec<Src> {
         self.act(Act::Read(on.clone(), span));
         let from = self.at;
         let out = self.temp(Vec::new(), span);
@@ -1315,7 +1418,7 @@ impl<'a> Body<'a> {
             loop {
                 let undo = self.snapshot();
                 self.after(from);
-                let (srcs, bound) = self.arm(a, &on, is_place && !self.value_arms.contains(&key));
+                let (srcs, bound) = self.arm(a, &on, extra, is_place && !self.value_arms.contains(&key));
                 if bound.is_some_and(|b| self.taken.contains(&b)) {
                     // The arm takes the value, so its name has to be the value itself.
                     self.undo(undo);
@@ -1335,17 +1438,17 @@ impl<'a> Body<'a> {
     }
 
     /// Returns what the arm's value borrows, and the name that could still become a value.
-    fn arm(&mut self, a: &MatchArm, on: &Place, may_borrow: bool) -> (Vec<Src>, Option<LocalId>) {
+    fn arm(&mut self, a: &MatchArm, on: &Place, extra: &[LocalId], may_borrow: bool) -> (Vec<Src>, Option<LocalId>) {
         let outer = std::mem::take(&mut self.temps);
         if let Some(c) = &a.cond {
             self.scopes.push(Vec::new());
-            self.arm_name(a, on, Look::InCondition);
+            self.arm_name(a, on, extra, Look::InCondition);
             self.arm_condition(c);
             self.end_statement();
             self.end_scope();
         }
         self.scopes.push(Vec::new());
-        let bound = self.arm_name(a, on, if may_borrow { Look::InArm } else { Look::No });
+        let bound = self.arm_name(a, on, extra, if may_borrow { Look::InArm } else { Look::No });
         let srcs = self.value(&a.body, "it is the value of the `match`");
         let srcs = self.leave_block(srcs, a.body.span);
         self.temps.extend(outer);
@@ -1353,7 +1456,7 @@ impl<'a> Body<'a> {
     }
 
     /// Makes the name in the pattern of an arm known. Returns it if it could still become a value.
-    fn arm_name(&mut self, a: &MatchArm, on: &Place, look: Look) -> Option<LocalId> {
+    fn arm_name(&mut self, a: &MatchArm, on: &Place, extra: &[LocalId], look: Look) -> Option<LocalId> {
         let ty = self.facts.bindings.get(&(a.span.start, a.span.end))?.clone();
         let name = *a.pattern.names().first()?;
         let mut places = Vec::new();
@@ -1368,12 +1471,15 @@ impl<'a> Body<'a> {
                 places.into_iter().for_each(|p| self.act(Act::Read(p, a.span)));
                 let holder = if matches!(ty, Ty::Slice(_)) { Holder::Ref } else { Holder::Own };
                 let id = self.local(name, holder, Origin::Pattern, false, a.span);
-                self.act(Act::Hold { local: id, srcs: vec![Src::Of(on.local)], add: false });
+                let mut srcs = vec![Src::Of(on.local)];
+                srcs.extend(extra.iter().map(|t| Src::Of(*t)));
+                self.act(Act::Hold { local: id, srcs, add: false });
                 id
             }
             Some(false) if look != Look::No => {
                 let whole = from == Holder::Own && !on.path.iter().any(Step::is_elem);
-                let srcs = places.into_iter().flat_map(|p| self.borrow_place(p, a.span)).collect();
+                let mut srcs: Vec<Src> = places.into_iter().flat_map(|p| self.borrow_place(p, a.span)).collect();
+                srcs.extend(extra.iter().map(|t| Src::Of(*t)));
                 let id = self.local(name, Holder::Ref, Origin::Pattern, false, a.span);
                 self.act(Act::Hold { local: id, srcs, add: false });
                 if look == Look::InArm {
@@ -1606,7 +1712,7 @@ impl<'a> Body<'a> {
         let use_of_self = builtins::self_use(class, method);
         // A chain like `f(x).g(y)` runs `f` first; codegen runs arguments that change `v` before `v.g(..)`.
         let is_place = match &receiver.kind {
-            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) => true,
+            ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. } => true,
             // `xs[a..b].sort()`
             ExprKind::SliceIndex { args, .. } => use_of_self == SelfUse::Change && plain_range(args).is_some(),
             _ => false,
@@ -2038,9 +2144,14 @@ impl<'a> Body<'a> {
             return;
         }
         let (msg, label) = if loan.place.is_beside(p) {
+            let is_map = loan.place.path.contains(&Step::MapElem) || p.path.contains(&Step::MapElem);
             (
                 format!("`{}` is used while `{}` is still in use", shown, self.show(&loan.place)),
-                "an element borrows all of its `Vec`: do it in a function that gets the `Vec` as a slice (`mut xs: []T`), or after the last use".to_string(),
+                if is_map {
+                    "an entry borrows all of its map: do it after the last use, or take a `copy(..)` of the part".to_string()
+                } else {
+                    "an element borrows all of its `Vec`: do it in a function that gets the `Vec` as a slice (`mut xs: []T`), or after the last use".to_string()
+                },
             )
         } else if matches!(loan.by, By::Loop | By::Item) {
             let msg = format!("`{}` changes while a loop still goes over it", shown);
@@ -2062,6 +2173,22 @@ impl<'a> Body<'a> {
 
 fn is_map(t: &Ty) -> bool {
     matches!(t, Ty::Named(n, args) if n == "DetMap" && args.len() == 2)
+}
+
+fn is_any_map(t: &Ty) -> bool {
+    matches!(t, Ty::Named(n, args) if (n == "DetMap" || n == "FastDetMap") && args.len() == 2)
+}
+
+struct PlaceInfo {
+    place: Place,
+    key_temps: Vec<LocalId>,
+    default_temps: Vec<LocalId>,
+}
+
+impl PlaceInfo {
+    fn of(place: Place) -> Self {
+        PlaceInfo { place, key_temps: Vec::new(), default_temps: Vec::new() }
+    }
 }
 
 /// The name for the list that a loop with the variable `at` goes over.

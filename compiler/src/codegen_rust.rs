@@ -222,6 +222,9 @@ fn expr_mentions_spec_only(e: &Expr) -> bool {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             expr_mentions_spec_only(l) || expr_mentions_spec_only(r)
         }
+        ExprKind::IndexOr { base, key, default } => {
+            expr_mentions_spec_only(base) || expr_mentions_spec_only(key) || expr_mentions_spec_only(default)
+        }
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Cast(x, _) | ExprKind::Try(x) => {
             expr_mentions_spec_only(x)
         }
@@ -468,6 +471,7 @@ fn may_have_effects(e: &Expr) -> bool {
                     | ExprKind::Match { .. }
                     | ExprKind::Supervise { .. }
                     | ExprKind::Try(_)
+                    | ExprKind::IndexOr { .. }
             );
             !self.0
         }
@@ -1626,14 +1630,20 @@ impl RustGen {
                 }
                 let joins = *op == AssignOp::Add && *self.ty(target) == Ty::Str;
                 let v = if joins { self.text(value) } else { self.expr_str(value) };
-                // Text that reads the list it is in writes the place twice.
-                let twice = joins && place_root(target).is_some_and(|r| mentions(value, r));
+                // Text that reads the place it changes makes an owned copy first so the borrow ends.
+                let owns_rhs = joins && place_root(target).is_some_and(|r| mentions(value, r));
                 let named = match &target.kind {
                     // The last index has a name of its own where it needs one.
-                    ExprKind::Index(list, _) if !joins => self.name_indexes(list, false),
-                    _ => self.name_indexes(target, twice),
+                    ExprKind::Index(list, _) if !joins && self.map_parts(list).is_none() => self.name_indexes(list, false),
+                    _ => self.name_indexes(target, false),
                 };
-                if joins && (twice || !named.lets.is_empty()) {
+                if owns_rhs {
+                    self.line(&format!("{{ let __value = ({}).to_string(); {}", v, named.lets));
+                    self.indent += 1;
+                    self.emit_assign(target, *op, value, *span, "&__value[..]".to_string());
+                    self.indent -= 1;
+                    self.line("}");
+                } else if joins && !named.lets.is_empty() {
                     // `match` keeps alive what `v` is a part of.
                     self.line(&format!("match {} {{ __value => {{ {}", v, named.lets));
                     self.indent += 1;
@@ -1806,16 +1816,45 @@ impl RustGen {
         }
         if op == AssignOp::Add && *self.ty(target) == Ty::Str {
             let t = self.target_str(target);
-            self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
-                true => format!("{} = __smp_join({}, {});", t, self.text(target), v),
-                false => format!("{}.push_str({});", t, v),
-            });
+            self.line(&format!("{}.push_str({});", t, v));
             return;
+        }
+        // `m[k] = v`: insert or replace the entry in a map.
+        if op == AssignOp::Set {
+            if let ExprKind::Index(base, key) = &target.kind {
+                if let Some((_, key_ty, _)) = self.map_parts(base) {
+                    let b = self.place_str(base);
+                    let set = if self.named.borrow().contains_key(&(key.span.start, key.span.end)) {
+                        let tmp = self.named.borrow().get(&(key.span.start, key.span.end)).cloned().unwrap();
+                        if *key_ty == Ty::Str {
+                            format!("{}.__smp_set_str(&{}[..], __r);", b, tmp)
+                        } else if self.facts.copies(key_ty) {
+                            format!("{}.insert({}, __r);", b, tmp)
+                        } else {
+                            format!("{}.__smp_set_ref(&{}, __r);", b, tmp)
+                        }
+                    } else if *key_ty == Ty::Str {
+                        if matches!(key.kind, ExprKind::Str(_) | ExprKind::Ident(_)) || self.part_of_text(key).is_some() {
+                            format!("{}.__smp_set_str({}, __r);", b, self.text(key))
+                        } else {
+                            format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
+                        }
+                    } else if self.facts.copies(key_ty) {
+                        format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
+                    } else if matches!(key.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) {
+                        format!("{}.__smp_set_ref({}, __r);", b, self.borrowed(key))
+                    } else {
+                        format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
+                    };
+                    self.line(&format!("{{ let __r = {}; {} }}", v, set));
+                    return;
+                }
+            }
         }
         let checked = op.bin().and_then(|b| self.check_of(b, target, value, span));
         // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
         let value_first = op != AssignOp::Set
-            && matches!(self.ty(target), Ty::Named(..) | Ty::Param(_))
+            && (matches!(self.ty(target), Ty::Named(..) | Ty::Param(_)) || self.target_has_map(target))
             && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
         // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
         if let ExprKind::Field(base, swiz) = &target.kind {
@@ -1832,19 +1871,21 @@ impl RustGen {
             }
         }
         if let ExprKind::Index(base, idx) = &target.kind {
-            if let Some(s) = field_path(base) {
-                let span_key = (target.span.start, target.span.end);
-                let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
-                if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
-                    let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                    let i = self.proved_index_str(idx);
-                    self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
-                    return;
-                } else if let Some(h) = self.hoisted.get(&span_key) {
-                    let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                    let i = self.expr_str(idx);
-                    self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
-                    return;
+            if self.map_parts(base).is_none() {
+                if let Some(s) = field_path(base) {
+                    let span_key = (target.span.start, target.span.end);
+                    let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
+                    if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
+                        let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
+                        let i = self.proved_index_str(idx);
+                        self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
+                        return;
+                    } else if let Some(h) = self.hoisted.get(&span_key) {
+                        let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
+                        let i = self.expr_str(idx);
+                        self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
+                        return;
+                    }
                 }
             }
         }
@@ -1855,7 +1896,7 @@ impl RustGen {
                 format!("{} = {}({}, {});", t, f, t, v)
             }
             Some(c) => match &target.kind {
-                ExprKind::Index(base, idx) => c.assign(
+                ExprKind::Index(base, idx) if self.map_parts(base).is_none() => c.assign(
                     &format!("let __i = {}; ", self.usize_str(idx)),
                     &format!("&mut {}[__i]", self.place_str(base)),
                     op,
@@ -1865,7 +1906,7 @@ impl RustGen {
             },
             None => match &target.kind {
                 // `v[v.len - 1] = x`: the index reads what the store borrows.
-                ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
+                ExprKind::Index(base, idx) if self.map_parts(base).is_none() && place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
                     "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
                     v, self.usize_str(idx), self.place_str(base), op.as_str()
                 ),
@@ -2823,10 +2864,18 @@ impl RustGen {
                 let mut first = String::new();
                 if !special && self.args_before_receiver(receiver, class, method, args) {
                     for (i, x) in a.iter_mut().enumerate().filter(|(i, _)| !matches!(args[*i].expr.kind, ExprKind::Closure { .. })) {
-                        // `t.push_str(t[1..3])` changes the text that its argument is a part of.
-                        let own = changes && self.part_of_text(&args[i].expr).is_some_and(|part| part == *x);
-                        first.push_str(&format!("let __a{} = {}{}; ", i, x, if own { ".to_string()" } else { "" }));
-                        *x = format!("{}__a{}", if own { "&" } else { "" }, i);
+                        // `t.push_str(t[1..3])` or `m[k].push_str(copy(m[other]))`: own the text before mutating.
+                        let own_text = changes
+                            && *self.ty(&args[i].expr) == Ty::Str
+                            && (self.part_of_text(&args[i].expr).is_some_and(|part| part == *x)
+                                || (x.starts_with('&') && !matches!(&args[i].expr.kind, ExprKind::Ident(_))));
+                        if own_text {
+                            first.push_str(&format!("let __a{} = ({}).to_string(); ", i, x));
+                            *x = format!("&__a{}[..]", i);
+                        } else {
+                            first.push_str(&format!("let __a{} = {}; ", i, x));
+                            *x = format!("__a{}", i);
+                        }
                     }
                 }
                 first.push_str(&named.lets);
@@ -2902,6 +2951,11 @@ impl RustGen {
                 }
             }
             ExprKind::Index(base, idx) => {
+                if let Some((_, key_ty, _)) = self.map_parts(base) {
+                    let (is_str, k) = self.map_key_arg(idx, key_ty);
+                    let at = self.map_at_method(expr.span, false, is_str);
+                    return format!("(*{}.{}({}))", self.expr_str_raw_ident(base), at, k);
+                }
                 let b = self.expr_str_raw_ident(base);
                 if field_path(base).is_some() {
                     let span_key = (expr.span.start, expr.span.end);
@@ -2921,6 +2975,20 @@ impl RustGen {
                     }
                 }
                 format!("{}[{}]", b, self.usize_str(idx))
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                if let Some((_, key_ty, _)) = self.map_parts(base) {
+                    let (is_str, k) = self.map_key_arg(key, key_ty);
+                    let get = if is_str { "__smp_get_ref_str" } else { "__smp_get_ref" };
+                    return format!(
+                        "(*match {}.{}({}) {{ Some(__v) => __v, None => &{{ {} }} }})",
+                        self.expr_str_raw_ident(base),
+                        get,
+                        k,
+                        self.expr_str(default)
+                    );
+                }
+                self.expr_str(default)
             }
             ExprKind::SliceIndex { base, args } => {
                 if let Some(part) = self.text_slice(expr) {
@@ -3041,7 +3109,7 @@ impl RustGen {
             ExprKind::Try(inner) => {
                 let x = self.expr_str(inner);
                 let is_told = match &inner.kind {
-                    ExprKind::Field(..) | ExprKind::Index(..) => true,
+                    ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. } => true,
                     ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Ident(f) if self.fn_type_params.get(f).is_some_and(|tps| tps.is_empty())),
                     _ => false,
                 };
@@ -3057,6 +3125,45 @@ impl RustGen {
         }
     }
 
+    fn map_parts(&self, base: &Expr) -> Option<(&str, &Ty, &Ty)> {
+        match self.ty(base) {
+            Ty::Named(n, args) if (n == "DetMap" || n == "FastDetMap") && args.len() == 2 => Some((n.as_str(), &args[0], &args[1])),
+            _ => None,
+        }
+    }
+
+    fn target_has_map(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Index(b, _) => self.map_parts(b).is_some() || self.target_has_map(b),
+            ExprKind::IndexOr { .. } => true,
+            ExprKind::Field(b, _) => self.target_has_map(b),
+            _ => false,
+        }
+    }
+
+    fn map_key_arg(&self, key: &Expr, key_ty: &Ty) -> (bool, String) {
+        if let Some(tmp) = self.named.borrow().get(&(key.span.start, key.span.end)).cloned() {
+            return if *key_ty == Ty::Str { (true, format!("&{}[..]", tmp)) } else { (false, format!("&{}", tmp)) };
+        }
+        if *key_ty == Ty::Str {
+            (true, self.text(key))
+        } else {
+            (false, self.borrowed(key))
+        }
+    }
+
+    fn map_at_method(&self, span: Span, is_mut: bool, is_str: bool) -> &'static str {
+        if is_str {
+            if is_mut { "__smp_at_mut_str" } else { "__smp_at_str" }
+        } else if self.facts.is_showable_key(&self.current_fn_name, span) {
+            if is_mut { "__smp_at_mut_show" } else { "__smp_at_show" }
+        } else if is_mut {
+            "__smp_at_mut"
+        } else {
+            "__smp_at"
+        }
+    }
+
     /// A place that is changed. An element is not read with `__smp_get_unchecked` there, which gives a `&`.
     fn place_str(&self, e: &Expr) -> String {
         match &e.kind {
@@ -3066,7 +3173,52 @@ impl RustGen {
                 Some([lane]) if self.infer_vec_rank(b).is_some() => format!("{}.{}", self.place_str(b), lane),
                 _ => format!("{}.{}", self.place_str(b), f),
             },
-            ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
+            ExprKind::Index(b, i) => {
+                if let Some((_, key_ty, _)) = self.map_parts(b) {
+                    let (is_str, k) = self.map_key_arg(i, key_ty);
+                    let at = self.map_at_method(e.span, true, is_str);
+                    return format!("(*{}.{}({}))", self.place_str(b), at, k);
+                }
+                format!("{}[{}]", self.place_str(b), self.usize_str(i))
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                if let Some((map_name, key_ty, _)) = self.map_parts(base) {
+                    let (is_str, k_bind, k_ref, k_own) = if let Some(tmp) = self.named.borrow().get(&(key.span.start, key.span.end)).cloned() {
+                        if *key_ty == Ty::Str {
+                            (true, format!("&{}[..]", tmp), "__k".to_string(), "__k.to_string()".to_string())
+                        } else if self.facts.copies(key_ty) {
+                            (false, tmp, "&__k".to_string(), "__k".to_string())
+                        } else {
+                            (false, format!("&{}", tmp), "__k".to_string(), "__k.clone()".to_string())
+                        }
+                    } else if *key_ty == Ty::Str {
+                        if matches!(key.kind, ExprKind::Str(_) | ExprKind::Ident(_)) || self.part_of_text(key).is_some() {
+                            (true, self.text(key), "__k".to_string(), "__k.to_string()".to_string())
+                        } else {
+                            (true, self.expr_str(key), "&__k[..]".to_string(), "__k".to_string())
+                        }
+                    } else if self.facts.copies(key_ty) {
+                        (false, self.expr_str(key), "&__k".to_string(), "__k".to_string())
+                    } else if matches!(key.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) {
+                        (false, self.borrowed(key), "__k".to_string(), "__k.clone()".to_string())
+                    } else {
+                        (false, self.expr_str(key), "&__k".to_string(), "__k".to_string())
+                    };
+                    let (contains, at_mut) = if is_str { ("__smp_contains_str", "__smp_at_mut_str") } else { ("__smp_contains_key", "__smp_at_mut") };
+                    let d = self.expr_str(default);
+                    if field_path(base).is_some() {
+                        let b = self.place_str(base);
+                        return format!(
+                            "(*{{ let __k = {k_bind}; if !{b}.{contains}({k_ref}) {{ let __d = {d}; {b}.__smp_insert_mut({k_own}, __d) }} else {{ {b}.{at_mut}({k_ref}) }} }})"
+                        );
+                    }
+                    let b = self.place_str(base);
+                    return format!(
+                        "(*{{ let __m = &mut ({b}); let __k = {k_bind}; if !__m.{contains}({k_ref}) {{ let __d = {d}; {map_name}::__smp_insert_mut(__m, {k_own}, __d) }} else {{ {map_name}::{at_mut}(__m, {k_ref}) }} }})"
+                    );
+                }
+                self.plain_str(e)
+            }
             _ => self.plain_str(e),
         }
     }
@@ -3075,23 +3227,30 @@ impl RustGen {
     /// those that read `r` (`all`: every index) get a name first, which `place_str` uses until `unname`.
     fn name_indexes(&self, place: &Expr, all: bool) -> Named {
         let Some(root) = place_root(place) else { return Named::default() };
-        let mut found = Vec::new();
+        let mut found: Vec<(&Expr, bool)> = Vec::new();
         let mut at = place;
         loop {
             at = match &at.kind {
                 ExprKind::Index(list, i) => {
                     if all || mentions(i, root) {
-                        found.push(&**i);
+                        found.push((&**i, self.map_parts(list).is_some()));
                     }
                     list
+                }
+                ExprKind::IndexOr { base, key, .. } => {
+                    if (all || mentions(key, root)) && field_path(base).is_none() {
+                        found.push((&**key, true));
+                    }
+                    base
                 }
                 ExprKind::Field(whole, _) | ExprKind::SliceIndex { base: whole, .. } => whole,
                 _ => break,
             };
         }
         let mut named = Named::default();
-        for (n, i) in found.into_iter().rev().enumerate() {
-            named.lets.push_str(&format!("let __k{} = {}; ", n, self.usize_str(i)));
+        for (n, (i, is_map_key)) in found.into_iter().rev().enumerate() {
+            let val = if is_map_key { self.expr_str(i) } else { self.usize_str(i) };
+            named.lets.push_str(&format!("let __k{} = {}; ", n, val));
             named.spans.push((i.span.start, i.span.end));
         }
         let names = named.spans.iter().enumerate().map(|(n, span)| (*span, format!("__k{}", n)));
@@ -3116,7 +3275,7 @@ impl RustGen {
                 let is_ref = self.names.refs.contains(n) || self.names.copy_params.contains(n) || self.names.mut_params.contains(n);
                 if is_ref && !self.names.slice_params.contains(n) { format!("(*{})", n) } else { n.clone() }
             }
-            ExprKind::Field(..) | ExprKind::Index(..) if changes => self.place_str(e),
+            ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. } if changes => self.place_str(e),
             _ => match self.part_mut(e).filter(|_| changes) {
                 Some(part) => format!("({})", part),
                 None => self.expr_str_raw_ident(e),
@@ -3212,7 +3371,7 @@ impl RustGen {
 
     fn match_str(&self, scrutinee: &Expr, arms: &[MatchArm]) -> String {
         let is_text = *self.ty(scrutinee) == Ty::Str;
-        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. });
         // A borrowed value is matched itself, so that a number in it is a number and not a `&`.
         let value = self.compared(scrutinee, false);
         let (before, on) = if is_text && !is_place { (format!("let __on = {}; ", value), "__on".to_string()) } else { (String::new(), value) };
@@ -3948,5 +4107,25 @@ mod tests {
             let found = [".to_string()", ".to_owned()", ".clone()"].iter().map(|c| code.matches(c).count()).sum::<usize>();
             assert_eq!(found, copies, "{code}");
         }
+    }
+
+    #[test]
+    fn map_entry_codegen_and_missing_key_names() {
+        let code = release_code(
+            "pub fn f(m: DetMap[str, Vec[u32]], k: str, n: DetMap[u32, u32]) usize {
+                let s: []u32 = m[k];
+                ret s.len + m[k].len + n[42] as usize;
+            }",
+        );
+        assert!(code.contains("__smp_at_str"), "{code}");
+        assert!(code.contains("__smp_at_show"), "{code}");
+        assert!(!code.contains(".clone()") && !code.contains(".to_owned()") && !code.contains(".to_string()"), "reading m[k] should not copy: {code}");
+
+        let code = release_code(
+            "pub fn g(mut m: DetMap[str, u32], k: str) {
+                m[k, default: 0] += 1;
+            }",
+        );
+        assert!(code.contains("__smp_contains_str") && code.contains("__smp_insert_mut") && code.contains("__smp_at_mut_str"), "{code}");
     }
 }

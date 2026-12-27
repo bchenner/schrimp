@@ -129,6 +129,8 @@ enum Step {
     Index(Term),
     /// `xs[a..b]`, with the value that it has.
     Part(V),
+    /// `m[k]` or `m[k, default: d]` on a map, with its value type.
+    Map(TypeExpr),
 }
 
 /// A variable and the way to a part of it.
@@ -292,6 +294,9 @@ fn of_fields(e: &Expr, p: &str, d: &StructDecl) -> Option<Expr> {
         ExprKind::Cast(x, t) => ExprKind::Cast(sub(x)?, t.clone()),
         ExprKind::Field(x, f) => ExprKind::Field(sub(x)?, f.clone()),
         ExprKind::Index(b, i) => ExprKind::Index(sub(b)?, sub(i)?),
+        ExprKind::IndexOr { base, key, default } => {
+            ExprKind::IndexOr { base: sub(base)?, key: sub(key)?, default: sub(default)? }
+        }
         ExprKind::Call { callee, args: xs } => ExprKind::Call { callee: callee.clone(), args: args(xs)? },
         ExprKind::MethodCall { receiver, method, args: xs } => {
             ExprKind::MethodCall { receiver: sub(receiver)?, method: method.clone(), args: args(xs)? }
@@ -498,7 +503,7 @@ fn path_of(e: &Expr) -> Option<(String, Vec<String>, bool)> {
             }
             Some((r, fs, ix))
         }
-        ExprKind::Index(b, _) => path_of(b).map(|(r, fs, _)| (r, fs, true)),
+        ExprKind::Index(b, _) | ExprKind::IndexOr { base: b, .. } => path_of(b).map(|(r, fs, _)| (r, fs, true)),
         ExprKind::SliceIndex { base, .. } => path_of(base).map(|(r, fs, _)| (r, fs, true)),
         ExprKind::MethodCall { receiver, .. } => path_of(receiver),
         _ => None,
@@ -1652,14 +1657,36 @@ impl<'a> VcGen<'a> {
             ExprKind::Index(b, i) => {
                 let p = self.place(b, env, m, false);
                 let iv = self.eval(i, env, m);
-                let i = self.as_int(&iv);
                 let base = match &p {
                     Some(p) => self.read(p, env),
                     None => V { ty: self.opaque_type(), val: Val::Other },
                 };
+                if let TypeExpr::Named(n, a) = self.norm(&base.ty) && (n == "DetMap" || n == "FastDetMap") && a.len() == 2 {
+                    let mut p = p?;
+                    p.steps.push(Step::Map(a[1].clone()));
+                    return Some(p);
+                }
+                let i = self.as_int(&iv);
                 self.check_index(&base, &i, e, b, env, m, witness);
                 let mut p = p?;
                 p.steps.push(Step::Index(i));
+                Some(p)
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                let p = self.place(base, env, m, false);
+                let _ = self.eval(key, env, m);
+                let mut d_env = env.clone();
+                let _ = self.eval(default, &mut d_env, m);
+                let bv = match &p {
+                    Some(p) => self.read(p, env),
+                    None => V { ty: self.opaque_type(), val: Val::Other },
+                };
+                let val_ty = match self.norm(&bv.ty) {
+                    TypeExpr::Named(n, a) if (n == "DetMap" || n == "FastDetMap") && a.len() == 2 => a[1].clone(),
+                    _ => self.opaque_type(),
+                };
+                let mut p = p?;
+                p.steps.push(Step::Map(val_ty));
                 Some(p)
             }
             ExprKind::SliceIndex { base, args } => {
@@ -1687,6 +1714,7 @@ impl<'a> VcGen<'a> {
                 Step::Field(f) => self.field(&v, f, env),
                 Step::Index(i) => self.element(&v, i, env),
                 Step::Part(part) => part.clone(),
+                Step::Map(val_ty) => self.unknown("map_val", val_ty, false),
             };
         }
         v
@@ -1900,16 +1928,30 @@ impl<'a> VcGen<'a> {
                 self.field(&v, f, env)
             }
             ExprKind::Index(b, i) => {
-                let (base, i) = if matches!(b.kind, ExprKind::Ident(_)) {
-                    let i = self.eval(i, env, m);
-                    (self.eval(b, env, m), i)
+                let (base, iv) = if matches!(b.kind, ExprKind::Ident(_)) {
+                    let iv = self.eval(i, env, m);
+                    (self.eval(b, env, m), iv)
                 } else {
                     let base = self.eval(b, env, m);
                     (base, self.eval(i, env, m))
                 };
-                let i = self.as_int(&i);
+                if let TypeExpr::Named(n, a) = self.norm(&base.ty) && (n == "DetMap" || n == "FastDetMap") && a.len() == 2 {
+                    return self.unknown("map_val", &a[1], m == Mode::Ghost);
+                }
+                let i = self.as_int(&iv);
                 self.check_index(&base, &i, e, b, env, m, true);
                 self.element(&base, &i, env)
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                let bv = self.eval(base, env, m);
+                let _ = self.eval(key, env, m);
+                let mut d_env = env.clone();
+                let _ = self.eval(default, &mut d_env, m);
+                let val_ty = match self.norm(&bv.ty) {
+                    TypeExpr::Named(n, a) if (n == "DetMap" || n == "FastDetMap") && a.len() == 2 => a[1].clone(),
+                    _ => self.opaque_type(),
+                };
+                self.unknown("map_val", &val_ty, m == Mode::Ghost)
             }
             ExprKind::SliceIndex { base, args } => {
                 let b = self.eval(base, env, m);
@@ -3032,14 +3074,14 @@ impl<'a> VcGen<'a> {
     fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg], e: &Expr, env: &mut Env, m: Mode) -> V {
         let p = match &receiver.kind {
             // A method that writes to the element needs the checked form.
-            ExprKind::Index(..) => self.place(receiver, env, m, m == Mode::Run && on_a_number(method)),
+            ExprKind::Index(..) | ExprKind::IndexOr { .. } => self.place(receiver, env, m, m == Mode::Run && on_a_number(method)),
             ExprKind::Ident(_) | ExprKind::Field(..) => self.place(receiver, env, m, false),
             _ => None,
         };
         let recv = match &p {
             Some(p) => self.read(p, env),
             // `place` has already run an expression that is no variable.
-            None if matches!(receiver.kind, ExprKind::Field(..) | ExprKind::Index(..)) => V { ty: self.opaque_type(), val: Val::Other },
+            None if matches!(receiver.kind, ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) => V { ty: self.opaque_type(), val: Val::Other },
             None => self.eval(receiver, env, m),
         };
         if method == "store" {

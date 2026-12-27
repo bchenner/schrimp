@@ -1031,6 +1031,11 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
             collect_refs_expr(l, out);
             collect_refs_expr(r, out);
         }
+        ExprKind::IndexOr { base, key, default } => {
+            collect_refs_expr(base, out);
+            collect_refs_expr(key, out);
+            collect_refs_expr(default, out);
+        }
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => {
             collect_refs_expr(x, out);
         }
@@ -1205,6 +1210,14 @@ fn canon_expr(e: &Expr, out: &mut String) {
             canon_expr(b, out);
             out.push('[');
             canon_expr(i, out);
+            out.push(']');
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            canon_expr(base, out);
+            out.push('[');
+            canon_expr(key, out);
+            out.push_str(",default:");
+            canon_expr(default, out);
             out.push(']');
         }
         ExprKind::Call { callee, args } => {

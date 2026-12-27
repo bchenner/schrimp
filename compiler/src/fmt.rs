@@ -953,6 +953,17 @@ impl Formatter<'_> {
                 self.with(false, |f| f.write_expr(idx));
                 self.out.push(']');
             }
+            ExprKind::IndexOr { base, key, default } => {
+                self.write_base(base);
+                self.out.push('[');
+                self.with(false, |f| f.write_expr(key));
+                self.out.push(',');
+                self.sp();
+                self.out.push_str("default:");
+                self.sp();
+                self.with(false, |f| f.write_expr(default));
+                self.out.push(']');
+            }
             ExprKind::SliceIndex { base, args } => {
                 self.write_base(base);
                 self.out.push('[');

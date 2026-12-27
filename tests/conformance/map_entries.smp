@@ -1,0 +1,237 @@
+mod map_entries;
+// In-place access and mutation of `DetMap` and `FastDetMap` entries: `m[k]`, `m[k] = v`, `m[k] += ..`,
+// `m[k].field`, `m[k].push(..)`, and `m[k, default: v]`.
+
+struct Bucket { count: u32, items: Vec[str], label: str }
+
+fn slice_sum(xs: []u32) u32 {
+  let mut s: u32 = 0;
+  for x in xs { s += x; }
+  ret s;
+}
+
+fn fill_slice(mut xs: []u32, v: u32) {
+  for i in 0..xs.len { xs[i] = v; }
+}
+
+fn bump(mut b: Bucket, tag: str) {
+  b.count += 1;
+  b.items.push(copy(tag));
+}
+
+fn str_len(s: str) usize { ret s.len; }
+
+//= set_and_read() -> 42
+pub fn set_and_read() u32 {
+  let mut m: DetMap[str, u32] = DetMap::new();
+  let k = "alpha";
+  m[k] = 10;
+  m[k] += 30;
+  m["beta"] = 2;
+  m["alpha"] = m["alpha"] + m["beta"];
+  ret m[k];
+}
+
+//= inferred_map() -> 15
+pub fn inferred_map() i32 {
+  let mut m = DetMap::new();
+  m["x"] = 5;
+  m["x"] += 10;
+  ret m["x"];
+}
+
+//= fast_map() -> 35
+pub fn fast_map() u32 {
+  let mut m: FastDetMap[str, u32] = FastDetMap::new();
+  let k = "a";
+  m[k] = 5;
+  m[k] += 10;
+  m["b", default: 20] += 0;
+  ret m[k] + m["b"] + m["missing", default: 0];
+}
+
+//= count_words() -> 212
+pub fn count_words() u32 {
+  let mut counts: DetMap[str, u32] = DetMap::new();
+  let words: Vec[str] = "to be or not to be".split_whitespace().collect();
+  for w in words {
+    counts[w, default: 0] += 1;
+  }
+  ret counts["to"] * 100 + counts["or"] * 10 + counts["be"];
+}
+
+//= group_lines() -> 32
+pub fn group_lines() usize {
+  let mut groups: DetMap[str, Vec[str]] = DetMap::new();
+  let lines: Vec[str] = ["a:one", "b:two", "a:three", "b:four", "a:five"];
+  for line in lines {
+    let key = line[..1];
+    groups[key, default: []].push(copy(line));
+  }
+  ret groups["a"].len * 10 + groups["b"].len;
+}
+
+//= struct_in_place() -> 23
+pub fn struct_in_place() u32 {
+  let mut m: DetMap[str, Bucket] = DetMap::new();
+  m["g", default: Bucket { count: 0, items: [], label: "hi" }].items.push("x");
+  m["g"].count += 1;
+  m["g"].items.push("y");
+  m["g"].label += "!";
+  bump(mut m["g"], "z");
+  ret m["g"].count * 10 + m["g"].items.len as u32;
+}
+
+//= read_without_copy() -> 16
+pub fn read_without_copy() usize {
+  let mut m: DetMap[str, Vec[u32]] = DetMap::new();
+  m["a"] = [3, 4, 5];
+  let s: []u32 = m["a"];
+  let mut total = slice_sum(s) as usize;
+  total += slice_sum(m["a"]) as usize;
+  let mut ms: DetMap[str, str] = DetMap::new();
+  ms["k"] = "hello";
+  let ok = ms["k"] == "hello" && (ms["k"] + "!") == "hello!";
+  ret if ok { total - 8 } else { 0 };
+}
+
+//= read_default_immutable() -> 14
+pub fn read_default_immutable() usize {
+  let mut m: DetMap[str, Vec[u32]] = DetMap::new();
+  m["a"] = [10, 2];
+  let n = read_helper(m);
+  // Reading with `default:` must not insert into `m`.
+  ret n + m.len;
+}
+
+fn read_helper(m: DetMap[str, Vec[u32]]) usize {
+  let a = slice_sum(m["a", default: [1]]) as usize;
+  let b = m["missing", default: []].len;
+  let c = slice_sum(m["missing", default: [1]]) as usize;
+  ret a + b + c;
+}
+
+//= lazy_default() -> 10
+pub fn lazy_default() u32 {
+  let mut m: DetMap[str, u32] = DetMap::new();
+  m["have"] = 7;
+  let mut ran: u32 = 0;
+  let r1 = m["have", default: { ran += 100; 99 }];
+  m["have", default: { ran += 100; 99 }] += 1;
+  let r2 = m["miss", default: { ran += 1; 1 }];
+  m["miss", default: { ran += 1; 0 }] += 1;
+  // `have` is 8, `miss` is 1, `ran` is 2 (once for read miss, once for mut miss).
+  // Wait: r1=7, r2=1, ran=2 -> 7 + 1 + 2 = 10.
+  ret r1 + r2 + ran;
+}
+
+//= mut_slice_in_map() -> 15
+pub fn mut_slice_in_map() u32 {
+  let mut m: DetMap[str, Vec[u32]] = DetMap::new();
+  m["a"] = [1, 2, 3];
+  fill_slice(mut m["a"], 5);
+  ret slice_sum(m["a"]);
+}
+
+//= nested_maps() -> 42
+pub fn nested_maps() u32 {
+  let mut m: DetMap[str, DetMap[str, u32]] = DetMap::new();
+  m["outer", default: DetMap::new()]["inner", default: 0] += 40;
+  m["outer"]["inner"] += 2;
+  m["outer"]["other"] = 1;
+  ret m["outer"]["inner"];
+}
+
+//= default_reads_map() -> 11
+pub fn default_reads_map() u32 {
+  let mut m: DetMap[str, u32] = DetMap::new();
+  m["a", default: m.len as u32] += 1;
+  m["b", default: m.len as u32] += 10;
+  ret m["a"] + m["b"] - 1;
+}
+
+//= str_append_in_place() -> 12
+pub fn str_append_in_place() usize {
+  let mut m: DetMap[str, str] = DetMap::new();
+  m["a"] = "foo";
+  m["b"] = "bar";
+  m["a"] += m["b"];
+  m["a"] += m["a"];
+  ret str_len(m["a"]);
+}
+
+//= for_over_map_entry() -> 10
+pub fn for_over_map_entry() u32 {
+  let mut m: DetMap[str, Vec[u32]] = DetMap::new();
+  m["nums"] = [1, 2, 3, 4];
+  let mut s: u32 = 0;
+  for x in m["nums"] { s += x; }
+  ret s;
+}
+
+//= vec_key() -> 9
+pub fn vec_key() u32 {
+  let mut m: DetMap[Vec[u8], u32] = DetMap::new();
+  let k: Vec[u8] = [1, 2];
+  m[k] = 4;
+  m[k, default: 0] += 5;
+  ret m[k];
+}
+
+//= index_by_len() -> 7
+pub fn index_by_len() u32 {
+  let mut m: DetMap[usize, u32] = DetMap::new();
+  m[m.len] = 3;
+  m[m.len - 1] += 4;
+  ret m[0];
+}
+
+//= try_in_default(true) -> 5
+//= try_in_default(false) -> 0
+pub fn try_in_default(ok_flag: bool) u32 {
+  ret try_helper(ok_flag).unwrap_or(0);
+}
+
+fn try_helper(ok_flag: bool) u32? {
+  let mut m: DetMap[str, u32] = DetMap::new();
+  let v: u32? = if ok_flag { some(4) } else { None };
+  m["a", default: v?] += 1;
+  ret some(m["a"]);
+}
+
+//= missing_read() -> trap
+pub fn missing_read() u32 {
+  let m: DetMap[str, u32] = DetMap::new();
+  ret m["absent"];
+}
+
+//= missing_mut() -> trap
+pub fn missing_mut() u32 {
+  let mut m: DetMap[str, u32] = DetMap::new();
+  m["absent"] += 1;
+  ret m["absent"];
+}
+
+//= missing_fast() -> trap
+pub fn missing_fast() u32 {
+  let m: FastDetMap[u32, u32] = FastDetMap::new();
+  ret m[99];
+}
+
+//= overflow_in_map() -> trap
+pub fn overflow_in_map() u8 {
+  let mut m: DetMap[str, u8] = DetMap::new();
+  m["x"] = 255;
+  m["x"] += 1;
+  ret m["x"];
+}
+
+//= verified_map() -> 7
+@verify(bounds, arith)
+pub fn verified_map() u32 {
+  let xs: [u32; 256] = [7; 256];
+  let mut m: DetMap[str, u8] = DetMap::new();
+  m["a"] = 5;
+  let k = m["a"];
+  ret xs[k as usize];
+}

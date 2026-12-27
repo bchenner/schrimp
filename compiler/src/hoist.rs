@@ -589,6 +589,11 @@ impl<'a> Scanner<'a, '_> {
                 self.expr(idx);
                 self.access(base, idx, Some(1), e.span);
             }
+            ExprKind::IndexOr { base, key, default } => {
+                self.expr(base);
+                self.expr(key);
+                self.maybe(|s| s.expr(default));
+            }
             ExprKind::Binary(BinOp::And | BinOp::Or, l, r) => {
                 self.expr(l);
                 self.maybe(|s| s.expr(r));

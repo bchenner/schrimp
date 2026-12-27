@@ -117,6 +117,11 @@ pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
             walk_expr(v, l);
             walk_expr(v, r);
         }
+        ExprKind::IndexOr { base, key, default } => {
+            walk_expr(v, base);
+            walk_expr(v, key);
+            walk_expr(v, default);
+        }
         ExprKind::Call { callee, args } => {
             walk_expr(v, callee);
             for a in args {
@@ -181,7 +186,7 @@ pub fn walk_expr(v: &mut dyn Visit, e: &Expr) {
 pub fn place_root(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Ident(n) => Some(n),
-        ExprKind::Field(b, _) | ExprKind::Index(b, _) => place_root(b),
+        ExprKind::Field(b, _) | ExprKind::Index(b, _) | ExprKind::IndexOr { base: b, .. } => place_root(b),
         ExprKind::SliceIndex { base, .. } => place_root(base),
         _ => None,
     }
@@ -193,7 +198,7 @@ pub fn place_name(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Ident(n) => Some(n.clone()),
         ExprKind::Field(b, f) => Some(format!("{}.{}", place_name(b)?, f)),
-        ExprKind::Index(b, _) | ExprKind::SliceIndex { base: b, .. } => Some(format!("{}[]", place_name(b)?)),
+        ExprKind::Index(b, _) | ExprKind::IndexOr { base: b, .. } | ExprKind::SliceIndex { base: b, .. } => Some(format!("{}[]", place_name(b)?)),
         _ => None,
     }
 }
@@ -677,6 +682,11 @@ pub fn walk_expr_mut(v: &mut impl VisitMut, e: &mut Expr) {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             v.expr(l);
             v.expr(r);
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            v.expr(base);
+            v.expr(key);
+            v.expr(default);
         }
         ExprKind::Call { callee, args } => {
             v.expr(callee);

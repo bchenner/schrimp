@@ -66,6 +66,11 @@ impl Facts {
         self.ownership.taking.get(function).is_some_and(|s| s.contains(&(closure.start, closure.end)))
     }
 
+    /// The key of `m[k]` can be shown in a missing-key trap (`Debug`).
+    pub fn is_showable_key(&self, function: &str, span: Span) -> bool {
+        self.types.showable_keys.get(function).is_some_and(|s| s.contains(&(span.start, span.end)))
+    }
+
     /// The struct has `to_json` and `from_json`.
     pub fn has_json(&self, name: &str) -> bool {
         self.types.json.contains(name)
@@ -396,6 +401,11 @@ impl Types<'_> {
             ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
                 self.expr(l);
                 self.expr(r);
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                self.expr(base);
+                self.expr(key);
+                self.expr(default);
             }
             ExprKind::Call { callee, args } => {
                 self.expr(callee);
