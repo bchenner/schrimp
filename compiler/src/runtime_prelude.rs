@@ -319,7 +319,7 @@ struct SmpWorld {
     err: String,
     // What programs and addresses answer, and what was asked of them.
     programs: Vec<(String, ExecOutcome)>,
-    ran: Vec<String>,
+    ran: Vec<Command>,
     replies: Vec<(String, Result<HttpReply, String>)>,
     requests: Vec<HttpRequest>,
 }
@@ -455,67 +455,72 @@ impl Env { pub fn var(&self, name: &str) -> Option<String> { if __smp_in_test() 
 
 // Other programs. In a test none is started: the test says what they answer.
 #[derive(Clone, Copy, Debug)] pub struct Exec;
-#[derive(Clone, Debug, PartialEq)] pub struct ExecOutcome { pub code: i32, pub out: String, pub err: String }
-impl Exec { pub fn run(&self, program: &str, args: &[String]) -> Result<String, String> { __smp_program_text(self.run_bytes(program, args, &[])?, program) } }
-impl Exec { pub fn run_bytes(&self, program: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> { let (code, out, err) = __smp_exec(program, args, input)?; __smp_ended(program, code, &err)?; Ok(out) } }
-impl Exec { pub fn outcome(&self, program: &str, args: &[String], input: &str) -> Result<ExecOutcome, String> { let (code, out, err) = __smp_exec(program, args, input.as_bytes())?; Ok(ExecOutcome { code, out: __smp_program_text(out, program)?, err }) } }
-impl Exec { pub fn show(&self, program: &str, args: &[String]) -> Result<(), String> { if __smp_in_test() { __smp_exec_shown(program, args) } else { __smp_exec_here(program, args) } } }
-fn __smp_program_text(out: Vec<u8>, program: &str) -> Result<String, String> { String::from_utf8(out).map_err(|_| format!("the output is not a text in UTF-8: {}", program)) }
+#[derive(Clone, Debug, PartialEq)] pub struct Command { pub program: String, pub args: Vec<String>, pub folder: String, pub env: Vec<String>, pub input: Vec<u8>, pub shown: bool }
+impl Command { pub fn new(program: String, args: Vec<String>) -> Self { Command { program, args, folder: String::new(), env: Vec::new(), input: Vec::new(), shown: false } } }
+#[derive(Clone, Debug, PartialEq)] pub struct ExecOutcome { pub code: i32, pub out: Vec<u8>, pub err: String }
+impl ExecOutcome { pub fn new(code: i32, out: String, err: String) -> Self { ExecOutcome { code, out: out.into_bytes(), err } } }
+impl ExecOutcome { pub fn text(&self) -> Result<String, String> { String::from_utf8(self.out.clone()).map_err(|_| "the output is not a text in UTF-8".to_string()) } }
+impl Exec { pub fn run(&self, program: &str, args: &[String]) -> Result<String, String> { let o = self.outcome(&Command::new(program.to_string(), args.to_vec()))?; __smp_ended(program, &o)?; o.text().map_err(|e| format!("{}: {}", e, program)) } }
+impl Exec { pub fn show(&self, program: &str, args: &[String]) -> Result<(), String> { __smp_ended(program, &self.outcome(&Command { shown: true, ..Command::new(program.to_string(), args.to_vec()) })?) } }
+impl Exec { pub fn outcome(&self, command: &Command) -> Result<ExecOutcome, String> { __smp_check_command(command)?; if __smp_in_test() { __smp_prepared(command) } else { __smp_started(command) } } }
 // The last line of what a program says about an error is mostly the one that tells what is wrong.
-fn __smp_ended(program: &str, code: i32, err: &str) -> Result<(), String> {
-    let why = err.lines().rev().map(str::trim).find(|l| !l.is_empty()).map_or(String::new(), |l| format!(": {}", l));
-    if code == 0 { Ok(()) } else { Err(format!("{} ended with {}{}", program, code, why)) }
+fn __smp_ended(program: &str, o: &ExecOutcome) -> Result<(), String> {
+    let why = o.err.lines().rev().map(str::trim).find(|l| !l.is_empty()).map_or(String::new(), |l| format!(": {}", l));
+    if o.code == 0 { Ok(()) } else { Err(format!("{} ended with {}{}", program, o.code, why)) }
 }
-fn __smp_command(program: &str, args: &[String]) -> std::process::Command {
-    let path = __smp_path(program);
-    // `a/../b` is a file here, and `b` a name to look up.
-    let here = program.contains('/') && !path.contains('/');
-    let mut c = std::process::Command::new(if here { format!("./{}", path) } else { path.into_owned() });
-    c.args(args);
-    c
-}
-fn __smp_not_started(e: std::io::Error, program: &str) -> String {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => format!("no such program: {}", program),
-        std::io::ErrorKind::PermissionDenied => format!("no permission: {}", program),
-        _ => format!("{}: {}", e, program),
+fn __smp_check_command(c: &Command) -> Result<(), String> {
+    match c.env.iter().find(|e| e.find('=').unwrap_or(0) == 0 || e.contains('\0')) {
+        // The value may be a key.
+        Some(e) => Err(format!("a variable is `NAME=value`: {}", e.split('=').next().unwrap_or(""))),
+        None => Ok(()),
     }
+}
+fn __smp_started(c: &Command) -> Result<ExecOutcome, String> {
+    use std::process::Stdio;
+    let path = __smp_path(&c.program);
+    // `a/../b` is a file, and `b` a name to look up. A file is one of the folder of this program.
+    let file = c.program.contains('/') || (cfg!(windows) && c.program.contains('\\'));
+    let path = if file { std::path::absolute(&*path).unwrap_or_else(|_| (&*path).into()) } else { (&*path).into() };
+    let mut p = std::process::Command::new(path);
+    p.args(&c.args).envs(c.env.iter().filter_map(|e| e.split_once('=')));
+    if !c.folder.is_empty() {
+        let folder = __smp_path(&c.folder);
+        if !std::path::Path::new(&*folder).is_dir() { return Err(format!("no such folder: {}", c.folder)); }
+        p.current_dir(&*folder);
+    }
+    if !c.shown { p.stdout(Stdio::piped()).stderr(Stdio::piped()); }
+    if !c.input.is_empty() { p.stdin(Stdio::piped()); } else if !c.shown { p.stdin(Stdio::null()); }
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("no such program: {}", c.program),
+        std::io::ErrorKind::PermissionDenied => format!("no permission: {}", c.program),
+        _ => format!("{}: {}", e, c.program),
+    };
+    let mut child = p.spawn().map_err(failed)?;
+    let to = child.stdin.take();
+    let done = std::thread::scope(|s| {
+        // A program may print before it has read everything, or end without reading.
+        s.spawn(move || if let Some(mut to) = to { drop(std::io::Write::write_all(&mut to, &c.input)) });
+        child.wait_with_output()
+    }).map_err(failed)?;
+    Ok(ExecOutcome { code: __smp_exit_code(done.status), out: done.stdout, err: String::from_utf8_lossy(&done.stderr).into_owned() })
 }
 fn __smp_exit_code(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)] if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&s) { return 128 + signal; }
     s.code().unwrap_or(-1)
 }
-fn __smp_exec(program: &str, args: &[String], input: &[u8]) -> Result<(i32, Vec<u8>, String), String> { if __smp_in_test() { __smp_prepared(program, args).map(|o| (o.code, o.out.into_bytes(), o.err)) } else { __smp_exec_outside(program, args, input) } }
-fn __smp_exec_outside(program: &str, args: &[String], input: &[u8]) -> Result<(i32, Vec<u8>, String), String> {
-    use std::process::Stdio;
-    let stdin = if input.is_empty() { Stdio::null() } else { Stdio::piped() };
-    let mut child = __smp_command(program, args).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| __smp_not_started(e, program))?;
-    let to = child.stdin.take();
-    let done = std::thread::scope(|s| {
-        // A program may print before it has read everything, or end without reading.
-        s.spawn(move || if let Some(mut to) = to { drop(std::io::Write::write_all(&mut to, input)) });
-        child.wait_with_output()
-    });
-    let done = done.map_err(|e| format!("{}: {}", e, program))?;
-    Ok((__smp_exit_code(done.status), done.stdout, String::from_utf8_lossy(&done.stderr).into_owned()))
-}
-fn __smp_exec_here(program: &str, args: &[String]) -> Result<(), String> { let s = __smp_command(program, args).status().map_err(|e| __smp_not_started(e, program))?; __smp_ended(program, __smp_exit_code(s), "") }
-fn __smp_exec_shown(program: &str, args: &[String]) -> Result<(), String> {
-    let o = __smp_prepared(program, args)?;
-    let mut w = __smp_world();
-    w.out.push_str(&o.out);
-    w.err.push_str(&o.err);
-    __smp_ended(program, o.code, "")
-}
 // The answer whose words begin the command, and of these the longest. Several for the same words come one after the
 // other, and the last one stays.
-fn __smp_prepared(program: &str, args: &[String]) -> Result<ExecOutcome, String> {
-    let line = std::iter::once(program).chain(args.iter().map(|a| &a[..])).collect::<Vec<_>>().join(" ");
+fn __smp_prepared(c: &Command) -> Result<ExecOutcome, String> {
+    let line = std::iter::once(&c.program).chain(&c.args).map(|a| &a[..]).collect::<Vec<_>>().join(" ");
     let mut w = __smp_world();
-    w.ran.push(line.clone());
+    w.ran.push(c.clone());
     let begins = |words: &str| line.strip_prefix(words).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
     let words = w.programs.iter().map(|(words, _)| words).filter(|words| begins(words)).max_by_key(|words| words.len()).cloned();
-    words.and_then(|words| __smp_next(&mut w.programs, &words)).ok_or_else(|| format!("no such program: {}", program))
+    let Some(o) = words.and_then(|words| __smp_next(&mut w.programs, &words)) else { return Err(format!("no such program: {}", c.program)) };
+    if !c.shown { return Ok(o); }
+    w.out.push_str(&String::from_utf8_lossy(&o.out));
+    w.err.push_str(&o.err);
+    Ok(ExecOutcome { code: o.code, out: Vec::new(), err: String::new() })
 }
 fn __smp_next<T: Clone>(all: &mut Vec<(String, T)>, key: &str) -> Option<T> {
     let mut of = all.iter().enumerate().filter(|(_, (k, _))| k == key).map(|(i, _)| i);
@@ -524,7 +529,7 @@ fn __smp_next<T: Clone>(all: &mut Vec<(String, T)>, key: &str) -> Option<T> {
 }
 fn dst_exec() -> Exec { Exec }
 fn dst_program(words: &str, gives: ExecOutcome) { __smp_world().programs.push((words.to_string(), gives)); }
-fn dst_ran() -> Vec<String> { __smp_world().ran.clone() }
+fn dst_ran() -> Vec<Command> { __smp_world().ran.clone() }
 
 // The network. In a test there is none: the test says what an address answers.
 #[derive(Clone, Copy, Debug)] pub struct Net;
@@ -2020,6 +2025,10 @@ impl SmpInspect for Tex3D { fn smp_inspect(&self) -> String { format!("{:?}", se
 impl SmpInspect for StorageTex2D { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for PlaneSim { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for DevBuf { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for Command { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for ExecOutcome { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for HttpRequest { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
+impl SmpInspect for HttpReply { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for GpuGraphNode { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for JsonVal { fn smp_inspect(&self) -> String { self.to_json() } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView1<'a, T> { fn smp_inspect(&self) -> String { self.to_vec().smp_inspect() } }

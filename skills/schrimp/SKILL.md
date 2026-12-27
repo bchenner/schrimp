@@ -171,6 +171,7 @@ pub fn peak(xs: []f32) f32 {
 There are no others, whatever Rust has. Names with one signature stand together; `Fn[A, R]` is a closure `|a| ..`, written in the call.
 - Chains: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. Closures get values, so no `&`, `*`, `.copied()` or `.cloned()`. `min max find nth` give a `T?`: end with `.unwrap_or(0)`. `sum` and `product` trap on overflow.
 - `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`.
+- One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };`. No `&&` beside such a `let`. All cases: `match`.
 - Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
 - Part of a slice into a number: `u32::from_le_bytes(xs[at..at + 4])`. Text into a number: `s.trim().parse().unwrap_or(0)`.
 
@@ -233,7 +234,7 @@ test counts {
 - `Fs`: `read_text read_bytes read_part(path, from, most) write_text write_bytes append_text append_bytes exists is_dir is_link size modified_ms list make_dir delete rename`. Paths use `/` everywhere. All but the questions with a `bool` give a `T!str` whose text ends with the path: hand it on with `?`.
 - `Io`: `args() read_line()? read_all()? print(text) println(text) eprint(text) eprintln(text)`. `read_line()` gives `ok(None)` at the end. Much output: build one `str` and print it once.
 - `Env`: `env.var("HOME")` gives a `str?`. `Clock`, `Rng` and `CpuPool` as before; `Rng` gives other numbers in every run of a program and is not for keys.
-- `Exec`: `exec.run("git", ["log", "-1"])?` gives the output; an exit code other than 0 is an error. `exec.outcome(program, args, input)?` gives `code`, `out` and `err` in any case. `exec.show(program, args)?` uses the terminal. The arguments are a list and no shell reads them.
+- `Exec`: `exec.run("git", ["log", "-1"])?` gives the output; an exit code other than 0 is an error. `exec.show(program, args)?` uses the terminal. For a folder, variables, input or the exit code: `let mut c = Command::new("npm", ["test"]); c.folder = "site"; c.env.push("CI=1"); let o = exec.outcome(c)?;` gives `o.code`, `o.text()?` and `o.err`. The arguments are a list and no shell reads them.
 - `Net`: `net.get(url)?` gives the text of a 2xx answer. For the rest:
   ```schrimp
   let mut r = HttpRequest::post("https://a.test/items", body);
@@ -243,7 +244,7 @@ test counts {
   ```
   `reply.header("Location")` gives a `str?`. Write parts of an address with `name.url_encode()`. An error never shows what follows the `?`, so do not print addresses with keys yourself.
 - Both need `allow = ["Exec"]` or `["Net"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
-- Tests ask nobody: `dst_reply(url, HttpReply::new(200, "text"))`, `dst_no_reply(url, "no answer in time")` and `dst_program("git log", ExecOutcome { code: 0, out: "..", err: "" })` say what comes back, `dst_requests()` and `dst_ran()` what was asked. Several answers for one address come one after the other: test the second try.
+- Tests ask nobody: `dst_reply(url, HttpReply::new(200, "text"))`, `dst_no_reply(url, "no answer in time")` and `dst_program("git log", ExecOutcome::new(0, "..", ""))` say what comes back, `dst_requests()` and `dst_ran()` what was asked. Several answers for one address come one after the other: test the second try.
 - Tests: `dst_args([..]) dst_input(text) dst_set_env(name, value) dst_disk_room(bytes)` prepare, `dst_output()` and `dst_errors()` look. Test the errors too: a missing file, a full disk, an empty input.
 - Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
 - `println(x)` without `io` is for looking at a value while you work; a test cannot see it.

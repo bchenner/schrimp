@@ -641,7 +641,7 @@ pub fn check_program_with_options(
         } else if let Item::Test(t) = item {
             let mut env: HashMap<String, BindingInfo> = HashMap::new();
             let mut test_caps = HashSet::new();
-            test_caps.extend(crate::builtins::CAPABILITIES.iter().filter(|c| **c != "Net").map(|c| c.to_string()));
+            test_caps.extend(crate::builtins::CAPABILITIES.iter().map(|c| c.to_string()));
             check_block(&t.body, false, false, false, false, &mut env, &test_caps, &fns, &linear_structs, &mut diags);
         }
     }

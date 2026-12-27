@@ -125,7 +125,7 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn dst_fs() Fs", "fn dst_disk_room(bytes: usize)",
         "fn dst_env() Env", "fn dst_set_env(name: str, value: str)",
         "fn dst_args(args: []str)", "fn dst_input(text: str)", "fn dst_output() str", "fn dst_errors() str",
-        "fn dst_exec() Exec", "fn dst_program(words: str, gives: ExecOutcome)", "fn dst_ran() Vec[str]",
+        "fn dst_exec() Exec", "fn dst_program(words: str, gives: ExecOutcome)", "fn dst_ran() Vec[Command]",
         "fn dst_net() Net", "fn dst_reply(url: str, reply: HttpReply)", "fn dst_no_reply(url: str, why: str)",
         "fn dst_requests() Vec[HttpRequest]",
     ]),
@@ -184,7 +184,8 @@ pub const GPU_VARS: &[&str] =
 /// Runtime types with the fields user code can read. A type without fields here has private ones.
 pub const TYPES: &[&str] = &[
     "struct Fs {}", "struct Env {}", "struct Net {}", "struct Exec {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
-    "struct ExecOutcome { code: i32, out: str, err: str }",
+    "struct Command { program: str, args: Vec[str], folder: str, env: Vec[str], input: Vec[u8], shown: bool }",
+    "struct ExecOutcome { code: i32, out: Vec[u8], err: str }",
     "struct HttpRequest { method: str, url: str, headers: Vec[str], body: Vec[u8], seconds: u32, most: usize }",
     "struct HttpReply { code: u32, headers: Vec[str], body: Vec[u8] }",
     "struct Task[T] {}", "struct SmpScopeHandle[T] {}", "struct SmpCpuScope {}",
@@ -473,10 +474,11 @@ pub const METHODS: &[Methods] = &[
         "fn make_dir(path: str) void!str", "fn delete(path: str) void!str", "fn rename(from: str, to: str) void!str",
     ]),
     on("Exec", &[
-        "fn run(program: str, args: []str) str!str", "fn run_bytes(program: str, args: []str, input: []u8) Vec[u8]!str",
-        "fn outcome(program: str, args: []str, input: str) ExecOutcome!str", "fn show(program: str, args: []str) void!str",
+        "fn run(program: str, args: []str) str!str", "fn show(program: str, args: []str) void!str",
+        "fn outcome(command: Command) ExecOutcome!str",
     ]),
-    on("ExecOutcome", &[]),
+    Methods { on: "Command", rows: &[], statics: &["fn new(program: str, args: Vec[str]) Command"] },
+    Methods { on: "ExecOutcome", rows: &["fn text() str!str"], statics: &["fn new(code: i32, out: str, err: str) ExecOutcome"] },
     on("Net", &["fn get(url: str) str!str", "fn send(request: HttpRequest) HttpReply!str"]),
     Methods {
         on: "HttpRequest",
@@ -910,7 +912,7 @@ pub fn copies(name: &str) -> Option<bool> {
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",
-        "GpuGraphBuilder", "GpuGraph", "JsonVal", "ExecOutcome", "HttpRequest", "HttpReply",
+        "GpuGraphBuilder", "GpuGraph", "JsonVal", "Command", "ExecOutcome", "HttpRequest", "HttpReply",
     ];
     if CAPABILITIES.contains(&name) || COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
         Some(true)

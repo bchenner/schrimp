@@ -1,0 +1,87 @@
+mod if_let;
+// `if let`, `while let` and `let .. else`: a `match` with one pattern and one way for all else.
+
+enum Shape { Dot, Circle(f32), Square(f32) }
+fn half(x: i32) i32? { ret if x % 2 == 0 { some(x / 2) } else { None }; }
+fn small(x: i32) i32!str { ret if x < 10 { ok(x) } else { err("too large") }; }
+
+//= without_else(4) -> 2
+//= without_else(5) -> -1
+pub fn without_else(x: i32) i32 { if let Some(h) = half(x) { ret h; } ret -1; }
+//= with_else(4) -> 12
+//= with_else(5) -> 25
+pub fn with_else(x: i32) i32 { let mut n: i32 = 10; if let Some(h) = half(x) { n += h; } else { n += 3 * x; } ret n; }
+//= a_value(8) -> 4
+//= a_value(9) -> 0
+pub fn a_value(x: i32) i32 { let r = if let Some(h) = half(x) { h } else { 0 }; ret r; }
+//= the_end(8) -> 4
+//= the_end(9) -> 0
+pub fn the_end(x: i32) i32 { if let Some(h) = half(x) { h } else { 0 } }
+//= a_chain(8, true) -> 4
+//= a_chain(9, true) -> 9
+//= a_chain(19, true) -> 100
+//= a_chain(19, false) -> 200
+pub fn a_chain(x: i32, b: bool) i32 {
+  if let Some(h) = half(x) { ret h; } else if let Ok(s) = small(x) { ret s; } else if b { ret 100; } else { ret 200; }
+}
+//= behind_an_if(8, true) -> 1
+//= behind_an_if(8, false) -> 4
+//= behind_an_if(9, false) -> 3
+pub fn behind_an_if(x: i32, b: bool) i32 { let r = if b { 1 } else if let Some(h) = half(x) { h } else { 3 }; ret r; }
+//= as_statements(8, true) -> 1
+//= as_statements(8, false) -> 4
+//= as_statements(9, false) -> 0
+pub fn as_statements(x: i32, b: bool) i32 { let mut n: i32 = 0; if b { n = 1; } else if let Some(h) = half(x) { n = h; } ret n; }
+//= an_error(12) -> 9
+//= an_error(2) -> 0
+pub fn an_error(x: i32) i32 { if let Err(e) = small(x) { ret e.len as i32; } ret 0; }
+//= own_types(1.5) -> 4.5
+//= own_types(-1.5) -> 2.0
+pub fn own_types(x: f32) f32 {
+  let s = if x > 0.0 { Shape::Circle(x) } else { Shape::Dot };
+  let mut sum: f32 = 0.0;
+  if let Shape::Circle(r) = s { sum += r * 3.0; }
+  if let Shape::Dot = s { sum += 2.0; }
+  if let Shape::Square(r) = s { sum += r; }
+  ret sum;
+}
+//= numbers_and_text(3) -> 11
+//= numbers_and_text(4) -> 10
+pub fn numbers_and_text(x: i32) i32 { let mut n: i32 = 0; if let 3 = x { n += 1; } if let "3" = "3" { n += 10; } ret n; }
+//= in_a_loop(6) -> 12
+pub fn in_a_loop(n: i32) i32 { let mut sum: i32 = 0; for i in 0..=n { if let Some(h) = half(i) { if h == 0 { cont; } sum += h * 2; } } ret sum; }
+
+//= until_empty(5) -> 54321
+pub fn until_empty(n: i32) i32 { let mut v: Vec[i32] = []; for i in 1..=n { v.push(i); } let mut r: i32 = 0; while let Some(x) = v.pop() { r = r * 10 + x; } ret r; }
+//= leaves_early(5) -> 9
+pub fn leaves_early(n: i32) i32 { let mut v: Vec[i32] = []; for i in 1..=n { v.push(i); } let mut r: i32 = 0; while let Some(x) = v.pop() { if x == 3 { break; } if x < 0 { cont; } r += x; } ret r; }
+//= halved(40) -> 3
+//= halved(7) -> 0
+pub fn halved(x: i32) i32 { let mut x = x; let mut n: i32 = 0; while let Some(h) = half(x) { x = h; n += 1; } ret n; }
+//= loops_in_loops(3) -> 9
+pub fn loops_in_loops(n: i32) i32 { let mut a: Vec[i32] = []; for i in 0..n { a.push(i); } let mut r: i32 = 0; while let Some(x) = a.pop() { let mut b: Vec[i32] = [1, 2]; while let Some(y) = b.pop() { if y == 1 { break; } r += x + y - 0; } } ret r; }
+
+//= or_else_out(8) -> 5
+//= or_else_out(9) -> -9
+pub fn or_else_out(x: i32) i32 { let Some(h) = half(x) else { ret 0 - x; }; ret h + 1; }
+//= or_else_next(6) -> 6
+pub fn or_else_next(n: i32) i32 { let mut sum: i32 = 0; for i in 0..=n { let Some(h) = half(i) else { cont; }; sum += h; } ret sum; }
+//= keeps_text(3) -> 5
+//= keeps_text(30) -> 0
+pub fn keeps_text(x: i32) usize {
+  let t: str? = if x < 10 { some("a" + x.to_string() + "bcd") } else { None };
+  let Some(s) = t else { ret 0; };
+  ret s.len;
+}
+//= an_own_variant(2.0) -> 2.0
+pub fn an_own_variant(x: f32) f32 { let Shape::Square(a) = Shape::Square(x) else { ret 0.0; }; ret a; }
+
+// A list keeps what is not taken out.
+struct Names { first: str?, all: Vec[str] }
+//= looks_at_a_field(2) -> 23
+pub fn looks_at_a_field(n: usize) usize {
+  let p = Names { first: some("ab"), all: ["x"] };
+  let mut r: usize = 0;
+  for i in 0..n { if let Some(f) = p.first { r += f.len * 5; } }
+  ret r + p.all.len + p.first.unwrap_or("").len;
+}

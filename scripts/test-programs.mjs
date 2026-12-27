@@ -207,19 +207,28 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       // Without an input there is none, so nobody waits for the keyboard.
       assert.equal(run(start, js('run', 'console.log(require("fs").readFileSync(0).length)'), 'mine').out, '0\n');
       const zeros = `process.stdin.on('data', (d) => process.stdout.write(d)); process.stdin.on('end', () => process.stdout.write(Buffer.from([0, 255, 10])))`;
-      assert.equal(run(start, js('bytes', zeros), 'a\0b').out, '6 bytes, sum 460\n');
+      assert.equal(run(start, js('outcome', zeros), 'a\0b').out, 'code 0\nout no text\nsum 460\nerr \n');
       assert.deepEqual(run(start, js('run', zeros)), { code: 1, out: '', err: `error: the output is not a text in UTF-8: ${node}\n` });
       // More than a pipe holds, in all three directions at once.
       const all = `process.stdin.on('data', (d) => { process.stdout.write(d); process.stderr.write(d); })`;
       assert.equal(run(start, js('outcome', all), 'x'.repeat(3_000_000)).out, 'code 0\n3000000 and 3000000\n');
       // And it may end without reading any of it.
-      assert.equal(run(start, js('outcome', 'process.exit(3)'), 'x'.repeat(3_000_000)).out, 'code 3\nout \nerr \n');
+      assert.equal(run(start, js('outcome', 'process.exit(3)'), 'x'.repeat(3_000_000)).out, 'code 3\nout \nsum 0\nerr \n');
       const bad = `console.log('out'); console.error('first\\nthe reason\\n'); process.exitCode = 7`;
-      assert.equal(run(start, js('outcome', bad)).out, 'code 7\nout out\n\nerr first\nthe reason\n\n\n');
+      assert.equal(run(start, js('outcome', bad)).out, 'code 7\nout out\n\nsum 354\nerr first\nthe reason\n\n\n');
       assert.deepEqual(run(start, js('run', bad)), { code: 1, out: '', err: `error: ${node} ended with 7: the reason\n` });
       assert.deepEqual(run(start, js('show', 'console.log("seen"); console.error("this too")')), { code: 0, out: 'seen\nafter\n', err: 'this too\n' });
       assert.deepEqual(run(start, js('show', 'process.exit(2)')), { code: 1, out: '', err: `error: ${node} ended with 2\n` });
       assert.equal(run(start, js('show', 'process.stdin.pipe(process.stdout)'), 'for the other').out, 'for the other' + 'after\n');
+      // In another folder, with another variable.
+      const there = path.join(tmp, 'a folder');
+      fs.mkdirSync(there, { recursive: true });
+      const where = 'console.log(require("path").basename(process.cwd()), process.env.SMP_TEST_X, process.env.SMP_TEST_Y)';
+      const inside = (...args) => spawnSync(start, ['in', ...args, node, '-e', where], { ...LIMIT, env: { ...process.env, SMP_TEST_X: 'x', SMP_TEST_Y: 'y' } });
+      assert.equal(inside(there, 'SMP_TEST_Y=a=b ä', 'kept').stdout, '0[a folder x a=b ä\n]\n');
+      assert.equal(inside(there, 'SMP_TEST_Y=', 'shown').stdout, 'a folder x \n0[]\n');
+      assert.equal(inside(`${there}/none`, 'A=', 'kept').stderr, `error: no such folder: ${there}/none\n`);
+      assert.equal(inside(there, 'KEY', 'kept').stderr, 'error: a variable is `NAME=value`: KEY\n');
       for (const how of ['run', 'show']) assert.equal(run(start, [how, 'no-such-program-here']).err, 'error: no such program: no-such-program-here\n');
       if (process.platform !== 'win32') {
         assert.equal(run(start, js('run', 'process.kill(process.pid, "SIGKILL")')).err, `error: ${node} ended with 137\n`);
@@ -230,9 +239,13 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
       const tool = path.join(tmp, windows ? 'my tool.cmd' : 'my tool');
       fs.writeFileSync(tool, windows ? '@echo off\r\necho it got %1\r\n' : '#!/bin/sh\necho "it got $1"\n', { mode: 0o755 });
       const from = (how, PATH) => spawnSync(start, ['run', how + path.basename(tool), 'a&b'], { ...LIMIT, cwd: tmp, env: { ...process.env, Path: PATH, PATH } });
+      // An empty `PATH` is the current folder on Unix.
+      const nowhere = path.join(tmp, 'none');
       const said = windows ? 'it got "a&b"\r\n' : 'it got a&b\n';
-      for (const r of [from('', tmp), from('./', ''), from('none/../', ''), from(`${tmp}/`, '')]) assert.deepEqual([r.stdout, r.stderr], [said, '']);
-      assert.equal(from('', '').stderr, `error: no such program: ${path.basename(tool)}\n`);
+      for (const r of [from('', tmp), from('./', nowhere), from('none/../', nowhere), from(`${tmp}/`, nowhere)]) assert.deepEqual([r.stdout, r.stderr], [said, '']);
+      const elsewhere = spawnSync(start, ['in', there, 'A=', 'kept', `./${path.basename(tool)}`, 'x'], { ...LIMIT, cwd: tmp });
+      assert.equal(elsewhere.stdout, `0[it got x${windows ? '\r' : ''}\n]\n`, elsewhere.stderr);
+      assert.equal(from('', nowhere).stderr, `error: no such program: ${path.basename(tool)}\n`);
       // Nothing of the words is a command for a shell.
       assert.equal(run(start, ['run', `${node} --version`]).code, 1);
     }

@@ -513,7 +513,7 @@ pub fn started(cap exec: Exec, program: str, args: []str) str!str { ret exec.run
         let dir = std::env::args().nth(1).unwrap();
         println!("{:?}", files::all(files::Fs, files::Io, &dir));
         println!("{:?}", files::lines_in(files::Fs, &dir));
-        println!("{:?}", files::asked(files::Net, "http://127.0.0.1:1/?key"));
+        println!("{:?}", files::asked(files::Net, &"http://127.0.0.1:1/?key".to_string()));
         println!("{:?}", files::started(files::Exec, &std::env::args().nth(2).unwrap(), &["-p".to_string(), "6 * 7".to_string()]));
       }`;
     fs.writeFileSync(path.join(out, 'main.rs'), host);
@@ -526,7 +526,7 @@ pub fn started(cap exec: Exec, program: str, args: []str) str!str { ret exec.run
     // A page has no such things: an error, not a stop.
     fs.writeFileSync(path.join(out, 'page.rs'), `mod files;
       #[unsafe(no_mangle)] pub extern "C" fn right() -> bool {
-        files::asked(files::Net, "http://a.test/") == Err("there is no network here: http://a.test/".to_string()) && files::started(files::Exec, "a", &[]).is_err()
+        files::asked(files::Net, &"http://a.test/".to_string()) == Err("there is no network here: http://a.test/".to_string()) && files::started(files::Exec, &"a".to_string(), &[]).is_err()
       }`);
     const wasm = path.join(out, 'page.wasm');
     rustc('--edition=2021', '--target=wasm32-unknown-unknown', '--crate-type=cdylib', '-O', path.join(out, 'page.rs'), '-o', wasm);

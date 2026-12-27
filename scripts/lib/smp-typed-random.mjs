@@ -836,11 +836,18 @@ class Fn {
   matchExpr(t, d) {
     const { R } = this;
     const [on, arms] = this.matchOn(d);
+    const short = this.isShort(arms);
     const texts = this.branches(arms.map((a) => () => {
       const body = a.bind ? this.scoped(() => { a.bind(); return this.expr(t, d - 1); }) : this.expr(t, d - 1);
+      if (short) return `{ ${body} }`;
       return `${a.pattern} => ${R.chance(0.15) ? `{ ${body} }` : body}`;
     }));
-    return `(match ${on} { ${texts.join(', ')} })`;
+    return short ? `(if let ${arms[0].pattern} = ${on} ${texts.join(' else ')})` : `(match ${on} { ${texts.join(', ')} })`;
+  }
+
+  /// Whether two arms are written as `if let .. else ..`.
+  isShort(arms) {
+    return arms.length === 2 && ['_', 'None'].includes(arms[1].pattern) && !/^[a-z]\w*$/.test(arms[0].pattern) && this.R.chance(0.5);
   }
 
   /// What was moved in one branch is gone afterwards, but still there in the other branches.
@@ -1264,10 +1271,16 @@ class Fn {
 
   matchStmt(d) {
     const [on, arms] = this.matchOn(1);
+    const short = this.isShort(arms);
     const parts = this.branches(arms.map((a) => () => this.scoped(() => {
       if (a.bind) a.bind();
       return { head: `${a.pattern} => {`, body: this.stmts(1 + this.R.int(2), d - 1) };
     })));
+    if (short) {
+      parts[0].head = `if let ${arms[0].pattern} = ${on} {`;
+      parts[1].head = '} else {';
+      return { parts, end: '}' };
+    }
     parts.forEach((p, i) => { if (i) p.head = `}, ${p.head}`; });
     parts[0].head = `match ${on} { ${parts[0].head}`;
     return { parts, end: '} }' };
