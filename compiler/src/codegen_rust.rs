@@ -38,7 +38,7 @@ use crate::typeck::{Ty, check_types, closure_block};
 use crate::typed::{Facts, with_number_types};
 use crate::verify_ir::{FnVerificationReport, ProgramIndex, fn_needs_verification, verify_cpu_fn};
 use crate::verify_smt::SolverBackend;
-use crate::verify_vcgen::implied_reqs;
+use crate::verify_vcgen::{implied_reqs, json_inv};
 
 mod lanes;
 mod pixels;
@@ -100,6 +100,8 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         fn_type_params: HashMap::new(),
         fn_rets: HashMap::new(),
         inspect_impls: String::new(),
+        json_writers: String::new(),
+        json_readers: String::new(),
         lemma_fns: HashSet::new(),
         open_rest_fields: HashMap::new(),
         names: Names::default(),
@@ -286,6 +288,12 @@ pub fn is_copy_value_type(ty: &TypeExpr) -> bool {
 
 fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
+}
+
+/// The names of the fields that a struct with `..rest` has itself.
+fn known_names(s: &StructDecl) -> String {
+    let names: Vec<String> = s.fields.iter().map(|f| format!("{:?}", f.name)).collect();
+    format!("[{}]", names.join(", "))
 }
 
 /// The start of `impl SmpInspect for` a struct or enum of the program, or of another trait.
@@ -574,6 +582,9 @@ struct RustGen {
     fn_rets: HashMap<String, TypeExpr>,
     /// `SmpInspect` impls of the user's structs, emitted only if something inspects a value.
     inspect_impls: String,
+    /// The same for `to_json` and for `from_json`.
+    json_writers: String,
+    json_readers: String,
     lemma_fns: HashSet<String>,
     open_rest_fields: HashMap<String, (String, bool)>, // struct_name -> (rest_field_name, is_str_map)
     names: Names,
@@ -737,6 +748,11 @@ impl RustGen {
         });
         if user.contains("smp_inspect") {
             user.push_str(&self.inspect_impls);
+        }
+        for (name, impls) in [("to_json", &self.json_writers), ("from_json", &self.json_readers)] {
+            if user.contains(name) {
+                user.push_str(impls);
+            }
         }
         let ffi = self.capture(|g| {
             if !g.kind.has_c_exports() {
@@ -950,110 +966,28 @@ impl RustGen {
             ));
         }
 
-        // Single-pass JSON parser & authoritative serializer for open records (`..rest`)
-        if let Some(rest) = &s.open_rest {
-            let is_str_map = matches!(&rest.val_ty, Some(TypeExpr::Named(n, _)) if n == "str");
-            let known_names: Vec<String> = s.fields.iter().map(|f| format!("{:?}", f.name)).collect();
-            self.line(&format!("impl {} {{", s.name));
+        if self.facts.has_json(&s.name) {
+            self.json_impls(s);
+        }
+        let rest = s.open_rest.as_ref().map(|r| (&r.name, r.val_ty.as_ref().map_or("JsonVal".to_string(), |t| t.format())));
+        if let Some((rest, of)) = rest.filter(|(_, of)| matches!(of.as_str(), "JsonVal" | "str" | "String")) {
+            let is_text = of != "JsonVal";
+            let names: Vec<&str> = s.type_params.iter().map(|t| t.name.as_str()).collect();
+            let args = if names.is_empty() { String::new() } else { format!("<{}>", names.join(", ")) };
+            self.line(&format!("impl{} {}{} {{", tps, s.name, args));
             self.indent += 1;
             self.line(&format!(
-                "pub fn set_extra(&mut self, k: impl AsRef<str>, v: impl AsRef<str>) -> bool {{ let k = k.as_ref().to_string(); let v = v.as_ref().to_string(); if [{}].contains(&k.as_str()) {{ return false; }} self.{}.insert(k, {}); true }}",
-                known_names.join(", "),
-                rest.name,
-                if is_str_map { "v" } else { "JsonVal::Str(v)" }
+                "pub fn set_extra(&mut self, k: impl AsRef<str>, v: impl AsRef<str>) -> bool {{ if {}.contains(&k.as_ref()) {{ return false; }} let v = v.as_ref().to_string(); self.{}.insert(k.as_ref().to_string(), {}); true }}",
+                known_names(s),
+                rest,
+                if is_text { "v" } else { "JsonVal::Str(v)" }
             ));
             self.line(&format!(
                 "pub fn get_extra(&self, k: impl AsRef<str>) -> Option<String> {{ self.{}.get(k.as_ref().to_string()){} }}",
-                rest.name,
-                if is_str_map { "" } else { ".map(|v| v.as_str())" }
+                rest,
+                if is_text { "" } else { ".map(JsonVal::__smp_as_text)" }
             ));
-            self.line(&format!(
-                "pub fn has_extra(&self, k: impl AsRef<str>) -> bool {{ self.{}.contains_key(k.as_ref().to_string()) }}",
-                rest.name
-            ));
-            self.line("pub fn to_json(&self) -> String {");
-            self.indent += 1;
-            self.line("let mut parts: Vec<String> = Vec::new();");
-            for f in &s.fields {
-                match &f.ty {
-                    TypeExpr::Named(n, _) if n == "str" => {
-                        self.line(&format!("parts.push(format!(\"\\\"{}\\\":{{}}\", __smp_json_esc(&self.{})));", f.name, f.name));
-                    }
-                    TypeExpr::Option(_) => {
-                        self.line(&format!("if let Some(ref v) = self.{} {{ parts.push(format!(\"\\\"{}\\\":{{}}\", v.smp_inspect())); }}", f.name, f.name));
-                    }
-                    _ => {
-                        self.line(&format!("parts.push(format!(\"\\\"{}\\\":{{}}\", self.{}.smp_inspect()));", f.name, f.name));
-                    }
-                }
-            }
-            self.line(&format!(
-                "for (k, v) in self.{}.iter() {{ if ![{}].contains(&k.as_str()) {{ parts.push(format!(\"{{}}:{{}}\", __smp_json_esc(k), {})); }} }}",
-                rest.name,
-                known_names.join(", "),
-                if is_str_map { "__smp_json_esc(v)" } else { "v.to_json()" }
-            ));
-            self.line("format!(\"{{{}}}\", parts.join(\",\"))");
-            self.indent -= 1;
-            self.line("}");
-
-            self.line(&format!("pub fn from_json(src: String) -> Result<Self, String> {{"));
-            self.indent += 1;
-            self.line("let pairs = __smp_parse_json_flat_obj(&src)?;");
-            for f in &s.fields {
-                self.line(&format!("let mut f_{}: Option<{}> = None;", f.name, rust_type(&f.ty, ParamMode::Move)));
-            }
-            self.line(&format!(
-                "let mut rest_map: DetMap<String, {}> = DetMap::new();",
-                if is_str_map { "String" } else { "JsonVal" }
-            ));
-            self.line("for (k, v) in pairs {");
-            self.indent += 1;
-            self.line("match k.as_str() {");
-            self.indent += 1;
-            for f in &s.fields {
-                match &f.ty {
-                    TypeExpr::Named(n, _) if n == "str" => {
-                        self.line(&format!("{:?} => {{ f_{} = Some(v.as_str()); }}", f.name, f.name));
-                    }
-                    TypeExpr::Named(n, _) if matches!(n.as_str(), "u32" | "i64" | "i32" | "u64" | "usize") => {
-                        self.line(&format!("{:?} => {{ if let JsonVal::Int(n) = v {{ f_{} = Some(n as {}); }} }}", f.name, f.name, n));
-                    }
-                    TypeExpr::Named(n, _) if n == "bool" => {
-                        self.line(&format!("{:?} => {{ if let JsonVal::Bool(b) = v {{ f_{} = Some(b); }} }}", f.name, f.name));
-                    }
-                    TypeExpr::Option(inner) => {
-                        if let TypeExpr::Named(n, _) = inner.as_ref() {
-                            if n == "str" {
-                                self.line(&format!("{:?} => {{ f_{} = Some(Some(v.as_str())); }}", f.name, f.name));
-                            } else {
-                                self.line(&format!("{:?} => {{ if let JsonVal::Int(n) = v {{ f_{} = Some(Some(n as {})); }} }}", f.name, f.name, n));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            self.line(&format!(
-                "_ => {{ rest_map.insert(k, {}); }}",
-                if is_str_map { "v.as_str()" } else { "v" }
-            ));
-            self.indent -= 1;
-            self.line("}");
-            self.indent -= 1;
-            self.line("}");
-            let mut init_fields = Vec::new();
-            for f in &s.fields {
-                if matches!(f.ty, TypeExpr::Option(_)) {
-                    init_fields.push(format!("{}: f_{}.unwrap_or(None)", f.name, f.name));
-                } else {
-                    init_fields.push(format!("{}: f_{}.ok_or_else(|| format!(\"missing required field `{}`\"))?", f.name, f.name, f.name));
-                }
-            }
-            init_fields.push(format!("{}: rest_map", rest.name));
-            self.line(&format!("Ok(Self {{ {} }})", init_fields.join(", ")));
-            self.indent -= 1;
-            self.line("}");
+            self.line(&format!("pub fn has_extra(&self, k: impl AsRef<str>) -> bool {{ self.{}.contains_key(k.as_ref().to_string()) }}", rest));
             self.indent -= 1;
             self.line("}");
         }
@@ -1111,6 +1045,45 @@ impl RustGen {
             self.line("}");
             self.line("");
         }
+    }
+
+    /// A struct as an object, field by field. One that is a `T?` may be missing.
+    fn json_impls(&mut self, s: &StructDecl) {
+        let is_option = |f: &FieldDecl| matches!(&f.ty, TypeExpr::Option(_)) || matches!(&f.ty, TypeExpr::Named(n, _) if n == "Option");
+        let (mut write, mut arms, mut lets, mut made) = (String::new(), String::new(), String::new(), String::new());
+        for f in &s.fields {
+            let name = &f.name;
+            let put = format!("__smp_json_field(__o, \"{name}\", &self.{name});");
+            write.push_str(&if is_option(f) { format!("if self.{name}.is_some() {{ {put} }} ") } else { format!("{put} ") });
+            lets.push_str(&format!("let mut f_{name} = None; "));
+            arms.push_str(&format!("\"{name}\" => f_{name} = Some(SmpReadJson::__smp_read_json(__r)?), "));
+            let value = if is_option(f) { format!("f_{name}.unwrap_or(None)") } else { format!("__r.__smp_need(f_{name}, \"{name}\", __at)?") };
+            made.push_str(&format!("{name}: {value}, "));
+        }
+        match &s.open_rest {
+            Some(rest) => {
+                let rest = &rest.name;
+                write.push_str(&format!("for (k, v) in self.{rest}.iter() {{ if !{}.contains(&&k[..]) {{ __smp_json_field(__o, k, v); }} }} ", known_names(s)));
+                lets.push_str(&format!("let mut f_{rest} = DetMap::new(); "));
+                arms.push_str(&format!("_ => {{ f_{rest}.insert(__k.to_string(), SmpReadJson::__smp_read_json(__r)?); }}"));
+                made.push_str(&format!("{rest}: f_{rest}"));
+            }
+            None => arms.push_str("_ => __r.__smp_skip()?"),
+        }
+        let head = impl_for("SmpWriteJson", &s.name, &s.type_params);
+        self.json_writers.push_str(&format!("{head} {{ fn __smp_write_json(&self, __o: &mut String) {{ __o.push('{{'); {write}__o.push('}}'); }} }}\n"));
+        let tests: String = json_inv(s, "__v")
+            .unwrap_or_default()
+            .iter()
+            .map(|inv| {
+                let what = format!("the `inv` of `{}` does not hold for the object", self.files.plain(&s.name));
+                format!("if !{} {{ return Err(__r.__smp_wrong(\"{what}\", __at)); }} ", self.expr_str(inv))
+            })
+            .collect();
+        let head = impl_for("SmpReadJson", &s.name, &s.type_params);
+        self.json_readers.push_str(&format!(
+            "{head} {{ fn __smp_read_json(__r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {{ let __at = __r.__smp_place(); {lets}__r.__smp_object(|__r, __k| {{ match __k {{ {arms} }} Ok(()) }})?; let __v = Self {{ {made} }}; {tests}Ok(__v) }} }}\n"
+        ));
     }
 
     fn emit_enum(&mut self, e: &EnumDecl) {
@@ -2803,10 +2776,10 @@ impl RustGen {
                     _ => {}
                 }
                 // `i64::from_str_radix("7f", 16)`
-                let of_number = matches!(&callee.kind, ExprKind::Path(p) if p.len() == 2 && builtins::is_number_type(&p[0]));
+                let reads_text = matches!(&callee.kind, ExprKind::Path(p) if builtins::reads_text(p));
                 let a: Vec<String> = args
                     .iter()
-                    .map(|arg| if of_number && *self.ty(&arg.expr) == Ty::Str { self.text(&arg.expr) } else { self.emit_call_arg(arg, None, None) })
+                    .map(|arg| if reads_text && *self.ty(&arg.expr) == Ty::Str { self.text(&arg.expr) } else { self.emit_call_arg(arg, None, None) })
                     .collect();
                 // In Rust these say what is wrong with the text.
                 let ok = if c.ends_with("::from_str_radix") || c == "String::from_utf8" { ".ok()" } else { "" };
@@ -3471,6 +3444,8 @@ impl RustGen {
             fn_type_params: self.fn_type_params.clone(),
             fn_rets: self.fn_rets.clone(),
             inspect_impls: String::new(),
+            json_writers: String::new(),
+            json_readers: String::new(),
             lemma_fns: self.lemma_fns.clone(),
             open_rest_fields: self.open_rest_fields.clone(),
             names: self.names.clone(),

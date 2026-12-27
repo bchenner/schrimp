@@ -1418,97 +1418,385 @@ fn broadcast_add_2d(a: StridedView2<'_, f32>, b: StridedView2<'_, f32>) -> Vec<f
     out
 }
 
-// Lightweight zero-dep JSON value & single-pass parser for open records (`..rest`)
+// JSON as RFC 8259 has it. What `to_json()` writes, `from_json(text)` reads back as the same value.
 #[derive(Clone, Debug, PartialEq)]
-pub enum JsonVal { Null, Bool(bool), Int(i64), Float(f64), Str(String) }
-fn __smp_json_esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+pub enum JsonVal { Null, Bool(bool), Int(i64), UInt(u64), Float(f64), Str(String), List(Vec<JsonVal>), Object(Vec<JsonField>) }
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsonField { pub name: String, pub value: JsonVal }
 impl JsonVal {
-    pub fn to_json(&self) -> String {
-        match self {
-            JsonVal::Null => "null".to_string(),
-            JsonVal::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-            JsonVal::Int(n) => n.to_string(),
-            JsonVal::Float(f) => format!("{}", f),
-            JsonVal::Str(s) => __smp_json_esc(s),
+    pub fn get(&self, name: &str) -> Option<JsonVal> {
+        match self { JsonVal::Object(fs) => fs.iter().find(|f| f.name == name).map(|f| f.value.clone()), _ => None }
+    }
+    pub fn at(&self, i: usize) -> Option<JsonVal> {
+        match self { JsonVal::List(xs) => xs.get(i).cloned(), _ => None }
+    }
+    pub fn len(&self) -> usize {
+        match self { JsonVal::List(xs) => xs.len(), JsonVal::Object(fs) => fs.len(), _ => 0 }
+    }
+    pub fn set(&mut self, name: &str, value: JsonVal) -> bool {
+        let JsonVal::Object(fs) = self else { return false };
+        match fs.iter_mut().find(|f| f.name == name) {
+            Some(f) => f.value = value,
+            None => fs.push(JsonField { name: name.to_string(), value }),
+        }
+        true
+    }
+    pub fn is_null(&self) -> bool { matches!(self, JsonVal::Null) }
+    pub fn as_bool(&self) -> Option<bool> {
+        match self { JsonVal::Bool(b) => Some(*b), _ => None }
+    }
+    pub fn as_i64(&self) -> Option<i64> {
+        match self { JsonVal::Int(n) => Some(*n), JsonVal::UInt(n) => i64::try_from(*n).ok(), _ => None }
+    }
+    pub fn as_u64(&self) -> Option<u64> {
+        match self { JsonVal::Int(n) => u64::try_from(*n).ok(), JsonVal::UInt(n) => Some(*n), _ => None }
+    }
+    pub fn as_f64(&self) -> Option<f64> {
+        match self { JsonVal::Int(n) => Some(*n as f64), JsonVal::UInt(n) => Some(*n as f64), JsonVal::Float(x) => Some(*x), _ => None }
+    }
+    pub fn as_str(&self) -> Option<String> {
+        match self { JsonVal::Str(s) => Some(s.clone()), _ => None }
+    }
+    pub fn as_list(&self) -> Option<Vec<JsonVal>> {
+        match self { JsonVal::List(xs) => Some(xs.clone()), _ => None }
+    }
+    pub fn as_object(&self) -> Option<Vec<JsonField>> {
+        match self { JsonVal::Object(fs) => Some(fs.clone()), _ => None }
+    }
+}
+// What `get_extra` gives for a field that is no text.
+impl JsonVal { pub fn __smp_as_text(self) -> String { if let JsonVal::Str(s) = self { s } else { self.to_json() } } }
+
+fn __smp_json_text(s: &str, out: &mut String) {
+    out.push('"');
+    let mut from = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let short = match b { b'"' => "\\\"", b'\\' => "\\\\", 8 => "\\b", 9 => "\\t", 10 => "\\n", 12 => "\\f", 13 => "\\r", 0..=31 => "", _ => continue };
+        out.push_str(&s[from..i]);
+        if short.is_empty() { out.push_str(&format!("\\u{:04x}", b)) } else { out.push_str(short) }
+        from = i + 1;
+    }
+    out.push_str(&s[from..]);
+    out.push('"');
+}
+fn __smp_json_esc(s: &str) -> String { let mut out = String::with_capacity(s.len() + 2); __smp_json_text(s, &mut out); out }
+fn __smp_json_field<T: SmpWriteJson>(out: &mut String, name: &str, value: &T) {
+    // No value ends in this bracket, so an object that ends in it has no field yet.
+    if !out.ends_with('{') { out.push(','); }
+    __smp_json_text(name, out);
+    out.push(':');
+    value.__smp_write_json(out);
+}
+pub trait SmpWriteJson {
+    fn __smp_write_json(&self, out: &mut String);
+    fn to_json(&self) -> String { let mut out = String::new(); self.__smp_write_json(&mut out); out }
+}
+macro_rules! __smp_write_plain { ($($t:ident)*) => { $(impl SmpWriteJson for $t {
+    fn __smp_write_json(&self, out: &mut String) { let _ = std::fmt::Write::write_fmt(out, format_args!("{}", self)); }
+})* } }
+__smp_write_plain! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize bool }
+macro_rules! __smp_write_float { ($($t:ident)*) => { $(impl SmpWriteJson for $t { fn __smp_write_json(&self, out: &mut String) {
+    if !self.is_finite() { panic!("a float that is {} has no JSON: test it with `is_finite()` before `to_json()`", self); }
+    // The shortest text that is read back as the same bits. It always has a `.` or an `e`.
+    let _ = std::fmt::Write::write_fmt(out, format_args!("{:?}", self));
+} })* } }
+__smp_write_float! { f32 f64 }
+impl SmpWriteJson for str { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+impl SmpWriteJson for String { fn __smp_write_json(&self, out: &mut String) { __smp_json_text(self, out); } }
+impl<T: SmpWriteJson> SmpWriteJson for [T] { fn __smp_write_json(&self, out: &mut String) {
+    out.push('[');
+    for (i, x) in self.iter().enumerate() { if i > 0 { out.push(','); } x.__smp_write_json(out); }
+    out.push(']');
+} }
+impl<T: SmpWriteJson> SmpWriteJson for Vec<T> { fn __smp_write_json(&self, out: &mut String) { self[..].__smp_write_json(out); } }
+impl<T: SmpWriteJson, const N: usize> SmpWriteJson for [T; N] { fn __smp_write_json(&self, out: &mut String) { self[..].__smp_write_json(out); } }
+impl<T: SmpWriteJson> SmpWriteJson for Option<T> { fn __smp_write_json(&self, out: &mut String) {
+    match self { Some(x) => x.__smp_write_json(out), None => out.push_str("null") }
+} }
+impl<T: SmpWriteJson> SmpWriteJson for DetMap<String, T> { fn __smp_write_json(&self, out: &mut String) {
+    out.push('{');
+    for (k, v) in &self.inner { __smp_json_field(out, k, v); }
+    out.push('}');
+} }
+impl SmpWriteJson for JsonVal { fn __smp_write_json(&self, out: &mut String) {
+    match self {
+        JsonVal::Null => out.push_str("null"),
+        JsonVal::Bool(b) => b.__smp_write_json(out),
+        JsonVal::Int(n) => n.__smp_write_json(out),
+        JsonVal::UInt(n) => n.__smp_write_json(out),
+        JsonVal::Float(x) => x.__smp_write_json(out),
+        JsonVal::Str(s) => s.__smp_write_json(out),
+        JsonVal::List(xs) => xs.__smp_write_json(out),
+        JsonVal::Object(fs) => {
+            out.push('{');
+            for f in fs { __smp_json_field(out, &f.name, &f.value); }
+            out.push('}');
         }
     }
-    pub fn as_str(&self) -> String {
-        match self {
-            JsonVal::Str(s) => s.clone(),
-            other => other.to_json(),
+} }
+
+pub trait SmpReadJson: Sized {
+    fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr>;
+    fn from_json(text: &str) -> Result<Self, String> {
+        let mut r = SmpJsonText { text, at: 0, depth: 0, names: Vec::new() };
+        let v = Self::__smp_read_json(&mut r);
+        let v = v.and_then(|v| if r.__smp_next().is_none() { Ok(v) } else { Err(r.__smp_expected("the end of the text")) });
+        v.map_err(|e| match e.path.chars().next() {
+            None => e.what,
+            Some('[') => format!("element `{}`: {}", e.path, e.what),
+            Some(_) => format!("field `{}`: {}", e.path, e.what),
+        })
+    }
+}
+// `path` leads to the value that is wrong: `user.tags[2]`.
+pub struct SmpJsonErr { path: String, what: String }
+impl SmpJsonErr {
+    fn __smp_in(self, part: &str) -> Self {
+        let dot = if self.path.is_empty() || self.path.starts_with('[') { "" } else { "." };
+        SmpJsonErr { path: format!("{}{}{}", part, dot, self.path), what: self.what }
+    }
+}
+// Reads the values of a text one after another. `names` has those of the objects around the place, with where they stand.
+pub struct SmpJsonText<'a> { text: &'a str, at: usize, depth: usize, names: Vec<(std::borrow::Cow<'a, str>, usize)> }
+impl<'a> SmpJsonText<'a> {
+    // The byte after the space, if there is one.
+    fn __smp_next(&mut self) -> Option<u8> {
+        let b = self.text.as_bytes();
+        while let Some(b' ' | b'\t' | b'\n' | b'\r') = b.get(self.at) { self.at += 1; }
+        b.get(self.at).copied()
+    }
+    fn __smp_place(&mut self) -> usize { self.__smp_next(); self.at }
+    #[cold]
+    fn __smp_wrong(&self, what: &str, at: usize) -> SmpJsonErr {
+        let before = &self.text[..at];
+        let line = before.matches('\n').count() + 1;
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        SmpJsonErr { path: String::new(), what: format!("{} at line {}, column {}", what, line, column) }
+    }
+    #[cold]
+    fn __smp_expected(&mut self, what: &str) -> SmpJsonErr {
+        let at = self.__smp_place();
+        let rest = &self.text[at..];
+        let found = match (rest.chars().next(), ["true", "false", "null"].iter().find(|w| rest.starts_with(**w))) {
+            (None, _) => "the end of the text".to_string(),
+            (_, Some(word)) => format!("`{}`", word),
+            (Some('{'), _) => "an object".to_string(),
+            (Some('['), _) => "a list".to_string(),
+            (Some('"'), _) => "a text".to_string(),
+            (Some('-' | '0'..='9'), _) => "a number".to_string(),
+            (Some(c), _) => format!("`{}`", c.escape_debug()),
+        };
+        self.__smp_wrong(&format!("expected {} but found {}", what, found), at)
+    }
+    fn __smp_take(&mut self, b: u8) -> bool {
+        let is = self.__smp_next() == Some(b);
+        self.at += is as usize;
+        is
+    }
+    fn __smp_word(&mut self, word: &str) -> bool {
+        let at = self.__smp_place();
+        let is = self.text.as_bytes()[at..].starts_with(word.as_bytes());
+        if is { self.at += word.len(); }
+        is
+    }
+    fn __smp_open(&mut self, bracket: u8, what: &str) -> Result<(), SmpJsonErr> {
+        if !self.__smp_take(bracket) { return Err(self.__smp_expected(what)); }
+        self.depth += 1;
+        // Every level takes some of the stack.
+        if self.depth > 128 { return Err(self.__smp_wrong("more than 128 lists and objects in one another", self.at - 1)); }
+        Ok(())
+    }
+    // Whether the list or object ends here. If it goes on, the reader stands after the `,`.
+    fn __smp_ends(&mut self, bracket: u8, is_first: bool) -> Result<bool, SmpJsonErr> {
+        if self.__smp_take(bracket) { self.depth -= 1; return Ok(true); }
+        if !is_first && !self.__smp_take(b',') { return Err(self.__smp_expected(if bracket == b']' { "`,` or `]`" } else { "`,` or `}`" })); }
+        Ok(false)
+    }
+    // `each` reads one value.
+    fn __smp_list(&mut self, mut each: impl FnMut(&mut Self) -> Result<(), SmpJsonErr>) -> Result<(), SmpJsonErr> {
+        self.__smp_open(b'[', "a list")?;
+        let mut i = 0usize;
+        while !self.__smp_ends(b']', i == 0)? {
+            each(self).map_err(|e| e.__smp_in(&format!("[{}]", i)))?;
+            i += 1;
+        }
+        Ok(())
+    }
+    fn __smp_object(&mut self, mut each: impl FnMut(&mut Self, &str) -> Result<(), SmpJsonErr>) -> Result<(), SmpJsonErr> {
+        self.__smp_open(b'{', "an object")?;
+        let first = self.names.len();
+        while !self.__smp_ends(b'}', self.names.len() == first)? {
+            let at = self.__smp_place();
+            let name = self.__smp_text("a name in `\"`")?;
+            self.names.push((name.clone(), at));
+            if !self.__smp_take(b':') { return Err(self.__smp_expected("`:`")); }
+            each(self, &name).map_err(|e| e.__smp_in(&name.escape_debug().to_string()))?;
+        }
+        self.names[first..].sort_unstable();
+        if let Some(twice) = self.names[first..].windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(self.__smp_wrong(&format!("second `{}` in one object", twice[1].0.escape_debug()), twice[1].1));
+        }
+        self.names.truncate(first);
+        Ok(())
+    }
+    fn __smp_need<T>(&self, field: Option<T>, name: &str, object: usize) -> Result<T, SmpJsonErr> {
+        field.ok_or_else(|| self.__smp_wrong("missing in the object", object).__smp_in(name))
+    }
+    fn __smp_text(&mut self, what: &str) -> Result<std::borrow::Cow<'a, str>, SmpJsonErr> {
+        if self.__smp_next() != Some(b'"') { return Err(self.__smp_expected(what)); }
+        let (text, start) = (self.text, self.at + 1);
+        let (mut out, mut from, mut i) = (String::new(), start, start);
+        loop {
+            match text.as_bytes().get(i) {
+                None => return Err(self.__smp_wrong("text without an end", self.at)),
+                Some(b'"') => break,
+                Some(b @ 0..=31) => return Err(self.__smp_wrong(&format!("control character in a text, where it is written `\\u{:04x}`,", b), i)),
+                Some(b'\\') => {
+                    out.push_str(&text[from..i]);
+                    let (c, len) = self.__smp_escape(i)?;
+                    out.push(c);
+                    i += len;
+                    from = i;
+                }
+                Some(_) => i += 1,
+            }
+        }
+        self.at = i + 1;
+        if from == start { return Ok(std::borrow::Cow::Borrowed(&text[start..i])); }
+        out.push_str(&text[from..i]);
+        Ok(std::borrow::Cow::Owned(out))
+    }
+    // The character of the escape at `at`, and its length.
+    fn __smp_escape(&self, at: usize) -> Result<(char, usize), SmpJsonErr> {
+        let b = self.text.as_bytes();
+        let unit = |at: usize| match b.get(at..at + 6)? {
+            [b'\\', b'u', hex @ ..] => hex.iter().try_fold(0, |n, d| Some(n * 16 + (*d as char).to_digit(16)?)),
+            _ => None,
+        };
+        let what = match b.get(at + 1) {
+            Some(c @ (b'"' | b'\\' | b'/')) => return Ok((*c as char, 2)),
+            Some(b'b') => return Ok(('\u{8}', 2)),
+            Some(b'f') => return Ok(('\u{c}', 2)),
+            Some(b'n') => return Ok(('\n', 2)),
+            Some(b'r') => return Ok(('\r', 2)),
+            Some(b't') => return Ok(('\t', 2)),
+            Some(b'u') => match (unit(at), unit(at + 6)) {
+                (None, _) => "`\\u` without four hex digits",
+                (Some(high @ 0xd800..=0xdbff), Some(low @ 0xdc00..=0xdfff)) => {
+                    let c = char::from_u32(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00));
+                    return Ok((c.expect("two halves make a character"), 12));
+                }
+                (Some(c), _) => match char::from_u32(c) {
+                    Some(c) => return Ok((c, 6)),
+                    None => "half a character without its other half",
+                },
+            },
+            _ => "unknown escape in a text",
+        };
+        Err(self.__smp_wrong(what, at))
+    }
+    // The text of a number, and whether it is written as a whole one.
+    fn __smp_number(&mut self, what: &str) -> Result<(&'a str, bool), SmpJsonErr> {
+        if !matches!(self.__smp_next(), Some(b'-' | b'0'..=b'9')) { return Err(self.__smp_expected(what)); }
+        let (text, start) = (self.text, self.at);
+        let b = text.as_bytes();
+        let digits = |mut i: usize| { while b.get(i).is_some_and(|d| d.is_ascii_digit()) { i += 1; } i };
+        let first = start + (b[start] == b'-') as usize;
+        let whole = digits(first);
+        let mut end = whole;
+        let mut good = whole == first + 1 || whole > first && b[first] != b'0';
+        if b.get(end) == Some(&b'.') {
+            let from = end + 1;
+            end = digits(from);
+            good &= end > from;
+        }
+        if let Some(b'e' | b'E') = b.get(end) {
+            let from = end + 1 + matches!(b.get(end + 1), Some(b'+' | b'-')) as usize;
+            end = digits(from);
+            good &= end > from;
+        }
+        if !good { return Err(self.__smp_wrong(&format!("wrong number {}", __smp_json_short(&text[start..end])), start)); }
+        self.at = end;
+        Ok((&text[start..end], end == whole))
+    }
+    fn __smp_whole<T: TryFrom<i128>>(&mut self, of: &str) -> Result<T, SmpJsonErr> {
+        let (n, is_whole) = self.__smp_number(&format!("a whole number (`{}`)", of))?;
+        let at = self.at - n.len();
+        if !is_whole { return Err(self.__smp_wrong(&format!("expected a whole number (`{}`) but found {}", of, __smp_json_short(n)), at)); }
+        let fits = n.parse::<i128>().ok().and_then(|n| T::try_from(n).ok());
+        fits.ok_or_else(|| self.__smp_wrong(&format!("{} does not fit in `{}`", __smp_json_short(n), of), at))
+    }
+    // Reads over a value.
+    fn __smp_skip(&mut self) -> Result<(), SmpJsonErr> {
+        match self.__smp_next() {
+            Some(b'{') => self.__smp_object(|r, _| r.__smp_skip()),
+            Some(b'[') => self.__smp_list(|r| r.__smp_skip()),
+            Some(b'"') => self.__smp_text("").map(|_| ()),
+            Some(b'-' | b'0'..=b'9') => self.__smp_number("").map(|_| ()),
+            _ if self.__smp_word("null") || self.__smp_word("true") || self.__smp_word("false") => Ok(()),
+            _ => Err(self.__smp_expected("a value")),
         }
     }
 }
-fn __smp_parse_json_str(bytes: &[u8], i: &mut usize) -> Result<String, String> {
-    if *i >= bytes.len() || bytes[*i] != b'"' { return Err("expected string".to_string()); }
-    *i += 1;
-    let mut s = String::new();
-    while *i < bytes.len() {
-        let b = bytes[*i];
-        *i += 1;
-        if b == b'"' { return Ok(s); }
-        if b == b'\\' && *i < bytes.len() {
-            let e = bytes[*i]; *i += 1;
-            match e { b'n' => s.push('\n'), b'r' => s.push('\r'), b't' => s.push('\t'), b'"' => s.push('"'), b'\\' => s.push('\\'), o => s.push(o as char) }
-        } else { s.push(b as char); }
+fn __smp_json_short(n: &str) -> String { if n.len() > 40 { format!("`{}..`", &n[..40]) } else { format!("`{}`", n) } }
+macro_rules! __smp_read_whole { ($($t:ident)*) => { $(impl SmpReadJson for $t {
+    fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> { r.__smp_whole(stringify!($t)) }
+})* } }
+__smp_read_whole! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
+macro_rules! __smp_read_float { ($($t:ident)*) => { $(impl SmpReadJson for $t { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    let (n, _) = r.__smp_number(concat!("a number (`", stringify!($t), "`)"))?;
+    match n.parse::<$t>() {
+        Ok(x) if x.is_finite() => Ok(x),
+        _ => Err(r.__smp_wrong(&format!("{} does not fit in `{}`", __smp_json_short(n), stringify!($t)), r.at - n.len())),
     }
-    Err("unterminated json string".to_string())
-}
-fn __smp_skip_ws(bytes: &[u8], i: &mut usize) { while *i < bytes.len() && bytes[*i].is_ascii_whitespace() { *i += 1; } }
-fn __smp_parse_json_val(bytes: &[u8], i: &mut usize) -> Result<JsonVal, String> {
-    __smp_skip_ws(bytes, i);
-    if *i >= bytes.len() { return Err("unexpected EOF".to_string()); }
-    match bytes[*i] {
-        b'"' => Ok(JsonVal::Str(__smp_parse_json_str(bytes, i)?)),
-        b't' => { *i += 4; Ok(JsonVal::Bool(true)) }
-        b'f' => { *i += 5; Ok(JsonVal::Bool(false)) }
-        b'n' => { *i += 4; Ok(JsonVal::Null) }
-        _ => {
-            let st = *i;
-            while *i < bytes.len() && !matches!(bytes[*i], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t') { *i += 1; }
-            let tok = std::str::from_utf8(&bytes[st..*i]).unwrap_or("0");
-            if tok.contains('.') { Ok(JsonVal::Float(tok.parse().unwrap_or(0.0))) }
-            else { Ok(JsonVal::Int(tok.parse().unwrap_or(0))) }
-        }
-    }
-}
-fn __smp_parse_json_flat_obj(src: &str) -> Result<Vec<(String, JsonVal)>, String> {
-    let bytes = src.as_bytes();
-    let mut i = 0usize;
-    __smp_skip_ws(bytes, &mut i);
-    if i >= bytes.len() || bytes[i] != b'{' { return Err("expected `{`".to_string()); }
-    i += 1;
+} })* } }
+__smp_read_float! { f32 f64 }
+impl SmpReadJson for bool { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    if r.__smp_word("true") { Ok(true) } else if r.__smp_word("false") { Ok(false) } else { Err(r.__smp_expected("`true` or `false`")) }
+} }
+impl SmpReadJson for String { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> { Ok(r.__smp_text("a text")?.into_owned()) } }
+impl<T: SmpReadJson> SmpReadJson for Option<T> { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    if r.__smp_word("null") { Ok(None) } else { T::__smp_read_json(r).map(Some) }
+} }
+impl<T: SmpReadJson> SmpReadJson for Vec<T> { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
     let mut out = Vec::new();
-    loop {
-        __smp_skip_ws(bytes, &mut i);
-        if i < bytes.len() && bytes[i] == b'}' { break; }
-        let k = __smp_parse_json_str(bytes, &mut i)?;
-        __smp_skip_ws(bytes, &mut i);
-        if i >= bytes.len() || bytes[i] != b':' { return Err("expected `:`".to_string()); }
-        i += 1;
-        let v = __smp_parse_json_val(bytes, &mut i)?;
-        out.push((k, v));
-        __smp_skip_ws(bytes, &mut i);
-        if i < bytes.len() && bytes[i] == b',' { i += 1; continue; }
-        break;
-    }
+    r.__smp_list(|r| { out.push(T::__smp_read_json(r)?); Ok(()) })?;
     Ok(out)
-}
+} }
+impl<T: SmpReadJson, const N: usize> SmpReadJson for [T; N] { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    let at = r.__smp_place();
+    let list = Vec::<T>::__smp_read_json(r)?;
+    list.try_into().map_err(|l: Vec<T>| r.__smp_wrong(&format!("expected a list with {} elements but found one with {}", N, l.len()), at))
+} }
+impl<T: SmpReadJson> SmpReadJson for DetMap<String, T> { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    let mut inner = std::collections::BTreeMap::new();
+    r.__smp_object(|r, name| { inner.insert(name.to_string(), T::__smp_read_json(r)?); Ok(()) })?;
+    Ok(DetMap { inner })
+} }
+impl SmpReadJson for JsonVal { fn __smp_read_json(r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {
+    Ok(match r.__smp_next() {
+        Some(b'{') => {
+            let mut fs = Vec::new();
+            r.__smp_object(|r, name| { fs.push(JsonField { name: name.to_string(), value: JsonVal::__smp_read_json(r)? }); Ok(()) })?;
+            JsonVal::Object(fs)
+        }
+        Some(b'[') => JsonVal::List(Vec::__smp_read_json(r)?),
+        Some(b'"') => JsonVal::Str(String::__smp_read_json(r)?),
+        Some(b'-' | b'0'..=b'9') => {
+            let (n, is_whole) = r.__smp_number("")?;
+            // No integer is `-0`.
+            match (n.parse::<i64>(), n.parse::<u64>()) {
+                (Ok(i), _) if is_whole && n != "-0" => JsonVal::Int(i),
+                (_, Ok(u)) if is_whole => JsonVal::UInt(u),
+                _ => { r.at -= n.len(); JsonVal::Float(f64::__smp_read_json(r)?) }
+            }
+        }
+        _ if r.__smp_word("null") => JsonVal::Null,
+        _ if r.__smp_word("true") => JsonVal::Bool(true),
+        _ if r.__smp_word("false") => JsonVal::Bool(false),
+        _ => return Err(r.__smp_expected("a value")),
+    })
+} }
 
 // Deterministic canonical inline snapshot serializer (`inspect` + `schrimp test --update`)
 pub trait SmpInspect { fn smp_inspect(&self) -> String; }
@@ -1578,6 +1866,7 @@ impl SmpInspect for PlaneSim { fn smp_inspect(&self) -> String { format!("{:?}",
 impl SmpInspect for DevBuf { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for GpuGraphNode { fn smp_inspect(&self) -> String { format!("{:?}", self) } }
 impl SmpInspect for JsonVal { fn smp_inspect(&self) -> String { self.to_json() } }
+impl SmpInspect for JsonField { fn smp_inspect(&self) -> String { format!("JsonField{{name: {}, value: {}}}", self.name, self.value.to_json()) } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView1<'a, T> { fn smp_inspect(&self) -> String { self.to_vec().smp_inspect() } }
 impl<'a, T: Copy + SmpInspect> SmpInspect for StridedView2<'a, T> { fn smp_inspect(&self) -> String { format!("View2({}x{}, {})", self.rows, self.cols, self.to_vec().smp_inspect()) } }
 

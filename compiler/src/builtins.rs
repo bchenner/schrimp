@@ -6,8 +6,8 @@
 //! - `Self` is the receiver type, `T`/`K`/`V`/`E` are the type arguments of the receiver. The comment on
 //!   `METHODS` has the other names that only stand here;
 //! - `[T: Clone]` says what a type argument must be able to do, also one of the receiver: `fn sort[T: Sort]()`.
-//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect`, `Places`, `Key` and `Item`, see
-//!   `abilities.rs`;
+//!   Besides the bounds a program can write there are `Sort`, `Hash`, `Inspect`, `Places`, `Key`, `Item` and `Json`,
+//!   see `abilities.rs`;
 //! - `Any` is a value the type checker does not look at (closures of the functions for threads and the GPU,
 //!   values that codegen casts to the right type).
 //!
@@ -190,7 +190,8 @@ pub const TYPES: &[&str] = &[
     "struct StridedView1[T] { data: []T, offset: usize, len: usize, stride: isize }",
     "struct StridedView2[T] { data: []T, offset: usize, rows: usize, cols: usize, row_stride: isize, col_stride: isize }",
     "struct ViewMut[T] { slice: []T }", "struct ViewPair[T] { left: ViewMut[T], right: ViewMut[T] }",
-    "enum JsonVal { Null, Bool(bool), Int(i64), Float(f64), Str(str) }",
+    "enum JsonVal { Null, Bool(bool), Int(i64), UInt(u64), Float(f64), Str(str), List(Vec[JsonVal]), Object(Vec[JsonField]) }",
+    "struct JsonField { name: str, value: JsonVal }",
     "struct Sampler { linear: bool }",
     "struct Tex2D { width: u32, height: u32, data: Vec[Vec4] }",
     "struct Tex3D { width: u32, height: u32, depth: u32, data: Vec[Vec4] }",
@@ -324,7 +325,11 @@ pub fn row_name(row: &str) -> &str {
 /// - `Fn[A, B, R]`, a closure `|a, b| ..` that gives an `R`. It is written where it is used;
 /// - `Bytes`, a `[u8; N]` with the size of the number, and `Unsigned`, the unsigned type of that size.
 pub const METHODS: &[Methods] = &[
-    Methods { on: "*", rows: &["fn clone[Self: Clone]() Self"], statics: &["fn default[Self: Default]() Self"] },
+    Methods {
+        on: "*",
+        rows: &["fn clone[Self: Clone]() Self", "fn to_json[Self: Json]() str"],
+        statics: &["fn default[Self: Default]() Self", "fn from_json[Self: Json](s: str) Self!str"],
+    },
     Methods {
         on: "int",
         rows: &[
@@ -419,6 +424,7 @@ pub const METHODS: &[Methods] = &[
         "fn rotate_left(k: usize)", "fn rotate_right(k: usize)",
         "fn is_sorted[T: Ord]() bool", "fn to_vec[T: Clone]() Vec[T]", "fn repeat[T: Copy](n: usize) Vec[T]",
         "fn iter[T: Item]() Iter[T]", "fn chunks(n: usize) Iter[[]T]", "fn chunks_exact(n: usize) Iter[[]T]", "fn windows(n: usize) Iter[[]T]",
+        "fn to_json[T: Json]() str",
     ]),
     on("[]f32", &["fn sort_f32()"]),
     on("[]f64", &["fn sort_f64()"]),
@@ -521,7 +527,11 @@ pub const METHODS: &[Methods] = &[
         "fn len() usize", "fn split_at(mid: usize) ViewPair[T]", "fn get[T: Copy](i: usize) T", "fn set(i: usize, v: T)",
     ]),
     on("ViewPair[T]", &[]),
-    on("JsonVal", &["fn to_json() str", "fn as_str() str"]),
+    on("JsonVal", &[
+        "fn get(name: str) JsonVal?", "fn at(i: usize) JsonVal?", "fn len() usize", "fn set(name: str, value: JsonVal) bool", "fn is_null() bool",
+        "fn as_bool() bool?", "fn as_i64() i64?", "fn as_u64() u64?", "fn as_f64() f64?", "fn as_str() str?", "fn as_list() Vec[JsonVal]?",
+        "fn as_object() Vec[JsonField]?",
+    ]),
     Methods { on: "Sampler", rows: &[], statics: &["fn linear() Sampler", "fn nearest() Sampler"] },
     Methods {
         on: "Tex2D",
@@ -683,14 +693,9 @@ pub const SOA_METHODS: Methods = Methods {
     statics: &["fn new() SoaVec[T]", "fn with_capacity(n: usize) SoaVec[T]"],
 };
 
-/// Methods of a struct with a `..rest` field.
-pub const OPEN_RECORD_METHODS: Methods = Methods {
-    on: "Self",
-    rows: &[
-        "fn set_extra(k: str, v: str) bool", "fn get_extra(k: str) str?", "fn has_extra(k: str) bool", "fn to_json() str",
-    ],
-    statics: &["fn from_json(s: str) Self!str"],
-};
+/// Methods of a struct with a field `..rest`, `..rest: JsonVal` or `..rest: str`.
+pub const OPEN_RECORD_METHODS: Methods =
+    on("Self", &["fn set_extra(k: str, v: str) bool", "fn get_extra(k: str) str?", "fn has_extra(k: str) bool"]);
 
 /// What to write instead of a method that only Rust has: the classes of receivers (`*` is any), the names
 /// (`x_*` and `*_x` stand for all that start or end so), and the way to do it here.
@@ -821,6 +826,7 @@ pub const SELF_USES: &[(&str, &str, &str)] = &[
     ("SmpScopeHandle", "", "join"),
     ("Tex2D", "set_pixel", ""),
     ("Tex3D", "set_voxel", ""),
+    ("JsonVal", "set", ""),
     ("StorageTex2D", "store", ""),
     ("GpuGraphBuilder", "up alloc dispatch_1d down", ""),
     ("GpuGraph", "", "join"),
@@ -854,6 +860,7 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
         "Vec" | "[]" => matches!(method, "contains" | "binary_search" | "join"),
         "Io" => matches!(method, "send" | "print" | "println" | "eprint" | "eprintln") || (method == "recv" && i == 0),
         "Env" => true,
+        "JsonVal" => matches!(method, "get" | "set") && i == 0,
         "Fs" => !(method == "read_part" && i > 0),
         _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
     }
@@ -874,6 +881,11 @@ pub fn reads_first(name: &str) -> bool {
     name.starts_with("tex_") && name != "tex_store_2d"
 }
 
+/// `u32::from_str_radix(s, 2)`, `Msg::from_json(s)`: a function of a type that only looks at the text it gets.
+pub fn reads_text(path: &[String]) -> bool {
+    matches!(path, [of, name] if is_number_type(of) || name == "from_json")
+}
+
 pub fn is_number_type(name: &str) -> bool {
     matches!(name, "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64")
 }
@@ -886,7 +898,7 @@ pub fn copies(name: &str) -> Option<bool> {
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",
-        "GpuGraphBuilder", "GpuGraph", "JsonVal",
+        "GpuGraphBuilder", "GpuGraph", "JsonVal", "JsonField",
     ];
     if CAPABILITIES.contains(&name) || COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
         Some(true)

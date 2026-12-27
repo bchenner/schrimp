@@ -64,6 +64,11 @@ impl Facts {
         self.ownership.taking.get(function).is_some_and(|s| s.contains(&(closure.start, closure.end)))
     }
 
+    /// The struct has `to_json` and `from_json`.
+    pub fn has_json(&self, name: &str) -> bool {
+        self.types.json.contains(name)
+    }
+
     /// The type of every expression in the function is known.
     pub fn is_complete(&self, function: &str) -> bool {
         self.complete.contains(function)

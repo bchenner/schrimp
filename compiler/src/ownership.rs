@@ -1404,7 +1404,7 @@ impl<'a> Body<'a> {
             ExprKind::Ident(n) => n.as_str(),
             ExprKind::Path(segs) => {
                 let reads = vector_load(callee, args).is_some() || vector_gather(callee, args).is_some();
-                let text = matches!(segs.as_slice(), [t, _] if builtins::is_number_type(t));
+                let text = builtins::reads_text(segs);
                 let uses: Vec<ArgUse> = args
                     .iter()
                     .enumerate()

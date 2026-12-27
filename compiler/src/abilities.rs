@@ -31,6 +31,8 @@ pub enum Can {
     Key,
     /// A chain of iterators can hand it on as a value without a copy that costs something.
     Item,
+    /// `x.to_json()` and `T::from_json(text)`. See `no_json` in `typeck.rs`.
+    Json,
 }
 
 pub const BOUNDS: &str = "Ord, Eq, Num, Copy, Clone, Debug, Default";
@@ -60,6 +62,7 @@ impl Can {
             "Places" => Some(&[Can::Places]),
             "Key" => Some(&[Can::Key]),
             "Item" => Some(&[Can::Item]),
+            "Json" => Some(&[Can::Json]),
             _ => Can::of_bound(bound),
         }
     }
@@ -75,7 +78,7 @@ impl Can {
             Can::Show => "Debug",
             Can::Default => "Default",
             Can::Item => "Copy",
-            Can::Sort | Can::Hash | Can::Inspect | Can::Places | Can::Key => return None,
+            Can::Sort | Can::Hash | Can::Inspect | Can::Places | Can::Key | Can::Json => return None,
         })
     }
 
@@ -106,6 +109,7 @@ impl Can {
             Can::Places => "does not have an index in each lane",
             Can::Key => "has no largest and smallest value",
             Can::Item => "does not copy by itself",
+            Can::Json => "has no JSON",
         }
     }
 
@@ -124,6 +128,7 @@ impl Can {
             Can::Places => "use a `U32x4` or an `I32x4`: `U32x4::splat(i)` is the same index four times",
             Can::Key => "numbers, `bool`, `str` and lists of integers have one: take a field that is one of them",
             Can::Item => "write a loop: `for x in xs { .. }`",
+            Can::Json => "numbers, `bool`, `str`, `JsonVal`, `T?`, lists, `DetMap[str, T]` and structs of them have it",
         }
     }
 }
@@ -146,6 +151,7 @@ pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
         return Runtime::No;
     }
     match can {
+        Can::Json => Runtime::No,
         Can::Places if matches!(name, "I32x4" | "U32x4") => Runtime::Yes,
         Can::Order | Can::Sort | Can::Hash | Can::Num | Can::Places | Can::Key => Runtime::No,
         Can::Default if !WITH_DEFAULT.contains(&name) && !is_vector => Runtime::No,
