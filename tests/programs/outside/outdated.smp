@@ -29,12 +29,13 @@ fn numbers(version: str) [u32; 3]? {
   let mut part = 0;
   let mut digits = 0;
   for i, b in version.as_bytes() {
-    if (b == b'^' || b == b'~' || b == b'v') && i == 0 { cont; }
-    if b == b'-' || b == b'+' { break; }
-    if b == b'.' && digits > 0 && part < 2 { part += 1; digits = 0; cont; }
-    if b < b'0' || b > b'9' || digits == 9 { ret None; }
-    out[part] = out[part] * 10 + (b - b'0') as u32;
-    digits += 1;
+    match b {
+      b'^' | b'~' | b'v' if i == 0 => {}
+      b'-' | b'+' => { break; }
+      b'.' if digits > 0 && part < 2 => { part += 1; digits = 0; }
+      b'0'..=b'9' if digits < 9 => { out[part] = out[part] * 10 + (b - b'0') as u32; digits += 1; }
+      _ => { ret None; }
+    }
   }
   ret if digits > 0 { some(out) } else { None };
 }
@@ -103,8 +104,7 @@ fn main(cap fs: Fs, cap io: Io, cap net: Net) i32!str {
   for p in projects {
     let Some(uses) = p.dependencies else { cont; };
     for package, has in uses {
-      let Some(answer) = answers.get(package) else { cont; };
-      let Ok(version) = answer else { cont; };
+      let Some(Ok(version)) = answers.get(package) else { cont; };
       let Some(new) = numbers(version) else { cont; };
       let Some(old) = numbers(has) else { cont; };
       if !is_newer(new, old) { cont; }

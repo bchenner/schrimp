@@ -72,11 +72,10 @@ struct Options { folders: Vec[str], min: u64, report: str }
 fn options(args: []str) Options!str {
   let mut o = Options { folders: [], min: 1, report: "" };
   for a in args {
-    if a.starts_with("--min=") {
-      let n = a.strip_prefix("--min=").unwrap_or("");
+    if let Some(n) = a.strip_prefix("--min=") {
       o.min = n.parse().ok_or("not a number of bytes: " + n)?;
-    } else if a.starts_with("--report=") {
-      o.report = a.strip_prefix("--report=").unwrap_or("");
+    } else if let Some(file) = a.strip_prefix("--report=") {
+      o.report = file;
     } else if a.starts_with("-") {
       ret err("unknown option " + a + "\nusage: dupes <folder>.. [--min=<bytes>] [--report=<file>]");
     } else {
@@ -100,8 +99,7 @@ fn plain(folder: str) str {
 // A folder that was given twice, or is inside of another one, counts once: a file is not a copy of itself.
 fn walk(cap fs: Fs, cap io: Io, folder: str, min: u64, mut found: Found) {
   let mut todo: Vec[str] = [plain(folder)];
-  while todo.len > 0 {
-    let at = todo.pop().unwrap();
+  while let Some(at) = todo.pop() {
     if found.folders.contains_key(at) { cont; }
     found.folders.insert(copy(at), true);
     match fs.list(at) {
