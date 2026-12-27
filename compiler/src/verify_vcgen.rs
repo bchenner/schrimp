@@ -2447,7 +2447,7 @@ impl<'a> VcGen<'a> {
                 // A condition that does not end leaves nothing for the later arms either.
                 if !e.dead {
                     let holds = self.as_bool(&v);
-                    for f in &e.facts[before..] {
+                    for f in e.facts.iter().skip(before) {
                         later.push(if f.def { f.clone() } else { fact(f.a.label.clone(), Formula::implies(test.clone(), f.a.formula.clone()), false) });
                     }
                     written.extend(self.writes(|w| walk_expr(w, c)));

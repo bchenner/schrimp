@@ -105,7 +105,8 @@ fn missing<T>(ty: &T, ways: &[Rest], of: &dyn Fn(&T) -> Values<T>, unsure: &mut 
         Values::Open => vec!["_".to_string()],
         Values::Numbers(lo, hi) | Values::AtLeast(lo, hi) => {
             let text = |(a, b): (i128, i128)| match (a == lo, b == hi) {
-                _ if a == b => a.to_string(),
+                // The largest `usize` has no number of its own.
+                _ if a == b && b != hi => a.to_string(),
                 (true, true) => "_".to_string(),
                 (true, false) => format!("..={}", b),
                 (false, true) => format!("{}..", a),

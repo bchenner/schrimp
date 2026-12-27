@@ -2451,7 +2451,7 @@ mod tests {
             let long = format_source(&prog, &short, FmtMode::Human);
             assert_eq!(format_source(&parse(lex(&long).0).0, &long, FmtMode::Compact), short, "{}", long);
         }
-        let src = "fn f(x: i32?) i32 {\n  if let Some(1 | 5..) = x {\n    ret 1;\n  }\n  let Ok(v) | Err(v) = g(x) else {\n    ret 2;\n  };\n  ret match x {\n    Some(v) if v > 3 => v,\n    _ => 0,\n  };\n}\n";
+        let src = "fn f(x: i32?) i32 {\n  while let Some(1 | 5..) = x {\n    ret 1;\n  }\n  let Ok(v) | Err(v) = g(x) else {\n    ret 2;\n  };\n  ret match x {\n    Some(v) if v > 3 => v,\n    _ => 0,\n  };\n}\n";
         let (prog, errors) = parse(lex(src).0);
         assert!(errors.is_empty(), "{}", errors[0].message);
         assert_eq!(format_source(&prog, src, FmtMode::Human), src);

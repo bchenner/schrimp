@@ -49,9 +49,9 @@ fn size(p: Page) usize { ret match p.doc { Doc::Text("abc") => 1, Doc::Text(s) |
 //= of_a_parameter(2) -> 1
 //= of_a_parameter(3) -> 0
 pub fn of_a_parameter(n: i32) usize { let p = Page { doc: doc(n), name: "page" }; let k = size(p); ret if size(p) == k { k } else { 99 }; }
-//= whole_text("abcd") -> 5
-//= whole_text("ab") -> 2
-pub fn whole_text(s: str) usize { let t = s + ""; ret match t { x if x.len > 3 => { let mut own = x; own += "e"; own.len } y => y.len }; }
+//= whole_text(4) -> 5
+//= whole_text(2) -> 2
+pub fn whole_text(n: usize) usize { let t = "a".repeat(n); ret match t { x if x.len > 3 => { let mut own = x; own += "e"; own.len } y => y.len }; }
 //= in_a_list(2) -> 6
 pub fn in_a_list(n: usize) usize {
   let ds = [doc(0), doc(1), doc(2), doc(9)];
