@@ -30,6 +30,7 @@ use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 use crate::prelude_parts::{answered, idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
+use crate::runtime_screen::screen_prelude;
 use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
@@ -388,6 +389,9 @@ fn call_of_main(sig: &FnSig) -> String {
         _ => format!("__smp_exit({})", call),
     };
     let seed = if caps.iter().any(|c| c == "Rng") { "__smp_seed_from_system(); " } else { "" };
+    if caps.iter().any(|c| c == "Screen") {
+        return format!("fn main() {{ {}__smp_beside_the_screen(|| {{ {} }}) }}", seed, run);
+    }
     format!("fn main() {{ {}{} }}", seed, run)
 }
 
@@ -797,7 +801,7 @@ impl RustGen {
         } else {
             "const fn __smp_dst_on() -> bool { false }\n"
         };
-        let prelude = answered(CORE_RUNTIME_PRELUDE, "__smp_in_test()", is_test);
+        let prelude = answered(&[CORE_RUNTIME_PRELUDE, &screen_prelude(&user)].concat(), "__smp_in_test()", is_test);
         let program = format!("const fn __smp_is_program() -> bool {{ {} }}\n", self.kind == EmitKind::NativeExe);
         let prelude = format!("{}{}{}", dst_on, program, if is_test { prelude } else { without_dst(&prelude) });
         let main = prog.items.iter().find_map(|i| if let Item::Fn(f) = i { (f.sig.name == "main").then_some(&f.sig) } else { None });
@@ -1444,12 +1448,13 @@ impl RustGen {
         }
         // The memory of what a test gave its program belongs to no test.
         let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input(", "dst_set_env(", "dst_exec(", "dst_program(", "dst_net(", "dst_reply(", "dst_no_reply("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
+        let world = if self.out.contains("dst_screen(") { format!("{}__smp_reset_screen(); ", world) } else { world.to_string() };
         self.line("pub fn __smp_run_tests() {");
         self.indent += 1;
         // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines
         self.line("let _ = __smp_io_q();");
         // On macOS a lock takes memory when it is first used, and keeps it.
-        self.line(world);
+        self.line(&world);
         self.line("let _ = std::env::var(\"RUST_BACKTRACE\");");
         self.line("{ use std::io::Write; let _ = std::io::stdout().flush(); let _ = std::io::stderr().write_all(b\"\"); let _ = std::io::stderr().flush(); }");
         self.line("__smp_install_supervise_hook();");
@@ -2734,7 +2739,7 @@ impl RustGen {
                             rendered_args.push(self.emit_call_arg(&out, None, None));
                             continue;
                         }
-                        let text = matches!(name.as_str(), "dst_input" | "dst_set_env" | "dst_no_reply") || idx == 0 && matches!(name.as_str(), "dst_program" | "dst_reply");
+                        let text = matches!(name.as_str(), "dst_input" | "dst_set_env" | "dst_no_reply" | "dst_key" | "dst_typed") || idx == 0 && matches!(name.as_str(), "dst_program" | "dst_reply");
                         if text && sig_params.is_none() {
                             rendered_args.push(self.text(&arg.expr));
                             continue;

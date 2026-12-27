@@ -468,6 +468,24 @@ type M = inner::M;
         }
     }
 
+    /// A window of a test is in memory, and a program without one gets nothing of it.
+    #[test]
+    fn a_test_opens_no_window() {
+        use crate::runtime_screen::{screen_prelude, whole};
+        let user = "fn main(s: Screen) { let mut w = s.open(t, 1, 2); w.next(); w.next_in(1); w.show(p, 1); w.clipboard(); w.set_clipboard(t); w.set_title(t) }";
+        let of = |test: bool| prelude_for(&answered(&whole(), "__smp_in_test()", test), user);
+        let (test, program) = (of(true), of(false));
+        for name in ["mod __smp_sys", "CreateWindowExW", "XOpenDisplay", "NSWindow", "Condvar::wait_timeout"] {
+            assert!(!test.contains(name), "{}", name);
+        }
+        for name in ["CreateWindowExW", "XOpenDisplay", "NSWindow", "fn open_window"] {
+            assert!(program.contains(name), "{}", name);
+        }
+        assert!(test.contains("SmpScreenWorld") && !program.contains("SmpScreenWorld"));
+        assert_eq!(screen_prelude("fn f(w: Windows) { \"Screen\" }"), "");
+        assert!(screen_prelude("fn f(e: Event) {}").contains("struct KeyPress"));
+    }
+
     /// The math on vectors is long: a program gets only the functions it calls.
     #[test]
     fn a_program_gets_no_math_it_does_not_use() {

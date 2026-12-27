@@ -1,0 +1,115 @@
+mod window;
+// Opens a window, prints what happens in it, and draws: a blue ground, a yellow frame of 8 pixels, and a red square of
+// 20 pixels around each place where a button of the mouse was pressed. Ctrl+C copies a text, Ctrl+V prints the text in
+// the clipboard, and Escape ends the program like the button of the window does.
+//
+// usage: window [seconds without an event until it ends]
+//
+// It needs `allow = ["Screen", "Io"]` in `Schrimp.toml`.
+
+const GROUND: u32 = 0x2060c0;
+const FRAME: u32 = 0xffd000;
+const SPOT: u32 = 0xe02020;
+
+fn key(k: KeyPress) str {
+  let mut out = "";
+  if k.ctrl { out.push_str("ctrl+"); }
+  if k.alt { out.push_str("alt+"); }
+  if k.meta { out.push_str("meta+"); }
+  if k.shift { out.push_str("shift+"); }
+  ret out + k.key + (if k.again { " again" } else { "" });
+}
+fn at(x: i32, y: i32) str { ret x.to_string() + "," + y.to_string(); }
+fn click(b: MouseButton) str { ret at(b.x, b.y) + " button " + b.button.to_string() + " times " + b.times.to_string(); }
+
+fn told(e: Event) str {
+  ret match e {
+    Event::Close => "close",
+    Event::Resize => "resize",
+    Event::Focus(on) => if on { "focus" } else { "blur" },
+    Event::Key(k) => "key " + key(k),
+    Event::KeyUp(k) => "up " + key(k),
+    Event::Text(t) => "text " + t,
+    Event::Move(m) => "move " + at(m.x, m.y),
+    Event::Leave => "leave",
+    Event::Press(b) => "press " + click(b),
+    Event::Release(b) => "release " + click(b),
+    Event::Wheel(m) => "wheel " + m.x.to_fixed(1) + " " + m.y.to_fixed(1),
+  };
+}
+
+fn picture(width: usize, height: usize, spots: []MouseButton) Vec[u32] {
+  let mut out: Vec[u32] = vec_filled(GROUND, width * height);
+  for y in 0..height {
+    for x in 0..width {
+      if x < 8 || y < 8 || x + 8 >= width || y + 8 >= height { out[y * width + x] = FRAME; }
+    }
+  }
+  for s in spots {
+    for y in (s.y - 10).max(0)..(s.y + 10).min(height as i32) {
+      for x in (s.x - 10).max(0)..(s.x + 10).min(width as i32) { out[y as usize * width + x as usize] = SPOT; }
+    }
+  }
+  ret out;
+}
+
+fn draw(mut w: Window, spots: []MouseButton) { w.show(picture(w.width(), w.height(), spots), w.width()); }
+
+fn size(w: Window) str { ret w.width().to_string() + " x " + w.height().to_string() + " scale " + w.scale().to_fixed(2); }
+
+fn run(mut w: Window, io: Io, seconds: u32) {
+  let mut spots: Vec[MouseButton] = [];
+  draw(mut w, spots);
+  io.println("open " + size(w));
+  while let Some(e) = w.next_in(seconds * 1000) {
+    io.println(told(e));
+    match e {
+      Event::Close => break,
+      Event::Resize => { io.println("size " + size(w)); draw(mut w, spots); }
+      Event::Press(b) => { spots.push(b); w.set_cursor("pointer"); w.set_title(spots.len.to_string() + " spots ✓"); draw(mut w, spots); }
+      Event::Key(k) if k.key == "Escape" => break,
+      Event::Key(k) if k.key == "c" && (k.ctrl || k.meta) => w.set_clipboard("from Schrimp ✓\nsecond line"),
+      Event::Key(k) if k.key == "v" && (k.ctrl || k.meta) => io.println("clipboard [" + w.clipboard() + "]"),
+      _ => {}
+    }
+  }
+  io.println("end");
+}
+
+fn main(cap screen: Screen, cap io: Io) void!str {
+  let args = io.args();
+  let seconds: u32 = if args.len > 0 { args[0].parse().ok_or("not a number: " + args[0])? } else { 3600 };
+  let mut w = screen.open("Schrimp ✓", 320, 200)?;
+  run(mut w, io, seconds);
+  ret ok();
+}
+
+test a_window_says_what_happens_and_shows_what_it_is_given {
+  dst_click(30, 40);
+  dst_typed("ä");
+  dst_event(Event::Key(KeyPress { key: "a", shift: true, ctrl: false, alt: false, meta: false, again: true }));
+  dst_resize(100, 50);
+  dst_event(Event::Wheel(MouseWheel { x: 0.0, y: -1.5 }));
+  let mut w = dst_screen().open("test", 64, 60).unwrap();
+  run(mut w, dst_io(), 1);
+  assert(dst_output() == ["open 64 x 60 scale 1.00", "move 30,40", "press 30,40 button 0 times 1", "release 30,40 button 0 times 1",
+    "text ä", "key shift+a again", "resize", "size 100 x 50 scale 1.00", "wheel 0.0 -1.5", "close", "end", ""].join("\n"));
+  let f = dst_frame().unwrap();
+  assert(f.width == 100 && f.height == 50 && f.pixels.len == 5000);
+  assert(f.pixels[0] == FRAME && f.pixels[8 * 100 + 8] == GROUND);
+  assert(f.pixels[30 * 100 + 20] == SPOT && f.pixels[29 * 100 + 20] == GROUND && f.pixels[30 * 100 + 40] == GROUND);
+  assert(dst_title() == "1 spots ✓" && dst_cursor() == "pointer");
+}
+
+test the_clipboard_and_the_end {
+  for name in ["c", "v"] {
+    dst_event(Event::Key(KeyPress { key: name, shift: false, ctrl: true, alt: false, meta: false, again: false }));
+  }
+  dst_quiet();
+  dst_key("never");
+  let mut w = dst_screen().open("test", 20, 20).unwrap();
+  run(mut w, dst_io(), 1);
+  assert(dst_output() == "open 20 x 20 scale 1.00\nkey ctrl+c\nkey ctrl+v\nclipboard [from Schrimp ✓\nsecond line]\nend\n");
+  assert(w.next() == Event::Key(KeyPress { key: "never", shift: false, ctrl: false, alt: false, meta: false, again: false }));
+  assert(dst_screen().open("no size", 0, 5).is_err());
+}

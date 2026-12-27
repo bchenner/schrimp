@@ -106,7 +106,7 @@ impl Visit for Walk<'_> {
 }
 
 /// Types whose methods reach outside the program, wait for something, or run code that is handed to them.
-const OUTSIDE: [&str; 12] = ["Fs", "Env", "Exec", "Net", "Clock", "Rng", "Io", "Task[T]", "SmpScopeHandle[T]", "SmpCpuScope", "GpuGraphBuilder", "GpuGraph"];
+const OUTSIDE: [&str; 14] = ["Fs", "Env", "Exec", "Net", "Screen", "Window", "Clock", "Rng", "Io", "Task[T]", "SmpScopeHandle[T]", "SmpCpuScope", "GpuGraphBuilder", "GpuGraph"];
 
 /// The names of runtime functions and methods that only compute.
 fn known() -> &'static (HashSet<&'static str>, HashSet<&'static str>) {

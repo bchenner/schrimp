@@ -19,7 +19,7 @@
 
 /// The runtime types that let a program do something outside of its own numbers. Only `main`, a `test` and the
 /// host have one to give, see `capabilities.rs`.
-pub const CAPABILITIES: &[&str] = &["Fs", "Env", "Net", "Exec", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
+pub const CAPABILITIES: &[&str] = &["Fs", "Env", "Net", "Exec", "Screen", "Gpu", "CpuPool", "Clock", "Rng", "Io"];
 
 /// Where a function may be called.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +128,8 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn dst_exec() Exec", "fn dst_program(words: str, gives: ExecOutcome)", "fn dst_ran() Vec[Command]",
         "fn dst_net() Net", "fn dst_reply(url: str, reply: HttpReply)", "fn dst_no_reply(url: str, why: str)",
         "fn dst_requests() Vec[HttpRequest]",
+        "fn dst_screen() Screen", "fn dst_event(e: Event)", "fn dst_key(key: str)", "fn dst_typed(text: str)", "fn dst_click(x: i32, y: i32)",
+        "fn dst_resize(width: usize, height: usize)", "fn dst_quiet()", "fn dst_frame() Frame?", "fn dst_title() str", "fn dst_cursor() str",
     ]),
     group("CPU threads", &[
         "fn cpu_scope[R](cpu: CpuPool, body: Fn[SmpCpuScope, R]) R",
@@ -183,11 +185,16 @@ pub const GPU_VARS: &[&str] =
 
 /// Runtime types with the fields user code can read. A type without fields here has private ones.
 pub const TYPES: &[&str] = &[
-    "struct Fs {}", "struct Env {}", "struct Net {}", "struct Exec {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
+    "struct Fs {}", "struct Env {}", "struct Net {}", "struct Exec {}", "struct Screen {}", "struct Gpu {}", "struct CpuPool {}", "struct Clock {}", "struct Rng {}", "struct Io {}",
     "struct Command { program: str, args: Vec[str], folder: str, env: Vec[str], input: Vec[u8], shown: bool, seconds: u32 }",
     "struct ExecOutcome { code: i32, out: Vec[u8], err: str }",
     "struct HttpRequest { method: str, url: str, headers: Vec[str], body: Vec[u8], seconds: u32, most: usize }",
     "struct HttpReply { code: u32, headers: Vec[str], body: Vec[u8] }",
+    "struct Window {}",
+    "enum Event { Close, Resize, Focus(bool), Key(KeyPress), KeyUp(KeyPress), Text(str), Move(MouseMove), Leave, Press(MouseButton), Release(MouseButton), Wheel(MouseWheel) }",
+    "struct KeyPress { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool, again: bool }",
+    "struct MouseMove { x: i32, y: i32 }", "struct MouseButton { x: i32, y: i32, button: u32, times: u32 }", "struct MouseWheel { x: f32, y: f32 }",
+    "struct Frame { width: usize, height: usize, pixels: Vec[u32] }",
     "struct Task[T] {}", "struct SmpScopeHandle[T] {}", "struct SmpCpuScope {}",
     "struct Vec2 { x: f32, y: f32 }", "struct Vec3 { x: f32, y: f32, z: f32 }",
     "struct Vec4 { x: f32, y: f32, z: f32, w: f32 }",
@@ -501,6 +508,12 @@ pub const METHODS: &[Methods] = &[
         rows: &["fn text() str!str", "fn header(name: str) str?"],
         statics: &["fn new(code: u32, body: str) HttpReply"],
     },
+    on("Screen", &["fn open(title: str, width: usize, height: usize) Window!str"]),
+    on("Window", &[
+        "fn next() Event", "fn next_in(ms: u32) Event?", "fn show(pixels: []u32, width: usize)",
+        "fn width() usize", "fn height() usize", "fn scale() f32", "fn set_title(title: str)", "fn set_cursor(name: str)",
+        "fn clipboard() str", "fn set_clipboard(text: str)",
+    ]),
     on("Task[T]", &["fn join() T"]),
     on("SmpScopeHandle[T]", &["fn join() T"]),
     on("SmpCpuScope", &["fn spawn[T](body: Fn[T]) SmpScopeHandle[T]"]),
@@ -859,6 +872,7 @@ pub const SELF_USES: &[(&str, &str, &str)] = &[
     ("StorageTex2D", "store", ""),
     ("GpuGraphBuilder", "up alloc dispatch_1d down", ""),
     ("GpuGraph", "", "join"),
+    ("Window", "next next_in show set_title set_cursor set_clipboard", ""),
 ];
 
 /// `on` is the name of the type: `Vec`, `[]`, `str`, `Option`, `Result`, or that of a runtime type.
@@ -889,7 +903,7 @@ pub fn borrows_arg(on: &str, method: &str, i: usize) -> bool {
         "DetMap" | "FastDetMap" => i == 0 && matches!(method, "get" | "get_or" | "remove" | "contains_key"),
         "Vec" | "[]" => matches!(method, "contains" | "binary_search" | "join"),
         "Io" => matches!(method, "send" | "print" | "println" | "eprint" | "eprintln") || (method == "recv" && i == 0),
-        "Env" | "Exec" | "Net" | "HttpReply" => true,
+        "Env" | "Exec" | "Net" | "HttpReply" | "Screen" | "Window" => true,
         "JsonVal" => matches!(method, "get" | "set") && i == 0,
         "Fs" => !(method == "read_part" && i > 0),
         _ => matches!(method, "set_extra" | "get_extra" | "has_extra") || (method == "dispatch_1d" && i == 0),
@@ -904,7 +918,7 @@ pub fn lends_to_closure(on: &str, method: &str) -> bool {
 
 /// Functions that only look at their arguments.
 pub fn reads_args(name: &str) -> bool {
-    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input" | "dst_set_env" | "dst_no_reply")
+    matches!(name, "print" | "println" | "inspect" | "copy" | "view_1d" | "view_2d" | "broadcast_2d" | "broadcast_add_2d" | "buggify" | "dst_fault" | "dst_args" | "dst_input" | "dst_set_env" | "dst_no_reply" | "dst_key" | "dst_typed")
 }
 
 /// Functions that only look at their first argument.
@@ -924,12 +938,13 @@ pub fn is_number_type(name: &str) -> bool {
 /// Whether a value of a runtime type copies by itself. `None`: not known.
 pub fn copies(name: &str) -> Option<bool> {
     const COPY: &[&str] = &[
-        "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16",
+        "Vec2", "Vec3", "Vec4", "Vec2u", "Vec3u", "Sampler", "F16", "Bf16", "MouseMove", "MouseButton", "MouseWheel",
         "F8E4", "F8E5", "Id", "StridedView1", "StridedView2", "DevBuf", "SinCos",
     ];
     const OWN: &[&str] = &[
         "Signal", "DetMap", "FastDetMap", "Arena", "DenseArena", "Tex2D", "Tex3D", "StorageTex2D", "SoaVec", "ViewMut", "Task",
         "GpuGraphBuilder", "GpuGraph", "JsonVal", "JsonField", "Command", "ExecOutcome", "HttpRequest", "HttpReply",
+        "Window", "Event", "KeyPress", "Frame",
     ];
     if CAPABILITIES.contains(&name) || COPY.contains(&name) || VECTORS.iter().any(|v| v.name == name) {
         Some(true)

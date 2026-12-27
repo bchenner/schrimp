@@ -3865,7 +3865,8 @@ mod tests {
         let mut of: Option<String> = None;
         let mut missing = Vec::new();
         let mut found = 0;
-        for l in CORE_RUNTIME_PRELUDE.lines() {
+        let runtime = [CORE_RUNTIME_PRELUDE, crate::runtime_screen::SHARED].concat();
+        for l in runtime.lines() {
             if let Some(n) = fn_name(l) {
                 found += 1;
                 if !n.starts_with("__smp") && !ix.functions.contains_key(n.as_str()) && !ix.names.contains(n.as_str()) {
@@ -4377,7 +4378,7 @@ pub fn h36(s: str, b: []u8) u32? {
             (Can::Item, "Copy"),
             (Can::Json, "SmpWriteJson + SmpReadJson"),
         ];
-        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\nconst fn __smp_in_test() -> bool {{ false }}\nconst fn __smp_is_program() -> bool {{ false }}\n{}", CORE_RUNTIME_PRELUDE);
+        let mut code = format!("const fn __smp_dst_on() -> bool {{ false }}\nconst fn __smp_in_test() -> bool {{ false }}\nconst fn __smp_is_program() -> bool {{ false }}\n{}{}", CORE_RUNTIME_PRELUDE, crate::runtime_screen::whole());
         for (i, (_, bound)) in traits.iter().enumerate() {
             code.push_str(&format!("\nfn __can{}<T: {}>() {{}}", i, bound));
         }

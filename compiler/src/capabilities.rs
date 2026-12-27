@@ -100,6 +100,7 @@ impl Visit for OutsideOfTests<'_> {
                     "dst_env" | "dst_set_env" => "env: Env",
                     "dst_exec" | "dst_program" | "dst_ran" => "exec: Exec",
                     "dst_net" | "dst_reply" | "dst_no_reply" | "dst_requests" => "net: Net",
+                    "dst_screen" | "dst_event" | "dst_key" | "dst_typed" | "dst_click" | "dst_resize" | "dst_quiet" | "dst_frame" | "dst_title" | "dst_cursor" => "screen: Screen",
                     _ => "io: Io",
                 };
                 let hint = format!("take it as a parameter, `cap {}`: only `main` and a test have one to give", cap);

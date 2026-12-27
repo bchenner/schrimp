@@ -5,3 +5,5 @@
 *.smp text eol=lf
 *.cert.json text eol=lf
 *.sh text eol=lf
+# Text that generated programs get, the same bytes on every system
+compiler/src/runtime_screen/*.rs text eol=lf
