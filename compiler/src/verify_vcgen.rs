@@ -2363,7 +2363,7 @@ impl<'a> VcGen<'a> {
                 let below = format!("{at}{variant}::");
                 if !seen.held.contains_key(&below) {
                     let ty = self.payload(enum_name.as_deref(), variant, &v.ty);
-                    let base = p.names().first().map_or("_", |n| n.as_str());
+                    let base = p.names().first().map_or("held", |n| n.as_str());
                     let held = self.unknown(base, &ty, ghost);
                     seen.held.insert(below.clone(), held);
                 }

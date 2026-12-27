@@ -344,6 +344,7 @@ jobs:
             stdlib/verified/checked_math.smp \
             stdlib/verified/ring_buffer.smp \
             stdlib/verified/gpu_verified.smp \
+            tests/conformance/verify_patterns.smp \
             tests/targets/avx2.smp
           do
             stem=$(basename "$f" .smp)
