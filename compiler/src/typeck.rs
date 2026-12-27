@@ -23,7 +23,8 @@ use crate::comptime_eval::int_type_range;
 use crate::declarations::DEFINED_TWICE;
 use crate::lane_sums::check_lanes;
 use crate::lexer::lex;
-use crate::parser::{EACH_IN, Parser};
+use crate::ownership::BORROWED;
+use crate::parser::{EACH_IN, EACH_OF, Parser};
 use crate::resolver::IMPORT_BY_NAME;
 use crate::sources::Sources;
 use crate::span::{Applicability, Diagnostic, Span};
@@ -1765,6 +1766,17 @@ impl<'w> Checker<'w> {
                                 Ty::Vec(of) if name.starts_with(EACH_IN) && place_root(value).is_some() => {
                                     self.as_slices.insert((value.span.start, value.span.end));
                                     Ty::Slice(of)
+                                }
+                                Ty::Vec(_) | Ty::Unknown | Ty::Never | Ty::Var(_) => t,
+                                Ty::Slice(_) if name.starts_with(EACH_OF) => {
+                                    let msg = format!("cannot take the elements out of a `{}`: it is only borrowed", self.deep(&t));
+                                    self.report(BORROWED, msg, value.span, "write `move copy(..)`, or leave `move` out to only look at them");
+                                    Ty::Unknown
+                                }
+                                _ if name.starts_with(EACH_OF) => {
+                                    let msg = format!("cannot take the elements out of a `{}`", self.deep(&t));
+                                    self.report(BAD_OPERAND, msg, value.span, "only a `Vec` gives them away: leave `move` out");
+                                    Ty::Unknown
                                 }
                                 _ => t,
                             }

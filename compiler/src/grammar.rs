@@ -273,7 +273,7 @@ while_stmt ::= "while" ws1 (let_head | expr) ws block
 let_head ::= "let" ws1 pattern ws "=" ws expr
 pattern ::= variant | path | "-"? number | byte | string | "true" | "false" | "_"
 variant ::= path ws "(" ws ident ws ")"
-for_stmt ::= ("@lanes" ws1)? "for" ws1 ident (ws "," ws ident)? ws1 "in" ws1 expr (ws ("..=" | "..") ws expr)? ws block
+for_stmt ::= ("@lanes" ws1)? "for" ws1 (ident ws "," ws)? ("mut" ws1)? ident ws1 "in" ws1 ("move" ws1)? expr (ws ("..=" | "..") ws expr)? ws block
 ret_stmt ::= "ret" (ws1 expr)? ws ";"?
 assign_op ::= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 expr ::= or_expr

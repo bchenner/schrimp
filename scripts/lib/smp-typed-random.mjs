@@ -1230,6 +1230,7 @@ class Fn {
       },
       () => this.eachHead(this.fresh()),
       () => this.eachHead(this.fresh()),
+      () => this.takingHead(this.fresh()),
       () => ({ head: `while ${this.cond(1)}`, last: () => ['break;'] }),
       () => ({ head: 'while true', last: () => [`if ${this.cond(0)} { break; }`] }),
       () => {
@@ -1272,6 +1273,27 @@ class Fn {
     let index = R.chance(0.3) ? this.fresh() : '';
     if (index === name || text.split(/\W/)[0] === index) index = '';
     return { name, index, head: `for ${index ? `${index}, ` : ''}${name} in ${text}${part ? `[${this.index(false)}..]` : ''}`, bind: { t: of, own: !lent, roots: new Set(lent ? roots ?? [] : []) } };
+  }
+
+  /// `for x in move xs`. The list is gone, and each element is a value of its own.
+  takingHead(name) {
+    const { R } = this;
+    const [text, of] = this.oneOf([
+      () => {
+        const p = this.placeToRead((t) => t.k === 'vec');
+        if (!this.may(!p.path.includes('[') && this.takeable(p.root))) throw new Stuck();
+        p.root.moved = true;
+        return [this.use(p, 'read'), p.t.of];
+      },
+      () => {
+        const of = R.pick([STR, U32, vec(STR), type('Item', 'struct')]);
+        return [R.pick([() => `[${this.expr(of, 1)}, ${this.expr(of, 1)}]`, () => this.told(vec(of)), () => `copy(${this.part(slice(of))})`])(), of];
+      },
+    ]);
+    const mut = R.chance(0.3);
+    let index = R.chance(0.3) ? this.fresh() : '';
+    if (index === name) index = '';
+    return { name, index, head: `for ${index ? `${index}, ` : ''}${mut ? 'mut ' : ''}${name} in move ${text}`, bind: { t: of, mut } };
   }
 
   matchStmt(d) {

@@ -31,6 +31,7 @@
 - [x] **Syntax errors:** the first of each function, with what to write instead, and none that follow from it *(tests/conformance/syntax_errors.smp; every program in the repo with one token taken out or doubled gives at most four)*
 - [x] **`for x in xs`** over slices, lists and arrays, also of text, lists and structs, which the loop only looks at *(tests/conformance/for_each.smp, for_each_lent.smp, for_each_lent_errors.smp; random typed programs)*
 - [x] **`for i, x in xs`** with the index beside the element. It is read as the loop over the indexes, so it is as fast *(a unit test compares the two; tests/conformance/for_index.smp, for_index_errors.smp, for_index_use_errors.smp; random typed programs)*
+- [x] **`for x in move xs`**, a loop that takes the elements out of a `Vec` from the first to the last, also those that cannot be copied, such as jobs *(tests/conformance/for_move.smp, for_move_errors.smp, for_move_syntax_errors.smp, tests/programs/outside/links.smp; random typed programs)*
 - [x] **A literal for a byte, `b'='`, a `u8`** *(tests/conformance/bytes.smp, byte_errors.smp, byte_type_errors.smp; random programs)*
 - [x] **Numbers with a fixed number of decimals, `x.to_fixed(2)`, and text filled up to a width, `s.pad_left(8, " ")`** *(tests/conformance/text_width.smp, whose numbers come from exact decimal arithmetic; text_width_errors.smp)*
 - [x] **A part of a text, `s[a..b]`** *(tests/conformance/text_parts.smp, text_parts_errors.smp; random typed programs)*

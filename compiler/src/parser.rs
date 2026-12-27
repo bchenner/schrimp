@@ -13,14 +13,20 @@ pub struct Parser {
 
 /// `for x in xs { .. }` is read as `for __at_x in 0..xs.len { let x = xs[__at_x]; .. }`, and a list that is more than a
 /// name gets one first: `{ let __in_x = xs[2..]; for .. }`. `for i, x in xs` has `i` in the place of `__at_x`.
+///
+/// `for x in move xs` takes the elements from the end of the list, so it turns the list around first:
+/// `{ let mut __of_x = xs; __of_x.reverse(); for __at_x in 0..__of_x.len { let x = __of_x.pop().unwrap(); .. } }`.
 pub const EACH_AT: &str = "__at_";
 pub const EACH_IN: &str = "__in_";
+pub const EACH_OF: &str = "__of_";
 
 /// The parts of a loop that was written as `for x in xs`.
 pub struct ForEach<'a> {
     pub lanes: Option<Span>,
     pub index: Option<&'a str>,
+    pub is_mut: bool,
     pub var: &'a str,
+    pub takes: bool,
     pub list: &'a Expr,
     pub invariants: &'a [Contract],
     /// Its first statement is the `let` of `var`.
@@ -35,19 +41,33 @@ pub fn is_loop_item(e: &Expr) -> bool {
     }
 }
 
+/// `__of_x.pop().unwrap()`
+fn is_taken_item(e: &Expr) -> bool {
+    fn of<'a>(e: &'a Expr, name: &str) -> Option<&'a Expr> {
+        match &e.kind {
+            ExprKind::MethodCall { receiver, method, .. } if method == name => Some(receiver),
+            _ => None,
+        }
+    }
+    let list = of(e, "unwrap").and_then(|e| of(e, "pop"));
+    list.is_some_and(|e| matches!(&e.kind, ExprKind::Ident(n) if n.starts_with(EACH_OF)))
+}
+
 pub fn for_each(st: &Stmt) -> Option<ForEach<'_>> {
-    match st {
-        Stmt::ForRange { lanes, var: at, end, invariants, body, .. } => match (&end.kind, body.stmts.first()) {
-            (ExprKind::Field(list, _), Some(Stmt::Let { name, value, .. })) if is_loop_item(value) => {
+    fn parts(st: &Stmt, is_item: fn(&Expr) -> bool) -> Option<ForEach<'_>> {
+        let Stmt::ForRange { lanes, var: at, end: Expr { kind: ExprKind::Field(list, _), .. }, invariants, body, .. } = st else { return None };
+        match body.stmts.first()? {
+            Stmt::Let { is_mut, name, value, .. } if is_item(value) => {
                 let index = Some(at.as_str()).filter(|n| !n.starts_with(EACH_AT));
-                Some(ForEach { lanes: *lanes, index, var: name, list, invariants, body })
+                Some(ForEach { lanes: *lanes, index, is_mut: *is_mut, var: name, takes: false, list, invariants, body })
             }
             _ => None,
-        },
-        Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) => match &b.stmts[..] {
-            [Stmt::Let { name, value, .. }, each] if name.starts_with(EACH_IN) => for_each(each).map(|e| ForEach { list: value, ..e }),
-            _ => None,
-        },
+        }
+    }
+    let Stmt::Expr(Expr { kind: ExprKind::Block(b), .. }) = st else { return parts(st, is_loop_item) };
+    match &b.stmts[..] {
+        [Stmt::Let { name, value, .. }, each] if name.starts_with(EACH_IN) => parts(each, is_loop_item).map(|e| ForEach { list: value, ..e }),
+        [Stmt::Let { name, value, .. }, _, each] if name.starts_with(EACH_OF) => parts(each, is_taken_item).map(|e| ForEach { list: value, takes: true, ..e }),
         _ => None,
     }
 }
@@ -1286,35 +1306,42 @@ impl Parser {
         self.parse_for(Some(at))
     }
 
-    fn loop_name(&mut self) -> (String, Span) {
-        if self.at(&TokenKind::Mut) {
-            let hint = "leave `mut` out. To change the list, go over its indexes: `for i in 0..xs.len { xs[i] = .. }`";
-            self.fail(Diagnostic::error("SYN001", "the variable of a `for` loop cannot be `mut`", self.peek().span, hint));
-        }
-        self.expect_ident()
-    }
-
     fn parse_for(&mut self, lanes: Option<Span>) -> Stmt {
         let start = self.expect(&TokenKind::For, "`for`");
         if self.at(&TokenKind::LParen) {
             let hint = "the index and the element stand without brackets: `for i, x in xs { .. }`";
             self.fail(Diagnostic::error("SYN001", "expected a name, found `(`", self.peek().span, hint));
         }
-        let (mut var, mut var_span) = self.loop_name();
+        let place_of = |p: &mut Self, word: TokenKind| p.at(&word).then(|| p.advance().span);
+        let no_mut = |p: &mut Self, at: Span| {
+            let hint = "leave `mut` out. To change the list, go over its indexes: `for i in 0..xs.len { xs[i] = .. }`";
+            p.fail(Diagnostic::error("SYN001", "the variable of a `for` loop cannot be `mut`", at, hint));
+        };
+        let mut is_mut = place_of(self, TokenKind::Mut);
+        let (mut var, mut var_span) = self.expect_ident();
         let mut index = None;
         if self.eat(&TokenKind::Comma) {
+            if let Some(at) = is_mut {
+                no_mut(self, at);
+            }
             index = Some((var, var_span));
-            (var, var_span) = self.loop_name();
+            is_mut = place_of(self, TokenKind::Mut);
+            (var, var_span) = self.expect_ident();
         }
         let in_span = self.expect(&TokenKind::In, "`in`");
+        let taken = place_of(self, TokenKind::Move);
         let first = self.parse_expr(false);
         let each = matches!(self.peek().kind, TokenKind::LBrace | TokenKind::Inv);
+        let numbers = matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq);
+        if let (Some(at), None) = (is_mut, taken) {
+            no_mut(self, at);
+        }
         if let Some((name, at)) = &index {
-            let wrong = if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+            let wrong = if numbers {
                 Some(("numbers have no index", "`for i in 0..n { .. }`, or a list: `for i, x in xs { .. }`"))
             } else if name == "_" {
                 Some(("an index without a name", "leave it out: `for x in xs { .. }`"))
-            } else if *name == var || place_name(&first) == Some(name.as_str()) {
+            } else if *name == var || (taken.is_none() && place_name(&first) == Some(name.as_str())) {
                 Some(("the index needs a name of its own", "`for i, x in xs { .. }`"))
             } else {
                 None
@@ -1322,6 +1349,10 @@ impl Parser {
             if let Some((message, hint)) = wrong {
                 self.fail(Diagnostic::error("SYN001", message, *at, hint));
             }
+        }
+        if let (Some(at), true) = (taken, numbers || lanes.is_some()) {
+            let message = if numbers { "numbers are not in a list" } else { "a loop with `@lanes` only reads its list" };
+            self.fail(Diagnostic::error("SYN001", message, at, "leave `move` out"));
         }
         let inclusive = self.eat(&TokenKind::DotDotEq);
         if !inclusive && !each {
@@ -1342,17 +1373,29 @@ impl Parser {
             // Every part gets a place of its own in the text: later stages find the type of a value by it.
             let whole = first.span;
             let name = |n: String, span| Expr { kind: ExprKind::Ident(n), span };
-            let (list, bind) = if place_name(&first).is_some() {
-                (first, None)
-            } else {
-                let of = format!("{}{}", EACH_IN, var);
-                let bind = Stmt::Let { is_mut: false, is_ghost: false, name: of.clone(), name_span: in_span, ty: None, value: first, span: in_span.merge(whole) };
-                (name(of, Span::new(in_span.start, in_span.start + 1)), Some(bind))
-            };
+            let bind = |is_mut, name: String, name_span, value: Expr, span| Stmt::Let { is_mut, is_ghost: false, name, name_span, ty: None, value, span };
+            let mut before = Vec::new();
             let (at, at_span) = index.unwrap_or_else(|| (format!("{}{}", EACH_AT, var), in_span));
-            let item = Expr { kind: ExprKind::Index(Box::new(list.clone()), Box::new(name(at.clone(), at_span))), span: in_span.merge(whole) };
-            let first_line = Stmt::Let { is_mut: false, is_ghost: false, name: var, name_span: var_span, ty: None, value: item, span: var_span.merge(whole) };
-            body.stmts.insert(0, first_line);
+            let (list, item) = if let Some(by) = taken {
+                let of = format!("{}{}", EACH_OF, var);
+                let part = |from, to| Span::new(by.start + from, by.start + to);
+                let list = |span| name(of.clone(), span);
+                let call = |of: Expr, method: &str, span| Expr { kind: ExprKind::MethodCall { receiver: Box::new(of), method: method.into(), args: Vec::new() }, span };
+                before.push(bind(true, of.clone(), by, first, by.merge(whole)));
+                before.push(Stmt::Expr(call(list(part(0, 1)), "reverse", part(0, 2))));
+                (list(part(0, 3)), call(call(list(part(1, 2)), "pop", part(1, 3)), "unwrap", part(1, 4)))
+            } else {
+                let list = if place_name(&first).is_some() {
+                    first
+                } else {
+                    let of = format!("{}{}", EACH_IN, var);
+                    before.push(bind(false, of.clone(), in_span, first, in_span.merge(whole)));
+                    name(of, Span::new(in_span.start, in_span.start + 1))
+                };
+                let index = Box::new(name(at.clone(), at_span));
+                (list.clone(), Expr { kind: ExprKind::Index(Box::new(list), index), span: in_span.merge(whole) })
+            };
+            body.stmts.insert(0, bind(is_mut.is_some(), var, var_span, item, var_span.merge(whole)));
             let each = Stmt::ForRange {
                 lanes,
                 var: at,
@@ -1363,10 +1406,11 @@ impl Parser {
                 body,
                 span,
             };
-            return match bind {
-                None => each,
-                Some(bind) => Stmt::Expr(Expr { kind: ExprKind::Block(Block { stmts: vec![bind, each], tail: None, span }), span }),
-            };
+            if before.is_empty() {
+                return each;
+            }
+            before.push(each);
+            return Stmt::Expr(Expr { kind: ExprKind::Block(Block { stmts: before, tail: None, span }), span });
         };
         Stmt::ForRange { lanes, var, start: first, end, inclusive, invariants, body, span }
     }
@@ -2170,6 +2214,17 @@ mod tests {
             tree(&prog)
         };
         assert_eq!(read("for i, x in xs { out[i] = x; }"), read("for i in 0..xs.len { let x = xs[i]; out[i] = x; }"));
+    }
+
+    #[test]
+    fn a_loop_that_takes_a_list_goes_from_its_first_element_to_the_last() {
+        let read = |body: &str| {
+            let (prog, errors) = parse(lex(&format!("fn f(move xs: Vec[str]) {{ {} }}", body)).0);
+            assert!(errors.is_empty(), "{}", errors[0].message);
+            tree(&prog)
+        };
+        let by_hand = "{ let mut __of_x = xs; __of_x.reverse(); for i in 0..__of_x.len { let mut x = __of_x.pop().unwrap(); g(move x); } }";
+        assert_eq!(read("for i, mut x in move xs { g(move x); }"), read(by_hand));
     }
 
     #[test]

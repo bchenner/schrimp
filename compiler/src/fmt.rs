@@ -736,8 +736,11 @@ impl Formatter<'_> {
                 self.out.push(',');
                 self.sp();
             }
+            if each.is_mut {
+                self.out.push_str("mut ");
+            }
             self.out.push_str(each.var);
-            self.out.push_str(" in ");
+            self.out.push_str(if each.takes { " in move " } else { " in " });
             self.write_head(each.list);
             self.write_loop_invariants(each.invariants);
             self.sp();
