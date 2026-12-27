@@ -600,7 +600,7 @@ impl<'a> EvalCtx<'a> {
                 !by_rustc && self.has_value(receiver) && args.iter().all(|a| self.has_value(&a.expr))
             }
             ExprKind::Call { callee, args } => {
-                matches!(&callee.kind, ExprKind::Ident(n) if !matches!(n.as_str(), "Some" | "Ok" | "Err" | "some" | "ok" | "err"))
+                matches!(&callee.kind, ExprKind::Ident(n) if !matches!(n.as_str(), "Some" | "Ok" | "Err" | "some" | "ok" | "err" | "embed_bytes" | "embed_text"))
                     && args.iter().all(|a| self.has_value(&a.expr))
             }
             ExprKind::IfExpr { .. } | ExprKind::Block(_) => true,

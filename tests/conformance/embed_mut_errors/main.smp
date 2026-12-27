@@ -1,0 +1,15 @@
+mod embed_mut_errors;
+
+const GOOD: []u8 = embed_bytes("ok.txt");
+const GOOD_TXT: str = embed_text("ok.txt");
+
+fn zero(mut xs: []u8) { xs[0] = 0; }
+fn mut_const_idx() { GOOD[0] = 1; } //! OWN003 cannot change constant
+fn mut_const_arg() { zero(mut GOOD); } //! OWN003 cannot change constant
+fn mut_const_meth() { GOOD.reverse(); } //! OWN003 cannot change constant
+fn mut_const_slice() { GOOD[0..2].reverse(); } //! OWN003 cannot change constant
+fn mut_const_str() { GOOD_TXT.push_str("!"); } //! OWN003 cannot change constant
+fn mut_expr_meth() { embed_bytes("ok.txt").reverse(); } //! OWN003 cannot change a slice
+fn mut_expr_idx() { embed_bytes("ok.txt")[0] = 1; } //! TYP016 only a variable
+fn mut_expr_arg() { zero(mut embed_bytes("ok.txt")); } //! OWN003 cannot change a slice
+fn mut_let_slice() { let mut s = embed_bytes("ok.txt"); s[0] = 1; } //! OWN003 only reads

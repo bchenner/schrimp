@@ -497,17 +497,28 @@ pub fn write_cert_bundle(
         imported.push(format!("{{\"file\":{},\"sha256\":{}}}", json_str(p), json_str(h)));
     }
     let imported = if imported.is_empty() { String::new() } else { format!("  \"imported_sources\": [{}],\n", imported.join(",")) };
+    let mut embedded_entries: BTreeMap<&str, &str> = BTreeMap::new();
+    for emb in &sources.embed_files {
+        embedded_entries.entry(emb.path.as_str()).or_insert(emb.sha256.as_str());
+    }
+    let mut embedded_json = Vec::new();
+    for (p, h) in &embedded_entries {
+        root_buf.push_str(&format!("embed:{}={}|", p, h));
+        embedded_json.push(format!("{{\"file\":{},\"sha256\":{}}}", json_str(p), json_str(h)));
+    }
+    let embedded = if embedded_json.is_empty() { String::new() } else { format!("  \"embedded_files\": [{}],\n", embedded_json.join(",")) };
     for (p, h) in &file_hashes {
         root_buf.push_str(&format!("{}={}|", p, h));
     }
     let cert_root_sha256 = sha256_hex(root_buf.as_bytes());
 
     let manifest = format!(
-        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"{}\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n{}  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
+        "{{\n  \"cert_version\": 1,\n  \"compiler_version\": \"{}\",\n  \"source_file\": {},\n  \"source_sha256\": {},\n{}{}  \"emitted_rust_path\": {},\n  \"emitted_rust_sha256\": {},\n  \"prelude_sha256\": {},\n  \"tcb_audit_ok\": {},\n  \"cert_root_sha256\": {},\n  \"cpu_proofs\": [{}],\n  \"gpu_proofs\": [{}],\n  \"mid_ir_tv_proofs\": [{}],\n  \"witnessed_unsafe_sites\": [{}]\n}}\n",
         crate::VERSION,
         json_str(src_file),
         json_str(&src_sha),
         imported,
+        embedded,
         json_str(&rs_rel),
         json_str(&rs_sha),
         json_str(&audit.prelude_sha256),

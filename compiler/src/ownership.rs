@@ -1010,6 +1010,16 @@ impl<'a> Body<'a> {
             return;
         }
         let l = self.locals[p.local].clone();
+        if l.origin == Origin::Temp && l.holder == Holder::Ref {
+            self.report(
+                NOT_MUT,
+                span,
+                "cannot change a slice that only reads".to_string(),
+                "copy it first: `let mut own = copy(..);`".to_string(),
+                None,
+            );
+            return;
+        }
         let msg = format!("cannot change `{}`: `{}` is not `mut`", self.show(p), l.name);
         let label = match (l.holder, l.origin) {
             (Holder::Ref, Origin::Param) => format!("`{}` is a read parameter: declare it `mut {}`", l.name, l.name),
@@ -1559,7 +1569,7 @@ impl<'a> Body<'a> {
             })
             .collect();
         let held = self.args(args, &uses, "the call takes it");
-        if name == "copy" { Vec::new() } else { gives(&held) }
+        if matches!(name, "copy" | "embed_bytes" | "embed_text") { Vec::new() } else { gives(&held) }
     }
 
     /// An argument of something that is not a function of the program. The type checker knows where a
@@ -1637,6 +1647,15 @@ impl<'a> Body<'a> {
         };
         if let Some((t, srcs)) = early {
             self.act(Act::Use(t));
+            if use_of_self == SelfUse::Change && matches!(on, Ty::Slice(_)) && self.nodes[self.at].reached {
+                self.report(
+                    NOT_MUT,
+                    receiver.span,
+                    "cannot change a slice that only reads".to_string(),
+                    "copy it first: `let mut own = copy(..);`".to_string(),
+                    None,
+                );
+            }
             // `f()[..]` borrows from a value that is gone after the statement, and so does `f().iter()`.
             let borrows = matches!(method, "as_slice" | "as_mut_slice" | "as_bytes") || (is_step && !on_step);
             let own = if borrows { vec![self.loan(Place { local: t, path: Vec::new() }, false, receiver.span, By::Slice)] } else { Vec::new() };

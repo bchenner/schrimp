@@ -1,0 +1,45 @@
+mod std_png;
+
+use std::png::{png_from_rgb, png_size, PngSize};
+
+//= roundtrip_size(1, 1) -> 1001
+//= roundtrip_size(3, 2) -> 3002
+//= roundtrip_size(64, 40) -> 64040
+pub fn roundtrip_size(w: usize, h: usize) u32 {
+  let mut px: Vec[u32] = vec_with_cap(w * h);
+  for i in 0..(w * h) {
+    px.push(((i * 37) as u32) & 0xffffff);
+  }
+  let png = png_from_rgb(px, w);
+  ret match png_size(png) {
+    Some(s) => s.width * 1000 + s.height,
+    None => 0,
+  };
+}
+
+//= signature_ok() -> true
+pub fn signature_ok() bool {
+  let png = png_from_rgb([0x112233], 1);
+  ret png.len >= 33
+    && png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71
+    && png[4] == 13 && png[5] == 10 && png[6] == 26 && png[7] == 10;
+}
+
+//= rejects_bad_crc() -> true
+pub fn rejects_bad_crc() bool {
+  let mut png = png_from_rgb([0x112233, 0x445566], 2);
+  png[19] ^= 1;
+  ret png_size(png).is_none();
+}
+
+//= rejects_empty() -> true
+pub fn rejects_empty() bool {
+  let empty: Vec[u8] = vec_new();
+  ret png_size(empty).is_none();
+}
+
+//= zero_width_traps() -> trap
+pub fn zero_width_traps() usize {
+  let empty: Vec[u32] = vec_new();
+  ret png_from_rgb(empty, 0).len;
+}

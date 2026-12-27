@@ -878,8 +878,11 @@ pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
 
     let limit = max_ticks.unwrap_or(usize::MAX);
     for tick in 0..limit {
-        let changed = |f: &SourceFile| fs::read_to_string(&f.path).is_ok_and(|text| text != f.text);
-        if files.files.iter().any(changed) {
+        let changed = |f: &SourceFile| !f.is_std && fs::read_to_string(&f.path).is_ok_and(|text| text != f.text);
+        let embed_changed = |e: &crate::sources::EmbeddedFile| {
+            e.disk_path.as_ref().is_some_and(|p| fs::read(p).is_ok_and(|b| b.as_slice() != &*e.bytes))
+        };
+        if files.files.iter().any(changed) || files.embed_files.iter().any(embed_changed) {
             match compile_file(file, &mut files) {
                 Ok((new_mod, comp_us)) => {
                     let swap_us = vm.hot_reload(new_mod);

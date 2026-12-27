@@ -2350,7 +2350,7 @@ mod tests {
 
     fn sources() -> Vec<(String, String)> {
         let mut paths = Vec::new();
-        let mut dirs: Vec<_> = ["tests/conformance", "examples", "benchmarks", "stdlib/verified"]
+        let mut dirs: Vec<_> = ["tests/conformance", "examples", "benchmarks", "stdlib/verified", "stdlib/std"]
             .map(|dir| std::path::PathBuf::from(format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), dir)))
             .into();
         while let Some(dir) = dirs.pop() {

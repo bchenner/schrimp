@@ -8,14 +8,34 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::span::Span;
+
+#[derive(Debug, Clone)]
+pub struct EmbeddedFile {
+    /// Relative display path with `/` separators (e.g. `fonts/ui.ttf`, `std/ui/font.ttf`).
+    pub path: String,
+    /// Absolute canonical path on disk, or `None` for compiled-in `std` assets.
+    pub disk_path: Option<PathBuf>,
+    /// `true` for `embed_text` (validated UTF-8), `false` for `embed_bytes`.
+    pub is_text: bool,
+    /// Raw file bytes, shared via `Arc` so cloning `Program` or `Sources` is O(1).
+    pub bytes: Arc<[u8]>,
+    /// FIPS 180-4 SHA-256 hex digest of `bytes`.
+    pub sha256: String,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     pub files: Vec<SourceFile>,
     /// Names that items of two files have.
     pub twice: HashSet<String>,
+    /// Deduplicated files embedded via `embed_bytes` / `embed_text`.
+    pub embed_files: Vec<EmbeddedFile>,
+    /// Maps an `embed_bytes` / `embed_text` call expression span `(start, end)` to its index in `embed_files`.
+    pub embed_sites: HashMap<(usize, usize), usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,6 +54,8 @@ pub struct SourceFile {
     pub items: HashMap<String, bool>,
     /// The files it imports from.
     pub uses: Vec<usize>,
+    /// `true` when loaded from the compiler's compiled-in `std::` library.
+    pub is_std: bool,
 }
 
 fn is_word(c: char) -> bool {
@@ -55,6 +77,12 @@ impl Sources {
     /// Whether the span is in the file to build.
     pub fn in_entry(&self, span: Span) -> bool {
         self.index(span) == 0
+    }
+
+    /// Returns `(embed_index, &EmbeddedFile)` when `span` is a resolved `embed_bytes` / `embed_text` call.
+    pub fn embed_at(&self, span: Span) -> Option<(usize, &EmbeddedFile)> {
+        let &idx = self.embed_sites.get(&(span.start, span.end))?;
+        Some((idx, self.embed_files.get(idx)?))
     }
 
     /// `text` with the names of the source. An item whose name another file has as well is `shared::mix`.
@@ -145,7 +173,7 @@ mod tests {
     #[test]
     fn spans_and_names_of_two_files() {
         let files = vec![file("main", "abc", 0, ""), file("shared", "defg", 4, "__shared")];
-        let s = Sources { files, twice: HashSet::from(["mix".to_string()]) };
+        let s = Sources { files, twice: HashSet::from(["mix".to_string()]), ..Sources::default() };
         assert_eq!(s.local(Span::new(3, 3)).0.path, "main.smp");
         let (f, at) = s.local(Span::new(5, 8));
         assert_eq!((f.path.as_str(), at), ("shared.smp", Span::new(1, 4)));

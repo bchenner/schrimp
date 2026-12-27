@@ -6,12 +6,13 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Item, ParamMode};
+use crate::ast::{Expr, ExprKind, Item, ParamMode};
+use crate::ast_walk::{Visit, walk_block, walk_expr};
 use crate::db::compute_sig_sha256;
 use crate::lexer::lex;
 use crate::manifest::SchrimpManifest;
 use crate::parser::Parser;
-use crate::resolver::locate_module_file;
+use crate::resolver::{locate_module_file, resolve_embed_disk, validate_embed_rel_path};
 use crate::sha256::sha256_hex;
 use crate::span::{Diagnostic, Span, json_str};
 
@@ -24,6 +25,12 @@ pub struct LockModuleEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct LockAssetEntry {
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct SchrimpLock {
     pub lock_version: u32,
     pub compiler_version: String,
@@ -31,19 +38,54 @@ pub struct SchrimpLock {
     pub manifest_sha256: String,
     pub caps_allow: Vec<String>,
     pub modules: Vec<LockModuleEntry>,
+    pub assets: Vec<LockAssetEntry>,
 }
 
 fn normalize_posix_path(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+fn collect_embed_paths(prog: &crate::ast::Program, include_tests: bool) -> Vec<String> {
+    struct Find(Vec<String>);
+    impl Visit for Find {
+        fn expr(&mut self, e: &Expr) -> bool {
+            if let ExprKind::Call { callee, args } = &e.kind {
+                if let ExprKind::Ident(n) = &callee.kind {
+                    if matches!(n.as_str(), "embed_bytes" | "embed_text") && args.len() == 1 {
+                        if let ExprKind::Str(s) = &args[0].expr.kind {
+                            self.0.push(s.clone());
+                        }
+                    }
+                }
+            }
+            true
+        }
+    }
+    let mut f = Find(Vec::new());
+    for item in &prog.items {
+        match item {
+            Item::Const(c) => walk_expr(&mut f, &c.value),
+            Item::Fn(func) => walk_block(&mut f, &func.body),
+            Item::Test(t) if include_tests => walk_block(&mut f, &t.body),
+            _ => {}
+        }
+    }
+    f.0
+}
+
 /// Collects the entry module + transitively imported sibling `.smp` modules deterministically.
 pub fn collect_module_entries(entry_file: &str) -> Result<Vec<LockModuleEntry>, String> {
-    let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut queue: Vec<PathBuf> = vec![PathBuf::from(entry_file)];
-    let mut entries: Vec<LockModuleEntry> = Vec::new();
+    Ok(collect_project_inputs(entry_file)?.0)
+}
 
-    while let Some(path) = queue.pop() {
+/// Collects all sibling `.smp` modules AND embedded disk files deterministically.
+pub fn collect_project_inputs(entry_file: &str) -> Result<(Vec<LockModuleEntry>, Vec<LockAssetEntry>), String> {
+    let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut queue: Vec<(PathBuf, bool)> = vec![(PathBuf::from(entry_file), true)];
+    let mut entries: Vec<LockModuleEntry> = Vec::new();
+    let mut assets_map: BTreeMap<String, String> = BTreeMap::new();
+
+    while let Some((path, is_entry)) = queue.pop() {
         let canon = path.clone();
         if !visited.insert(canon.clone()) {
             continue;
@@ -68,8 +110,22 @@ pub fn collect_module_entries(entry_file: &str) -> Result<Vec<LockModuleEntry>, 
         }
 
         if let Some(parent) = path.parent() {
+            let base = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
             for u in &prog.uses {
-                queue.extend(locate_module_file(parent, &u.path).map(|file| parent.join(file)));
+                if u.path.first().is_some_and(|s| s == "std") {
+                    continue;
+                }
+                queue.extend(locate_module_file(base, &u.path).map(|file| (parent.join(file), false)));
+            }
+            for raw_rel in collect_embed_paths(&prog, is_entry) {
+                if validate_embed_rel_path("embed_bytes", &raw_rel).is_ok() {
+                    if let Ok(resolved) = resolve_embed_disk(base, &raw_rel) {
+                        if let Ok(ebytes) = fs::read(&resolved) {
+                            let asset_path = normalize_posix_path(&parent.join(&raw_rel));
+                            assets_map.entry(asset_path).or_insert_with(|| sha256_hex(&ebytes));
+                        }
+                    }
+                }
             }
         }
 
@@ -82,12 +138,16 @@ pub fn collect_module_entries(entry_file: &str) -> Result<Vec<LockModuleEntry>, 
     }
 
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(entries)
+    let assets: Vec<LockAssetEntry> = assets_map
+        .into_iter()
+        .map(|(path, sha256)| LockAssetEntry { path, sha256 })
+        .collect();
+    Ok((entries, assets))
 }
 
 /// Generates a deterministic, cross-OS-identical `Schrimp.lock` TOML document.
 pub fn generate_lockfile(entry_file: &str, manifest: &SchrimpManifest, lock_path: &Path) -> Result<SchrimpLock, String> {
-    let modules = collect_module_entries(entry_file)?;
+    let (modules, assets) = collect_project_inputs(entry_file)?;
     let manifest_sha256 = manifest
         .path
         .as_ref()
@@ -108,6 +168,7 @@ pub fn generate_lockfile(entry_file: &str, manifest: &SchrimpManifest, lock_path
         manifest_sha256,
         caps_allow,
         modules,
+        assets,
     };
 
     let mut out = String::new();
@@ -128,6 +189,12 @@ pub fn generate_lockfile(entry_file: &str, manifest: &SchrimpManifest, lock_path
         out.push_str(&format!("sig_sha256 = {:?}\n", m.sig_sha256));
         let cs: Vec<String> = m.caps_used.iter().map(|c| format!("{:?}", c)).collect();
         out.push_str(&format!("caps_used = [{}]\n\n", cs.join(", ")));
+    }
+
+    for a in &lock.assets {
+        out.push_str("[[asset]]\n");
+        out.push_str(&format!("path = {:?}\n", a.path));
+        out.push_str(&format!("sha256 = {:?}\n\n", a.sha256));
     }
 
     fs::write(lock_path, &out).map_err(|e| format!("failed to write {}: {}", lock_path.display(), e))?;
@@ -167,8 +234,10 @@ pub fn load_lockfile(lock_path: &Path) -> Result<SchrimpLock, Diagnostic> {
     let mut manifest_sha256 = String::new();
     let mut caps_allow = Vec::new();
     let mut modules: Vec<LockModuleEntry> = Vec::new();
+    let mut assets: Vec<LockAssetEntry> = Vec::new();
     let mut section = String::new();
     let mut cur_mod: Option<LockModuleEntry> = None;
+    let mut cur_asset: Option<LockAssetEntry> = None;
 
     for line in raw.lines() {
         let l = line.trim();
@@ -179,6 +248,9 @@ pub fn load_lockfile(lock_path: &Path) -> Result<SchrimpLock, Diagnostic> {
             if let Some(m) = cur_mod.take() {
                 modules.push(m);
             }
+            if let Some(a) = cur_asset.take() {
+                assets.push(a);
+            }
             cur_mod = Some(LockModuleEntry {
                 path: String::new(),
                 sha256: String::new(),
@@ -188,9 +260,26 @@ pub fn load_lockfile(lock_path: &Path) -> Result<SchrimpLock, Diagnostic> {
             section = "module".to_string();
             continue;
         }
+        if l == "[[asset]]" {
+            if let Some(m) = cur_mod.take() {
+                modules.push(m);
+            }
+            if let Some(a) = cur_asset.take() {
+                assets.push(a);
+            }
+            cur_asset = Some(LockAssetEntry {
+                path: String::new(),
+                sha256: String::new(),
+            });
+            section = "asset".to_string();
+            continue;
+        }
         if l.starts_with('[') && l.ends_with(']') {
             if let Some(m) = cur_mod.take() {
                 modules.push(m);
+            }
+            if let Some(a) = cur_asset.take() {
+                assets.push(a);
             }
             section = l[1..l.len() - 1].to_string();
             continue;
@@ -208,12 +297,17 @@ pub fn load_lockfile(lock_path: &Path) -> Result<SchrimpLock, Diagnostic> {
                 ("module", "sha256") => { if let Some(m) = &mut cur_mod { m.sha256 = parse_quoted_str(v); } }
                 ("module", "sig_sha256") => { if let Some(m) = &mut cur_mod { m.sig_sha256 = parse_quoted_str(v); } }
                 ("module", "caps_used") => { if let Some(m) = &mut cur_mod { m.caps_used = parse_str_array(v); } }
+                ("asset", "path") => { if let Some(a) = &mut cur_asset { a.path = parse_quoted_str(v); } }
+                ("asset", "sha256") => { if let Some(a) = &mut cur_asset { a.sha256 = parse_quoted_str(v); } }
                 _ => {}
             }
         }
     }
     if let Some(m) = cur_mod {
         modules.push(m);
+    }
+    if let Some(a) = cur_asset {
+        assets.push(a);
     }
     if lock_version != 1 {
         return Err(Diagnostic::error(
@@ -230,6 +324,7 @@ pub fn load_lockfile(lock_path: &Path) -> Result<SchrimpLock, Diagnostic> {
         manifest_sha256,
         caps_allow,
         modules,
+        assets,
     })
 }
 
@@ -255,7 +350,7 @@ pub fn verify_locked(entry_file: &str, manifest: &SchrimpManifest, lock_path: &P
         }
     }
 
-    let current = match collect_module_entries(entry_file) {
+    let (current, current_assets) = match collect_project_inputs(entry_file) {
         Ok(m) => m,
         Err(e) => {
             diags.push(Diagnostic::error("LOCK004", e, Span::new(0, 0), "failed reading module graph"));
@@ -303,6 +398,35 @@ pub fn verify_locked(entry_file: &str, manifest: &SchrimpManifest, lock_path: &P
             }
         }
     }
+
+    let locked_assets: BTreeMap<&str, &str> =
+        lock.assets.iter().map(|a| (a.path.as_str(), a.sha256.as_str())).collect();
+    for cur in &current_assets {
+        match locked_assets.get(cur.path.as_str()) {
+            None => {
+                diags.push(Diagnostic::error(
+                    "LOCK002",
+                    format!("unlocked embedded file `{}` is not pinned in `{}`", cur.path, lock_path.display()),
+                    Span::new(0, 0),
+                    "run `schrimp lock` to pin embedded files",
+                ));
+            }
+            Some(&pinned_sha) if cur.sha256 != pinned_sha => {
+                diags.push(Diagnostic::error(
+                    "LOCK001",
+                    format!(
+                        "SHA-256 mismatch for embedded file `{}` (expected {}, got {})",
+                        cur.path,
+                        &pinned_sha[..12.min(pinned_sha.len())],
+                        &cur.sha256[..12.min(cur.sha256.len())]
+                    ),
+                    Span::new(0, 0),
+                    "embedded file was modified since `Schrimp.lock` was sealed",
+                ));
+            }
+            Some(_) => {}
+        }
+    }
     diags
 }
 
@@ -323,10 +447,11 @@ pub fn compute_cas_key(
     manifest: &SchrimpManifest,
     entry_file: &str,
 ) -> Option<String> {
-    let modules = collect_module_entries(entry_file).ok()?;
+    let (modules, assets) = collect_project_inputs(entry_file).ok()?;
     let mut payload = String::new();
     payload.push_str("schrimp-cas-v1\0");
-    payload.push_str("0.5.0\0");
+    payload.push_str(crate::VERSION);
+    payload.push('\0');
     payload.push_str(target);
     payload.push('\0');
     payload.push_str(env::consts::OS);
@@ -345,6 +470,13 @@ pub fn compute_cas_key(
         payload.push_str(&m.path);
         payload.push('\0');
         payload.push_str(&m.sha256);
+        payload.push('\0');
+    }
+    for a in &assets {
+        payload.push_str("asset:");
+        payload.push_str(&a.path);
+        payload.push('\0');
+        payload.push_str(&a.sha256);
         payload.push('\0');
     }
     Some(sha256_hex(payload.as_bytes()))
@@ -450,4 +582,50 @@ pub fn cas_status_json() -> String {
         proof_entries,
         proof_bytes
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lockfile_and_cas_track_embedded_assets() {
+        let dir = std::env::temp_dir().join(format!("smp-lock-embed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let data = dir.join("font.bin");
+        let entry = dir.join("app.smp");
+        let lock_path = dir.join("Schrimp.lock");
+        let src = "mod app;\nconst FONT: []u8 = embed_bytes(\"font.bin\");\npub fn n() usize { ret FONT.len; }\n";
+        fs::write(&data, b"abcd").unwrap();
+        fs::write(&entry, src).unwrap();
+
+        let manifest = SchrimpManifest::default();
+        let entry_s = entry.to_str().unwrap();
+        let lock = generate_lockfile(entry_s, &manifest, &lock_path).unwrap();
+        assert_eq!(lock.assets.len(), 1);
+        assert_eq!(lock.assets[0].path, normalize_posix_path(&data));
+
+        let ok_diags = verify_locked(entry_s, &manifest, &lock_path);
+        assert!(ok_diags.is_empty(), "{:?}", ok_diags);
+
+        let cas1 = compute_cas_key("native", false, false, &manifest, entry_s).unwrap();
+
+        fs::write(&data, b"abce").unwrap();
+        let cas2 = compute_cas_key("native", false, false, &manifest, entry_s).unwrap();
+        assert_ne!(cas1, cas2, "CAS key must change when embedded file changes");
+
+        let bad_diags = verify_locked(entry_s, &manifest, &lock_path);
+        assert!(bad_diags.iter().any(|d| d.code == "LOCK001"), "expected LOCK001: {:?}", bad_diags);
+
+        // Adding a new unpinned embedded file triggers LOCK002.
+        fs::write(&data, b"abcd").unwrap();
+        fs::write(dir.join("extra.txt"), b"hi").unwrap();
+        let src2 = "mod app;\nconst FONT: []u8 = embed_bytes(\"font.bin\");\nconst EXTRA: str = embed_text(\"extra.txt\");\npub fn n() usize { ret FONT.len + EXTRA.len; }\n";
+        fs::write(&entry, src2).unwrap();
+        let extra_diags = verify_locked(entry_s, &manifest, &lock_path);
+        assert!(extra_diags.iter().any(|d| d.code == "LOCK002"), "expected LOCK002: {:?}", extra_diags);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

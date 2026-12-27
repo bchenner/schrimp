@@ -55,6 +55,7 @@ mod sha256;
 mod sources;
 mod span;
 mod stack_vecs;
+mod stdlib_std;
 mod table_loops;
 mod typeck;
 mod typed;
@@ -1059,16 +1060,29 @@ fn cmd_build(args: &[String]) {
             let p = out_dir.join(format!("{}.rs", stem));
             // Every file it was made from, as seen from the folder of the first one.
             let folder = file.rfind(['/', '\\']).map_or(0, |i| i + 1);
-            let made_from: Vec<String> = prog
+            let prefix = &file[..folder];
+            let mut made_from: Vec<String> = prog
                 .files
                 .files
                 .iter()
                 .enumerate()
                 .map(|(i, f)| {
-                    let name = if i == 0 { format!("{}.smp", stem) } else { f.path[folder..].to_string() };
+                    let name = if i == 0 {
+                        format!("{}.smp", stem)
+                    } else if f.is_std {
+                        f.path.clone()
+                    } else {
+                        f.path.strip_prefix(prefix).unwrap_or(&f.path).to_string()
+                    };
                     format!("{} (sha256 {})", name, &sha256_hex(f.text.replace("\r\n", "\n").as_bytes())[..16])
                 })
                 .collect();
+            let mut seen_embeds: BTreeSet<(&str, &str)> = BTreeSet::new();
+            for emb in &prog.files.embed_files {
+                if seen_embeds.insert((emb.path.as_str(), emb.sha256.as_str())) {
+                    made_from.push(format!("{} (sha256 {})", emb.path, &emb.sha256[..16]));
+                }
+            }
             let head = format!(
                 "// Do not edit: made from {} by `smp build {}.smp --target=rust-module{}`.\n",
                 made_from.join(", "),

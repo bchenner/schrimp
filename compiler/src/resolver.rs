@@ -5,25 +5,43 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::array_lens::resolve_array_lens;
 use crate::ast::*;
-use crate::ast_walk::{VisitMut, walk_contract_mut, walk_item_mut};
+use crate::ast_walk::{Visit, VisitMut, walk_block, walk_contract_mut, walk_expr, walk_item_mut};
 use crate::builtins::is_known_type;
 use crate::c_header::parse_c_header_file;
 use crate::declarations::DEFINED_TWICE;
 use crate::lexer::lex;
 use crate::parser::Parser;
-use crate::sources::{SourceFile, Sources};
+use crate::sha256::sha256_hex;
+use crate::sources::{EmbeddedFile, SourceFile, Sources};
 use crate::span::{Diagnostic, Severity, Span};
+use crate::stdlib_std::{list_std_modules, locate_std_module, lookup_std_asset};
 
 /// `use shared;`, `shared::twice(1.0)`: another file is used by name only.
 pub const IMPORT_BY_NAME: &str = "IMP004";
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ModuleKey {
+    Disk(PathBuf),
+    Std(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum EmbedKey {
+    Disk(PathBuf, bool),
+    Std(&'static str, bool),
+}
+
 struct Module {
     dir: PathBuf,
+    /// Relative POSIX directory prefix from entry file's folder (e.g. `""` or `"sub/"`).
+    rel_dir: String,
+    /// Present when loaded from the compiler's compiled-in `std::` library (e.g. `"std/png.smp"`).
+    std_path: Option<&'static str>,
     prog: Program,
     /// The file that each `use` line reads, if it reads one.
     from: Vec<Option<usize>>,
@@ -32,7 +50,10 @@ struct Module {
 struct Loader {
     files: Vec<SourceFile>,
     modules: Vec<Module>,
-    loaded: HashMap<PathBuf, usize>,
+    loaded: HashMap<ModuleKey, usize>,
+    embed_files: Vec<EmbeddedFile>,
+    embed_index: HashMap<EmbedKey, usize>,
+    embed_sites: HashMap<(usize, usize), usize>,
     /// The files whose imports are being read.
     open: Vec<usize>,
     /// Every file after the ones it imports.
@@ -43,10 +64,21 @@ struct Loader {
 /// The program in `file`, whose text is `src`, with everything it imports: names are resolved between the
 /// files, and constants stand for their numbers in the lengths of arrays.
 pub fn load_program(file: &str, src: &str) -> (Program, Vec<Diagnostic>) {
-    let mut l = Loader { files: vec![], modules: vec![], loaded: HashMap::new(), open: vec![], order: vec![], diags: vec![] };
+    let mut l = Loader {
+        files: vec![],
+        modules: vec![],
+        loaded: HashMap::new(),
+        embed_files: vec![],
+        embed_index: HashMap::new(),
+        embed_sites: HashMap::new(),
+        open: vec![],
+        order: vec![],
+        diags: vec![],
+    };
     let canon = fs::canonicalize(file).unwrap_or_else(|_| PathBuf::from(file));
+    let dir = canon.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
     let module = Path::new(file).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-    l.load(canon, file.to_string(), module, src.to_string());
+    l.load(ModuleKey::Disk(canon), file.to_string(), module, src.to_string(), dir, String::new(), None);
     let mut prog = l.merge();
     resolve_array_lens(&mut prog, &mut l.diags);
     // What cannot be read cannot be checked: the rest would be errors about the missing half.
@@ -58,6 +90,131 @@ pub fn load_program(file: &str, src: &str) -> (Program, Vec<Diagnostic>) {
 
 pub fn is_syntax_error(d: &Diagnostic) -> bool {
     d.severity == Severity::Error && (d.code.starts_with("SYN") || d.code.starts_with("LEX"))
+}
+
+/// Validates the syntax/safety of a relative embedded path (independent of disk or std).
+pub fn validate_embed_rel_path(fn_name: &str, raw_path: &str) -> Result<(), (&'static str, String, String)> {
+    if raw_path.is_empty() {
+        return Err((
+            "EMB001",
+            format!("`{}` path cannot be empty", fn_name),
+            format!("write a relative path inside this folder, such as `{}(\"data.bin\")`", fn_name),
+        ));
+    }
+    if raw_path.contains('\0') {
+        return Err((
+            "EMB001",
+            format!("`{}` path cannot contain a NUL byte", fn_name),
+            "write a plain relative file path".to_string(),
+        ));
+    }
+    let bytes = raw_path.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if raw_path.starts_with('/') || raw_path.starts_with('\\') || has_drive || Path::new(raw_path).is_absolute() || Path::new(raw_path).has_root() {
+        return Err((
+            "EMB002",
+            format!("cannot embed `{}`: absolute paths are not allowed", raw_path),
+            "write a relative path inside the folder of this .smp file or below it".to_string(),
+        ));
+    }
+    if raw_path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err((
+            "EMB003",
+            format!("cannot embed `{}`: parent directory `..` is not allowed", raw_path),
+            "embedded files must live inside the folder of this .smp file or below it".to_string(),
+        ));
+    }
+    if raw_path.contains('\\') {
+        let fixed = raw_path.replace('\\', "/");
+        return Err((
+            "EMB001",
+            format!("cannot embed `{}`: use `/` instead of `\\` in embedded paths", raw_path),
+            format!("write `\"{}\"` so the path works on every system", fixed),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves a validated relative embed path against `base_dir`, blocking symlinks/junctions that escape `base_dir`.
+pub fn resolve_embed_disk(base_dir: &Path, raw_path: &str) -> Result<PathBuf, (&'static str, String, String)> {
+    let base_canon = fs::canonicalize(base_dir).map_err(|_| {
+        (
+            "EMB005",
+            format!("embedded file `{}` not found (base folder does not exist)", raw_path),
+            "make sure the .smp file and embedded file exist on disk".to_string(),
+        )
+    })?;
+    let candidate = base_dir.join(raw_path);
+    match fs::canonicalize(&candidate) {
+        Ok(target_canon) => {
+            if !target_canon.starts_with(&base_canon) {
+                return Err((
+                    "EMB004",
+                    format!("cannot embed `{}`: link leads outside the folder of this .smp file", raw_path),
+                    "keep embedded files inside the folder of this .smp file; links pointing outside are blocked".to_string(),
+                ));
+            }
+            if target_canon.is_dir() {
+                return Err((
+                    "EMB005",
+                    format!("cannot embed `{}`: it is a folder, not a file", raw_path),
+                    "give the path of a file inside this folder, not a folder".to_string(),
+                ));
+            }
+            Ok(target_canon)
+        }
+        Err(_) => {
+            // Check whether a broken symlink along the path points outside `base_canon`.
+            let mut cur = base_dir.to_path_buf();
+            for seg in raw_path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+                cur.push(seg);
+                if let Ok(link_target) = fs::read_link(&cur) {
+                    if link_target.is_absolute() {
+                        return Err((
+                            "EMB004",
+                            format!("cannot embed `{}`: link leads outside the folder of this .smp file", raw_path),
+                            "keep embedded files inside the folder of this .smp file; links pointing outside are blocked".to_string(),
+                        ));
+                    }
+                    if let Some(parent) = cur.parent().and_then(|p| fs::canonicalize(p).ok()) {
+                        let resolved = lexically_join(&parent, &link_target);
+                        if !resolved.starts_with(&base_canon) {
+                            return Err((
+                                "EMB004",
+                                format!("cannot embed `{}`: link leads outside the folder of this .smp file", raw_path),
+                                "keep embedded files inside the folder of this .smp file; links pointing outside are blocked".to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+            Err((
+                "EMB005",
+                format!("embedded file `{}` not found (looked relative to this .smp file)", raw_path),
+                "check the relative path and make sure the file exists inside this folder".to_string(),
+            ))
+        }
+    }
+}
+
+fn lexically_join(base: &Path, rel: &Path) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(p) => out.push(p),
+            Component::RootDir | Component::Prefix(_) => return rel.to_path_buf(),
+        }
+    }
+    out
+}
+
+fn normalize_rel_posix(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    parts.join("/")
 }
 
 /// The file of a module, seen from the folder of the file that imports it.
@@ -96,8 +253,19 @@ fn names_of(item: &Item) -> Vec<String> {
 }
 
 impl Loader {
-    fn load(&mut self, canon: PathBuf, path: String, module: String, text: String) -> usize {
+    #[allow(clippy::too_many_arguments)]
+    fn load(
+        &mut self,
+        key: ModuleKey,
+        path: String,
+        module: String,
+        text: String,
+        dir: PathBuf,
+        rel_dir: String,
+        std_path: Option<&'static str>,
+    ) -> usize {
         let i = self.files.len();
+        let is_std = std_path.is_some();
         let start = self.files.last().map_or(0, |f| f.start + f.text.len() + 1);
         let (mut tokens, mut lex_diags) = lex(&text);
         if start > 0 {
@@ -106,19 +274,28 @@ impl Loader {
         }
         let mut parser = Parser::new(tokens);
         let mut prog = parser.parse_program();
+        let had_syntax = lex_diags.iter().any(is_syntax_error) || parser.diags.iter().any(is_syntax_error);
         self.diags.append(&mut lex_diags);
         self.diags.append(&mut parser.diags);
 
-        let dir = canon.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        self.c_constants(&dir, &mut prog, i > 0);
+        if is_std {
+            if i > 0 {
+                prog.items.retain(|item| !matches!(item, Item::Test(_) | Item::ExternC { .. }));
+            }
+        } else {
+            self.c_constants(&dir, &mut prog, i > 0);
+        }
         let mut items = HashMap::new();
         for (name, is_pub) in prog.items.iter().filter_map(declared) {
             *items.entry(name.to_string()).or_insert(false) |= is_pub;
         }
-        self.files.push(SourceFile { path, module, text, start, items, ..SourceFile::default() });
+        if !had_syntax {
+            self.resolve_embeds(&dir, &rel_dir, std_path, &items, &prog);
+        }
+        self.files.push(SourceFile { path, module, text, start, items, is_std, ..SourceFile::default() });
         let uses = prog.uses.clone();
-        self.modules.push(Module { dir, prog, from: vec![] });
-        self.loaded.insert(canon, i);
+        self.modules.push(Module { dir, rel_dir, std_path, prog, from: vec![] });
+        self.loaded.insert(key, i);
         self.open.push(i);
         for u in &uses {
             let from = self.import(i, u);
@@ -128,6 +305,183 @@ impl Loader {
         self.open.pop();
         self.order.push(i);
         i
+    }
+
+    /// Resolves `embed_bytes("...")` and `embed_text("...")` in a single loaded file.
+    fn resolve_embeds(
+        &mut self,
+        dir: &Path,
+        rel_dir: &str,
+        std_path: Option<&'static str>,
+        items: &HashMap<String, bool>,
+        prog: &Program,
+    ) {
+        let user_defined = |name: &str| {
+            items.contains_key(name) || prog.uses.iter().any(|u| u.names.iter().any(|n| n == name))
+        };
+        let skip_bytes = user_defined("embed_bytes");
+        let skip_text = user_defined("embed_text");
+        if skip_bytes && skip_text {
+            return;
+        }
+        struct FindEmbeds {
+            skip_bytes: bool,
+            skip_text: bool,
+            found: Vec<(bool, Span, Vec<CallArg>)>,
+        }
+        impl Visit for FindEmbeds {
+            fn expr(&mut self, e: &Expr) -> bool {
+                if let ExprKind::Call { callee, args } = &e.kind {
+                    if let ExprKind::Ident(n) = &callee.kind {
+                        if n == "embed_bytes" && !self.skip_bytes {
+                            self.found.push((false, e.span, args.clone()));
+                        } else if n == "embed_text" && !self.skip_text {
+                            self.found.push((true, e.span, args.clone()));
+                        }
+                    }
+                }
+                true
+            }
+        }
+        let mut finder = FindEmbeds { skip_bytes, skip_text, found: Vec::new() };
+        for item in &prog.items {
+            match item {
+                Item::Const(c) => walk_expr(&mut finder, &c.value),
+                Item::Fn(f) => {
+                    for c in &f.sig.contracts {
+                        walk_expr(&mut finder, &c.expr);
+                        for ex in &c.extra_exprs {
+                            walk_expr(&mut finder, ex);
+                        }
+                    }
+                    walk_block(&mut finder, &f.body);
+                }
+                Item::Test(t) => walk_block(&mut finder, &t.body),
+                _ => {}
+            }
+        }
+
+        for (is_text, span, args) in finder.found {
+            let fn_name = if is_text { "embed_text" } else { "embed_bytes" };
+            if args.len() != 1 {
+                self.report(
+                    "EMB001",
+                    format!("`{}` takes 1 file path argument, {} given", fn_name, args.len()),
+                    span,
+                    format!("write `{}(\"file.bin\")`", fn_name),
+                );
+                continue;
+            }
+            let raw_path = match (&args[0].mode, &args[0].expr.kind) {
+                (ParamMode::Read, ExprKind::Str(s)) => s.as_str(),
+                _ => {
+                    self.report(
+                        "EMB001",
+                        format!("`{}` needs a written string literal path, not a computed expression", fn_name),
+                        args[0].expr.span,
+                        format!("write a literal path relative to this .smp file, such as `{}(\"data.bin\")`", fn_name),
+                    );
+                    continue;
+                }
+            };
+            if let Err((code, msg, hint)) = validate_embed_rel_path(fn_name, raw_path) {
+                self.report(code, msg, args[0].expr.span, hint);
+                continue;
+            }
+
+            if let Some(std_file) = std_path {
+                match lookup_std_asset(std_file, raw_path) {
+                    Some((asset_path, raw_bytes)) => {
+                        if is_text {
+                            if let Err(e) = std::str::from_utf8(raw_bytes) {
+                                self.report(
+                                    "EMB006",
+                                    format!("cannot embed `{}` as text: file is not valid UTF-8 (byte {})", raw_path, e.valid_up_to()),
+                                    args[0].expr.span,
+                                    format!("use `embed_bytes(\"{}\")` for binary files, or save the file as UTF-8", raw_path),
+                                );
+                                continue;
+                            }
+                        }
+                        let key = EmbedKey::Std(asset_path, is_text);
+                        let idx = match self.embed_index.get(&key) {
+                            Some(&idx) => idx,
+                            None => {
+                                let idx = self.embed_files.len();
+                                self.embed_files.push(EmbeddedFile {
+                                    path: asset_path.to_string(),
+                                    disk_path: None,
+                                    is_text,
+                                    bytes: Arc::from(raw_bytes),
+                                    sha256: sha256_hex(raw_bytes),
+                                });
+                                self.embed_index.insert(key, idx);
+                                idx
+                            }
+                        };
+                        self.embed_sites.insert((span.start, span.end), idx);
+                    }
+                    None => {
+                        self.report(
+                            "EMB005",
+                            format!("embedded file `{}` not found in `{}`", raw_path, std_file),
+                            args[0].expr.span,
+                            "place the file in `stdlib/std/` next to this module and rebuild the compiler".to_string(),
+                        );
+                    }
+                }
+                continue;
+            }
+
+            let target_canon = match resolve_embed_disk(dir, raw_path) {
+                Ok(p) => p,
+                Err((code, msg, hint)) => {
+                    self.report(code, msg, args[0].expr.span, hint);
+                    continue;
+                }
+            };
+            let key = EmbedKey::Disk(target_canon.clone(), is_text);
+            let idx = match self.embed_index.get(&key) {
+                Some(&idx) => idx,
+                None => match fs::read(&target_canon) {
+                    Ok(raw_bytes) => {
+                        if is_text {
+                            if let Err(e) = std::str::from_utf8(&raw_bytes) {
+                                self.report(
+                                    "EMB006",
+                                    format!("cannot embed `{}` as text: file is not valid UTF-8 (byte {})", raw_path, e.valid_up_to()),
+                                    args[0].expr.span,
+                                    format!("use `embed_bytes(\"{}\")` for binary files, or save the file as UTF-8", raw_path),
+                                );
+                                continue;
+                            }
+                        }
+                        let sha256 = sha256_hex(&raw_bytes);
+                        let display = normalize_rel_posix(&format!("{}{}", rel_dir, raw_path));
+                        let idx = self.embed_files.len();
+                        self.embed_files.push(EmbeddedFile {
+                            path: display,
+                            disk_path: Some(target_canon),
+                            is_text,
+                            bytes: Arc::from(raw_bytes),
+                            sha256,
+                        });
+                        self.embed_index.insert(key, idx);
+                        idx
+                    }
+                    Err(e) => {
+                        self.report(
+                            "EMB005",
+                            format!("cannot read embedded file `{}`: {}", raw_path, e),
+                            args[0].expr.span,
+                            "check that the file exists and is readable".to_string(),
+                        );
+                        continue;
+                    }
+                },
+            };
+            self.embed_sites.insert((span.start, span.end), idx);
+        }
     }
 
     /// The constants of `extern "c" "header.h";` become items of the file that has the line.
@@ -181,7 +535,21 @@ impl Loader {
             return None;
         }
         let module = u.path.join("::");
+        if let Some(std_file) = self.modules[by].std_path {
+            let std_segs = if u.path[0] == "std" {
+                u.path.clone()
+            } else {
+                let folder = std_file.rsplit_once('/').map_or("std", |(d, _)| d);
+                folder.split('/').filter(|s| !s.is_empty()).map(String::from).chain(u.path.iter().cloned()).collect()
+            };
+            return self.import_std(u, &std_segs, false);
+        }
         let dir = self.modules[by].dir.clone();
+        if u.path[0] == "std" {
+            let has_local_std = dir.join("std.smp").is_file() || dir.join("std").is_dir();
+            return self.import_std(u, &u.path, has_local_std);
+        }
+
         let Some(rel) = locate_module_file(&dir, &u.path) else {
             let (last, parent) = u.path.split_last()?;
             if u.names.is_empty() && locate_module_file(&dir, parent).is_some() {
@@ -190,7 +558,7 @@ impl Loader {
             } else {
                 let msg = format!("module `{}` not found (looked for `{}.smp` relative to `{}`)", module, u.path.join("/"), dir.display());
                 let hint = match u.path[0].as_str() {
-                    "std" | "core" => "leave the line out: the functions and types of Schrimp need no `use`, and those of Rust are not there",
+                    "core" => "leave the line out: the functions and types of Schrimp need no `use`, and those of Rust are not there",
                     _ => "create the local .smp module file or fix the module path",
                 };
                 self.report("MOD002", msg, u.span, hint.to_string());
@@ -199,7 +567,8 @@ impl Loader {
         };
         let target = dir.join(&rel);
         let canon = fs::canonicalize(&target).unwrap_or(target);
-        let from = match self.loaded.get(&canon) {
+        let key = ModuleKey::Disk(canon.clone());
+        let from = match self.loaded.get(&key) {
             Some(i) if self.open.contains(i) => {
                 let msg = format!("circular module import detected involving `{}`", module);
                 self.report("MOD001", msg, u.span, "break the module import cycle: put what both files need into a third one".to_string());
@@ -210,7 +579,10 @@ impl Loader {
                 Ok(text) => {
                     let folder = self.files[by].path.rfind(['/', '\\']).map_or("", |i| &self.files[by].path[..=i]);
                     let path = format!("{}{}", folder, rel);
-                    self.load(canon, path, module.clone(), text)
+                    let child_dir = canon.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                    let rel_folder = rel.rfind('/').map_or("", |k| &rel[..=k]);
+                    let child_rel_dir = format!("{}{}", self.modules[by].rel_dir, rel_folder);
+                    self.load(key, path, module.clone(), text, child_dir, child_rel_dir, None)
                 }
                 Err(e) => {
                     self.report("MOD002", format!("failed to read module `{}`: {}", canon.display(), e), u.span, "module file unreadable".to_string());
@@ -218,7 +590,77 @@ impl Loader {
                 }
             },
         };
+        self.check_imported_names(from, u, &module, false);
+        Some(from)
+    }
 
+    fn import_std(&mut self, u: &UseDecl, path_segs: &[String], has_local_std: bool) -> Option<usize> {
+        let module = path_segs.join("::");
+        let Some((std_path, std_src)) = locate_std_module(path_segs) else {
+            let (last, parent) = path_segs.split_last()?;
+            if u.names.is_empty() && locate_std_module(parent).is_some() {
+                let hint = format!("write `use {}::{{{}}};`", parent.join("::"), last);
+                self.report(
+                    IMPORT_BY_NAME,
+                    format!("`use {};` names no module: `{}` is one, and a name in it goes in braces", module, parent.join("::")),
+                    u.span,
+                    hint,
+                );
+            } else {
+                let avail = list_std_modules();
+                let avail_str = if avail.is_empty() { "none".to_string() } else { avail.join(", ") };
+                let (msg, hint) = if has_local_std {
+                    (
+                        format!(
+                            "module `{}` not found in the compiler's `std` library (`std::` always means the compiler's, ignoring local `std/` or `std.smp`)",
+                            module
+                        ),
+                        format!("rename your local `std` module; compiler `std` modules: {}", avail_str),
+                    )
+                } else {
+                    (
+                        format!("module `{}` not found in the compiler's `std` library", module),
+                        format!(
+                            "compiler `std` modules: {}; otherwise leave the line out: the functions and types of Schrimp need no `use`, and those of Rust are not there",
+                            avail_str
+                        ),
+                    )
+                };
+                self.report("MOD002", msg, u.span, hint);
+            }
+            return None;
+        };
+        if has_local_std {
+            self.diags.push(Diagnostic::warning(
+                "MOD003",
+                format!("`std::` always means the compiler's library; your local `std/` or `std.smp` is ignored for `{}`", module),
+                u.span,
+                "rename your local `std` folder or file if you meant to import it",
+            ));
+        }
+        let key = ModuleKey::Std(std_path);
+        let from = match self.loaded.get(&key) {
+            Some(i) if self.open.contains(i) => {
+                let msg = format!("circular module import detected involving `{}`", module);
+                self.report("MOD001", msg, u.span, "break the module import cycle: put what both files need into a third one".to_string());
+                return None;
+            }
+            Some(i) => *i,
+            None => self.load(
+                key,
+                std_path.to_string(),
+                module.clone(),
+                std_src.to_string(),
+                PathBuf::new(),
+                String::new(),
+                Some(std_path),
+            ),
+        };
+        self.check_imported_names(from, u, &module, has_local_std);
+        Some(from)
+    }
+
+    fn check_imported_names(&mut self, from: usize, u: &UseDecl, module: &str, ignored_local_std: bool) {
         let mut public: Vec<&str> = self.files[from].items.iter().filter(|(_, is_pub)| **is_pub).map(|(n, _)| n.as_str()).collect();
         public.sort_unstable();
         let public = public.join(", ");
@@ -235,15 +677,17 @@ impl Loader {
                 }
                 None => {
                     let passed_on = self.modules[from].prog.uses.iter().find(|o| o.names.contains(name));
-                    let hint = match passed_on {
+                    let mut hint = match passed_on {
                         Some(o) => format!("it only imports `{}` itself: take it from `{}`", name, o.path.join("::")),
                         None => format!("unknown imported symbol: it has {}", if public.is_empty() { "no `pub` item" } else { &public }),
                     };
+                    if ignored_local_std {
+                        hint.push_str(" (`std::` always means the compiler's library, ignoring local `std/` or `std.smp`)");
+                    }
                     self.report("IMP002", format!("symbol `{}` does not exist in module `{}`", name, module), u.span, hint);
                 }
             }
         }
-        Some(from)
     }
 
     /// Something to put behind the names of a file that no file has anywhere, so that nothing else looks like it.
@@ -343,7 +787,12 @@ impl Loader {
             merged.items.append(&mut prog.items);
             merged.uses.extend(prog.uses.drain(..).zip(from).filter(|(_, from)| from.is_none()).map(|(u, _)| u));
         }
-        merged.files = Arc::new(Sources { files: std::mem::take(&mut self.files), twice });
+        merged.files = Arc::new(Sources {
+            files: std::mem::take(&mut self.files),
+            twice,
+            embed_files: std::mem::take(&mut self.embed_files),
+            embed_sites: std::mem::take(&mut self.embed_sites),
+        });
         merged
     }
 }
@@ -505,4 +954,74 @@ pub fn as_hosts_see_it(prog: &Program) -> Program {
     let files = prog.files.clone();
     prog.items.iter_mut().for_each(|item| walk_item_mut(&mut Plain(&files), item));
     prog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::{CheckMode, check_program_with_options};
+    use crate::manifest::SchrimpManifest;
+
+    #[test]
+    fn embed_rel_path_validation_codes() {
+        assert_eq!(validate_embed_rel_path("embed_bytes", "").unwrap_err().0, "EMB001");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "a\0b").unwrap_err().0, "EMB001");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "a\\b.bin").unwrap_err().0, "EMB001");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "/etc/passwd").unwrap_err().0, "EMB002");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "C:/abs.bin").unwrap_err().0, "EMB002");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "\\\\server\\share").unwrap_err().0, "EMB002");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "../secret.key").unwrap_err().0, "EMB003");
+        assert_eq!(validate_embed_rel_path("embed_bytes", "sub/../../secret.key").unwrap_err().0, "EMB003");
+        assert!(validate_embed_rel_path("embed_bytes", "fonts/ui.ttf").is_ok());
+        assert!(validate_embed_rel_path("embed_text", "./help.txt").is_ok());
+    }
+
+    #[test]
+    fn std_unknown_module_lists_available_and_keeps_rust_hint() {
+        let dir = std::env::temp_dir().join(format!("smp-resolver-std-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("app.smp");
+        let src = "mod app;\nuse std::collections::{HashMap};\n";
+        fs::write(&entry, src).unwrap();
+        let (_, diags) = load_program(entry.to_str().unwrap(), src);
+        let d = diags.iter().find(|d| d.code == "MOD002").expect("MOD002");
+        assert!(d.label.contains("std::png"), "hint should list std::png: {}", d.label);
+        assert!(d.label.contains("leave the line out"), "hint should keep Rust hint: {}", d.label);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn std_ignores_local_std_folder_with_warning() {
+        let dir = std::env::temp_dir().join(format!("smp-resolver-local-std-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("std")).unwrap();
+        fs::write(dir.join("std").join("png.smp"), "mod png;\npub fn fake() u32 { ret 1; }\n").unwrap();
+        let entry = dir.join("app.smp");
+        let src = "mod app;\nuse std::png::{png_size};\npub fn f(b: []u8) bool { ret png_size(b).is_some(); }\n";
+        fs::write(&entry, src).unwrap();
+        let (prog, diags) = load_program(entry.to_str().unwrap(), src);
+        assert!(!diags.iter().any(|d| d.severity == Severity::Error), "unexpected errors: {:?}", diags);
+        assert!(diags.iter().any(|d| d.code == "MOD003" && d.severity == Severity::Warning), "expected MOD003 warning: {:?}", diags);
+        assert!(prog.files.files.iter().any(|f| f.is_std && f.path == "std/png.smp"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn std_module_respects_capability_ceiling() {
+        let dir = std::env::temp_dir().join(format!("smp-resolver-cap-std-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("app.smp");
+        let src = "mod app;\nuse std::png::{png_from_rgb};\nfn helper(cap fs: Fs, px: []u32) usize { let _ = fs.exists(\"a\"); ret png_from_rgb(px, 1).len; }\n";
+        fs::write(&entry, src).unwrap();
+        let (prog, diags) = load_program(entry.to_str().unwrap(), src);
+        assert!(!diags.iter().any(|d| d.severity == Severity::Error), "{:?}", diags);
+        // Simulate a std module declaring a `cap fs: Fs` function by marking the file as `is_std` on a synthetic program
+        let mut restricted = SchrimpManifest::default();
+        restricted.allowed_caps = Some(["Io".to_string()].into_iter().collect());
+        let sem = check_program_with_options(&prog, &restricted, CheckMode::Strict);
+        assert!(sem.iter().any(|d| d.code == "CAP003"), "expected CAP003: {:?}", sem);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

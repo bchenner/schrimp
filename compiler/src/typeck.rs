@@ -3158,6 +3158,12 @@ impl<'w> Checker<'w> {
     /// `Foo::bar` where `Foo` is not a type. In lower case it looks like the name of a file.
     fn path_root(&mut self, segs: &[String], span: Span) {
         let [name, .., last] = segs else { return };
+        if name == "std" && segs.len() >= 3 && crate::stdlib_std::locate_std_module(&segs[..segs.len() - 1]).is_some() {
+            let module = segs[..segs.len() - 1].join("::");
+            let hint = format!("write `use {}::{{{}}};` at the top of the file, and then `{}` alone", module, last, last);
+            self.report(IMPORT_BY_NAME, format!("`{}::{}` is not a way to use something from another module", module, last), span, hint);
+            return;
+        }
         if matches!(name.as_str(), "std" | "core" | "alloc" | "crate" | "super" | "self") {
             // Files, the network and other programs would be a call away, past every `cap` parameter.
             let hint = "of Rust's own library a program has only `std::mem::swap`, `replace` and `take`";
@@ -4034,6 +4040,7 @@ pub fn h36(s: str, b: []u8) u32? {
         "tile_mma", "vector.store", "mask.select", "lanes2.swizzle", "lanes4.swizzle", "lanes8.swizzle", "lanes16.swizzle",
         "lanes2.shuffle", "lanes4.shuffle", "lanes4::gather", "lanes8.shuffle", "lanes16.shuffle", "str.push_str",
         "StridedView1.slice", "StridedView2.slice_2d", "[]f32.sort_f32", "[]f64.sort_f64", "[]str.join",
+        "embed_bytes", "embed_text",
     ];
     /// One function per row, with the arguments as its parameters and the result stored in a
     /// variable of the type the row says.

@@ -1,0 +1,16 @@
+mod helper;
+
+const SUB_MSG: str = embed_text("msg.txt");
+const SUB_BYTES: []u8 = embed_bytes("msg.txt");
+
+pub fn sub_text_len() usize {
+  ret SUB_MSG.len;
+}
+
+pub fn sub_bytes_sum() u32 {
+  let mut s: u32 = 0;
+  for b in SUB_BYTES {
+    s += b as u32;
+  }
+  ret s;
+}

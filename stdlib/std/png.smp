@@ -1,0 +1,148 @@
+mod png;
+// Encodes 0xRRGGBB pixel buffers to 8-bit RGB PNG bytes and reads PNG dimensions.
+
+@copy pub struct PngSize {
+  width: u32,
+  height: u32,
+}
+
+comptime fn make_crc_table() Vec[u32] {
+  let mut table: Vec[u32] = vec_new();
+  for n in 0..256 {
+    let mut c: u32 = n as u32;
+    for k in 0..8 {
+      c = if (c & 1) != 0 { (c >> 1) ^ 0xedb88320 } else { c >> 1 };
+    }
+    table.push(c);
+  }
+  ret table;
+}
+
+const CRC_TABLE: []u32 = make_crc_table();
+
+fn crc32(data: []u8) u32 {
+  let mut c: u32 = 0xffffffff;
+  for b in data {
+    c = CRC_TABLE[((c ^ (b as u32)) & 255) as usize] ^ (c >> 8);
+  }
+  ret !c;
+}
+
+fn push_chunk(name: str, data: []u8, mut out: Vec[u8]) {
+  out.extend_from_slice((data.len as u32).to_be_bytes());
+  let from = out.len;
+  out.extend_from_slice(name.as_bytes());
+  out.extend_from_slice(data);
+  let sum = crc32(out[from..]);
+  out.extend_from_slice(sum.to_be_bytes());
+}
+
+// Encodes `pixels` (`0xRRGGBB`, row-major, `width` pixels per row) as an 8-bit RGB PNG.
+pub fn png_from_rgb(pixels: []u32, width: usize) Vec[u8]
+  req width > 0 && pixels.len > 0 && pixels.len % width == 0 && width <= 2147483647 && pixels.len / width <= 2147483647
+{
+  let height = pixels.len / width;
+  let row_bytes = 1 + width * 3;
+  let mut raw: Vec[u8] = Vec::with_capacity(height * row_bytes);
+  for y in 0..height {
+    raw.push(0);
+    let row = pixels[y * width..(y + 1) * width];
+    for p in row {
+      raw.push(((p >> 16) & 255) as u8);
+      raw.push(((p >> 8) & 255) as u8);
+      raw.push((p & 255) as u8);
+    }
+  }
+
+  let mut a: u32 = 1;
+  let mut b: u32 = 0;
+  for x in raw {
+    a = (a + x as u32) % 65521;
+    b = (b + a) % 65521;
+  }
+
+  let blocks = (raw.len + 65534) / 65535;
+  let mut z: Vec[u8] = Vec::with_capacity(2 + raw.len + blocks * 5 + 4);
+  z.push(0x78);
+  z.push(0x01);
+  let mut at: usize = 0;
+  while at < raw.len {
+    let end = raw.len.min(at + 65535);
+    z.push(if end == raw.len { 1 } else { 0 });
+    let n = (end - at) as u16;
+    z.extend_from_slice(n.to_le_bytes());
+    z.extend_from_slice((!n).to_le_bytes());
+    z.extend_from_slice(raw[at..end]);
+    at = end;
+  }
+  z.extend_from_slice(((b << 16) | a).to_be_bytes());
+
+  let mut out: Vec[u8] = Vec::with_capacity(8 + 25 + 12 + z.len + 12);
+  out.extend_from_slice([137, b'P', b'N', b'G', 13, 10, 26, 10]);
+
+  let mut ihdr: Vec[u8] = Vec::with_capacity(13);
+  ihdr.extend_from_slice((width as u32).to_be_bytes());
+  ihdr.extend_from_slice((height as u32).to_be_bytes());
+  ihdr.extend_from_slice([8, 2, 0, 0, 0]);
+  push_chunk("IHDR", ihdr, mut out);
+  push_chunk("IDAT", z, mut out);
+  push_chunk("IEND", [], mut out);
+  ret out;
+}
+
+// Reads the width and height from a PNG header, or `None` if `data` is not a valid PNG header.
+pub fn png_size(data: []u8) PngSize? {
+  if data.len < 33 { ret None; }
+  if !data.starts_with([137, b'P', b'N', b'G', 13, 10, 26, 10]) { ret None; }
+  if u32::from_be_bytes(data[8..12]) != 13 { ret None; }
+  if !data[12..16].starts_with([b'I', b'H', b'D', b'R']) { ret None; }
+  let w = u32::from_be_bytes(data[16..20]);
+  let h = u32::from_be_bytes(data[20..24]);
+  if w == 0 || h == 0 { ret None; }
+  if crc32(data[12..29]) != u32::from_be_bytes(data[29..33]) { ret None; }
+  ret some(PngSize { width: w, height: h });
+}
+
+test small_rgb_round_trip {
+  let pixels: Vec[u32] = [0xff0000, 0x00ff00, 0x0000ff, 0x123456, 0xabcdef, 0x000000];
+  let data = png_from_rgb(pixels, 3);
+  assert(data.len > 33, "png has chunks");
+  assert(data.starts_with([137, b'P', b'N', b'G', 13, 10, 26, 10]), "png signature");
+  let sz = png_size(data).unwrap();
+  assert(sz.width == 3 && sz.height == 2, "png dimensions match");
+  // Upper byte is ignored, only 0xRRGGBB is written.
+  let with_alpha = png_from_rgb([0xaa112233], 1);
+  let no_alpha = png_from_rgb([0x00112233], 1);
+  assert(with_alpha == no_alpha, "upper byte ignored");
+}
+
+test multi_block_zlib {
+  // 200 * 120 = 24_000 pixels -> 120 * (1 + 600) = 72_120 raw bytes (> 65_535).
+  let mut pixels: Vec[u32] = Vec::with_capacity(24000);
+  for i in 0..24000 {
+    pixels.push(((i * 7) & 0xffffff) as u32);
+  }
+  let data = png_from_rgb(pixels, 200);
+  let sz = png_size(data).unwrap();
+  assert(sz.width == 200 && sz.height == 120, "large dimensions match");
+}
+
+test png_size_rejects_invalid {
+  assert(png_size([]).is_none(), "empty");
+  assert(png_size([137, b'P', b'N', b'G', 13, 10, 26, 10]).is_none(), "truncated");
+  let mut good = png_from_rgb([0x112233, 0x445566], 2);
+  assert(png_size(good).is_some(), "valid before corruption");
+  // Corrupt one byte in the IHDR CRC.
+  good[32] = good[32] ^ 1;
+  assert(png_size(good).is_none(), "bad crc rejected");
+  // Restore CRC, corrupt signature.
+  good[32] = good[32] ^ 1;
+  good[0] = 0;
+  assert(png_size(good).is_none(), "bad signature rejected");
+  // Restore signature, set width to 0 and recompute CRC.
+  good[0] = 137;
+  good[16] = 0; good[17] = 0; good[18] = 0; good[19] = 0;
+  let bad_crc = crc32(good[12..29]).to_be_bytes();
+  good[29..33].copy_from_slice(bad_crc);
+  assert(png_size(good).is_none(), "zero width rejected");
+}

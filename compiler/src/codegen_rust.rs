@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -137,6 +137,7 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         struct_fields: HashMap::new(),
         facts: Rc::new(facts),
         full_types: Cell::new(false),
+        used_embeds: Rc::new(RefCell::new(BTreeSet::new())),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -644,6 +645,8 @@ struct RustGen {
     facts: Rc<Facts>,
     /// Inside a comparison: `vec_new()` gets its type.
     full_types: Cell<bool>,
+    /// Indices into `files.embed_files` referenced during codegen (shared across sub-generators).
+    used_embeds: Rc<RefCell<BTreeSet<usize>>>,
 }
 
 impl RustGen {
@@ -818,6 +821,7 @@ impl RustGen {
         self.line(GENERATED_USER_CODE_MARKER);
         self.line("pub mod smp_user {");
         self.line("    use super::*;");
+        self.emit_used_embeds();
         self.out.push_str(&user);
         self.line("}");
         if !ffi.is_empty() {
@@ -905,6 +909,9 @@ impl RustGen {
 
     /// Constants own no memory: an array is a slice of the program's own data there, and a string is a `&str`.
     fn const_value(&mut self, e: &Expr, ty: &TypeExpr) -> String {
+        if let Some((name, _)) = self.embed_const(e.span) {
+            return name;
+        }
         match (&e.kind, ty) {
             (ExprKind::ArrayLit(xs), TypeExpr::Slice(t)) => {
                 let xs: Vec<String> = xs.iter().map(|x| self.const_value(x, t)).collect();
@@ -1213,7 +1220,8 @@ impl RustGen {
         let mut tests = Vec::new();
         for c in f.sig.contracts.iter().chain(&implied).filter(|c| c.kind == ContractKind::Req) {
             let cond = self.expr_str(&c.expr);
-            tests.push(format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, self.files.plain(&f.sig.name)));
+            let loc = self.std_loc(c.span);
+            tests.push(format!("assert!({}, \"Schrimp precondition failed in {}{}\");", cond, self.files.plain(&f.sig.name), loc));
         }
         for t in &tests {
             self.line(t);
@@ -1279,10 +1287,12 @@ impl RustGen {
         }
         for c in ens_list {
             let cond = self.expr_str(&c.expr);
+            let loc = self.std_loc(c.span);
             self.line(&format!(
-                "assert!({}, \"Schrimp postcondition failed in {}\");",
+                "assert!({}, \"Schrimp postcondition failed in {}{}\");",
                 cond,
-                self.files.plain(&f.sig.name)
+                self.files.plain(&f.sig.name),
+                loc
             ));
         }
         if has_result && f.sig.ret != TypeExpr::Void {
@@ -2423,6 +2433,9 @@ impl RustGen {
 
     /// Text as a `&str`: `"x"`, or a borrow of a `str` value.
     fn text(&self, e: &Expr) -> String {
+        if let Some((name, true)) = self.embed_const(e.span) {
+            return name;
+        }
         match &e.kind {
             ExprKind::Str(s) => format!("{:?}", s),
             ExprKind::Ident(n) if self.str_consts.contains(n) => n.clone(),
@@ -2482,6 +2495,11 @@ impl RustGen {
     }
 
     fn compared_str(&self, e: &Expr, equal: bool) -> String {
+        if equal {
+            if let Some((name, true)) = self.embed_const(e.span) {
+                return name;
+            }
+        }
         match &e.kind {
             ExprKind::Str(s) if equal => format!("{:?}", s),
             ExprKind::Ident(n) if self.names.refs.contains(n) => format!("(*{})", n),
@@ -2598,6 +2616,9 @@ impl RustGen {
                 format!("(({}) as {})", x, to)
             }
             ExprKind::Call { callee, args } => {
+                if let Some((name, is_text)) = self.embed_const(expr.span) {
+                    return if is_text { format!("{}.to_string()", name) } else { name };
+                }
                 if let ExprKind::Ident(name) = &callee.kind {
                     // A function of the program goes before a built-in one with its name.
                     let built_in = if self.fn_params.contains_key(name) { "" } else { name.as_str() };
@@ -2676,6 +2697,10 @@ impl RustGen {
                             .get(1)
                             .map(|a| self.expr_str(&a.expr))
                             .unwrap_or_else(|| "\"assert\"".to_string());
+                        let loc = self.std_loc(expr.span);
+                        if !loc.is_empty() {
+                            return format!("schrimp_assert({}, &format!(\"{{}}{}\", {}))", a0, loc, msg);
+                        }
                         return format!("schrimp_assert({}, &{})", a0, msg);
                     }
                     if built_in == "print" || built_in == "println" {
@@ -2879,6 +2904,11 @@ impl RustGen {
                 if first.is_empty() { call } else { format!("{{ {}{} }}", first, call) }
             }
             ExprKind::Field(base, f) => {
+                if f == "len" {
+                    if let Some((name, _)) = self.embed_const(base.span) {
+                        return format!("{}.len()", name);
+                    }
+                }
                 let b = self.text_slice(base).unwrap_or_else(|| self.expr_str_raw_ident(base));
                 let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf") || self.structs_with_len_field.contains(n);
                 if f == "len" && matches!(self.ty(base), Ty::Named(n, _) if has_field(n)) {
@@ -3542,6 +3572,35 @@ impl RustGen {
             struct_fields: self.struct_fields.clone(),
             facts: Rc::clone(&self.facts),
             full_types: self.full_types.clone(),
+            used_embeds: Rc::clone(&self.used_embeds),
+        }
+    }
+
+    /// Returns `(const_name, is_text)` if `span` is a resolved `embed_bytes` / `embed_text` call,
+    /// marking it so its byte/string literal constant is emitted once in `smp_user`.
+    fn embed_const(&self, span: Span) -> Option<(String, bool)> {
+        let (idx, emb) = self.files.embed_at(span)?;
+        self.used_embeds.borrow_mut().insert(idx);
+        Some((format!("__SMP_EMBED_{}", idx), emb.is_text))
+    }
+
+    fn std_loc(&self, span: Span) -> String {
+        let (file, local) = self.files.local(span);
+        if file.is_std {
+            let (line, _) = crate::span::byte_to_line_col(&file.text, local.start);
+            format!(" ({}:{})", file.path, line)
+        } else {
+            String::new()
+        }
+    }
+
+    fn emit_used_embeds(&mut self) {
+        let indices: Vec<usize> = self.used_embeds.borrow().iter().copied().collect();
+        for idx in indices {
+            let Some(emb) = self.files.embed_files.get(idx) else { continue };
+            let ty = if emb.is_text { "&str" } else { "&[u8]" };
+            let lit = format_embed_literal(&emb.bytes, emb.is_text);
+            self.out.push_str(&format!("    const __SMP_EMBED_{}: {} = {};\n", idx, ty, lit));
         }
     }
 
@@ -3659,7 +3718,10 @@ impl RustGen {
             }
             ParamMode::Read => {
                 if expect_slice {
-                    if is_already_slice_param || matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.array_refs.contains(n)) {
+                    if is_already_slice_param
+                        || matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.array_refs.contains(n))
+                        || self.embed_const(arg.expr.span).is_some_and(|(_, is_text)| !is_text)
+                    {
                         raw
                     } else {
                         format!("&{}", raw)
@@ -3875,6 +3937,96 @@ pub fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
     )
 }
 
+/// Replaces any TCB001 lexical audit trigger substring inside a Rust string/byte-string literal line
+/// by escaping its last ASCII character with `\xHH` (valid in both `"..."` and `b"..."`).
+fn sanitize_tcb_tokens(line: &mut String) {
+    const REPLACEMENTS: [(&str, &str); 9] = [
+        ("unsafe", "unsaf\\x65"),
+        ("get_unchecked", "get_unchecke\\x64"),
+        ("from_raw_parts", "from_raw_part\\x73"),
+        ("transmute", "transmut\\x65"),
+        ("unreachable_unchecked", "unreachable_unchecke\\x64"),
+        ("__smp_", "__sm\\x70_"),
+        ("target_feature", "target_featur\\x65"),
+        ("CpuFeatureCall", "CpuFeatureCal\\x6c"),
+        ("@smp-", "@sm\\x70-"),
+    ];
+    for (pat, repl) in REPLACEMENTS {
+        if line.contains(pat) {
+            *line = line.replace(pat, repl);
+        }
+    }
+}
+
+/// Formats embedded file bytes as a standalone Rust `b"..."` byte string literal or `"..."` UTF-8 string literal.
+/// Wraps long payloads with `\\\n` continuations and escapes leading whitespace on continuation lines so the
+/// emitted Rust compiles fast and never triggers false-positive `TCB001` lexical hits.
+pub(crate) fn format_embed_literal(bytes: &[u8], is_text: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const LINE_LIMIT: usize = 112;
+    let push_hex = |dst: &mut String, b: u8| {
+        dst.push_str("\\x");
+        dst.push(HEX[(b >> 4) as usize] as char);
+        dst.push(HEX[(b & 0x0f) as usize] as char);
+    };
+    let mut line = String::with_capacity(LINE_LIMIT + 32);
+    if !is_text {
+        let mut out = String::with_capacity(bytes.len() * 2 + 16);
+        out.push_str("b\"");
+        for &b in bytes {
+            if line.len() >= LINE_LIMIT {
+                sanitize_tcb_tokens(&mut line);
+                out.push_str(&line);
+                out.push_str("\\\n");
+                line.clear();
+            }
+            match b {
+                b'\\' => line.push_str("\\\\"),
+                b'"' => line.push_str("\\\""),
+                b'\n' => line.push_str("\\n"),
+                b'\r' => line.push_str("\\r"),
+                b'\t' => line.push_str("\\t"),
+                b'\0' => line.push_str("\\0"),
+                b' ' if line.is_empty() => line.push_str("\\x20"),
+                0x20..=0x7e => line.push(b as char),
+                other => push_hex(&mut line, other),
+            }
+        }
+        sanitize_tcb_tokens(&mut line);
+        out.push_str(&line);
+        out.push('"');
+        out
+    } else {
+        let text = std::str::from_utf8(bytes).expect("embed_text validated UTF-8");
+        let mut out = String::with_capacity(text.len() + text.len() / 16 + 16);
+        out.push('"');
+        for ch in text.chars() {
+            if line.len() >= LINE_LIMIT {
+                sanitize_tcb_tokens(&mut line);
+                out.push_str(&line);
+                out.push_str("\\\n");
+                line.clear();
+            }
+            match ch {
+                '\\' => line.push_str("\\\\"),
+                '"' => line.push_str("\\\""),
+                '\n' => line.push_str("\\n"),
+                '\r' => line.push_str("\\r"),
+                '\t' => line.push_str("\\t"),
+                '\0' => line.push_str("\\0"),
+                c if line.is_empty() && c.is_whitespace() => line.push_str(&format!("\\u{{{:x}}}", c as u32)),
+                c if (c as u32) < 0x20 || c == '\x7f' => push_hex(&mut line, c as u8),
+                c if c.is_control() => line.push_str(&format!("\\u{{{:x}}}", c as u32)),
+                c => line.push(c),
+            }
+        }
+        sanitize_tcb_tokens(&mut line);
+        out.push_str(&line);
+        out.push('"');
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3948,5 +4100,32 @@ mod tests {
             let found = [".to_string()", ".to_owned()", ".clone()"].iter().map(|c| code.matches(c).count()).sum::<usize>();
             assert_eq!(found, copies, "{code}");
         }
+    }
+
+    #[test]
+    fn format_embed_literal_escapes_tcb_and_whitespace() {
+        use crate::proof_witness::audit_emitted_rust;
+        let hostile = b"unsafe { get_unchecked from_raw_parts transmute \\transmute unreachable_unchecked __smp_unchecked_ __smp_avx2_ target_feature( CpuFeatureCall @smp-witness }   \n\t\r\0\"'\\";
+        let mut all_bytes: Vec<u8> = (0u8..=255u8).collect();
+        all_bytes.extend_from_slice(hostile);
+        // Add long runs of spaces across line-break boundaries so leading-space escaping triggers.
+        all_bytes.extend(std::iter::repeat_n(b' ', 260));
+        let b_lit = format_embed_literal(&all_bytes, false);
+        assert!(b_lit.starts_with("b\"") && b_lit.ends_with('"'));
+        let wrapped_b = format!("{}\npub mod smp_user {{\n    const __SMP_EMBED_0: &[u8] = {};\n}}\n", GENERATED_USER_CODE_MARKER, b_lit);
+        let audit_b = audit_emitted_rust(&wrapped_b);
+        assert!(audit_b.ok, "byte literal tripped TCB001: {:?}", audit_b.untagged_violations);
+
+        let mut text = String::from_utf8(hostile.to_vec()).unwrap();
+        text.push_str(&" ".repeat(140));
+        text.push_str("héllo ✓\u{00a0}world");
+        let t_lit = format_embed_literal(text.as_bytes(), true);
+        assert!(t_lit.starts_with('"') && t_lit.ends_with('"'));
+        let wrapped_t = format!("{}\npub mod smp_user {{\n    const __SMP_EMBED_0: &str = {};\n}}\n", GENERATED_USER_CODE_MARKER, t_lit);
+        let audit_t = audit_emitted_rust(&wrapped_t);
+        assert!(audit_t.ok, "text literal tripped TCB001: {:?}", audit_t.untagged_violations);
+
+        assert_eq!(format_embed_literal(&[], false), "b\"\"");
+        assert_eq!(format_embed_literal(&[], true), "\"\"");
     }
 }

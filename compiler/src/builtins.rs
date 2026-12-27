@@ -64,6 +64,8 @@ pub const FUNCTIONS: &[FnGroup] = &[
         "fn fast_det_map_new[K: Hash + Clone, V: Clone]() FastDetMap[K, V]",
         "fn arena_new[T: Clone]() Arena[T]",
         "fn dense_arena_new[T: Clone]() DenseArena[T]",
+        "fn embed_bytes(path: str) []u8",
+        "fn embed_text(path: str) str",
     ]),
     group("Integer", &[
         "fn min_i8(a: i8, b: i8) i8", "fn max_i8(a: i8, b: i8) i8", "fn clamp_i8(x: i8, lo: i8, hi: i8) i8",

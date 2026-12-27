@@ -1,0 +1,7 @@
+mod std_errors;
+
+use std::mine::{secret}; //! MOD002 ignoring local
+use std::png::{nope}; //! IMP002 png_from_rgb
+use std::png::{crc32}; //! IMP003 private
+use std::png; //! IMP004 png_from_rgb
+use std::png::png_from_rgb; //! IMP004 use std::png::{png_from_rgb};

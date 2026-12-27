@@ -151,6 +151,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-targets.mjs
 
+      - name: Embedded files and compiler std modules (stdlib/std/*.smp + PNG/CRC/zlib)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-embed-std.mjs
+
       # The oldest Rust that a rust-module promises to compile with.
       - name: Modules in a crate built by Rust 1.82
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}

@@ -2886,6 +2886,18 @@ impl<'a> VcGen<'a> {
                 let data = Term::var(self.fresh("vec", None));
                 return V { ty, val: Val::Seq(data, Term::int(0)) };
             }
+            ("embed_bytes", 1) => {
+                let len = self
+                    .idx
+                    .files
+                    .embed_at(e.span)
+                    .map_or_else(|| self.fresh_len("embed", &named("u8")), |(_, emb)| Term::int(emb.bytes.len() as i64));
+                let data = Term::var(self.fresh("embed", None));
+                return V { ty: TypeExpr::Slice(Box::new(named("u8"))), val: Val::Seq(data, len) };
+            }
+            ("embed_text", 1) => {
+                return V { ty: named("str"), val: Val::Other };
+            }
             // The size may have any integer type: the generated code casts it.
             ("vec_filled", 2) => {
                 let elem = vals[0].0.ty.clone();

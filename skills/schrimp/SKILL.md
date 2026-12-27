@@ -33,6 +33,8 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `NAM010` | Alternatives with different names: `Circle(r) \| Dot` | The same name in each, `Circle(r) \| Square(r)`, or `_` in all and no name |
 | `IMP004` | `use shared;`, `use shared::twice;` or `shared::twice(x)` | List the name, `use shared::{twice};`, and use it alone: `twice(x)` |
 | `IMP002–003` | An imported name that the file does not have, or has without `pub` | Use one of the names the hint lists, or mark the item `pub` in its file |
+| `MOD003` | Local `std/` or `std.smp` ignored for `use std::...` | `std::` always means the compiler's bundled library; rename your local `std` folder/file if you meant to import it |
+| `EMB001–006` | Invalid `embed_bytes`/`embed_text` path, escape (`/`/drive, `..`, symlink/junction outside folder), missing file/dir, or non-UTF-8 text | Use a written literal relative path with `/` inside the `.smp` file's folder; use `embed_bytes` for binary data |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
 | `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..`. An arm with a condition does not count |
@@ -222,6 +224,8 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
 - Check, build and test the kernel file; the imported file comes along. Its own `test` blocks need `smp test shared.smp`.
 - A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
 - A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
+- Compiler-bundled library modules live under `std::` (e.g. `use std::png::{png_from_rgb, png_size, PngSize};`) and work from any folder without an install; `std::` always refers to the compiler's library.
+- Embed data files at compile time with `const FONT: []u8 = embed_bytes("ui.ttf");` or `embed_text("help.txt")` (literal `/` path inside the `.smp` file's folder or below; read-only).
 
 ## 7. Whole Programs: Files, Input, Other Programs, Network (full text: `SPEC.md` section 4)
 ```schrimp

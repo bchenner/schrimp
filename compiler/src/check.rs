@@ -2346,12 +2346,12 @@ fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
         }
     }
     struct Writes<'a> {
-        consts: HashSet<&'a str>,
+        consts: HashMap<&'a str, &'a TypeExpr>,
         found: Vec<(String, Span)>,
     }
     impl Writes<'_> {
         fn to(&mut self, e: &Expr) {
-            if let Some(n) = root_ident(e).filter(|n| self.consts.contains(n.as_str())) {
+            if let Some(n) = root_ident(e).filter(|n| self.consts.contains_key(n.as_str())) {
                 self.found.push((n, e.span));
             }
         }
@@ -2364,18 +2364,36 @@ fn check_constants(prog: &Program, diags: &mut Vec<Diagnostic>) {
             true
         }
         fn expr(&mut self, e: &Expr) -> bool {
-            if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &e.kind {
-                args.iter().filter(|a| a.mode == ParamMode::Mut).for_each(|a| self.to(&a.expr));
+            match &e.kind {
+                ExprKind::Call { args, .. } => {
+                    args.iter().filter(|a| a.mode == ParamMode::Mut).for_each(|a| self.to(&a.expr));
+                }
+                ExprKind::MethodCall { receiver, method, args } => {
+                    args.iter().filter(|a| a.mode == ParamMode::Mut).for_each(|a| self.to(&a.expr));
+                    if let Some(n) = root_ident(receiver) {
+                        if let Some(ty) = self.consts.get(n.as_str()) {
+                            let class = match ty {
+                                TypeExpr::Slice(_) | TypeExpr::Array(..) => Some("[]"),
+                                TypeExpr::Named(t, _) if t == "str" => Some("str"),
+                                _ => None,
+                            };
+                            if class.is_some_and(|c| crate::builtins::self_use(c, method) == crate::builtins::SelfUse::Change) {
+                                self.found.push((n, receiver.span));
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             true
         }
     }
     let mut structs = HashMap::new();
-    let mut writes = Writes { consts: HashSet::new(), found: Vec::new() };
+    let mut writes = Writes { consts: HashMap::new(), found: Vec::new() };
     for item in &prog.items {
         match item {
             Item::Struct(s) => drop(structs.insert(s.name.as_str(), s)),
-            Item::Const(c) => drop(writes.consts.insert(&c.name)),
+            Item::Const(c) => drop(writes.consts.insert(&c.name, &c.ty)),
             _ => {}
         }
     }
