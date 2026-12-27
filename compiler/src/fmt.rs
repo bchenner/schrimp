@@ -785,7 +785,7 @@ impl Formatter<'_> {
                 self.sp();
                 self.write_block(then_blk);
                 if let Some(eb) = else_blk {
-                    self.write_else(eb);
+                    self.write_else(eb, true);
                 }
             }
             Stmt::GhostBlock { body, .. } => {
@@ -1014,7 +1014,7 @@ impl Formatter<'_> {
                 self.write_head(cond);
                 self.sp();
                 self.write_block(then_blk);
-                self.write_else(else_blk);
+                self.write_else(else_blk, false);
             }
             ExprKind::Match { .. } if short_match(expr).is_some() => {
                 let Some((_, from, first, other)) = short_match(expr) else { return };
@@ -1023,7 +1023,8 @@ impl Formatter<'_> {
                 self.write_expr(&first.body);
                 // Without an `else` it has no place in the text.
                 if other.span.start < other.span.end {
-                    self.write_else(other);
+                    // The block of an `else if` is no larger than what is in it.
+                    self.write_else(other, other.stmts.first().is_some_and(|s| stmt_span(s) == other.span));
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
@@ -1123,12 +1124,12 @@ impl Formatter<'_> {
         self.write_head(from);
     }
 
-    /// `else { .. }`, or `else if ..` where nothing else is in the block.
-    fn write_else(&mut self, b: &Block) {
+    /// `else { .. }`, or `else if ..` where nothing else is in the block. `joins`: also if that is a statement.
+    fn write_else(&mut self, b: &Block, joins: bool) {
         self.sp();
         self.out.push_str("else");
         match (&b.stmts[..], &b.tail) {
-            ([st @ Stmt::If { .. }], None) => {
+            ([st @ Stmt::If { .. }], None) if joins => {
                 self.out.push(' ');
                 self.write_stmt(st, false);
             }

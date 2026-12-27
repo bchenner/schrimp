@@ -1038,6 +1038,11 @@ impl<'a> Body<'a> {
                 format!("cannot take `{}`: a `mut` parameter must keep a value", shown),
                 format!("write `copy({})`, or put another value in its place first", shown),
             ),
+            // `let Some(x) = o else { .. }` takes `x` where it names it.
+            _ if l.decl == span => (
+                format!("cannot keep `{}`: the value behind the `=` is only borrowed", shown),
+                "write `copy(..)` around that value".to_string(),
+            ),
             _ => (format!("cannot take `{}`: it is only borrowed here", shown), format!("write `copy({})`", shown)),
         };
         let decl = l.decl;

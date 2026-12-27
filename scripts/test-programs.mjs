@@ -327,6 +327,33 @@ test two { main(dst_env(), dst_io()); assert(dst_output() == "none\\n"); }
     }
   },
 
+  async 'links: finds dead links in a real repository, with git and a server'() {
+    const file = outside('links', ['Fs', 'Io', 'Exec', 'Net']);
+    for (const args of [[], ['--dst', '--seed=5', '--runs=3']]) {
+      const t = runSmp(['test', file, ...args]);
+      assert.equal(t.status, 0, t.stdout + t.stderr);
+    }
+    const links = build(file, '--release');
+    const repo = path.join(tmp, 'a repo');
+    fs.mkdirSync(path.join(repo, 'ä'), { recursive: true });
+    const s = await server();
+    try {
+      fs.writeFileSync(path.join(repo, 'a.md'), `${s.at}/hello (${s.at}/status?code=404&key=1)\n\n<${s.at}/none>, ${s.at}/to?url=/hello.\n`);
+      fs.writeFileSync(path.join(repo, 'ä', 'ö.txt'), `x ${s.at}/none#part\r\n${s.at}/nothing ${s.at}/skipped\n`);
+      fs.writeFileSync(path.join(repo, 'picture.png'), Buffer.from([0xff, 0xd8, 10]));
+      fs.writeFileSync(path.join(repo, 'not in git.md'), `${s.at}/other`);
+      const git = (...args) => assert.equal(spawnSync('git', ['-C', repo, ...args], LIMIT).status, 0);
+      git('init', '-q');
+      git('add', 'a.md', 'ä', 'picture.png');
+      const want = `404  ${s.at}/status?code=404&key=1\n    a.md:1\n404  ${s.at}/none\n    a.md:3\n    ä/ö.txt:1\nthe connection broke  ${s.at}/nothing\n    ä/ö.txt:2\n5 links in 3 files, 3 dead\n`;
+      assert.deepEqual(run(links, [repo, `--skip=${s.at}/skipped`]), { code: 1, out: want, err: '' });
+      assert.deepEqual(run(links, [repo, `--skip=${s.at}`]), { code: 0, out: '0 links in 3 files, 0 dead\n', err: '' });
+      assert.match(run(links, [tmp]).err, /^error: git ended with 128: fatal: /);
+    } finally {
+      s.stop();
+    }
+  },
+
   async 'the network: a certificate that nobody vouches for is refused'() {
     const [key, cert] = ['key.pem', 'cert.pem'].map((f) => path.join(tmp, f));
     const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], LIMIT);
