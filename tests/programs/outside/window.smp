@@ -57,7 +57,7 @@ fn draw(mut w: Window, spots: []MouseButton) { w.show(picture(w.width(), w.heigh
 
 fn size(w: Window) str { ret w.width().to_string() + " x " + w.height().to_string() + " scale " + w.scale().to_fixed(2); }
 
-fn run(mut w: Window, io: Io, seconds: u32) {
+fn run(mut w: Window, cap io: Io, seconds: u32) {
   let mut spots: Vec[MouseButton] = [];
   draw(mut w, spots);
   io.println("open " + size(w));
@@ -102,7 +102,7 @@ test a_window_says_what_happens_and_shows_what_it_is_given {
 }
 
 test the_clipboard_and_the_end {
-  for name in ["c", "v"] {
+  for name in move ["c", "v"] {
     dst_event(Event::Key(KeyPress { key: name, shift: false, ctrl: true, alt: false, meta: false, again: false }));
   }
   dst_quiet();

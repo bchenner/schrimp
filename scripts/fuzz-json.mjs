@@ -221,8 +221,9 @@ for (; batches < opt.batches && (batches === 0 || Date.now() < deadline) && fail
   const run = () => spawnSync(program, [], { input, encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 28 });
   let ran = run();
   if (ran.error?.code === 'ETIMEDOUT' && !stalled) {
-    // On a Mac, Node sometimes does not write the last part of the input: caught at it, once in 73,771 starts, the
-    // program stood in `read` while Node had the other end still open. With the same input, a second run tells.
+    // On a Mac, Node sometimes does not write the last part of the input: caught at it, the program stood in `read`
+    // while Node had the other end still open. A program in C had it 14 times in 136,063 starts, and never when Python
+    // started it. With the same input, a second run tells.
     stalled = true;
     const since = Date.now();
     ran = run();
