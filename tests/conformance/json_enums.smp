@@ -1,0 +1,106 @@
+mod json_enums;
+// Enums to and from JSON: unit variants as `"Name"`, value variants as `{"Name": value}`.
+
+@copy enum Color { Red, Green, Blue }
+struct Inner { id: u64, on: bool }
+enum Shape { Dot, Circle(f64), Named(str), Box(Inner), Maybe(u32?) }
+enum PayloadOnly { Int(i32), Pair([i16; 2]) }
+enum Either[A, B] { Left(A), Right(B) }
+enum Tree { Leaf(i32), Branch(Vec[Tree]) }
+struct Holder { color: Color, shape: Shape, shapes: Vec[Shape] }
+
+//= round_trip() -> 0
+pub fn round_trip() usize {
+  let c = Color::from_json("\"Green\"").unwrap();
+  if c != Color::Green || c.to_json() != "\"Green\"" { ret 1; }
+  // Escaped variant name reads back too.
+  if Color::from_json("\"\\u0052ed\"") != ok(Color::Red) { ret 2; }
+
+  let dot = Shape::from_json("\"Dot\"").unwrap();
+  if dot != Shape::Dot || dot.to_json() != "\"Dot\"" { ret 3; }
+
+  let circ = Shape::from_json("{\"Circle\": 1.5}").unwrap();
+  if circ != Shape::Circle(1.5) || circ.to_json() != "{\"Circle\":1.5}" { ret 4; }
+
+  let named = Shape::from_json("{\"Named\":\"ä\\\"\"}").unwrap();
+  if named != Shape::Named("ä\"") || named.to_json() != "{\"Named\":\"ä\\\"\"}" { ret 5; }
+
+  let boxed = Shape::from_json("{\"Box\":{\"on\":true,\"id\":42}}").unwrap();
+  if boxed != Shape::Box(Inner { id: 42, on: true }) || boxed.to_json() != "{\"Box\":{\"id\":42,\"on\":true}}" { ret 6; }
+
+  let m_none = Shape::from_json("{\"Maybe\":null}").unwrap();
+  let m_some = Shape::from_json("{\"Maybe\":7}").unwrap();
+  if m_none != Shape::Maybe(none()) || m_none.to_json() != "{\"Maybe\":null}" { ret 7; }
+  if m_some != Shape::Maybe(some(7)) || m_some.to_json() != "{\"Maybe\":7}" { ret 8; }
+
+  let p = PayloadOnly::from_json("{\"Pair\":[-3,4]}").unwrap();
+  if p != PayloadOnly::Pair([-3, 4]) || p.to_json() != "{\"Pair\":[-3,4]}" { ret 9; }
+
+  let e: Either[u32, Color] = Either::from_json("{\"Right\":\"Blue\"}").unwrap();
+  if e != Either::Right(Color::Blue) || e.to_json() != "{\"Right\":\"Blue\"}" { ret 10; }
+
+  let t_text = "{\"Branch\":[{\"Leaf\":1},{\"Branch\":[{\"Leaf\":2},{\"Leaf\":3}]}]}";
+  let t = Tree::from_json(t_text).unwrap();
+  if t.to_json() != t_text || sum_tree(t) != 6 { ret 11; }
+
+  let h_text = "{\"color\":\"Red\",\"shape\":{\"Box\":{\"id\":9,\"on\":false}},\"shapes\":[\"Dot\",{\"Circle\":2.5}]}";
+  let h = Holder::from_json(h_text).unwrap();
+  if h.to_json() != h_text || h.color != Color::Red || h.shapes.len != 2 { ret 12; }
+
+  // Inside DetMap and Option too.
+  let m: DetMap[str, Shape] = DetMap::from_json("{\"b\":\"Dot\",\"a\":{\"Circle\":3.0}}").unwrap();
+  if m.to_json() != "{\"a\":{\"Circle\":3.0},\"b\":\"Dot\"}" { ret 13; }
+  let opt: Shape? = Option::from_json("null").unwrap();
+  if opt.is_some() || opt.to_json() != "null" { ret 14; }
+  ret 0;
+}
+
+fn sum_tree(t: Tree) i32 {
+  ret match t {
+    Tree::Leaf(n) => n,
+    Tree::Branch(xs) => {
+      let mut s: i32 = 0;
+      for x in xs { s += sum_tree(x); }
+      s
+    },
+  };
+}
+
+struct Case { text: str, want: str }
+fn bad_shape(text: str) str { ret match Shape::from_json(text) { Ok(_) => "ok", Err(e) => e }; }
+fn bad_holder(text: str) str { ret match Holder::from_json(text) { Ok(_) => "ok", Err(e) => e }; }
+
+//= strict_errors() -> 0
+pub fn strict_errors() usize {
+  let shape_cases = [
+    Case { text: "123", want: "expected a text or an object but found a number at line 1, column 1" },
+    Case { text: "null", want: "expected a text or an object but found `null` at line 1, column 1" },
+    Case { text: "[]", want: "expected a text or an object but found a list at line 1, column 1" },
+    Case { text: "\"Nope\"", want: "unknown variant `Nope` of `Shape` at line 1, column 1" },
+    Case { text: "\"Circle\"", want: "variant `Circle` of `Shape` needs a value in an object at line 1, column 1" },
+    Case { text: "{}", want: "expected a variant of `Shape` in the object at line 1, column 1" },
+    Case { text: "{\"Dot\":null}", want: "variant `Dot` of `Shape` takes no value: write `\"Dot\"` at line 1, column 2" },
+    Case { text: "{\"Nope\":1}", want: "unknown variant `Nope` of `Shape` at line 1, column 2" },
+    Case { text: "{\"Circle\":1.5,\"Dot\":null}", want: "an object for `Shape` must have only one field at line 1, column 14" },
+    Case { text: "{\"Circle\":\"bad\"}", want: "field `Circle`: expected a number (`f64`) but found a text at line 1, column 11" },
+    Case { text: "{\"Box\":{\"id\":1}}", want: "field `Box.on`: missing in the object at line 1, column 8" },
+  ];
+  for i in 0..shape_cases.len {
+    if bad_shape(shape_cases[i].text) != shape_cases[i].want { ret i + 1; }
+  }
+
+  let holder_cases = [
+    Case { text: "{\"color\":{\"Red\":1},\"shape\":\"Dot\",\"shapes\":[]}", want: "field `color`: expected a text but found an object at line 1, column 10" },
+    Case { text: "{\"color\":\"Purple\",\"shape\":\"Dot\",\"shapes\":[]}", want: "field `color`: unknown variant `Purple` of `Color` at line 1, column 10" },
+    Case { text: "{\"color\":\"Red\",\"shape\":{\"Box\":{\"id\":-1,\"on\":true}},\"shapes\":[]}", want: "field `shape.Box.id`: `-1` does not fit in `u64` at line 1, column 37" },
+    Case { text: "{\"color\":\"Red\",\"shape\":\"Dot\",\"shapes\":[\"Dot\",{\"Circle\":\"x\"}]}", want: "field `shapes[1].Circle`: expected a number (`f64`) but found a text at line 1, column 56" },
+  ];
+  for i in 0..holder_cases.len {
+    if bad_holder(holder_cases[i].text) != holder_cases[i].want { ret 100 + i + 1; }
+  }
+
+  // Payload-only rejects bare string; unit-only rejects object.
+  if PayloadOnly::from_json("\"Int\"") != err("expected an object but found a text at line 1, column 1") { ret 201; }
+  if Color::from_json("{}") != err("expected a text but found an object at line 1, column 1") { ret 202; }
+  ret 0;
+}

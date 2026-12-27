@@ -505,6 +505,7 @@ struct EnumInfo {
     bounds: Vec<(String, Can)>,
     copy: bool,
     variants: Vec<(String, Option<Ty>)>,
+    from_text: bool,
 }
 
 struct World {
@@ -601,8 +602,9 @@ impl World {
                     let tps = tp_names(&e.type_params);
                     let vs = e.variants.iter().map(|v| (v.name.clone(), v.payload.as_ref().map(|p| lower(p, &tps, &w.names))));
                     let variants = vs.collect();
+                    let from_text = !has_attr(&e.attrs, "linear");
                     let (bounds, copy) = (bounds(&e.type_params, Can::of_bound), has_attr(&e.attrs, "copy"));
-                    w.enums.insert(e.name.clone(), EnumInfo { tps, bounds, copy, variants });
+                    w.enums.insert(e.name.clone(), EnumInfo { tps, bounds, copy, variants, from_text });
                 }
                 Item::Const(c) => {
                     w.consts.insert(c.name.clone(), lower(&c.ty, &[], &w.names));
@@ -658,11 +660,16 @@ pub fn check_types(prog: &Program) -> TypeInfo {
         info.diags.append(&mut c.diags);
     }
     let c = Checker::new(&world);
-    let has_json = |(name, s): (&String, &StructInfo)| {
-        let ty = Ty::Named(name.clone(), s.tps.iter().map(|p| Ty::Param(p.clone())).collect());
+    let has_json = |name: &String, tps: &[String]| {
+        let ty = Ty::Named(name.clone(), tps.iter().map(|p| Ty::Param(p.clone())).collect());
         c.lacks(&ty, Can::Json).is_none().then(|| name.clone())
     };
-    info.json = world.structs.iter().filter_map(has_json).collect();
+    info.json = world
+        .structs
+        .iter()
+        .filter_map(|(n, s)| has_json(n, &s.tps))
+        .chain(world.enums.iter().filter_map(|(n, e)| has_json(n, &e.tps)))
+        .collect();
     info
 }
 
@@ -1140,8 +1147,8 @@ impl<'w> Checker<'w> {
             // `null` would be both `None` and `some(None)`.
             Ty::Option(x) if matches!(**x, Ty::Option(_)) => false,
             Ty::Vec(x) | Ty::Array(x, _) | Ty::Option(x) => return self.no_json(x, around),
-            Ty::Named(n, args) => match (n.as_str(), self.w.structs.get(n)) {
-                (_, Some(s)) if s.from_text => {
+            Ty::Named(n, args) => match (n.as_str(), self.w.structs.get(n), self.w.enums.get(n)) {
+                (_, Some(s), _) if s.from_text => {
                     // The other limit is for `struct S[T] { more: Vec[S[Vec[T]]] }`.
                     if around.contains(t) || around.len() > 100 {
                         return None;
@@ -1150,8 +1157,17 @@ impl<'w> Checker<'w> {
                     let map: Vec<(&str, Ty)> = s.tps.iter().map(|p| p.as_str()).zip(args.iter().cloned()).collect();
                     return s.fields.iter().chain(&s.rest).find_map(|(_, f)| self.no_json(&subst(f, &map), around));
                 }
-                ("DetMap", None) if matches!(args[0], Ty::Str | Ty::Unknown | Ty::Var(_)) => return self.no_json(&args[1], around),
-                (n, own) => n == "JsonVal" && own.is_none(),
+                (_, _, Some(e)) if e.from_text => {
+                    if around.contains(t) || around.len() > 100 {
+                        return None;
+                    }
+                    around.push(t.clone());
+                    let map: Vec<(&str, Ty)> = e.tps.iter().map(|p| p.as_str()).zip(args.iter().cloned()).collect();
+                    return e.variants.iter().filter_map(|(_, p)| p.as_ref()).find_map(|p| self.no_json(&subst(p, &map), around));
+                }
+                ("DetMap", None, None) if matches!(args[0], Ty::Str | Ty::Unknown | Ty::Var(_)) => return self.no_json(&args[1], around),
+                (n, None, None) => n == "JsonVal",
+                _ => false,
             },
             _ => false,
         };
@@ -4016,14 +4032,16 @@ pub fn h21(v: StridedView2[i64]) usize { let r: StridedView2[i64] = v[1..3, 0..1
 pub fn h22(x: i64?, msg: str) i64 { ret x.expect(msg.as_str()); }
 struct Deep[T] { items: Vec[T], one: T?, more: Vec[Deep[T]], at: [[f32; 2]; 3] }
 struct Range { from: u32, to: u32, kind: str } inv from <= to && !(kind == "") && to as u64 < 1000
+enum Shape[T] { Dot, Circle(f64), Box(T) }
 pub fn h23(mut r: Rec) bool { let s: str? = r.get_extra("k"); let t: str = r.to_json(); let b: bool = r.has_extra("k"); ret r.set_extra("k", "1") && b; }
 pub fn h24() Rec!str { ret Rec::from_json("{}"); }
-pub fn h37(d: Deep[Rec], xs: []Range, m: DetMap[str, [i8; 2]?]) str { ret d.to_json() + xs.to_json() + m.to_json() + "a".to_json() + 1.to_json(); }
+pub fn h37(d: Deep[Rec], xs: []Range, m: DetMap[str, [i8; 2]?], sh: Shape[Range]) str { ret d.to_json() + xs.to_json() + m.to_json() + sh.to_json() + "a".to_json() + 1.to_json(); }
 pub fn h38(s: str) usize!str {
     let a: Deep[JsonVal] = Deep::from_json(s)?; let b: Vec[Range] = Vec::from_json(s[1..])?; let c: DetMap[str, bool] = DetMap::from_json("{}")?;
     let d: Range? = Option::from_json(s.trim())?; let e: JsonVal = JsonVal::from_json(s)?;
+    let g: Shape[Range] = Shape::from_json(s)?;
     let f: JsonVal = JsonVal::Object([JsonField { name: "a", value: JsonVal::List([JsonVal::Null, JsonVal::UInt(1)]) }]);
-    ret ok(b.len);
+    ret ok(b.len + g.to_json().len);
 }
 @soa struct Cell { x: f32, n: i64 }
 pub fn h30(move c: Cell, move d: Cell) i64 {

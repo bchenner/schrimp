@@ -132,7 +132,7 @@ impl Can {
             Can::Places => "use a `U32x4` or an `I32x4`: `U32x4::splat(i)` is the same index four times",
             Can::Key => "numbers, `bool`, `str` and lists of integers have one: take a field that is one of them",
             Can::Item => "write a loop: `for x in xs { .. }`",
-            Can::Json => "numbers, `bool`, `str`, `JsonVal`, `T?`, lists, `DetMap[str, T]` and structs of them have it",
+            Can::Json => "numbers, `bool`, `str`, `JsonVal`, `T?`, lists, `DetMap[str, T]`, structs and enums of them have it",
         }
     }
 }

@@ -1124,7 +1124,65 @@ impl RustGen {
         });
         let body = if e.variants.is_empty() { "String::new()".to_string() } else { format!("match self {{ {} }}", arms.collect::<Vec<_>>().join(", ")) };
         self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", impl_for("SmpInspect", &e.name, &e.type_params), body));
+        if self.facts.has_json(&e.name) {
+            self.enum_json_impls(e);
+        }
         self.line("");
+    }
+
+    /// An enum as `"Unit"` for variants without a value and `{"Tag": value}` for variants with one.
+    fn enum_json_impls(&mut self, e: &EnumDecl) {
+        let plain = self.files.plain(&e.name);
+        let head_w = impl_for("SmpWriteJson", &e.name, &e.type_params);
+        let head_r = impl_for("SmpReadJson", &e.name, &e.type_params);
+        if e.variants.is_empty() {
+            self.json_writers.push_str(&format!("{head_w} {{ fn __smp_write_json(&self, _o: &mut String) {{ match *self {{}} }} }}\n"));
+            self.json_readers.push_str(&format!(
+                "{head_r} {{ fn __smp_read_json(__r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {{ Err(__r.__smp_wrong(\"`{plain}` has no variants\", __r.__smp_place())) }} }}\n"
+            ));
+            return;
+        }
+        let write_arms: Vec<String> = e
+            .variants
+            .iter()
+            .map(|v| match &v.payload {
+                None => format!("Self::{0} => __smp_json_text({1:?}, __o)", v.name, v.name),
+                Some(_) => format!("Self::{0}(x) => {{ __o.push('{{'); __smp_json_field(__o, {1:?}, x); __o.push('}}'); }}", v.name, v.name),
+            })
+            .collect();
+        self.json_writers.push_str(&format!("{head_w} {{ fn __smp_write_json(&self, __o: &mut String) {{ match self {{ {} }} }} }}\n", write_arms.join(", ")));
+
+        let has_unit = e.variants.iter().any(|v| v.payload.is_none());
+        let has_payload = e.variants.iter().any(|v| v.payload.is_some());
+        let mut str_arms = String::new();
+        let mut obj_arms = String::new();
+        for v in &e.variants {
+            let name = &v.name;
+            if v.payload.is_none() {
+                str_arms.push_str(&format!("{name:?} => Ok(Self::{name}), "));
+                let msg = format!("variant `{name}` of `{plain}` takes no value: write `\"{name}\"`");
+                obj_arms.push_str(&format!("{name:?} => Err(__r.__smp_wrong({msg:?}, __kat)), "));
+            } else {
+                let msg = format!("variant `{name}` of `{plain}` needs a value in an object");
+                str_arms.push_str(&format!("{name:?} => Err(__r.__smp_wrong({msg:?}, __at)), "));
+                obj_arms.push_str(&format!("{name:?} => Ok(Self::{name}(SmpReadJson::__smp_read_json(__r).map_err(|e| e.__smp_in({name:?}))?)), "));
+            }
+        }
+        let read_str = format!(
+            "{{ let __at = __r.__smp_place(); let __k = __r.__smp_text(\"a text\")?; match &*__k {{ {str_arms}_ => Err(__r.__smp_wrong(&format!(\"unknown variant `{{}}` of `{plain}`\", __k.escape_debug()), __at)) }} }}"
+        );
+        let read_obj = format!(
+            "__r.__smp_enum_object({plain:?}, |__r, __k, __kat| match __k {{ {obj_arms}_ => Err(__r.__smp_wrong(&format!(\"unknown variant `{{}}` of `{plain}`\", __k.escape_debug()), __kat)) }})"
+        );
+        let read_body = match (has_unit, has_payload) {
+            (true, false) => read_str,
+            (false, true) => read_obj,
+            (true, true) => format!("match __r.__smp_next() {{ Some(b'\"') => {read_str}, Some(b'{{') => {read_obj}, _ => Err(__r.__smp_expected(\"a text or an object\")) }}"),
+            (false, false) => unreachable!(),
+        };
+        self.json_readers.push_str(&format!(
+            "{head_r} {{ fn __smp_read_json(__r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {{ {read_body} }} }}\n"
+        ));
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
@@ -4178,5 +4236,23 @@ mod tests {
         assert!(code.contains("<K: Eq + std::hash::Hash + Clone>"), "{code}");
         assert!(code.contains("__smp_at(&k)"), "{code}");
         assert!(code.contains("__smp_at_show(&k)"), "{code}");
+    }
+
+    #[test]
+    fn enum_json_impls_emitted() {
+        let code = release_code(
+            "enum Color { Red, Blue }
+            enum Shape[T] { Dot, Circle(f64), Box(T) }
+            pub fn f(c: Color, s: Shape[u32], text: str) Shape[u32]!str {
+                let _ = c.to_json() + s.to_json();
+                let _ = Color::from_json(text)?;
+                ret Shape::from_json(text);
+            }",
+        );
+        assert!(code.contains("impl SmpWriteJson for Color"), "{code}");
+        assert!(code.contains("impl SmpReadJson for Color"), "{code}");
+        assert!(code.contains("impl<T: SmpWriteJson> SmpWriteJson for Shape<T>"), "{code}");
+        assert!(code.contains("impl<T: SmpReadJson> SmpReadJson for Shape<T>"), "{code}");
+        assert!(code.contains("__smp_enum_object"), "{code}");
     }
 }

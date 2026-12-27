@@ -2185,6 +2185,26 @@ impl<'a> SmpJsonText<'a> {
     fn __smp_need<T>(&self, field: Option<T>, name: &str, object: usize) -> Result<T, SmpJsonErr> {
         field.ok_or_else(|| self.__smp_wrong("missing in the object", object).__smp_in(name))
     }
+    fn __smp_enum_object<T>(&mut self, of: &str, mut one: impl FnMut(&mut Self, &str, usize) -> Result<T, SmpJsonErr>) -> Result<T, SmpJsonErr> {
+        let open = self.__smp_place();
+        self.__smp_open(b'{', "an object")?;
+        if self.__smp_take(b'}') {
+            self.depth -= 1;
+            return Err(self.__smp_wrong(&format!("expected a variant of `{}` in the object", of), open));
+        }
+        let at = self.__smp_place();
+        let name = self.__smp_text("a name in `\"`")?;
+        if !self.__smp_take(b':') { return Err(self.__smp_expected("`:`")); }
+        let value = one(self, &name, at)?;
+        if self.__smp_take(b'}') {
+            self.depth -= 1;
+            return Ok(value);
+        }
+        if self.__smp_next() == Some(b',') {
+            return Err(self.__smp_wrong(&format!("an object for `{}` must have only one field", of), self.at));
+        }
+        Err(self.__smp_expected("`}`"))
+    }
     fn __smp_text(&mut self, what: &str) -> Result<std::borrow::Cow<'a, str>, SmpJsonErr> {
         if self.__smp_next() != Some(b'"') { return Err(self.__smp_expected(what)); }
         let (text, start) = (self.text, self.at + 1);
