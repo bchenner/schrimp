@@ -325,37 +325,51 @@ impl Formatter<'_> {
         self.at = end;
     }
 
+    fn write_one_attr(&mut self, a: &Attr) {
+        self.out.push('@');
+        self.out.push_str(&a.name);
+        if !a.args.is_empty() {
+            self.out.push('(');
+            for (i, arg) in a.args.iter().enumerate() {
+                if i > 0 {
+                    self.out.push(',');
+                    self.sp();
+                }
+                if let Some(k) = &arg.key {
+                    self.out.push_str(k);
+                    if !arg.value.starts_with("<=") && !arg.value.starts_with(">=") {
+                        self.out.push('=');
+                    }
+                }
+                let sign = if arg.value.starts_with("<=") || arg.value.starts_with(">=") { 2 } else { 0 };
+                let (sign, value) = arg.value.split_at(sign);
+                self.out.push_str(sign);
+                let number = value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
+                    || value.contains('.') && value.parse::<f64>().is_ok_and(|x| x.to_string() == value);
+                let plain = !arg.is_str && (is_word(value) || number);
+                self.out.push_str(&if plain { value.to_string() } else { quoted(value) });
+            }
+            self.out.push(')');
+        }
+    }
+
     fn write_attrs(&mut self, attrs: &[Attr]) {
         for a in attrs {
-            self.out.push('@');
-            self.out.push_str(&a.name);
-            if !a.args.is_empty() {
-                self.out.push('(');
-                for (i, arg) in a.args.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push(',');
-                        self.sp();
-                    }
-                    if let Some(k) = &arg.key {
-                        self.out.push_str(k);
-                        if !arg.value.starts_with("<=") && !arg.value.starts_with(">=") {
-                            self.out.push('=');
-                        }
-                    }
-                    let sign = if arg.value.starts_with("<=") || arg.value.starts_with(">=") { 2 } else { 0 };
-                    let (sign, value) = arg.value.split_at(sign);
-                    self.out.push_str(sign);
-                    let number = value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
-                        || value.contains('.') && value.parse::<f64>().is_ok_and(|x| x.to_string() == value);
-                    let plain = is_word(value) || number;
-                    self.out.push_str(&if plain { value.to_string() } else { quoted(value) });
-                }
-                self.out.push(')');
-            } else if self.mode == FmtMode::Compact {
+            self.write_one_attr(a);
+            if a.args.is_empty() && self.mode == FmtMode::Compact {
                 self.out.push(' ');
             }
             if self.mode == FmtMode::Human {
                 self.nl();
+            }
+        }
+    }
+
+    fn write_inline_attrs(&mut self, attrs: &[Attr]) {
+        for a in attrs {
+            self.write_one_attr(a);
+            if self.mode == FmtMode::Human || a.args.is_empty() {
+                self.out.push(' ');
             }
         }
     }
@@ -423,6 +437,7 @@ impl Formatter<'_> {
                     } else if i > 0 {
                         self.out.push(',');
                     }
+                    self.write_inline_attrs(&field.attrs);
                     self.out.push_str(&field.name);
                     self.out.push(':');
                     self.sp();
@@ -476,6 +491,7 @@ impl Formatter<'_> {
                         self.out.push(',');
                         self.sp();
                     }
+                    self.write_inline_attrs(&v.attrs);
                     self.out.push_str(&v.name);
                     if let Some(p) = &v.payload {
                         self.out.push('(');
@@ -567,6 +583,7 @@ impl Formatter<'_> {
                         self.out.push('{');
                         for (i, field) in fs.iter().enumerate() {
                             if i > 0 { self.out.push(','); self.sp(); }
+                            self.write_inline_attrs(&field.attrs);
                             self.out.push_str(&field.name);
                             self.out.push(':');
                             self.sp();
@@ -589,6 +606,7 @@ impl Formatter<'_> {
                         self.out.push('{');
                         for (i, v) in vs.iter().enumerate() {
                             if i > 0 { self.out.push(','); self.sp(); }
+                            self.write_inline_attrs(&v.attrs);
                             self.out.push_str(&v.name);
                             if let Some(p) = &v.payload {
                                 self.out.push('(');
@@ -749,6 +767,20 @@ impl Formatter<'_> {
             return;
         }
         match st {
+            Stmt::Const(c) => {
+                self.out.push_str("const ");
+                self.out.push_str(&c.name);
+                self.out.push(':');
+                self.sp();
+                self.out.push_str(&c.ty.format());
+                self.sp();
+                self.out.push('=');
+                self.sp();
+                self.write_expr(&c.value);
+                if self.mode == FmtMode::Human || need_semi_compact {
+                    self.out.push(';');
+                }
+            }
             Stmt::Let {
                 is_mut,
                 is_ghost,
@@ -953,6 +985,17 @@ impl Formatter<'_> {
                 self.with(false, |f| f.write_expr(idx));
                 self.out.push(']');
             }
+            ExprKind::IndexOr { base, key, default } => {
+                self.write_base(base);
+                self.out.push('[');
+                self.with(false, |f| f.write_expr(key));
+                self.out.push(',');
+                self.sp();
+                self.out.push_str("default:");
+                self.sp();
+                self.with(false, |f| f.write_expr(default));
+                self.out.push(']');
+            }
             ExprKind::SliceIndex { base, args } => {
                 self.write_base(base);
                 self.out.push('[');
@@ -1066,10 +1109,23 @@ impl Formatter<'_> {
                         self.out.push(',');
                     }
                     self.write_pattern(&a.pattern);
-                    self.sp();
+                    if let Some(c) = &a.cond {
+                        self.out.push_str(if self.out.ends_with(' ') { "if " } else { " if " });
+                        self.with(false, |f| f.write_expr(c));
+                        self.sp();
+                    }
                     self.out.push_str("=>");
                     self.sp();
-                    self.with(false, |f| f.write_expr(&a.body));
+                    self.with(false, |f| match &a.body.kind {
+                        // `=> break`, written without braces.
+                        ExprKind::Block(Block { stmts, tail: None, span }) if matches!(&stmts[..], [only] if stmt_span(only) == *span) => {
+                            f.write_stmt(&stmts[0], false);
+                            if f.out.ends_with(';') {
+                                f.out.pop();
+                            }
+                        }
+                        _ => f.write_expr(&a.body),
+                    });
                     if self.mode == FmtMode::Human {
                         self.out.push(',');
                         self.wrote(a.span);
@@ -1118,34 +1174,16 @@ impl Formatter<'_> {
         }
     }
 
+    /// With the space behind it. `10..` needs one, or the `=` that follows would belong to it.
     fn write_pattern(&mut self, p: &Pattern) {
-        match p {
-            Pattern::Wildcard => self.out.push('_'),
-            Pattern::Int(n) => self.out.push_str(&n.to_string()),
-            Pattern::Byte(b) => self.out.push_str(&byte_text(*b)),
-            Pattern::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
-            Pattern::Str(s) => self.out.push_str(&quoted(s)),
-            Pattern::Ident(id) => self.out.push_str(id),
-            Pattern::EnumVariant { enum_name, variant, bind } => {
-                if let Some(en) = enum_name {
-                    self.out.push_str(en);
-                    self.out.push_str("::");
-                }
-                self.out.push_str(variant);
-                if let Some(b) = bind {
-                    self.out.push('(');
-                    self.out.push_str(b);
-                    self.out.push(')');
-                }
-            }
-        }
+        self.out.push_str(&pattern_text(p, self.mode));
+        if self.out.ends_with("..") { self.out.push(' ') } else { self.sp() }
     }
 
     /// `if let P = x`
     fn write_let_head(&mut self, words: &str, pattern: &Pattern, from: &Expr) {
         self.out.push_str(words);
         self.write_pattern(pattern);
-        self.sp();
         self.out.push('=');
         self.sp();
         self.write_head(from);
@@ -1185,6 +1223,29 @@ impl Formatter<'_> {
             self.with(false, |f| f.write_expr(&a.expr));
         }
         self.out.push(')');
+    }
+}
+
+/// A pattern as it is written in a program.
+pub fn pattern_text(p: &Pattern, mode: FmtMode) -> String {
+    let end = |p: &Option<Box<Pattern>>| p.as_ref().map(|p| pattern_text(p, mode)).unwrap_or_default();
+    match &p.kind {
+        PatternKind::Wildcard => "_".to_string(),
+        PatternKind::Int(n) => n.to_string(),
+        PatternKind::Byte(b) => byte_text(*b),
+        PatternKind::Bool(b) => b.to_string(),
+        PatternKind::Str(s) => quoted(s),
+        PatternKind::Range { from, to, inclusive } => format!("{}{}{}", end(from), if *inclusive { "..=" } else { ".." }, end(to)),
+        PatternKind::Name(n) => n.clone(),
+        PatternKind::Variant { enum_name, variant, of } => {
+            let path = enum_name.as_ref().map(|n| format!("{}::", n)).unwrap_or_default();
+            let of = of.as_ref().map(|p| format!("({})", pattern_text(p, mode))).unwrap_or_default();
+            format!("{}{}{}", path, variant, of)
+        }
+        PatternKind::Any(all) => {
+            let all: Vec<String> = all.iter().map(|p| pattern_text(p, mode)).collect();
+            all.join(if mode == FmtMode::Compact { "|" } else { " | " })
+        }
     }
 }
 
@@ -1231,8 +1292,9 @@ fn item_start(item: &Item) -> usize {
     attrs.iter().map(|a| a.span.start).chain([item_span(item).start]).min().unwrap_or(0)
 }
 
-fn stmt_span(st: &Stmt) -> Span {
+pub fn stmt_span(st: &Stmt) -> Span {
     match st {
+        Stmt::Const(c) => c.span,
         Stmt::Let { span, .. }
         | Stmt::GhostBlock { span, .. }
         | Stmt::Assign { span, .. }

@@ -35,7 +35,7 @@ pub enum Can {
     Json,
 }
 
-pub const BOUNDS: &str = "Ord, Eq, Num, Copy, Clone, Debug, Default";
+pub const BOUNDS: &str = "Ord, Eq, Sort, Hash, Num, Copy, Clone, Debug, Default";
 
 impl Can {
     /// What a bound of a type parameter in a program asks for. `None`: there is no such bound.
@@ -43,6 +43,8 @@ impl Can {
         Some(match bound {
             "Eq" | "PartialEq" => &[Can::Eq],
             "Ord" | "PartialOrd" => &[Can::Order],
+            "Sort" => &[Can::Sort],
+            "Hash" => &[Can::Hash],
             "Num" => &[Can::Num],
             "Copy" => &[Can::Copy],
             "Clone" => &[Can::Clone],
@@ -56,8 +58,6 @@ impl Can {
     /// The same for a row in `builtins.rs`, which can ask for more.
     pub fn of_row_bound(bound: &str) -> Option<&'static [Can]> {
         match bound {
-            "Sort" => Some(&[Can::Sort]),
-            "Hash" => Some(&[Can::Hash]),
             "Inspect" => Some(&[Can::Inspect]),
             "Places" => Some(&[Can::Places]),
             "Key" => Some(&[Can::Key]),
@@ -72,13 +72,15 @@ impl Can {
         Some(match self {
             Can::Eq => "Eq",
             Can::Order => "Ord",
+            Can::Sort | Can::Key => "Sort",
+            Can::Hash => "Hash",
             Can::Num => "Num",
             Can::Copy => "Copy",
             Can::Clone => "Clone",
             Can::Show => "Debug",
             Can::Default => "Default",
             Can::Item => "Copy",
-            Can::Sort | Can::Hash | Can::Inspect | Can::Places | Can::Key | Can::Json => return None,
+            Can::Inspect | Can::Places | Can::Json => return None,
         })
     }
 
@@ -87,6 +89,8 @@ impl Can {
         self == other
             || match self {
                 Can::Num => matches!(other, Can::Copy | Can::Clone | Can::Order | Can::Eq | Can::Show | Can::Item),
+                Can::Sort => matches!(other, Can::Order | Can::Eq | Can::Key),
+                Can::Hash => other == Can::Eq,
                 Can::Order => other == Can::Eq,
                 Can::Copy => matches!(other, Can::Clone | Can::Item),
                 _ => false,
@@ -128,7 +132,7 @@ impl Can {
             Can::Places => "use a `U32x4` or an `I32x4`: `U32x4::splat(i)` is the same index four times",
             Can::Key => "numbers, `bool`, `str` and lists of integers have one: take a field that is one of them",
             Can::Item => "write a loop: `for x in xs { .. }`",
-            Can::Json => "numbers, `bool`, `str`, `JsonVal`, `T?`, lists, `DetMap[str, T]` and structs of them have it",
+            Can::Json => "numbers, `bool`, `str`, `JsonVal`, `T?`, lists, `DetMap[str, T]`, structs and enums of them have it",
         }
     }
 }
@@ -143,10 +147,13 @@ pub enum Runtime {
 
 /// Whether a runtime type can do something. The test `runtime_types_can_do_what_the_table_says` asks rustc.
 pub fn of_runtime_type(name: &str, can: Can) -> Runtime {
-    const JOBS: &[&str] = &["Task", "SmpScopeHandle", "SmpCpuScope", "ViewMut", "ViewPair", "GpuGraph", "GpuGraphBuilder"];
+    const JOBS: &[&str] = &["Task", "SmpScopeHandle", "SmpCpuScope", "ViewMut", "ViewPair", "GpuGraph", "GpuGraphBuilder", "Window"];
     const WITH_DEFAULT: &[&str] = &["DetMap", "Sampler", "F16", "Bf16", "F8E4", "F8E5", "SoaVec"];
     let capability = builtins::CAPABILITIES.contains(&name);
     let is_vector = builtins::VECTORS.iter().any(|v| v.name == name);
+    if name == "Window" && can == Can::Show {
+        return Runtime::Yes;
+    }
     if JOBS.contains(&name) {
         return Runtime::No;
     }

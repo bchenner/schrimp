@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ use crate::num_ranges::{ArithOp, IntTy, Num, NumEnv, Range};
 use crate::prelude_parts::{answered, idents, prelude_for, without_dst};
 use crate::proof_witness::{GENERATED_USER_CODE_MARKER, SiteWitness, UnsafeSiteKind, avx2_call, avx2_fn, ffi_tag};
 use crate::runtime_prelude::{CORE_RUNTIME_PRELUDE, DEBUG_ALLOCATOR_PRELUDE};
+use crate::runtime_screen::screen_prelude;
 use crate::sources::Sources;
 use crate::span::Span;
 use crate::stack_vecs::small_vecs_to_arrays;
@@ -131,11 +132,13 @@ pub fn emit_rust(prog: &Program, kind: EmitKind, release: bool) -> String {
         structs_with_len_field: HashSet::new(),
         copy_types: HashSet::new(),
         str_consts: HashSet::new(),
+        str_table_consts: HashMap::new(),
         slice_consts: HashSet::new(),
         array_consts: HashSet::new(),
         struct_fields: HashMap::new(),
         facts: Rc::new(facts),
         full_types: Cell::new(false),
+        used_embeds: Rc::new(RefCell::new(BTreeSet::new())),
     };
     g.collect_sigs(prog);
     g.emit_program(prog);
@@ -221,6 +224,9 @@ fn expr_mentions_spec_only(e: &Expr) -> bool {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             expr_mentions_spec_only(l) || expr_mentions_spec_only(r)
         }
+        ExprKind::IndexOr { base, key, default } => {
+            expr_mentions_spec_only(base) || expr_mentions_spec_only(key) || expr_mentions_spec_only(default)
+        }
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Cast(x, _) | ExprKind::Try(x) => {
             expr_mentions_spec_only(x)
         }
@@ -290,9 +296,9 @@ fn is_copy_decl(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| a.name == "copy")
 }
 
-/// The names of the fields that a struct with `..rest` has itself.
+/// The JSON names of the fields that a struct with `..rest` has itself.
 fn known_names(s: &StructDecl) -> String {
-    let names: Vec<String> = s.fields.iter().map(|f| format!("{:?}", f.name)).collect();
+    let names: Vec<String> = s.fields.iter().map(|f| format!("{:?}", json_name(&f.attrs, &f.name))).collect();
     format!("[{}]", names.join(", "))
 }
 
@@ -388,6 +394,9 @@ fn call_of_main(sig: &FnSig) -> String {
         _ => format!("__smp_exit({})", call),
     };
     let seed = if caps.iter().any(|c| c == "Rng") { "__smp_seed_from_system(); " } else { "" };
+    if caps.iter().any(|c| c == "Screen") {
+        return format!("fn main() {{ {}__smp_beside_the_screen(|| {{ {} }}) }}", seed, run);
+    }
     format!("fn main() {{ {}{} }}", seed, run)
 }
 
@@ -437,6 +446,10 @@ fn is_array_type(t: &TypeExpr) -> bool {
     matches!(t, TypeExpr::Slice(_) | TypeExpr::Array(..)) || matches!(t, TypeExpr::Named(n, _) if n == "Vec")
 }
 
+fn variant_path(enum_name: &Option<String>, variant: &str) -> String {
+    enum_name.as_ref().map_or_else(|| variant.to_string(), |n| format!("{}::{}", n, variant))
+}
+
 fn makes_vec(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Call { callee, .. } => matches!(callee_name(callee), "vec_new" | "vec_filled" | "vec_with_cap"),
@@ -460,6 +473,7 @@ fn may_have_effects(e: &Expr) -> bool {
                     | ExprKind::Match { .. }
                     | ExprKind::Supervise { .. }
                     | ExprKind::Try(_)
+                    | ExprKind::IndexOr { .. }
             );
             !self.0
         }
@@ -540,6 +554,14 @@ struct Names {
     /// Names for a `&[T; N]` or `&mut [T; N]`: parameters and constants. Rust takes them for a `&[T]` as
     /// they are, and not a reference to them.
     array_refs: HashSet<String>,
+    /// Names whose Rust value is `&str` (string constants and borrowed loop items over string tables).
+    str_refs: HashSet<String>,
+    /// Names whose Rust value is a static-str slice/array (`&[&str]`, `&[&str; N]`, `&[&[&str]]`), with nesting depth.
+    str_tables: HashMap<String, usize>,
+    /// Subset of `str_tables` that are `const` items (so a `'static` `OnceLock` can reference them if needed).
+    const_str_tables: HashSet<String>,
+    /// Function-local `const` bindings in scope (compared in `match` patterns rather than bound with `ref`).
+    local_consts: HashSet<String>,
     vec_vars: HashMap<String, u8>,
     struct_len_vars: HashSet<String>,
 }
@@ -553,6 +575,10 @@ impl Names {
         self.slice_params.remove(name);
         self.arrays.remove(name);
         self.array_refs.remove(name);
+        self.str_refs.remove(name);
+        self.str_tables.remove(name);
+        self.const_str_tables.remove(name);
+        self.local_consts.remove(name);
         self.vec_vars.remove(name);
         self.struct_len_vars.remove(name);
     }
@@ -628,6 +654,7 @@ struct RustGen {
     copy_types: HashSet<String>,
     /// Constants of type `str`: `&str` in Rust, where every other `str` is a `String`.
     str_consts: HashSet<String>,
+    str_table_consts: HashMap<String, usize>,
     slice_consts: HashSet<String>,
     /// Constants of type `[T; N]`: `&[T; N]` in Rust.
     array_consts: HashSet<String>,
@@ -636,6 +663,8 @@ struct RustGen {
     facts: Rc<Facts>,
     /// Inside a comparison: `vec_new()` gets its type.
     full_types: Cell<bool>,
+    /// Indices into `files.embed_files` referenced during codegen (shared across sub-generators).
+    used_embeds: Rc<RefCell<BTreeSet<usize>>>,
 }
 
 impl RustGen {
@@ -671,14 +700,21 @@ impl RustGen {
                 Item::Enum(e) if is_copy_decl(&e.attrs) => {
                     self.copy_types.insert(e.name.clone());
                 }
-                Item::Const(c) if matches!(&c.ty, TypeExpr::Named(n, _) if n == "str") => {
-                    self.str_consts.insert(c.name.clone());
-                }
-                Item::Const(c) if matches!(&c.ty, TypeExpr::Slice(_)) => {
-                    self.slice_consts.insert(c.name.clone());
-                }
-                Item::Const(c) if matches!(&c.ty, TypeExpr::Array(..)) => {
-                    self.array_consts.insert(c.name.clone());
+                Item::Const(c) => {
+                    match const_str_layers(&c.ty) {
+                        Some(0) => {
+                            self.str_consts.insert(c.name.clone());
+                        }
+                        Some(d) => {
+                            self.str_table_consts.insert(c.name.clone(), d);
+                        }
+                        None => {}
+                    }
+                    if matches!(&c.ty, TypeExpr::Slice(_)) {
+                        self.slice_consts.insert(c.name.clone());
+                    } else if matches!(&c.ty, TypeExpr::Array(..)) {
+                        self.array_consts.insert(c.name.clone());
+                    }
                 }
                 _ => {}
             }
@@ -690,7 +726,15 @@ impl RustGen {
         Names {
             arrays: self.slice_consts.union(&self.array_consts).cloned().collect(),
             array_refs: self.array_consts.clone(),
-            copy_params: self.array_consts.clone(),
+            copy_params: self
+                .array_consts
+                .iter()
+                .filter(|n| !self.str_table_consts.contains_key(*n))
+                .cloned()
+                .collect(),
+            str_refs: self.str_consts.clone(),
+            str_tables: self.str_table_consts.clone(),
+            const_str_tables: self.str_table_consts.keys().cloned().collect(),
             ..Names::default()
         }
     }
@@ -793,7 +837,7 @@ impl RustGen {
         } else {
             "const fn __smp_dst_on() -> bool { false }\n"
         };
-        let prelude = answered(CORE_RUNTIME_PRELUDE, "__smp_in_test()", is_test);
+        let prelude = answered(&[CORE_RUNTIME_PRELUDE, &screen_prelude(&user)].concat(), "__smp_in_test()", is_test);
         let program = format!("const fn __smp_is_program() -> bool {{ {} }}\n", self.kind == EmitKind::NativeExe);
         let prelude = format!("{}{}{}", dst_on, program, if is_test { prelude } else { without_dst(&prelude) });
         let main = prog.items.iter().find_map(|i| if let Item::Fn(f) = i { (f.sig.name == "main").then_some(&f.sig) } else { None });
@@ -810,6 +854,7 @@ impl RustGen {
         self.line(GENERATED_USER_CODE_MARKER);
         self.line("pub mod smp_user {");
         self.line("    use super::*;");
+        self.emit_used_embeds();
         self.out.push_str(&user);
         self.line("}");
         if !ffi.is_empty() {
@@ -881,22 +926,26 @@ impl RustGen {
 
     fn emit_const(&mut self, c: &ConstDecl) {
         let vis = if c.is_pub { "pub " } else { "" };
-        let ty = rust_type(&c.ty, ParamMode::Move);
-        let ty = if self.str_consts.contains(&c.name) { "&str".to_string() } else { ty };
+        let ty = const_rust_type(&c.ty);
         self.plain_arith = true;
-        self.names = self.outer_names();
+        let outer = self.outer_names();
+        let saved = std::mem::replace(&mut self.names, outer);
         let val = self.const_value(&c.value, &c.ty);
         // A reference: a `const` array would be copied to the stack wherever it is used.
         let (ty, val) = match c.ty {
             TypeExpr::Array(..) => (format!("&{}", ty), format!("&{}", val)),
             _ => (ty, val),
         };
+        self.names = saved;
         self.plain_arith = false;
         self.line(&format!("{}const {}: {} = {};", vis, c.name, ty, val));
     }
 
     /// Constants own no memory: an array is a slice of the program's own data there, and a string is a `&str`.
     fn const_value(&mut self, e: &Expr, ty: &TypeExpr) -> String {
+        if let Some((name, _)) = self.embed_const(e.span) {
+            return name;
+        }
         match (&e.kind, ty) {
             (ExprKind::ArrayLit(xs), TypeExpr::Slice(t)) => {
                 let xs: Vec<String> = xs.iter().map(|x| self.const_value(x, t)).collect();
@@ -920,7 +969,8 @@ impl RustGen {
                 format!("{} {{ {} }}", name, fields.join(", "))
             }
             (ExprKind::Str(s), _) => format!("{:?}", s),
-            _ => self.expr_str(e),
+            (ExprKind::Ident(n), _) if self.names.str_refs.contains(n) || self.names.str_tables.contains_key(n) => n.clone(),
+            _ => self.plain_str(e),
         }
     }
 
@@ -1053,11 +1103,13 @@ impl RustGen {
         let (mut write, mut arms, mut lets, mut made) = (String::new(), String::new(), String::new(), String::new());
         for f in &s.fields {
             let name = &f.name;
-            let put = format!("__smp_json_field(__o, \"{name}\", &self.{name});");
+            let wire = json_name(&f.attrs, name);
+            let esc: String = wire.escape_debug().collect();
+            let put = format!("__smp_json_field(__o, {wire:?}, &self.{name});");
             write.push_str(&if is_option(f) { format!("if self.{name}.is_some() {{ {put} }} ") } else { format!("{put} ") });
             lets.push_str(&format!("let mut f_{name} = None; "));
-            arms.push_str(&format!("\"{name}\" => f_{name} = Some(SmpReadJson::__smp_read_json(__r)?), "));
-            let value = if is_option(f) { format!("f_{name}.unwrap_or(None)") } else { format!("__r.__smp_need(f_{name}, \"{name}\", __at)?") };
+            arms.push_str(&format!("{wire:?} => f_{name} = Some(SmpReadJson::__smp_read_json(__r)?), "));
+            let value = if is_option(f) { format!("f_{name}.unwrap_or(None)") } else { format!("__r.__smp_need(f_{name}, {esc:?}, __at)?") };
             made.push_str(&format!("{name}: {value}, "));
         }
         match &s.open_rest {
@@ -1112,7 +1164,70 @@ impl RustGen {
         });
         let body = if e.variants.is_empty() { "String::new()".to_string() } else { format!("match self {{ {} }}", arms.collect::<Vec<_>>().join(", ")) };
         self.inspect_impls.push_str(&format!("{} {{ fn smp_inspect(&self) -> String {{ {} }} }}\n", impl_for("SmpInspect", &e.name, &e.type_params), body));
+        if self.facts.has_json(&e.name) {
+            self.enum_json_impls(e);
+        }
         self.line("");
+    }
+
+    /// An enum as `"Unit"` for variants without a value and `{"Tag": value}` for variants with one.
+    fn enum_json_impls(&mut self, e: &EnumDecl) {
+        let plain = self.files.plain(&e.name);
+        let head_w = impl_for("SmpWriteJson", &e.name, &e.type_params);
+        let head_r = impl_for("SmpReadJson", &e.name, &e.type_params);
+        if e.variants.is_empty() {
+            self.json_writers.push_str(&format!("{head_w} {{ fn __smp_write_json(&self, _o: &mut String) {{ match *self {{}} }} }}\n"));
+            self.json_readers.push_str(&format!(
+                "{head_r} {{ fn __smp_read_json(__r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {{ Err(__r.__smp_wrong(\"`{plain}` has no variants\", __r.__smp_place())) }} }}\n"
+            ));
+            return;
+        }
+        let write_arms: Vec<String> = e
+            .variants
+            .iter()
+            .map(|v| {
+                let wire = json_name(&v.attrs, &v.name);
+                match &v.payload {
+                    None => format!("Self::{0} => __smp_json_text({wire:?}, __o)", v.name),
+                    Some(_) => format!("Self::{0}(x) => {{ __o.push('{{'); __smp_json_field(__o, {wire:?}, x); __o.push('}}'); }}", v.name),
+                }
+            })
+            .collect();
+        self.json_writers.push_str(&format!("{head_w} {{ fn __smp_write_json(&self, __o: &mut String) {{ match self {{ {} }} }} }}\n", write_arms.join(", ")));
+
+        let has_unit = e.variants.iter().any(|v| v.payload.is_none());
+        let has_payload = e.variants.iter().any(|v| v.payload.is_some());
+        let mut str_arms = String::new();
+        let mut obj_arms = String::new();
+        for v in &e.variants {
+            let name = &v.name;
+            let wire = json_name(&v.attrs, name);
+            let esc: String = wire.escape_debug().collect();
+            if v.payload.is_none() {
+                str_arms.push_str(&format!("{wire:?} => Ok(Self::{name}), "));
+                let msg = format!("variant `{esc}` of `{plain}` takes no value: write `\"{esc}\"`");
+                obj_arms.push_str(&format!("{wire:?} => Err(__r.__smp_wrong({msg:?}, __kat)), "));
+            } else {
+                let msg = format!("variant `{esc}` of `{plain}` needs a value in an object");
+                str_arms.push_str(&format!("{wire:?} => Err(__r.__smp_wrong({msg:?}, __at)), "));
+                obj_arms.push_str(&format!("{wire:?} => Ok(Self::{name}(SmpReadJson::__smp_read_json(__r).map_err(|e| e.__smp_in({esc:?}))?)), "));
+            }
+        }
+        let read_str = format!(
+            "{{ let __at = __r.__smp_place(); let __k = __r.__smp_text(\"a text\")?; match &*__k {{ {str_arms}_ => Err(__r.__smp_wrong(&format!(\"unknown variant `{{}}` of `{plain}`\", __k.escape_debug()), __at)) }} }}"
+        );
+        let read_obj = format!(
+            "__r.__smp_enum_object({plain:?}, |__r, __k, __kat| match __k {{ {obj_arms}_ => Err(__r.__smp_wrong(&format!(\"unknown variant `{{}}` of `{plain}`\", __k.escape_debug()), __kat)) }})"
+        );
+        let read_body = match (has_unit, has_payload) {
+            (true, false) => read_str,
+            (false, true) => read_obj,
+            (true, true) => format!("match __r.__smp_next() {{ Some(b'\"') => {read_str}, Some(b'{{') => {read_obj}, _ => Err(__r.__smp_expected(\"a text or an object\")) }}"),
+            (false, false) => unreachable!(),
+        };
+        self.json_readers.push_str(&format!(
+            "{head_r} {{ fn __smp_read_json(__r: &mut SmpJsonText<'_>) -> Result<Self, SmpJsonErr> {{ {read_body} }} }}\n"
+        ));
     }
 
     fn emit_fn(&mut self, f: &FnDecl) {
@@ -1205,7 +1320,8 @@ impl RustGen {
         let mut tests = Vec::new();
         for c in f.sig.contracts.iter().chain(&implied).filter(|c| c.kind == ContractKind::Req) {
             let cond = self.expr_str(&c.expr);
-            tests.push(format!("assert!({}, \"Schrimp precondition failed in {}\");", cond, self.files.plain(&f.sig.name)));
+            let loc = self.std_loc(c.span);
+            tests.push(format!("assert!({}, \"Schrimp precondition failed in {}{}\");", cond, self.files.plain(&f.sig.name), loc));
         }
         for t in &tests {
             self.line(t);
@@ -1271,10 +1387,12 @@ impl RustGen {
         }
         for c in ens_list {
             let cond = self.expr_str(&c.expr);
+            let loc = self.std_loc(c.span);
             self.line(&format!(
-                "assert!({}, \"Schrimp postcondition failed in {}\");",
+                "assert!({}, \"Schrimp postcondition failed in {}{}\");",
                 cond,
-                self.files.plain(&f.sig.name)
+                self.files.plain(&f.sig.name),
+                loc
             ));
         }
         if has_result && f.sig.ret != TypeExpr::Void {
@@ -1440,12 +1558,13 @@ impl RustGen {
         }
         // The memory of what a test gave its program belongs to no test.
         let world = if ["dst_fs(", "dst_io(", "dst_args(", "dst_input(", "dst_set_env(", "dst_exec(", "dst_program(", "dst_net(", "dst_reply(", "dst_no_reply("].iter().any(|f| self.out.contains(f)) { "__smp_reset_world(); " } else { "" };
+        let world = if self.out.contains("dst_screen(") { format!("{}__smp_reset_screen(); ", world) } else { world.to_string() };
         self.line("pub fn __smp_run_tests() {");
         self.indent += 1;
         // Pre-warm stdout, stderr, IO queue, supervise panic hook & macOS libunwind TLS before DebugAllocator baselines
         self.line("let _ = __smp_io_q();");
         // On macOS a lock takes memory when it is first used, and keeps it.
-        self.line(world);
+        self.line(&world);
         self.line("let _ = std::env::var(\"RUST_BACKTRACE\");");
         self.line("{ use std::io::Write; let _ = std::io::stdout().flush(); let _ = std::io::stderr().write_all(b\"\"); let _ = std::io::stderr().flush(); }");
         self.line("__smp_install_supervise_hook();");
@@ -1547,6 +1666,31 @@ impl RustGen {
 
     fn emit_stmt(&mut self, st: &Stmt) {
         match st {
+            Stmt::Const(c) => {
+                self.emit_const(c);
+                self.names.hide(&c.name);
+                self.names.local_consts.insert(c.name.clone());
+                match const_str_layers(&c.ty) {
+                    Some(0) => {
+                        self.names.str_refs.insert(c.name.clone());
+                    }
+                    Some(d) => {
+                        self.names.str_tables.insert(c.name.clone(), d);
+                        self.names.const_str_tables.insert(c.name.clone());
+                    }
+                    None => {}
+                }
+                if matches!(&c.ty, TypeExpr::Slice(_)) {
+                    self.names.arrays.insert(c.name.clone());
+                } else if matches!(&c.ty, TypeExpr::Array(..)) {
+                    self.names.arrays.insert(c.name.clone());
+                    self.names.array_refs.insert(c.name.clone());
+                    if const_str_layers(&c.ty).is_none() {
+                        self.names.copy_params.insert(c.name.clone());
+                    }
+                }
+                self.nums.bind_let(&c.name, false, Some(&c.ty), &c.value);
+            }
             Stmt::Let {
                 is_mut,
                 is_ghost,
@@ -1561,10 +1705,13 @@ impl RustGen {
                 let mut_kw = if *is_mut { "mut " } else { "" };
                 let rank = ty.as_ref().and_then(vec_rank_of_type).or_else(|| self.infer_vec_rank(value));
                 let has_len = self.expr_or_ty_has_len_field(ty.as_ref(), value);
-                let ty_str = ty
-                    .as_ref()
-                    .map(|t| format!(": {}", rust_type(t, ParamMode::Move)))
-                    .unwrap_or_default();
+                let is_let_else_ref = match &value.kind {
+                    ExprKind::Match { arms, .. } => matches!(
+                        &arms[..],
+                        [first, second] if second.form == ArmForm::LetElse && self.facts.is_ref_arm(&self.current_fn_name, first.span)
+                    ),
+                    _ => false,
+                };
                 let from = if let ExprKind::Ident(n) = &value.kind { n.as_str() } else { "" };
                 // `let mut a = xs;` of a `mut` slice takes it over; any other name for it only reads.
                 let takes_over = *is_mut && ty.is_none() && self.names.mut_params.contains(from) && self.names.slice_params.contains(from);
@@ -1574,8 +1721,22 @@ impl RustGen {
                     None => matches!(self.ty(value), Ty::Slice(_)) || self.facts.is_lent_vec(&self.current_fn_name, value.span),
                 };
                 let is_item = self.facts.is_lent_item(&self.current_fn_name, value.span);
+                let is_str_item = is_item && self.const_str_depth(value) == Some(0);
+                let str_table_depth = if !*is_mut && is_slice { self.const_str_depth(value).filter(|&d| d >= 1) } else { None };
+                let ty_str = if is_let_else_ref || is_str_item || str_table_depth.is_some() {
+                    String::new()
+                } else {
+                    ty.as_ref()
+                        .map(|t| format!(": {}", rust_type(t, ParamMode::Move)))
+                        .unwrap_or_default()
+                };
                 let val_str = if takes_over {
                     from.to_string()
+                } else if is_str_item {
+                    self.const_str_raw(value)
+                } else if str_table_depth.is_some() {
+                    let raw = self.const_str_raw(value);
+                    if matches!(self.ty(value), Ty::Array(..)) { format!("&{}[..]", raw) } else { raw }
                 } else if is_item {
                     format!("&{}", self.expr_str(value))
                 } else {
@@ -1592,7 +1753,13 @@ impl RustGen {
                     _ => false,
                 };
                 self.names.hide(name);
-                if same_ref || is_item {
+                if is_str_item {
+                    self.names.str_refs.insert(name.clone());
+                } else if let Some(d) = str_table_depth {
+                    self.names.str_tables.insert(name.clone(), d);
+                    self.names.slice_params.insert(name.clone());
+                    self.names.arrays.insert(name.clone());
+                } else if same_ref || is_item || is_let_else_ref {
                     self.names.refs.insert(name.clone());
                 }
                 if takes_over {
@@ -1601,7 +1768,7 @@ impl RustGen {
                 if is_slice {
                     self.names.slice_params.insert(name.clone());
                 }
-                if is_part || (is_item && matches!(self.ty(value), Ty::Vec(_) | Ty::Array(..))) || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
+                if is_part || ((is_item || is_let_else_ref) && matches!(self.ty(value), Ty::Vec(_) | Ty::Array(..))) || ty.as_ref().map_or_else(|| makes_vec(value), is_array_type) {
                     self.names.arrays.insert(name.clone());
                 }
                 if let Some(rank) = rank {
@@ -1617,14 +1784,20 @@ impl RustGen {
                 }
                 let joins = *op == AssignOp::Add && *self.ty(target) == Ty::Str;
                 let v = if joins { self.text(value) } else { self.expr_str(value) };
-                // Text that reads the list it is in writes the place twice.
-                let twice = joins && place_root(target).is_some_and(|r| mentions(value, r));
+                // Text that reads the place it changes makes an owned copy first so the borrow ends.
+                let owns_rhs = joins && place_root(target).is_some_and(|r| mentions(value, r));
                 let named = match &target.kind {
                     // The last index has a name of its own where it needs one.
-                    ExprKind::Index(list, _) if !joins => self.name_indexes(list, false),
-                    _ => self.name_indexes(target, twice),
+                    ExprKind::Index(list, _) if !joins && self.map_parts(list).is_none() => self.name_indexes(list, false),
+                    _ => self.name_indexes(target, false),
                 };
-                if joins && (twice || !named.lets.is_empty()) {
+                if owns_rhs {
+                    self.line(&format!("{{ let __value = ({}).to_string(); {}", v, named.lets));
+                    self.indent += 1;
+                    self.emit_assign(target, *op, value, *span, "&__value[..]".to_string());
+                    self.indent -= 1;
+                    self.line("}");
+                } else if joins && !named.lets.is_empty() {
                     // `match` keeps alive what `v` is a part of.
                     self.line(&format!("match {} {{ __value => {{ {}", v, named.lets));
                     self.indent += 1;
@@ -1797,16 +1970,45 @@ impl RustGen {
         }
         if op == AssignOp::Add && *self.ty(target) == Ty::Str {
             let t = self.target_str(target);
-            self.line(&match place_root(target).is_some_and(|r| mentions(value, r)) {
-                true => format!("{} = __smp_join({}, {});", t, self.text(target), v),
-                false => format!("{}.push_str({});", t, v),
-            });
+            self.line(&format!("{}.push_str({});", t, v));
             return;
+        }
+        // `m[k] = v`: insert or replace the entry in a map.
+        if op == AssignOp::Set {
+            if let ExprKind::Index(base, key) = &target.kind {
+                if let Some((_, key_ty, _)) = self.map_parts(base) {
+                    let b = self.place_str(base);
+                    let set = if self.named.borrow().contains_key(&(key.span.start, key.span.end)) {
+                        let tmp = self.named.borrow().get(&(key.span.start, key.span.end)).cloned().unwrap();
+                        if *key_ty == Ty::Str {
+                            format!("{}.__smp_set_str(&{}[..], __r);", b, tmp)
+                        } else if self.copies_here(key_ty) {
+                            format!("{}.insert({}, __r);", b, tmp)
+                        } else {
+                            format!("{}.__smp_set_ref(&{}, __r);", b, tmp)
+                        }
+                    } else if *key_ty == Ty::Str {
+                        if matches!(key.kind, ExprKind::Str(_) | ExprKind::Ident(_)) || self.part_of_text(key).is_some() {
+                            format!("{}.__smp_set_str({}, __r);", b, self.text(key))
+                        } else {
+                            format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
+                        }
+                    } else if self.copies_here(key_ty) {
+                        format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
+                    } else if matches!(key.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) {
+                        format!("{}.__smp_set_ref({}, __r);", b, self.borrowed(key))
+                    } else {
+                        format!("let __k = {}; {}.insert(__k, __r);", self.expr_str(key), b)
+                    };
+                    self.line(&format!("{{ let __r = {}; {} }}", v, set));
+                    return;
+                }
+            }
         }
         let checked = op.bin().and_then(|b| self.check_of(b, target, value, span));
         // Rust computes the right side of `xs[i] += ..` first for numbers, and after it borrowed `xs` for vectors.
         let value_first = op != AssignOp::Set
-            && matches!(self.ty(target), Ty::Named(..) | Ty::Param(_))
+            && (matches!(self.ty(target), Ty::Named(..) | Ty::Param(_)) || self.target_has_map(target))
             && (may_have_effects(value) || place_root(target).is_some_and(|r| mentions(value, r)));
         // Vector swizzle lvalue assignment desugaring (`v.xz = vec2(1.0, 2.0)`)
         if let ExprKind::Field(base, swiz) = &target.kind {
@@ -1823,19 +2025,21 @@ impl RustGen {
             }
         }
         if let ExprKind::Index(base, idx) = &target.kind {
-            if let Some(s) = field_path(base) {
-                let span_key = (target.span.start, target.span.end);
-                let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
-                if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
-                    let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                    let i = self.proved_index_str(idx);
-                    self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
-                    return;
-                } else if let Some(h) = self.hoisted.get(&span_key) {
-                    let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                    let i = self.expr_str(idx);
-                    self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
-                    return;
+            if self.map_parts(base).is_none() {
+                if let Some(s) = field_path(base) {
+                    let span_key = (target.span.start, target.span.end);
+                    let apart = value_first || mentions(idx, root_of(&s)) || !calls_nothing(idx) || !calls_nothing(value);
+                    if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
+                        let w = SiteWitness::mint_bounds(wid.clone(), true, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
+                        let i = self.proved_index_str(idx);
+                        self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
+                        return;
+                    } else if let Some(h) = self.hoisted.get(&span_key) {
+                        let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
+                        let i = self.expr_str(idx);
+                        self.line(&unchecked_store(&s, apart, &i, &w.inline_tag(), checked, op, &v));
+                        return;
+                    }
                 }
             }
         }
@@ -1846,7 +2050,7 @@ impl RustGen {
                 format!("{} = {}({}, {});", t, f, t, v)
             }
             Some(c) => match &target.kind {
-                ExprKind::Index(base, idx) => c.assign(
+                ExprKind::Index(base, idx) if self.map_parts(base).is_none() => c.assign(
                     &format!("let __i = {}; ", self.usize_str(idx)),
                     &format!("&mut {}[__i]", self.place_str(base)),
                     op,
@@ -1856,7 +2060,7 @@ impl RustGen {
             },
             None => match &target.kind {
                 // `v[v.len - 1] = x`: the index reads what the store borrows.
-                ExprKind::Index(base, idx) if place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
+                ExprKind::Index(base, idx) if self.map_parts(base).is_none() && place_root(base).is_some_and(|b| mentions(idx, b)) => format!(
                     "{{ let __r = {}; let __i = {}; {}[__i] {} __r; }}",
                     v, self.usize_str(idx), self.place_str(base), op.as_str()
                 ),
@@ -2412,11 +2616,161 @@ impl RustGen {
         }
     }
 
+    /// Whether `e` in Rust has `&str` leaves coming from a `const` string or string table.
+    /// Returns the number of slice/array layers around `&str` (0 for `&str`, 1 for `&[&str]`/`&[&str; N]`, ...).
+    fn const_str_depth(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Ident(n) => {
+                if self.names.str_refs.contains(n) {
+                    Some(0)
+                } else {
+                    self.names.str_tables.get(n).copied()
+                }
+            }
+            ExprKind::Index(base, _) => self.const_str_depth(base).and_then(|d| d.checked_sub(1)),
+            ExprKind::SliceIndex { base, args } if plain_range(args).is_some() => {
+                self.const_str_depth(base).filter(|&d| d >= 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Raw indexing expression, using proved/hoisted unchecked access where verified.
+    fn index_raw(&self, b: &str, base: &Expr, idx: &Expr, span: Span) -> String {
+        if field_path(base).is_some() {
+            let span_key = (span.start, span.end);
+            let read = |tag: String, i: String| {
+                if calls_nothing(idx) {
+                    format!("(*{} unsafe {{ {}.__smp_get_unchecked(({}) as usize) }})", tag, b, i)
+                } else {
+                    format!("(*{{ let __i = ({}) as usize; {} unsafe {{ {}.__smp_get_unchecked(__i) }} }})", i, tag, b)
+                }
+            };
+            if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
+                let w = SiteWitness::mint_bounds(wid.clone(), false, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
+                return read(w.inline_tag(), self.proved_index_str(idx));
+            } else if let Some(h) = self.hoisted.get(&span_key) {
+                let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
+                return read(w.inline_tag(), self.expr_str(idx));
+            }
+        }
+        format!("{}[{}]", b, self.usize_str(idx))
+    }
+
+    /// The expression in static `&str` / `&[&str]` space (no `.to_string()`).
+    fn const_str_raw(&self, e: &Expr) -> String {
+        match &e.kind {
+            ExprKind::Ident(n) => n.clone(),
+            ExprKind::Index(base, idx) => self.index_raw(&self.const_str_raw(base), base, idx, e.span),
+            ExprKind::SliceIndex { base, args } => {
+                if let Some((start, end, inclusive)) = plain_range(args) {
+                    format!(
+                        "{}.__smp_part({}, {}, {})",
+                        self.const_str_raw(base),
+                        self.slice_end(start),
+                        self.slice_end(end),
+                        inclusive
+                    )
+                } else {
+                    self.plain_str(e)
+                }
+            }
+            _ => self.plain_str(e),
+        }
+    }
+
+    /// `e` as a `&str` without allocating when it comes from a `const` string or string table.
+    fn const_str_ref(&self, e: &Expr) -> Option<String> {
+        (self.const_str_depth(e) == Some(0)).then(|| self.const_str_raw(e))
+    }
+
+    /// Converts a depth >= 1 static-str table expression to a `String`-backed slice (`&[String]` / `&[&[String]]`).
+    /// Uses a lazy `'static` `OnceLock` when rooted in a `const` so slice-returning calls compile cleanly.
+    fn const_str_owned_slice(&self, e: &Expr) -> String {
+        let Some(depth) = self.const_str_depth(e) else {
+            return self.expr_str(e);
+        };
+        if depth == 1 {
+            match &e.kind {
+                ExprKind::Ident(n) if self.names.const_str_tables.contains(n) => {
+                    return format!(
+                        "{{ static __SMP_OWN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(); __SMP_OWN.get_or_init(|| {n}.iter().map(|__s| (*__s).to_string()).collect()).as_slice() }}"
+                    );
+                }
+                ExprKind::SliceIndex { base, args } => {
+                    if let Some((start, end, inclusive)) = plain_range(args) {
+                        return format!(
+                            "({}).__smp_part({}, {}, {})",
+                            self.const_str_owned_slice(base),
+                            self.slice_end(start),
+                            self.slice_end(end),
+                            inclusive
+                        );
+                    }
+                }
+                ExprKind::Index(base, idx) => {
+                    if let ExprKind::Ident(n) = &base.kind && self.names.const_str_tables.contains(n) {
+                        let i = self.usize_str(idx);
+                        return format!(
+                            "{{ static __SMP_OWN: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new(); __SMP_OWN.get_or_init(|| {n}.iter().map(|__r| __r.iter().map(|__s| (*__s).to_string()).collect()).collect())[{i}].as_slice() }}"
+                        );
+                    }
+                }
+                _ => {}
+            }
+            return format!("&({}).iter().map(|__s| (*__s).to_string()).collect::<Vec<String>>()[..]", self.const_str_raw(e));
+        }
+        let inner_elem = match self.ty(e) {
+            Ty::Slice(t) | Ty::Array(t, _) => t.as_ref(),
+            _ => &Ty::Unknown,
+        };
+        match inner_elem {
+            Ty::Array(_, len) => {
+                if let ExprKind::Ident(n) = &e.kind && self.names.const_str_tables.contains(n) {
+                    format!(
+                        "{{ static __SMP_OWN: std::sync::OnceLock<Vec<[String; {len}]>> = std::sync::OnceLock::new(); __SMP_OWN.get_or_init(|| {n}.iter().map(|__r| __r.map(str::to_string)).collect()).as_slice() }}"
+                    )
+                } else {
+                    format!("&({}).iter().map(|__r| __r.map(str::to_string)).collect::<Vec<[String; {len}]>>()[..]", self.const_str_raw(e))
+                }
+            }
+            _ => {
+                if let ExprKind::Ident(n) = &e.kind && self.names.const_str_tables.contains(n) {
+                    format!(
+                        "&({{ static __SMP_OWN: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new(); __SMP_OWN.get_or_init(|| {n}.iter().map(|__r| __r.iter().map(|__s| (*__s).to_string()).collect()).collect()) }}).iter().map(|__r| __r.as_slice()).collect::<Vec<&[String]>>()[..]"
+                    )
+                } else {
+                    format!(
+                        "&({{ let __rows: Vec<Vec<String>> = ({}).iter().map(|__r| __r.iter().map(|__s| (*__s).to_string()).collect()).collect(); __rows }}).iter().map(|__r| __r.as_slice()).collect::<Vec<&[String]>>()[..]",
+                        self.const_str_raw(e)
+                    )
+                }
+            }
+        }
+    }
+
+    /// Converts a depth >= 1 static-str table expression to its normal Schrimp value type in Rust.
+    fn const_str_owned(&self, e: &Expr) -> String {
+        match self.ty(e) {
+            Ty::Array(inner, _) => match inner.as_ref() {
+                Ty::Str => format!("({}).map(str::to_string)", self.const_str_raw(e)),
+                Ty::Array(_, _) => format!("({}).map(|__r| __r.map(str::to_string))", self.const_str_raw(e)),
+                _ => self.const_str_owned_slice(e),
+            },
+            _ => self.const_str_owned_slice(e),
+        }
+    }
+
     /// Text as a `&str`: `"x"`, or a borrow of a `str` value.
     fn text(&self, e: &Expr) -> String {
+        if let Some((name, true)) = self.embed_const(e.span) {
+            return name;
+        }
+        if let Some(raw) = self.const_str_ref(e) {
+            return raw;
+        }
         match &e.kind {
             ExprKind::Str(s) => format!("{:?}", s),
-            ExprKind::Ident(n) if self.str_consts.contains(n) => n.clone(),
             ExprKind::Ident(n) => format!("&{}[..]", n),
             _ => self.part_of_text(e).unwrap_or_else(|| format!("&({})[..]", self.expr_str(e))),
         }
@@ -2439,7 +2793,7 @@ impl RustGen {
         if !matches!(method.as_str(), "trim" | "trim_start" | "trim_end" | "as_str") || !args.is_empty() || *self.ty(receiver) != Ty::Str {
             return None;
         }
-        let inner = self.part_of_text(receiver);
+        let inner = self.part_of_text(receiver).or_else(|| self.const_str_ref(receiver));
         if method == "as_str" {
             return Some(inner.unwrap_or_else(|| format!("(&{}[..])", self.receiver_str(receiver, false))));
         }
@@ -2473,10 +2827,17 @@ impl RustGen {
     }
 
     fn compared_str(&self, e: &Expr, equal: bool) -> String {
+        if equal {
+            if let Some((name, true)) = self.embed_const(e.span) {
+                return name;
+            }
+            if let Some(raw) = self.const_str_ref(e) {
+                return raw;
+            }
+        }
         match &e.kind {
             ExprKind::Str(s) if equal => format!("{:?}", s),
             ExprKind::Ident(n) if self.names.refs.contains(n) => format!("(*{})", n),
-            ExprKind::Ident(n) if equal && self.str_consts.contains(n) => n.clone(),
             _ => self.text_slice(e).filter(|_| equal).unwrap_or_else(|| self.expr_str(e)),
         }
     }
@@ -2484,6 +2845,9 @@ impl RustGen {
     fn expr_str(&self, expr: &Expr) -> String {
         if !self.facts.is_lent_vec(&self.current_fn_name, expr.span) {
             return self.plain_str(expr);
+        }
+        if self.const_str_depth(expr).is_some_and(|d| d >= 1) {
+            return self.const_str_owned_slice(expr);
         }
         match &expr.kind {
             // An array may be a reference already, and Rust does not make a slice of `&&[T; N]`.
@@ -2535,8 +2899,10 @@ impl RustGen {
                 } else if self.names.mut_params.contains(s) {
                     // A `mut` slice as a value: it stays usable afterwards.
                     format!("(&*{})", s)
-                } else if self.str_consts.contains(s) {
+                } else if self.names.str_refs.contains(s) {
                     format!("{}.to_string()", s)
+                } else if self.names.str_tables.contains_key(s) {
+                    self.const_str_owned(expr)
                 } else {
                     s.clone()
                 }
@@ -2560,7 +2926,21 @@ impl RustGen {
             ExprKind::Binary(BinOp::Add, l, r) if *self.ty(l) == Ty::Str => format!("__smp_join({}, {})", self.text(l), self.text(r)),
             ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), l, r) => {
                 let equal = matches!(op, BinOp::Eq | BinOp::Ne);
-                if !equal && [l, r].into_iter().any(|x| matches!(x.kind, ExprKind::SliceIndex { .. }) && *self.ty(x) == Ty::Str) {
+                if equal && (self.const_str_depth(l) == Some(1) || self.const_str_depth(r) == Some(1)) {
+                    let side = |x: &Expr| {
+                        if self.const_str_depth(x) == Some(1) {
+                            format!("&({})[..]", self.const_str_raw(x))
+                        } else {
+                            format!("&({})[..]", self.compared(x, true))
+                        }
+                    };
+                    return format!("({} {} {})", side(l), op.as_str(), side(r));
+                }
+                if !equal
+                    && [l, r]
+                        .into_iter()
+                        .any(|x| (matches!(x.kind, ExprKind::SliceIndex { .. }) && *self.ty(x) == Ty::Str) || self.const_str_depth(x) == Some(0))
+                {
                     return format!("({} {} {})", self.text(l), op.as_str(), self.text(r));
                 }
                 format!("({} {} {})", self.compared(l, equal), op.as_str(), self.compared(r, equal))
@@ -2589,13 +2969,22 @@ impl RustGen {
                 format!("(({}) as {})", x, to)
             }
             ExprKind::Call { callee, args } => {
+                if let Some((name, is_text)) = self.embed_const(expr.span) {
+                    return if is_text { format!("{}.to_string()", name) } else { name };
+                }
                 if let ExprKind::Ident(name) = &callee.kind {
                     // A function of the program goes before a built-in one with its name.
                     let built_in = if self.fn_params.contains_key(name) { "" } else { name.as_str() };
                     if built_in == "inspect" {
                         let val_str = args
                             .first()
-                            .map(|a| self.expr_str(&a.expr))
+                            .map(|a| {
+                                if self.const_str_depth(&a.expr).is_some() {
+                                    self.const_str_raw(&a.expr)
+                                } else {
+                                    self.expr_str(&a.expr)
+                                }
+                            })
                             .unwrap_or_else(|| "\"\"".to_string());
                         if let Some(a1) = args.get(1) {
                             let exp_str = match &a1.expr.kind {
@@ -2667,6 +3056,10 @@ impl RustGen {
                             .get(1)
                             .map(|a| self.expr_str(&a.expr))
                             .unwrap_or_else(|| "\"assert\"".to_string());
+                        let loc = self.std_loc(expr.span);
+                        if !loc.is_empty() {
+                            return format!("schrimp_assert({}, &format!(\"{{}}{}\", {}))", a0, loc, msg);
+                        }
                         return format!("schrimp_assert({}, &{})", a0, msg);
                     }
                     if built_in == "print" || built_in == "println" {
@@ -2674,10 +3067,20 @@ impl RustGen {
                             None if built_in == "print" => "()".to_string(),
                             None => "println!()".to_string(),
                             Some(x) if *self.ty(x) == Ty::Str => format!("{}!(\"{{}}\", {})", built_in, self.text(x)),
+                            Some(x) if self.const_str_depth(x).is_some() => format!("{}!(\"{{:?}}\", {})", built_in, self.const_str_raw(x)),
                             Some(x) => format!("{}!(\"{{:?}}\", {})", built_in, self.expr_str(x)),
                         };
                     }
                     if built_in == "copy" && args.len() == 1 {
+                        if let Some(d) = self.const_str_depth(&args[0].expr) {
+                            let raw = self.const_str_raw(&args[0].expr);
+                            return match (d, self.ty(&args[0].expr)) {
+                                (0, _) => format!("({}).to_string()", raw),
+                                (1, Ty::Array(..)) => format!("({}).map(str::to_string)", raw),
+                                (1, _) => format!("({}).iter().map(|__s| (*__s).to_string()).collect::<Vec<String>>()", raw),
+                                _ => format!("({}).to_owned()", self.const_str_owned(&args[0].expr)),
+                            };
+                        }
                         // A slice gives an owned `Vec`; everything else gives its own type.
                         return format!("({}).to_owned()", self.expr_str_raw_ident(&args[0].expr));
                     }
@@ -2730,7 +3133,7 @@ impl RustGen {
                             rendered_args.push(self.emit_call_arg(&out, None, None));
                             continue;
                         }
-                        let text = matches!(name.as_str(), "dst_input" | "dst_set_env" | "dst_no_reply") || idx == 0 && matches!(name.as_str(), "dst_program" | "dst_reply");
+                        let text = matches!(name.as_str(), "dst_input" | "dst_set_env" | "dst_no_reply" | "dst_key" | "dst_typed") || idx == 0 && matches!(name.as_str(), "dst_program" | "dst_reply");
                         if text && sig_params.is_none() {
                             rendered_args.push(self.text(&arg.expr));
                             continue;
@@ -2801,10 +3204,73 @@ impl RustGen {
                 }
                 let class = self.ty(receiver).class();
                 let self_use = builtins::self_use(class, method);
-                let part = self.part_of_text(receiver).filter(|_| self_use == SelfUse::Read && method != "clone");
+                if let Some(d) = self.const_str_depth(receiver) {
+                    let raw = self.const_str_raw(receiver);
+                    if d == 0 && method == "clone" {
+                        return format!("({}).to_string()", raw);
+                    }
+                    if d == 1 {
+                        match method.as_str() {
+                            "len" | "is_empty" | "is_sorted" | "to_json" => return format!("{}.{}()", raw, method),
+                            "iter" => return format!("{}.iter().copied()", raw),
+                            "first" | "last" => return format!("{}.{}().map(|__s| (*__s).to_string())", raw, method),
+                            "get" if args.len() == 1 => {
+                                return format!("{}.get({}).map(|__s| (*__s).to_string())", raw, self.expr_str(&args[0].expr));
+                            }
+                            "to_vec" => return format!("{}.iter().map(|__s| (*__s).to_string()).collect::<Vec<String>>()", raw),
+                            "clone" => {
+                                return if matches!(self.ty(receiver), Ty::Array(..)) {
+                                    format!("({}).map(str::to_string)", raw)
+                                } else {
+                                    format!("{}.iter().map(|__s| (*__s).to_string()).collect::<Vec<String>>()", raw)
+                                };
+                            }
+                            "contains" | "binary_search" if args.len() == 1 => {
+                                return format!("{}.{}(&{})", raw, method, self.text(&args[0].expr));
+                            }
+                            "join" if args.len() == 1 => {
+                                return format!("{}.join({})", raw, self.text(&args[0].expr));
+                            }
+                            "starts_with" | "ends_with" if args.len() == 1 => {
+                                let rhs = if self.const_str_depth(&args[0].expr) == Some(1) {
+                                    self.const_str_raw(&args[0].expr)
+                                } else {
+                                    self.expr_str(&args[0].expr)
+                                };
+                                return format!("__smp_{}(&({})[..], &({})[..])", method, raw, rhs);
+                            }
+                            "partition_point" if args.len() == 1 => {
+                                let pred = self.method_arg(class, method, 0, &args[0]);
+                                return format!("{}.partition_point({})", raw, pred);
+                            }
+                            _ => {}
+                        }
+                    } else if d >= 2 && matches!(method.as_str(), "len" | "is_empty" | "to_json") {
+                        return format!("{}.{}()", raw, method);
+                    }
+                }
+                if matches!(class, "Vec" | "[]")
+                    && matches!(method.as_str(), "starts_with" | "ends_with")
+                    && args.len() == 1
+                    && self.const_str_depth(&args[0].expr) == Some(1)
+                {
+                    let lhs = self.receiver_str(receiver, false);
+                    let rhs = self.const_str_raw(&args[0].expr);
+                    return format!("__smp_{}(&({})[..], &({})[..])", method, lhs, rhs);
+                }
+                let part = self
+                    .part_of_text(receiver)
+                    .or_else(|| self.const_str_ref(receiver))
+                    .filter(|_| self_use == SelfUse::Read && method != "clone");
                 let changes = self_use == SelfUse::Change;
                 let named = if changes { self.name_indexes(receiver, false) } else { Named::default() };
-                let r = part.unwrap_or_else(|| self.receiver_str(receiver, changes));
+                let r = part.unwrap_or_else(|| {
+                    if self.const_str_depth(receiver).is_some_and(|d| d >= 1) {
+                        self.const_str_owned_slice(receiver)
+                    } else {
+                        self.receiver_str(receiver, changes)
+                    }
+                });
                 self.unname(&named);
                 let mut a: Vec<String> = args.iter().enumerate().map(|(i, arg)| self.method_arg(class, method, i, arg)).collect();
                 let special = simd_lanes(method, args).is_some() || vector_store(method, args).is_some();
@@ -2814,10 +3280,18 @@ impl RustGen {
                 let mut first = String::new();
                 if !special && self.args_before_receiver(receiver, class, method, args) {
                     for (i, x) in a.iter_mut().enumerate().filter(|(i, _)| !matches!(args[*i].expr.kind, ExprKind::Closure { .. })) {
-                        // `t.push_str(t[1..3])` changes the text that its argument is a part of.
-                        let own = changes && self.part_of_text(&args[i].expr).is_some_and(|part| part == *x);
-                        first.push_str(&format!("let __a{} = {}{}; ", i, x, if own { ".to_string()" } else { "" }));
-                        *x = format!("{}__a{}", if own { "&" } else { "" }, i);
+                        // `t.push_str(t[1..3])` or `m[k].push_str(copy(m[other]))`: own the text before mutating.
+                        let own_text = changes
+                            && *self.ty(&args[i].expr) == Ty::Str
+                            && (self.part_of_text(&args[i].expr).is_some_and(|part| part == *x)
+                                || (x.starts_with('&') && !matches!(&args[i].expr.kind, ExprKind::Ident(_))));
+                        if own_text {
+                            first.push_str(&format!("let __a{} = ({}).to_string(); ", i, x));
+                            *x = format!("&__a{}[..]", i);
+                        } else {
+                            first.push_str(&format!("let __a{} = {}; ", i, x));
+                            *x = format!("__a{}", i);
+                        }
                     }
                 }
                 first.push_str(&named.lets);
@@ -2870,12 +3344,21 @@ impl RustGen {
                 if first.is_empty() { call } else { format!("{{ {}{} }}", first, call) }
             }
             ExprKind::Field(base, f) => {
+                if f == "len" {
+                    if let Some((name, _)) = self.embed_const(base.span) {
+                        return format!("{}.len()", name);
+                    }
+                }
                 let b = self.text_slice(base).unwrap_or_else(|| self.expr_str_raw_ident(base));
                 let has_field = |n: &str| matches!(n, "StridedView1" | "DevBuf") || self.structs_with_len_field.contains(n);
                 if f == "len" && matches!(self.ty(base), Ty::Named(n, _) if has_field(n)) {
                     format!("{}.len", b)
                 } else if f == "len" && !self.is_struct_with_len_field(base) {
-                    format!("{}.len()", b)
+                    if self.const_str_depth(base).is_some() {
+                        format!("{}.len()", self.const_str_raw(base))
+                    } else {
+                        format!("{}.len()", b)
+                    }
                 } else if self.infer_vec_rank(base).is_some() {
                     if let Some(lanes) = parse_swizzle_lanes(f) {
                         match lanes.len() {
@@ -2893,29 +3376,41 @@ impl RustGen {
                 }
             }
             ExprKind::Index(base, idx) => {
-                let b = self.expr_str_raw_ident(base);
-                if field_path(base).is_some() {
-                    let span_key = (expr.span.start, expr.span.end);
-                    let read = |tag: String, i: String| {
-                        if calls_nothing(idx) {
-                            format!("(*{} unsafe {{ {}.__smp_get_unchecked(({}) as usize) }})", tag, b, i)
-                        } else {
-                            format!("(*{{ let __i = ({}) as usize; {} unsafe {{ {}.__smp_get_unchecked(__i) }} }})", i, tag, b)
-                        }
+                if let Some(d) = self.const_str_depth(expr) {
+                    return if d == 0 {
+                        format!("({}).to_string()", self.const_str_raw(expr))
+                    } else {
+                        self.const_str_owned(expr)
                     };
-                    if let Some((wid, vc_sha, req_g)) = self.proved_witnesses.get(&span_key) {
-                        let w = SiteWitness::mint_bounds(wid.clone(), false, self.current_fn_name.clone(), span_key, vc_sha.clone(), *req_g);
-                        return read(w.inline_tag(), self.proved_index_str(idx));
-                    } else if let Some(h) = self.hoisted.get(&span_key) {
-                        let w = SiteWitness::mint_hoisted(self.current_fn_name.clone(), h, span_key);
-                        return read(w.inline_tag(), self.expr_str(idx));
-                    }
                 }
-                format!("{}[{}]", b, self.usize_str(idx))
+                if let Some((_, key_ty, _)) = self.map_parts(base) {
+                    let (is_str, k) = self.map_key_arg(idx, key_ty);
+                    let at = self.map_at_method(expr.span, false, is_str);
+                    return format!("(*{}.{}({}))", self.expr_str_raw_ident(base), at, k);
+                }
+                let b = self.expr_str_raw_ident(base);
+                self.index_raw(&b, base, idx, expr.span)
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                if let Some((_, key_ty, _)) = self.map_parts(base) {
+                    let (is_str, k) = self.map_key_arg(key, key_ty);
+                    let get = if is_str { "__smp_get_ref_str" } else { "__smp_get_ref" };
+                    return format!(
+                        "(*match {}.{}({}) {{ Some(__v) => __SmpRef::Borrowed(__v), None => __SmpRef::Owned({}) }})",
+                        self.expr_str_raw_ident(base),
+                        get,
+                        k,
+                        self.expr_str(default)
+                    );
+                }
+                self.expr_str(default)
             }
             ExprKind::SliceIndex { base, args } => {
                 if let Some(part) = self.text_slice(expr) {
                     return format!("{}.to_string()", part);
+                }
+                if self.const_str_depth(expr).is_some_and(|d| d >= 1) {
+                    return self.const_str_owned(expr);
                 }
                 let b = self.expr_str_raw_ident(base);
                 let opt_isize = |e: &Option<Box<Expr>>| self.slice_end(e.as_deref());
@@ -3032,7 +3527,7 @@ impl RustGen {
             ExprKind::Try(inner) => {
                 let x = self.expr_str(inner);
                 let is_told = match &inner.kind {
-                    ExprKind::Field(..) | ExprKind::Index(..) => true,
+                    ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. } => true,
                     ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Ident(f) if self.fn_type_params.get(f).is_some_and(|tps| tps.is_empty())),
                     _ => false,
                 };
@@ -3048,6 +3543,45 @@ impl RustGen {
         }
     }
 
+    fn map_parts(&self, base: &Expr) -> Option<(&str, &Ty, &Ty)> {
+        match self.ty(base) {
+            Ty::Named(n, args) if (n == "DetMap" || n == "FastDetMap") && args.len() == 2 => Some((n.as_str(), &args[0], &args[1])),
+            _ => None,
+        }
+    }
+
+    fn target_has_map(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Index(b, _) => self.map_parts(b).is_some() || self.target_has_map(b),
+            ExprKind::IndexOr { .. } => true,
+            ExprKind::Field(b, _) => self.target_has_map(b),
+            _ => false,
+        }
+    }
+
+    fn map_key_arg(&self, key: &Expr, key_ty: &Ty) -> (bool, String) {
+        if let Some(tmp) = self.named.borrow().get(&(key.span.start, key.span.end)).cloned() {
+            return if *key_ty == Ty::Str { (true, format!("&{}[..]", tmp)) } else { (false, format!("&{}", tmp)) };
+        }
+        if *key_ty == Ty::Str {
+            (true, self.text(key))
+        } else {
+            (false, self.borrowed(key))
+        }
+    }
+
+    fn map_at_method(&self, span: Span, is_mut: bool, is_str: bool) -> &'static str {
+        if is_str {
+            if is_mut { "__smp_at_mut_str" } else { "__smp_at_str" }
+        } else if self.facts.is_showable_key(&self.current_fn_name, span) {
+            if is_mut { "__smp_at_mut_show" } else { "__smp_at_show" }
+        } else if is_mut {
+            "__smp_at_mut"
+        } else {
+            "__smp_at"
+        }
+    }
+
     /// A place that is changed. An element is not read with `__smp_get_unchecked` there, which gives a `&`.
     fn place_str(&self, e: &Expr) -> String {
         match &e.kind {
@@ -3057,7 +3591,52 @@ impl RustGen {
                 Some([lane]) if self.infer_vec_rank(b).is_some() => format!("{}.{}", self.place_str(b), lane),
                 _ => format!("{}.{}", self.place_str(b), f),
             },
-            ExprKind::Index(b, i) => format!("{}[{}]", self.place_str(b), self.usize_str(i)),
+            ExprKind::Index(b, i) => {
+                if let Some((_, key_ty, _)) = self.map_parts(b) {
+                    let (is_str, k) = self.map_key_arg(i, key_ty);
+                    let at = self.map_at_method(e.span, true, is_str);
+                    return format!("(*{}.{}({}))", self.place_str(b), at, k);
+                }
+                format!("{}[{}]", self.place_str(b), self.usize_str(i))
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                if let Some((map_name, key_ty, _)) = self.map_parts(base) {
+                    let (is_str, k_bind, k_ref, k_own) = if let Some(tmp) = self.named.borrow().get(&(key.span.start, key.span.end)).cloned() {
+                        if *key_ty == Ty::Str {
+                            (true, format!("&{}[..]", tmp), "__k".to_string(), "__k.to_string()".to_string())
+                        } else if self.copies_here(key_ty) {
+                            (false, tmp, "&__k".to_string(), "__k".to_string())
+                        } else {
+                            (false, format!("&{}", tmp), "__k".to_string(), "__k.clone()".to_string())
+                        }
+                    } else if *key_ty == Ty::Str {
+                        if matches!(key.kind, ExprKind::Str(_) | ExprKind::Ident(_)) || self.part_of_text(key).is_some() {
+                            (true, self.text(key), "__k".to_string(), "__k.to_string()".to_string())
+                        } else {
+                            (true, self.expr_str(key), "&__k[..]".to_string(), "__k".to_string())
+                        }
+                    } else if self.copies_here(key_ty) {
+                        (false, self.expr_str(key), "&__k".to_string(), "__k".to_string())
+                    } else if matches!(key.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) {
+                        (false, self.borrowed(key), "__k".to_string(), "__k.clone()".to_string())
+                    } else {
+                        (false, self.expr_str(key), "&__k".to_string(), "__k".to_string())
+                    };
+                    let (contains, at_mut) = if is_str { ("__smp_contains_str", "__smp_at_mut_str") } else { ("__smp_contains_key", "__smp_at_mut") };
+                    let d = self.expr_str(default);
+                    if field_path(base).is_some() {
+                        let b = self.place_str(base);
+                        return format!(
+                            "(*{{ let __k = {k_bind}; if !{b}.{contains}({k_ref}) {{ let __d = {d}; {b}.__smp_insert_mut({k_own}, __d) }} else {{ {b}.{at_mut}({k_ref}) }} }})"
+                        );
+                    }
+                    let b = self.place_str(base);
+                    return format!(
+                        "(*{{ let __m = &mut ({b}); let __k = {k_bind}; if !__m.{contains}({k_ref}) {{ let __d = {d}; {map_name}::__smp_insert_mut(__m, {k_own}, __d) }} else {{ {map_name}::{at_mut}(__m, {k_ref}) }} }})"
+                    );
+                }
+                self.plain_str(e)
+            }
             _ => self.plain_str(e),
         }
     }
@@ -3066,23 +3645,30 @@ impl RustGen {
     /// those that read `r` (`all`: every index) get a name first, which `place_str` uses until `unname`.
     fn name_indexes(&self, place: &Expr, all: bool) -> Named {
         let Some(root) = place_root(place) else { return Named::default() };
-        let mut found = Vec::new();
+        let mut found: Vec<(&Expr, bool)> = Vec::new();
         let mut at = place;
         loop {
             at = match &at.kind {
                 ExprKind::Index(list, i) => {
                     if all || mentions(i, root) {
-                        found.push(&**i);
+                        found.push((&**i, self.map_parts(list).is_some()));
                     }
                     list
+                }
+                ExprKind::IndexOr { base, key, .. } => {
+                    if (all || mentions(key, root)) && field_path(base).is_none() {
+                        found.push((&**key, true));
+                    }
+                    base
                 }
                 ExprKind::Field(whole, _) | ExprKind::SliceIndex { base: whole, .. } => whole,
                 _ => break,
             };
         }
         let mut named = Named::default();
-        for (n, i) in found.into_iter().rev().enumerate() {
-            named.lets.push_str(&format!("let __k{} = {}; ", n, self.usize_str(i)));
+        for (n, (i, is_map_key)) in found.into_iter().rev().enumerate() {
+            let val = if is_map_key { self.expr_str(i) } else { self.usize_str(i) };
+            named.lets.push_str(&format!("let __k{} = {}; ", n, val));
             named.spans.push((i.span.start, i.span.end));
         }
         let names = named.spans.iter().enumerate().map(|(n, span)| (*span, format!("__k{}", n)));
@@ -3107,7 +3693,7 @@ impl RustGen {
                 let is_ref = self.names.refs.contains(n) || self.names.copy_params.contains(n) || self.names.mut_params.contains(n);
                 if is_ref && !self.names.slice_params.contains(n) { format!("(*{})", n) } else { n.clone() }
             }
-            ExprKind::Field(..) | ExprKind::Index(..) if changes => self.place_str(e),
+            ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. } if changes => self.place_str(e),
             _ => match self.part_mut(e).filter(|_| changes) {
                 Some(part) => format!("({})", part),
                 None => self.expr_str_raw_ident(e),
@@ -3181,7 +3767,7 @@ impl RustGen {
             self.expr_str(&arg.expr)
         } else if *ty == Ty::Str && matches!(class, "str" | "Option" | "Result") {
             self.text(&arg.expr)
-        } else if matches!(class, "Vec" | "[]") || !self.facts.copies(ty) {
+        } else if matches!(class, "Vec" | "[]") || !self.copies_here(ty) {
             self.borrowed(&arg.expr)
         } else {
             self.expr_str(&arg.expr)
@@ -3190,7 +3776,7 @@ impl RustGen {
 
     /// The key of a map lookup went in as `&k`.
     fn is_borrowed_key(&self, key: &CallArg, rendered: &str) -> bool {
-        !self.facts.copies(self.ty(&key.expr)) && (rendered.starts_with('&') || matches!(&key.expr.kind, ExprKind::Ident(_)))
+        !self.copies_here(self.ty(&key.expr)) && (rendered.starts_with('&') || matches!(&key.expr.kind, ExprKind::Ident(_)))
     }
 
     /// `v.push(v.pop().unwrap())` and `v.swap(0, v.len - 1)`: Rust may borrow `v` for the outer call before
@@ -3203,61 +3789,99 @@ impl RustGen {
 
     fn match_str(&self, scrutinee: &Expr, arms: &[MatchArm]) -> String {
         let is_text = *self.ty(scrutinee) == Ty::Str;
-        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..));
+        let is_place = matches!(scrutinee.kind, ExprKind::Ident(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. });
         // A borrowed value is matched itself, so that a number in it is a number and not a `&`.
         let value = self.compared(scrutinee, false);
         let (before, on) = if is_text && !is_place { (format!("let __on = {}; ", value), "__on".to_string()) } else { (String::new(), value) };
         let mut s = if is_text { format!("{}match &{}[..] {{ ", before, on) } else { format!("match {} {{ ", on) };
+        let mut all_seen = true;
         for a in arms {
             let borrows = self.facts.is_ref_arm(&self.current_fn_name, a.span);
-            let as_ref = if borrows { "ref " } else { "" };
-            let named = match &a.pattern {
-                Pattern::Ident(n) if n != "None" && !self.facts.is_const(n) => Some(n),
-                Pattern::EnumVariant { bind: Some(n), .. } => Some(n),
-                _ => None,
-            };
-            let mut body = match named {
-                Some(n) => {
-                    let mut g = self.sub_gen();
-                    g.nums.bind_unknown(n);
-                    g.names.hide(n);
-                    if borrows {
-                        g.names.refs.insert(n.clone());
-                    }
-                    if matches!(self.facts.binding(&self.current_fn_name, a.span), Ty::Slice(_)) {
-                        g.names.slice_params.insert(n.clone());
-                    }
-                    g.expr_str(&a.body)
+            let named = a.pattern.names().into_iter().find(|n| !self.facts.is_const(n) && !self.names.local_consts.contains(n.as_str()));
+            let with_name = |n: &String, borrows: bool| {
+                let mut g = self.sub_gen();
+                g.nums.bind_unknown(n);
+                g.names.hide(n);
+                if borrows {
+                    g.names.refs.insert(n.clone());
                 }
-                None => self.expr_str(&a.body),
-            };
-            let pat = match &a.pattern {
-                Pattern::Wildcard => "_".to_string(),
-                Pattern::Int(n) => n.to_string(),
-                Pattern::Byte(b) => b.to_string(),
-                Pattern::Bool(b) => b.to_string(),
-                Pattern::Str(st) => format!("{:?}", st),
-                Pattern::Ident(n) if is_text && named.is_some() => {
-                    body = format!("{{ let {} = {}{}; {} }}", n, if borrows { "&" } else { "" }, on, body);
-                    "_".to_string()
+                if matches!(self.facts.binding(&self.current_fn_name, a.span), Ty::Slice(_)) {
+                    g.names.slice_params.insert(n.clone());
                 }
-                Pattern::Ident(n) if named.is_some() => format!("{}{}", as_ref, n),
-                Pattern::Ident(n) => n.clone(),
-                Pattern::EnumVariant { enum_name, variant, bind } => {
-                    let base = match enum_name {
-                        Some(en) => format!("{}::{}", en, variant),
-                        None => variant.clone(),
-                    };
-                    match bind {
-                        Some(b) => format!("{}({}{})", base, as_ref, b),
-                        None => base,
-                    }
-                }
+                g
             };
-            s.push_str(&format!("{} => {}, ", pat, body));
+            let inner = named.map(|n| with_name(n, borrows));
+            let g = inner.as_ref().unwrap_or(self);
+            let mut body = g.expr_str(&a.body);
+            let mut cond = a.cond.as_ref().map(|c| g.expr_str(c));
+            let mut pat = self.pattern_str(&a.pattern, borrows);
+            if let (true, Some(n)) = (is_text, named) {
+                body = format!("{{ let {} = {}{}; {} }}", n, if borrows { "&" } else { "" }, on, body);
+                cond = a.cond.as_ref().map(|c| format!("{{ let {} = &{}; {} }}", n, on, with_name(n, true).expr_str(c)));
+                pat = "_".to_string();
+            }
+            if let Some((test, only_texts)) = self.text_inside(&a.pattern).filter(|_| !is_text) {
+                all_seen &= only_texts || cond.is_some();
+                pat = "ref __on".to_string();
+                cond = Some(cond.map_or(test.clone(), |c| format!("({}) && {}", test, c)));
+            }
+            let cond = cond.map(|c| format!(" if {}", c)).unwrap_or_default();
+            s.push_str(&format!("{}{} => {}, ", pat, cond, body));
+        }
+        if !all_seen {
+            s.push_str("_ => unreachable!(), ");
         }
         s.push('}');
         if before.is_empty() { s } else { format!("{{ {} }}", s) }
+    }
+
+    /// `borrows`: the new name in it is a reference.
+    fn pattern_str(&self, p: &Pattern, borrows: bool) -> String {
+        match &p.kind {
+            PatternKind::Wildcard => "_".to_string(),
+            PatternKind::Int(n) => n.to_string(),
+            PatternKind::Byte(b) => b.to_string(),
+            PatternKind::Bool(b) => b.to_string(),
+            PatternKind::Str(st) => format!("{:?}", st),
+            PatternKind::Range { .. } => {
+                let (from, to) = p.numbers().unwrap_or_default();
+                format!("{}..{}", from.map(|n| n.to_string()).unwrap_or_default(), to.map(|n| format!("={}", n)).unwrap_or_default())
+            }
+            PatternKind::Name(n) if borrows && n != "None" && !self.facts.is_const(n) && !self.names.local_consts.contains(n) => format!("ref {}", n),
+            PatternKind::Name(n) => n.clone(),
+            PatternKind::Variant { enum_name, variant, of } => {
+                let of = of.as_ref().map(|p| format!("({})", self.pattern_str(p, borrows))).unwrap_or_default();
+                variant_path(enum_name, variant) + &of
+            }
+            PatternKind::Any(all) => all.iter().map(|p| self.pattern_str(p, borrows)).collect::<Vec<_>>().join(" | "),
+        }
+    }
+
+    /// Rust has no pattern for the text in a `String`. So `Some("a") | None` becomes a test of `*__on`, and rustc does
+    /// not see what it covers. Such a pattern has no name in it. The second value: all its alternatives have a text.
+    fn text_inside(&self, p: &Pattern) -> Option<(String, bool)> {
+        let ways = p.alternatives();
+        let is_text = |p: &Pattern| match &p.kind {
+            PatternKind::Str(_) => true,
+            PatternKind::Name(n) => self.names.str_refs.contains(n),
+            _ => false,
+        };
+        let test = |way: &Pattern| {
+            let (mut end, mut open, mut close) = (way, String::new(), String::new());
+            while let PatternKind::Variant { enum_name, variant, of: Some(p) } = &end.kind {
+                open += &format!("{}(", variant_path(enum_name, variant));
+                close += ")";
+                end = p;
+            }
+            if is_text(end) {
+                (format!("matches!(*__on, {}ref __text{} if &__text[..] == {})", open, close, self.pattern_str(end, false)), true)
+            } else {
+                (format!("matches!(*__on, {})", self.pattern_str(way, false)), false)
+            }
+        };
+        let tests: Vec<(String, bool)> = ways.iter().map(test).collect();
+        let texts = tests.iter().filter(|(_, is_text)| *is_text).count();
+        (texts > 0).then(|| (tests.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" || "), texts == tests.len()))
     }
 
     /// Whether a value of this type copies by itself in the function at hand.
@@ -3265,6 +3889,8 @@ impl RustGen {
         match t {
             Ty::Param(n) => self.copy_type_params.contains(n),
             Ty::Array(t, _) | Ty::Option(t) => self.copies_here(t),
+            Ty::Result(t, e) => self.copies_here(t) && self.copies_here(e),
+            Ty::Named(_, args) => self.facts.copies(t) && args.iter().all(|a| self.copies_here(a)),
             t => self.facts.copies(t),
         }
     }
@@ -3490,11 +4116,41 @@ impl RustGen {
             structs_with_len_field: self.structs_with_len_field.clone(),
             copy_types: self.copy_types.clone(),
             str_consts: self.str_consts.clone(),
+            str_table_consts: self.str_table_consts.clone(),
             slice_consts: self.slice_consts.clone(),
             array_consts: self.array_consts.clone(),
             struct_fields: self.struct_fields.clone(),
             facts: Rc::clone(&self.facts),
             full_types: self.full_types.clone(),
+            used_embeds: Rc::clone(&self.used_embeds),
+        }
+    }
+
+    /// Returns `(const_name, is_text)` if `span` is a resolved `embed_bytes` / `embed_text` call,
+    /// marking it so its byte/string literal constant is emitted once in `smp_user`.
+    fn embed_const(&self, span: Span) -> Option<(String, bool)> {
+        let (idx, emb) = self.files.embed_at(span)?;
+        self.used_embeds.borrow_mut().insert(idx);
+        Some((format!("__SMP_EMBED_{}", idx), emb.is_text))
+    }
+
+    fn std_loc(&self, span: Span) -> String {
+        let (file, local) = self.files.local(span);
+        if file.is_std {
+            let (line, _) = crate::span::byte_to_line_col(&file.text, local.start);
+            format!(" ({}:{})", file.path, line)
+        } else {
+            String::new()
+        }
+    }
+
+    fn emit_used_embeds(&mut self) {
+        let indices: Vec<usize> = self.used_embeds.borrow().iter().copied().collect();
+        for idx in indices {
+            let Some(emb) = self.files.embed_files.get(idx) else { continue };
+            let ty = if emb.is_text { "&str" } else { "&[u8]" };
+            let lit = format_embed_literal(&emb.bytes, emb.is_text);
+            self.out.push_str(&format!("    const __SMP_EMBED_{}: {} = {};\n", idx, ty, lit));
         }
     }
 
@@ -3611,8 +4267,20 @@ impl RustGen {
                 named.before(lent)
             }
             ParamMode::Read => {
+                if self.const_str_depth(&arg.expr).is_some_and(|d| d >= 1) {
+                    if expect_slice {
+                        return self.const_str_owned_slice(&arg.expr);
+                    } else if expect_non_scalar_ref {
+                        return format!("&{}", self.const_str_owned(&arg.expr));
+                    } else {
+                        return self.const_str_owned(&arg.expr);
+                    }
+                }
                 if expect_slice {
-                    if is_already_slice_param || matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.array_refs.contains(n)) {
+                    if is_already_slice_param
+                        || matches!(&arg.expr.kind, ExprKind::Ident(n) if self.names.array_refs.contains(n))
+                        || self.embed_const(arg.expr.span).is_some_and(|(_, is_text)| !is_text)
+                    {
                         raw
                     } else {
                         format!("&{}", raw)
@@ -3644,6 +4312,8 @@ fn format_rust_type_params(tps: &[TypeParam]) -> String {
                     .map(|b| match b.as_str() {
                         "Ord" => "PartialOrd".to_string(),
                         "Eq" => "PartialEq".to_string(),
+                        "Sort" => "Ord".to_string(),
+                        "Hash" => "Eq + std::hash::Hash".to_string(),
                         "Num" => format!(
                             "Copy + PartialOrd + std::fmt::Debug + SmpNum + std::iter::Sum + std::iter::Product + std::str::FromStr + {}",
                             ["Add", "Sub", "Mul", "Div", "Rem"]
@@ -3659,6 +4329,25 @@ fn format_rust_type_params(tps: &[TypeParam]) -> String {
         })
         .collect();
     format!("<{}>", parts.join(", "))
+}
+
+/// How many slice/array layers wrap `str` (0 for `str`, 1 for `[]str`/`[str; N]`, 2 for `[][]str`, ...).
+fn const_str_layers(ty: &TypeExpr) -> Option<usize> {
+    match ty {
+        TypeExpr::Named(n, a) if n == "str" && a.is_empty() => Some(0),
+        TypeExpr::Slice(t) | TypeExpr::Array(t, _) => const_str_layers(t).map(|d| d + 1),
+        _ => None,
+    }
+}
+
+/// Rust type of a `const` item: `str` inside slices/arrays stays `&str` so the table costs nothing at run time.
+fn const_rust_type(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named(n, a) if n == "str" && a.is_empty() => "&str".to_string(),
+        TypeExpr::Slice(t) => format!("&[{}]", const_rust_type(t)),
+        TypeExpr::Array(t, n) => format!("[{}; {}]", const_rust_type(t), n.format()),
+        _ => rust_type(ty, ParamMode::Move),
+    }
 }
 
 fn rust_type(ty: &TypeExpr, mode: ParamMode) -> String {
@@ -3828,6 +4517,96 @@ pub fn parse_swizzle_lanes(name: &str) -> Option<Vec<char>> {
     )
 }
 
+/// Replaces any TCB001 lexical audit trigger substring inside a Rust string/byte-string literal line
+/// by escaping its last ASCII character with `\xHH` (valid in both `"..."` and `b"..."`).
+fn sanitize_tcb_tokens(line: &mut String) {
+    const REPLACEMENTS: [(&str, &str); 9] = [
+        ("unsafe", "unsaf\\x65"),
+        ("get_unchecked", "get_unchecke\\x64"),
+        ("from_raw_parts", "from_raw_part\\x73"),
+        ("transmute", "transmut\\x65"),
+        ("unreachable_unchecked", "unreachable_unchecke\\x64"),
+        ("__smp_", "__sm\\x70_"),
+        ("target_feature", "target_featur\\x65"),
+        ("CpuFeatureCall", "CpuFeatureCal\\x6c"),
+        ("@smp-", "@sm\\x70-"),
+    ];
+    for (pat, repl) in REPLACEMENTS {
+        if line.contains(pat) {
+            *line = line.replace(pat, repl);
+        }
+    }
+}
+
+/// Formats embedded file bytes as a standalone Rust `b"..."` byte string literal or `"..."` UTF-8 string literal.
+/// Wraps long payloads with `\\\n` continuations and escapes leading whitespace on continuation lines so the
+/// emitted Rust compiles fast and never triggers false-positive `TCB001` lexical hits.
+pub(crate) fn format_embed_literal(bytes: &[u8], is_text: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const LINE_LIMIT: usize = 112;
+    let push_hex = |dst: &mut String, b: u8| {
+        dst.push_str("\\x");
+        dst.push(HEX[(b >> 4) as usize] as char);
+        dst.push(HEX[(b & 0x0f) as usize] as char);
+    };
+    let mut line = String::with_capacity(LINE_LIMIT + 32);
+    if !is_text {
+        let mut out = String::with_capacity(bytes.len() * 2 + 16);
+        out.push_str("b\"");
+        for &b in bytes {
+            if line.len() >= LINE_LIMIT {
+                sanitize_tcb_tokens(&mut line);
+                out.push_str(&line);
+                out.push_str("\\\n");
+                line.clear();
+            }
+            match b {
+                b'\\' => line.push_str("\\\\"),
+                b'"' => line.push_str("\\\""),
+                b'\n' => line.push_str("\\n"),
+                b'\r' => line.push_str("\\r"),
+                b'\t' => line.push_str("\\t"),
+                b'\0' => line.push_str("\\0"),
+                b' ' if line.is_empty() => line.push_str("\\x20"),
+                0x20..=0x7e => line.push(b as char),
+                other => push_hex(&mut line, other),
+            }
+        }
+        sanitize_tcb_tokens(&mut line);
+        out.push_str(&line);
+        out.push('"');
+        out
+    } else {
+        let text = std::str::from_utf8(bytes).expect("embed_text validated UTF-8");
+        let mut out = String::with_capacity(text.len() + text.len() / 16 + 16);
+        out.push('"');
+        for ch in text.chars() {
+            if line.len() >= LINE_LIMIT {
+                sanitize_tcb_tokens(&mut line);
+                out.push_str(&line);
+                out.push_str("\\\n");
+                line.clear();
+            }
+            match ch {
+                '\\' => line.push_str("\\\\"),
+                '"' => line.push_str("\\\""),
+                '\n' => line.push_str("\\n"),
+                '\r' => line.push_str("\\r"),
+                '\t' => line.push_str("\\t"),
+                '\0' => line.push_str("\\0"),
+                c if line.is_empty() && c.is_whitespace() => line.push_str(&format!("\\u{{{:x}}}", c as u32)),
+                c if (c as u32) < 0x20 || c == '\x7f' => push_hex(&mut line, c as u8),
+                c if c.is_control() => line.push_str(&format!("\\u{{{:x}}}", c as u32)),
+                c => line.push(c),
+            }
+        }
+        sanitize_tcb_tokens(&mut line);
+        out.push_str(&line);
+        out.push('"');
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3901,5 +4680,167 @@ mod tests {
             let found = [".to_string()", ".to_owned()", ".clone()"].iter().map(|c| code.matches(c).count()).sum::<usize>();
             assert_eq!(found, copies, "{code}");
         }
+    }
+
+    #[test]
+    fn format_embed_literal_escapes_tcb_and_whitespace() {
+        use crate::proof_witness::audit_emitted_rust;
+        let hostile = b"unsafe { get_unchecked from_raw_parts transmute \\transmute unreachable_unchecked __smp_unchecked_ __smp_avx2_ target_feature( CpuFeatureCall @smp-witness }   \n\t\r\0\"'\\";
+        let mut all_bytes: Vec<u8> = (0u8..=255u8).collect();
+        all_bytes.extend_from_slice(hostile);
+        // Add long runs of spaces across line-break boundaries so leading-space escaping triggers.
+        all_bytes.extend(std::iter::repeat_n(b' ', 260));
+        let b_lit = format_embed_literal(&all_bytes, false);
+        assert!(b_lit.starts_with("b\"") && b_lit.ends_with('"'));
+        let wrapped_b = format!("{}\npub mod smp_user {{\n    const __SMP_EMBED_0: &[u8] = {};\n}}\n", GENERATED_USER_CODE_MARKER, b_lit);
+        let audit_b = audit_emitted_rust(&wrapped_b);
+        assert!(audit_b.ok, "byte literal tripped TCB001: {:?}", audit_b.untagged_violations);
+
+        let mut text = String::from_utf8(hostile.to_vec()).unwrap();
+        text.push_str(&" ".repeat(140));
+        text.push_str("héllo ✓\u{00a0}world");
+        let t_lit = format_embed_literal(text.as_bytes(), true);
+        assert!(t_lit.starts_with('"') && t_lit.ends_with('"'));
+        let wrapped_t = format!("{}\npub mod smp_user {{\n    const __SMP_EMBED_0: &str = {};\n}}\n", GENERATED_USER_CODE_MARKER, t_lit);
+        let audit_t = audit_emitted_rust(&wrapped_t);
+        assert!(audit_t.ok, "text literal tripped TCB001: {:?}", audit_t.untagged_violations);
+
+        assert_eq!(format_embed_literal(&[], false), "b\"\"");
+        assert_eq!(format_embed_literal(&[], true), "\"\"");
+    }
+
+    #[test]
+    fn map_entry_codegen_and_missing_key_names() {
+        let code = release_code(
+            "pub fn f(m: DetMap[str, Vec[u32]], k: str, n: DetMap[u32, u32]) usize {
+                let s: []u32 = m[k];
+                ret s.len + m[k].len + n[42] as usize;
+            }",
+        );
+        assert!(code.contains("__smp_at_str"), "{code}");
+        assert!(code.contains("__smp_at_show"), "{code}");
+        assert!(!code.contains(".clone()") && !code.contains(".to_owned()") && !code.contains(".to_string()"), "reading m[k] should not copy: {code}");
+
+        let code = release_code(
+            "pub fn g(mut m: DetMap[str, u32], k: str) {
+                m[k, default: 0] += 1;
+            }",
+        );
+        assert!(code.contains("__smp_contains_str") && code.contains("__smp_insert_mut") && code.contains("__smp_at_mut_str"), "{code}");
+    }
+
+    #[test]
+    fn let_else_borrows_in_place() {
+        let code = release_code(
+            "struct Boxed { name: str?, items: Vec[u32]? }
+            pub fn f(b: Boxed) usize {
+                let Some(s) = b.name else { ret 0; };
+                let Some(xs) = b.items else { ret s.len; };
+                ret s.len + xs.len;
+            }",
+        );
+        assert!(code.contains("Some(ref s)"), "{code}");
+        assert!(code.contains("Some(ref xs)"), "{code}");
+        assert!(!code.contains(": Vec<u32> = match"), "ref let-else must not annotate owned Vec: {code}");
+    }
+
+    #[test]
+    fn generic_map_keys_and_showable_bounds() {
+        let code = release_code(
+            "fn count[K: Sort + Clone](xs: []K) DetMap[K, u32] {
+                let mut m: DetMap[K, u32] = DetMap::new();
+                for x in xs { m[x, default: 0] += 1; }
+                ret m;
+            }
+            fn get_plain[K: Sort + Clone](m: DetMap[K, u32], k: K) u32 { ret m[k]; }
+            fn get_debug[K: Sort + Clone + Debug](m: DetMap[K, u32], k: K) u32 { ret m[k]; }
+            fn count_fast[K: Hash + Clone](xs: []K) FastDetMap[K, u32] {
+                let mut m: FastDetMap[K, u32] = FastDetMap::new();
+                for x in xs { m[x, default: 0] += 1; }
+                ret m;
+            }",
+        );
+        assert!(code.contains("<K: Ord + Clone>"), "{code}");
+        assert!(code.contains("<K: Eq + std::hash::Hash + Clone>"), "{code}");
+        assert!(code.contains("__smp_at(&k)"), "{code}");
+        assert!(code.contains("__smp_at_show(&k)"), "{code}");
+    }
+
+    #[test]
+    fn enum_json_impls_emitted() {
+        let code = release_code(
+            "enum Color { Red, Blue }
+            enum Shape[T] { Dot, Circle(f64), Box(T) }
+            pub fn f(c: Color, s: Shape[u32], text: str) Shape[u32]!str {
+                let _ = c.to_json() + s.to_json();
+                let _ = Color::from_json(text)?;
+                ret Shape::from_json(text);
+            }",
+        );
+        assert!(code.contains("impl SmpWriteJson for Color"), "{code}");
+        assert!(code.contains("impl SmpReadJson for Color"), "{code}");
+        assert!(code.contains("impl<T: SmpWriteJson> SmpWriteJson for Shape<T>"), "{code}");
+        assert!(code.contains("impl<T: SmpReadJson> SmpReadJson for Shape<T>"), "{code}");
+        assert!(code.contains("__smp_enum_object"), "{code}");
+    }
+
+    #[test]
+    fn json_field_and_variant_rename_codegen() {
+        let code = release_code(
+            "struct Headers {
+                @json(\"content-type\") content_type: str,
+                @json(\"type\") kind: str,
+                ..rest
+            }
+            enum Event { @json(\"page-view\") PageView, @json(\"click-id\") Click(u32) }
+            pub fn f(h: Headers, e: Event, s: str) Headers!str {
+                let _ = h.to_json() + e.to_json();
+                let _ = Event::from_json(s)?;
+                ret Headers::from_json(s);
+            }",
+        );
+        assert!(code.contains("\"content-type\" => f_content_type"), "{code}");
+        assert!(code.contains("\"type\" => f_kind"), "{code}");
+        assert!(code.contains("[\"content-type\", \"type\"]"), "known_names must use wire names: {code}");
+        assert!(code.contains("\"page-view\" => Ok(Self::PageView)"), "{code}");
+        assert!(code.contains("\"click-id\" => Ok(Self::Click"), "{code}");
+    }
+
+    #[test]
+    fn const_str_tables_are_zero_cost() {
+        let code = release_code(
+            "const UNITS: []str = [\"KB\", \"MB\", \"GB\", \"TB\"];
+            const PAIR: [str; 2] = [\"yes\", \"no\"];
+            const GRID: [][]str = [[\"a\"], [\"b\", \"c\"]];
+            pub fn f(i: usize, x: str) usize {
+                let mut total: usize = 0;
+                for u in UNITS { total += u.len; }
+                let has = UNITS.contains(x) || UNITS[i] == \"KB\" || PAIR[0] == x;
+                let s = UNITS[i] + PAIR[1] + GRID[1][0];
+                ret total + s.len + (if has { 1 } else { 0 });
+            }",
+        );
+        assert!(code.contains("const UNITS: &[&str] = &[\"KB\", \"MB\", \"GB\", \"TB\"];"), "{code}");
+        assert!(code.contains("const PAIR: &[&str; 2] = &[\"yes\", \"no\"];"), "{code}");
+        assert!(code.contains("const GRID: &[&[&str]] = &[&[\"a\"], &[\"b\", \"c\"]];"), "{code}");
+        assert!(!code.contains("OnceLock"), "reading/iterating/indexing should not materialize: {code}");
+        assert!(!code.contains(".to_string()") && !code.contains(".to_owned()") && !code.contains(".clone()"), "reading const str tables should not allocate: {code}");
+    }
+
+    #[test]
+    fn local_const_in_function_codegen() {
+        let code = release_code(
+            "pub fn readable(i: usize) usize {
+                const UNITS: []str = [\"KB\", \"MB\", \"GB\", \"TB\"];
+                const OFFSET: usize = 2;
+                let mut total: usize = OFFSET;
+                for u in UNITS { total += u.len; }
+                ret total + UNITS[i].len;
+            }",
+        );
+        assert!(code.contains("const UNITS: &[&str] = &[\"KB\", \"MB\", \"GB\", \"TB\"];"), "{code}");
+        assert!(code.contains("const OFFSET: usize = 2;"), "{code}");
+        assert!(!code.contains("OnceLock"), "{code}");
+        assert!(!code.contains(".to_string()") && !code.contains(".to_owned()"), "{code}");
     }
 }

@@ -128,9 +128,32 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-programs.mjs
 
+      - name: Real window with mouse, keys, clipboard and pixels
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb openbox xdotool wmctrl xclip imagemagick x11-utils > /dev/null
+            xvfb-run -a -s "-screen 0 1280x900x24" bash -c "openbox & sleep 2; node scripts/test-window.mjs"
+          else
+            node scripts/test-window.mjs
+          fi
+
+      - name: Keep failed window screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-${{ matrix.os }}
+          path: out/ci/window
+          if-no-files-found: ignore
+
       - name: Every library target used by its host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/test-targets.mjs
+
+      - name: Embedded files and compiler std modules (stdlib/std/*.smp + PNG/CRC/zlib)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test-embed-std.mjs
 
       # The oldest Rust that a rust-module promises to compile with.
       - name: Modules in a crate built by Rust 1.82
@@ -344,6 +367,7 @@ jobs:
             stdlib/verified/checked_math.smp \
             stdlib/verified/ring_buffer.smp \
             stdlib/verified/gpu_verified.smp \
+            tests/conformance/verify_patterns.smp \
             tests/targets/avx2.smp
           do
             stem=$(basename "$f" .smp)

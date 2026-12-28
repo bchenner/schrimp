@@ -32,6 +32,17 @@ pub struct Attr {
 pub struct AttrArg {
     pub key: Option<String>,
     pub value: String,
+    pub is_str: bool,
+}
+
+/// The JSON wire name of a struct field or enum variant: `@json("...")` if given, else its source name.
+pub fn json_name<'a>(attrs: &'a [Attr], fallback: &'a str) -> &'a str {
+    attrs
+        .iter()
+        .find(|a| a.name == "json")
+        .and_then(|a| a.args.first())
+        .filter(|arg| arg.key.is_none() && arg.is_str)
+        .map_or(fallback, |arg| arg.value.as_str())
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +134,7 @@ pub struct StructDecl {
 
 #[derive(Debug, Clone)]
 pub struct FieldDecl {
+    pub attrs: Vec<Attr>,
     pub name: String,
     pub ty: TypeExpr,
     pub span: Span,
@@ -140,6 +152,7 @@ pub struct EnumDecl {
 
 #[derive(Debug, Clone)]
 pub struct VariantDecl {
+    pub attrs: Vec<Attr>,
     pub name: String,
     pub payload: Option<TypeExpr>,
     pub span: Span,
@@ -362,6 +375,7 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    Const(ConstDecl),
     GhostBlock {
         body: Block,
         span: Span,
@@ -478,16 +492,17 @@ pub enum BinOp {
 }
 
 impl BinOp {
-    /// How tightly it binds, the tightest most. Equal ones go from left to right.
+    /// How tightly it binds, the tightest most. Equal ones go from left to right. As in Rust, Python and Go, `&`, `^` and
+    /// `|` go before comparisons, so `n & 1 == 0` asks for the last bit.
     pub fn binds(self) -> u8 {
         match self {
             BinOp::Or => 1,
             BinOp::And => 3,
-            BinOp::BitOr => 5,
-            BinOp::BitXor => 7,
-            BinOp::BitAnd => 9,
-            BinOp::Eq | BinOp::Ne => 11,
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 13,
+            BinOp::Eq | BinOp::Ne => 5,
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 7,
+            BinOp::BitOr => 9,
+            BinOp::BitXor => 11,
+            BinOp::BitAnd => 13,
             BinOp::Shl | BinOp::Shr => 15,
             BinOp::Add | BinOp::Sub => 17,
             BinOp::Mul | BinOp::Div | BinOp::Mod => 19,
@@ -575,6 +590,12 @@ pub enum ExprKind {
     },
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    /// `m[k, default: v]` on a `DetMap` or `FastDetMap`.
+    IndexOr {
+        base: Box<Expr>,
+        key: Box<Expr>,
+        default: Box<Expr>,
+    },
     SliceIndex {
         base: Box<Expr>,
         args: Vec<SliceArg>,
@@ -612,9 +633,22 @@ pub enum ExprKind {
 #[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    /// `if ..` behind the pattern
+    pub cond: Option<Expr>,
     pub body: Expr,
     pub span: Span,
     pub form: ArmForm,
+}
+
+impl MatchArm {
+    /// The condition and the body, in the order they run.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.cond.iter().chain([&self.body])
+    }
+
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.cond.iter_mut().chain([&mut self.body])
+    }
 }
 
 /// `if let`, `while let` and `let .. else` are a `match` with two arms. The second one, `_ => ..`, says which of
@@ -628,16 +662,79 @@ pub enum ArmForm {
 }
 
 #[derive(Debug, Clone)]
-pub enum Pattern {
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
     Wildcard,
     Int(i128),
     Byte(u8),
     Bool(bool),
     Str(String),
-    EnumVariant {
+    /// `1..=5`, `1..5`, `1..`, `..=5` or `..5`. An end is a number or a byte.
+    Range {
+        from: Option<Box<Pattern>>,
+        to: Option<Box<Pattern>>,
+        inclusive: bool,
+    },
+    /// `Some(p)`, `Shape::Dot`
+    Variant {
         enum_name: Option<String>,
         variant: String,
-        bind: Option<String>,
+        of: Option<Box<Pattern>>,
     },
-    Ident(String),
+    /// A new name, a constant, or `None`
+    Name(String),
+    /// `p | q`
+    Any(Vec<Pattern>),
+}
+
+impl Pattern {
+    /// This pattern and those in it.
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a Pattern)) {
+        f(self);
+        match &self.kind {
+            PatternKind::Variant { of: Some(p), .. } => p.walk(f),
+            PatternKind::Any(all) => all.iter().for_each(|p| p.walk(f)),
+            _ => {}
+        }
+    }
+
+    /// The names in it. A variant holds one value, so no way through a pattern has more than one name; the others
+    /// in the list are constants, or the same name in the next alternative.
+    pub fn names(&self) -> Vec<&String> {
+        let mut out = Vec::new();
+        self.walk(&mut |p| {
+            if let PatternKind::Name(n) = &p.kind && n != "None" {
+                out.push(n);
+            }
+        });
+        out
+    }
+
+    /// The same pattern as a list of those without `|`: `Some(1 | 2)` is `Some(1)` or `Some(2)`.
+    pub fn alternatives(&self) -> Vec<Pattern> {
+        match &self.kind {
+            PatternKind::Any(all) => all.iter().flat_map(|p| p.alternatives()).collect(),
+            PatternKind::Variant { enum_name, variant, of: Some(p) } => {
+                let with = |p| PatternKind::Variant { enum_name: enum_name.clone(), variant: variant.clone(), of: Some(Box::new(p)) };
+                p.alternatives().into_iter().map(|p| Pattern { kind: with(p), span: self.span }).collect()
+            }
+            _ => vec![self.clone()],
+        }
+    }
+
+    /// The first and the last number that a number, a byte or a range fits. `None` is no end.
+    pub fn numbers(&self) -> Option<(Option<i128>, Option<i128>)> {
+        let end = |p: &Option<Box<Pattern>>| p.as_ref().and_then(|p| p.numbers()?.0);
+        match &self.kind {
+            PatternKind::Int(n) => Some((Some(*n), Some(*n))),
+            PatternKind::Byte(b) => Some((Some(i128::from(*b)), Some(i128::from(*b)))),
+            PatternKind::Range { from, to, inclusive } => Some((end(from), end(to).map(|n| n - i128::from(!inclusive)))),
+            _ => None,
+        }
+    }
 }

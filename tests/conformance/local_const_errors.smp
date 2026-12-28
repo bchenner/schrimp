@@ -1,0 +1,41 @@
+mod local_const_errors;
+// Local constants follow the same rules as top-level constants.
+
+const TOP: u32 = 1;
+struct Named { name: str }
+
+fn runtime_fn(x: u32) u32 { ret x + 1; }
+fn set(mut xs: []u32) { xs[0] = 5; }
+
+pub fn owns_memory() u32 {
+  const V: Vec[u32] = [1, 2]; //! CMP006 cannot hold a `Vec[u32]`
+  const S: Named = Named { name: "x" }; //! CMP006 cannot hold a `str`
+  ret V.len as u32 + S.name.len as u32;
+}
+
+pub fn not_comptime(x: u32) u32 {
+  const A: u32 = x + 1; //! CMP001 unknown or runtime-only identifier `x`
+  const B: u32 = runtime_fn(1); //! CMP001 cannot call non-comptime function `runtime_fn`
+  ret A + B;
+}
+
+pub fn overflows() u8 {
+  const BIG: u8 = 200 + 100; //! CMP005 integer overflow
+  ret BIG;
+}
+
+pub fn cannot_mutate() u32 {
+  const T: []u32 = [1, 2];
+  T[0] = 7; //! OWN003 cannot change constant `T`
+  set(mut T); //! OWN003 cannot change constant `T`
+  ret T[0];
+}
+
+pub fn shadows_and_dups(p: u32) u32 {
+  const TOP: u32 = 2; //! NAM008 is the name of a constant
+  const p: u32 = 3; //! NAM008 same name as a local variable
+  const K: u32 = 4;
+  let K = 5; //! NAM008 is the name of a constant
+  const K: u32 = 6; //! NAM009 two constants named `K`
+  ret TOP + p + K;
+}

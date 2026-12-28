@@ -20,6 +20,7 @@
 - **Comments (stripped in wire mode):** `// line` and `/* block */`.
 - **Number literals:** `255`, `1_000`, `0xff`, `1.5`, `2e-3`. An integer literal holds any value up to `u64::MAX`; a larger one is `LEX004`. A float literal that is malformed or not finite is `LEX005`; write `f32::INFINITY`, `f32::NEG_INFINITY`, `f32::NAN`, `f32::MAX`, `f32::EPSILON` (also `f64::`).
 - **Byte literals:** `b'a'` is the `u8` 97, so a parser compares with `b'='` and not with a number: `text.as_bytes()[i] == b'='`. Between the quotes stands one ASCII character or one of `\n \r \t \0 \\ \' \" \xff` (two hex digits for any byte). It also stands in a `match`, a `const` and in `comptime`. Anything else between two `'` is `LEX006`: there is no type for one character, and a text is `"a"`.
+- **Order of the operators**, as in Rust: `!x` and `-x`, `as`, `* / %`, `+ -`, `<< >>`, `&`, `^`, `|`, then the comparisons, `&&`, `||`. So `n & 1 == 0` asks for the last bit of `n`.
 - **`if` is also a value:** `let k = if a { 1 } else if b { 2 } else { 3 };` needs a final `else`.
 - **Loops:** `for i in 0..n { .. }`, `0..=n`, and `for x in xs { .. }` for the elements of a slice, list or array: `xs`, `mesh.points`, `rows[i]`, `xs[2..]`, `[1, 2, 3]`, `squares(n)`. It means `for i in 0..xs.len { let x = xs[i]; .. }`: the length is read once, before the first round, and an element at the start of its round. A list behind an index or a call, like `rows[i]`, is found once and lent to the loop, so nothing changes `rows` in there (`OWN008`). Elements that do not copy when used, as in a `Vec[str]`, are only looked at: `x` is then like a parameter `x: str`, nothing is copied, the list is lent for the whole loop, and to keep an element write `copy(x)` (`OWN007`). `x` itself never changes: go over the indexes to change the list. `for i, x in xs { .. }` has the index too, a `usize` that begins at 0: it is the same loop with a name for the index, and as fast. `for x in move xs { .. }` takes the elements out of a `Vec`, from the first to the last. `x` is then a value of its own, that the loop may keep, and change with `for mut x in move xs`; `xs` is gone after the loop, and a `break` drops the rest. It is the way to elements that cannot be copied: `for job in move jobs { total += io.join(job); }`. The list is a variable, a field of one, or a value without a name; what is only lent has nothing to give away (`OWN007`). `for i, x in move xs` has the index too. `for k, v in m { .. }` goes over a `DetMap`, from the smallest key to the largest. Nothing is copied: a key or a value that does not copy when used is only looked at, and the map is lent for the whole loop, so nothing changes it in there (`OWN008`). A `FastDetMap` has no order and no loop. `@lanes` before a `for` loop adds up its floats in eight parts, see *Float Sums in Eight Parts*.
 - **Syntax errors:** `smp check` reports the first one of each function or other item (`SYN001`-`SYN004`) and nothing else until the file can be read. `return` and `continue` are reported each time, with the edit that `smp fix` applies.
@@ -36,10 +37,15 @@ Spec       := [ "sealed" ] "spec" Ident "{" { FnSig | GpuSig } "}" ;
 Params     := Param { "," Param } ;
 Param      := [ "cap" | "mut" | "move" | "out" ] Ident ":" Type ;
 Clause     := ( "req" | "ens" | "inv" ) [ Ident ":" ] Expr | "decreases" Expr { "," Expr } ;
-Struct     := "struct" Ident [ TypeParams ] "{" { Field } "}" [ "inv" Expr ] ;
+Struct     := "struct" Ident [ TypeParams ] "{" { { Attr } Field } "}" [ "inv" Expr ] ;
 LetStmt    := "let" [ "mut" ] Ident [ ":" Type ] "=" Expr ";" | "let" Pattern "=" Expr "else" Block ";" ;
+ConstStmt  := "const" Ident ":" Type "=" Expr ";" ;
 IfStmt     := "if" ( Expr | "let" Pattern "=" Expr ) Block [ "else" ( IfStmt | Block ) ] ;
 WhileLet   := "while" "let" Pattern "=" Expr Block ;
+Match      := "match" Expr "{" { Pattern [ "if" Expr ] "=>" ( Block | Expr | "break" | "cont" | "ret" [ Expr ] | Expr AssignOp Expr ) [ "," ] } "}" ;
+Pattern    := OnePattern { "|" OnePattern } ;
+OnePattern := "_" | Ident | [ "-" ] Literal | Path [ "(" Pattern ")" ] | RangeEnd ".." | [ RangeEnd ] ( ".." | "..=" ) RangeEnd ;
+RangeEnd   := [ "-" ] Integer | Byte ;
 WhileStmt  := "while" Expr { "inv" [ Ident ":" ] Expr | "decreases" Expr { "," Expr } } Block ;
 ForStmt    := [ "@lanes" ] "for" [ Ident "," ] [ "mut" ] Ident "in" [ "move" ] Expr [ ( ".." | "..=" ) Expr ] { "inv" [ Ident ":" ] Expr } Block ;
 TypeParams := "[" TypeParam { "," TypeParam } "]" ;
@@ -61,12 +67,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   - `enum E{Ok(u32),Err(str)}` (tagged union with niche optimization)
   - `[]T` (borrowed slice), `[T; N]` (array of a fixed length, a plain value; see *Arrays*), `Vec[T]` (owned flat buffer)
   - `Arena[T]` + `Id[T]` (typed handle for cyclic graphs/trees; $O(1)$ teardown, GPU-uploadable)
-  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`), and `T?!E` for both, a result with an optional in it (`ok(None)`); patterns in `match` are `Some(v)`, `None`, `Ok(v)`, `Err(e)`
-  - One pattern and one way for all else, short for a `match` with two arms:
-    - `if let Some(x) = o { .. } else { .. }`, also in a chain with `else if`. Without a value it needs no `else`.
-    - `while let Some(x) = todo.pop() { .. }` goes on as long as the pattern fits.
-    - `let Some(x) = o else { ret 0; };` keeps the name `x` for what follows. The `else` block has to leave: `ret`, `cont` or `break`.
-    - No other condition stands beside such a `let` (`SYN001`): write an `if` inside.
+  - `T?` (optional; `some(v)` / `None`), `T!E` (result; `ok(v)` / `err(e)`, propagated with `?`), and `T?!E` for both, a result with an optional in it (`ok(None)`); patterns are `Some(v)`, `None`, `Ok(v)`, `Err(e)`, see *Patterns*
 - **Parametric shapes & bounded indices (Tier 0 static checks):**
   - `Index[N]` (`N` is a constant or a parameter) is a `usize`. As a parameter of a function with `@verify` it is a contract: `i < N`. Verified callers prove it, all others are stopped at the entry. In a function without `@verify` it promises nothing, and `xs[i]` keeps its check.
 - **Rules enforcing `<50ms` incremental checks & local reasoning:**
@@ -74,6 +75,7 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   2. Type inference is **strictly local** (bidirectional inside function bodies only).
   3. Imports are **strictly explicit**—wildcard imports (`use foo::*`) are forbidden. A program is one file and what it imports:
      - `use shared::{sin3, Rng3};` takes `pub` items out of `shared.smp` in the same folder, `use lib::maths::{cube};` out of `lib/maths.smp` or `lib/maths/mod.smp`. The path starts at the folder of the file that has the `use`. Functions, constants, tables, structs, enums and `comptime fn`s can be imported.
+     - `use std::png::{png_from_rgb, png_size, PngSize};` imports a module compiled into the compiler itself (`stdlib/std/`), so it works from any folder without an install. `std::` always means the compiler's library; if a local `std/` folder or `std.smp` exists beside the file, it is ignored (`MOD003` warning on valid imports, `MOD002` error on unknown ones). Compiler `std` modules follow the same `Schrimp.toml` capability ceiling (`CAP003`) as any other module, and errors or traps inside them report `std/<module>.smp:<line>`. Ships `std::png` (`pub struct PngSize { width: u32, height: u32 }`, `pub fn png_from_rgb(pixels: []u32, width: usize) Vec[u8]` encoding `0xRRGGBB` pixels as 8-bit RGB PNG, and `pub fn png_size(data: []u8) PngSize?`).
      - An imported name is used alone: `sin3(x)`. `shared::sin3(x)`, `use shared;` and `use shared::sin3;` are `IMP004`, and the hint has the line to write.
      - Everything else in the other file stays there. Two files can each have a private `mix` or a `struct Pair`, and none sees the one of the other. A name that is not in a `use` is undefined (`NAM001`, `NAM002`, `NAM005`), and the hint names the file that has it. Two imported items with one name, or one with the name of an item of the file itself, are `NAM009`.
      - A file that is imported along two paths is there once. A circle of imports is `MOD001`, a file that does not exist `MOD002`, a name that does not exist or is not `pub` `IMP002` or `IMP003`.
@@ -82,8 +84,31 @@ Block      := "{" { Stmt } [ Expr ] "}" ;
   4. **Zero implicit numeric coercions**, zero `null`, zero `any`, zero inheritance.
   5. **No traits and no methods of your own:** `trait` and `impl` are `SYN003`. Write a `fn` that takes the value.
   6. **Typed pure `comptime`:** Generic parameters are trait-bounded; `comptime` code is pure/sandboxed (no I/O) and replaces all procedural macros.
-  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name; a function of the program may have the name of a built-in one, and then it is the one that is called) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, an iterator outside of a chain is `TYP015`, and a change of something that no variable holds is `TYP016`. Only certain errors are reported: types in proof code are not checked here.
-  8. **Bounds of a type parameter:** `Ord` gives `<`, `Eq` gives `==`, `Num` gives `+ - * / %` between two values of the type, and `Copy`, `Clone`, `Debug` and `Default` are as in Rust. Without a bound such an operator on a `T` is `TYP002`. A type that cannot do what a call, a map key, `sort` or `println` asks of it is `TYP013`: a float is no map key and `sort` does not take floats (a `Vec[f64]` has `sort_f64`), and structs and enums have no order.
+  7. **Names and types are checked in the `.smp` file** by `smp check`, `build`, `test` and `verify`: `NAM001–006` (undefined variable, function, method, field, type, enum variant), `NAM007` (a name that is a word of Rust, such as `box`, `ref` or `type`), `NAM008` (a local with the name of a constant), `NAM009` (two functions, constants, types, fields, variants, parameters or tests with one name; a function of the program may have the name of a built-in one, and then it is the one that is called), `NAM010` (a name that not every alternative of a pattern has) and `TYP001–009` (type mismatch, bad operand, argument count, condition that is not a `bool`, missing return value, literal that does not fit, missing struct field, a `match` that does not cover every value, a type that nothing in the function tells). A type that would contain itself is `TYP011` (put it in a `Vec`), and a type parameter that no field uses is `TYP012`. A `break` or `cont` that no loop is around is `TYP014`, an iterator outside of a chain is `TYP015`, and a change of something that no variable holds is `TYP016`. An arm that can never run is `TYP018`. Only certain errors are reported: types in proof code are not checked here.
+  8. **Bounds of a type parameter:** `Ord` gives `<`, `Eq` gives `==`, `Sort` gives a total order (for `DetMap` keys, `sort()`, `binary_search()` and `min`/`max`), `Hash` gives hashing (for `FastDetMap` keys), `Num` gives `+ - * / %` between two values of the type, and `Copy`, `Clone`, `Debug` and `Default` are as in Rust. Without a bound such an operator on a `T` is `TYP002`. A type that cannot do what a call, a map key, `sort` or `println` asks of it is `TYP013`: a float is no map key and `sort` does not take floats (a `Vec[f64]` has `sort_f64`), and structs and enums have no order; generic map functions write `[K: Sort + Clone]` for `DetMap` or `[K: Hash + Clone]` for `FastDetMap`.
+
+### Patterns
+
+`match x { pattern => value, .. }` takes the first arm whose pattern fits. A pattern is
+
+- `_`, which fits every value; a name, which fits every value and holds it; a number, a byte, `true`, `false`, a text or a constant of one of these;
+- a variant, `Shape::Dot`, `None`, or with a pattern for its value: `Some(v)`, `Some(0)`, `Err("gone")`, `Some(Ok(v))`, `Some(Shape::Circle(r))`;
+- **a range** of integers or bytes: `0..=9`, `b'a'..=b'z'`, `10..`, `..=-1`, and `0..10` without the 10, as in a `for`. Its ends are written out: for a constant use a condition. With `=>` behind it, `10..` needs a space: `10.. => x`;
+- **alternatives:** `1 | 2 | 3`, `"a" | "b"`, `Some(1..=9 | 20)`. All of them have the same name with the same type in it, or none has one: `Circle(r) | Square(r)`. A name that is missing in one is `NAM010`.
+
+**A condition at an arm** decides too: `Some(n) if n > 3 => ..`. It may use the name of the pattern. It only looks: it changes, moves and lends as `mut` nothing that is outside of it (`OWN003`, `OWN007`). The conditions run from the top to the bottom, up to the arm that is taken.
+
+- **An arm may be one statement** without braces, where no value is needed: `None => break,`, `Err(e) => ret err(e),`, `Some(n) => sum += n,`. As in a block, an arm that leaves goes with every type: `let n = match o { Some(n) => n, None => ret 0 };`.
+- **Every value has an arm** (`TYP008`). The error names values without one: ``this `match` has no arm for `Some(Err(_))` ``. Ranges can cover a whole type, so `0 => a, 1.. => b` is enough for a `u32`; for a `usize` or `isize` the last range has to be open, as its largest value is not the same on every target. An arm with a condition counts for nothing here, because the condition can be false. Text and floats need a `_` or a name.
+- **Every arm has a value** (`TYP018`). An arm or an alternative that can never run, because those before it take all of its values, is an error, and so is an empty range such as `9..=0`. It is most often a name that was meant to be a variant: `Dot => ..` takes everything, `Shape::Dot => ..` one value.
+- A name in a pattern looks at the value or takes it, as anywhere else: what does not copy when used is only lent, until the arm moves it out of a variable that owns it.
+- One pattern and one way for all else are short for a `match` with two arms:
+  - `if let Some(x) = o { .. } else { .. }`, also in a chain with `else if`. Without a value it needs no `else`.
+  - `while let Some(x) = todo.pop() { .. }` goes on as long as the pattern fits.
+  - `let Some(x) = o else { ret 0; };` keeps the name `x` for what follows. The `else` block has to leave: `ret`, `cont` or `break`. Like `if let`, `x` borrows in place when it is only read afterwards (no `copy(..)` needed on a borrowed struct field), and moves out of an owned place when consumed.
+  - No other condition stands beside such a `let` (`SYN001`): write an `if` inside, or a `match` with a condition. A pattern that fits everything has no other way, and is `TYP018`.
+- There are no patterns for structs, lists and arrays, and no `x @ 1..=5`: give the value a name and look at it in a condition, `x if x >= 1 && x <= 5`, or in the arm.
+- In a function with `@verify`, an arm knows what its pattern and its condition say, and that no arm before it took the value.
 
 ### Arrays
 
@@ -99,11 +124,12 @@ A `Vec` of numbers that keeps its length needs no allocation either. The compile
 
 ### Constants, Tables and `comptime`
 
-- `const N: usize = 16;`, `const NAME: str = "x";`, and tables as slices: `const PRIMES: []u32 = [2, 3, 5];`, also of slices and of structs. A table is part of the program: using it costs no allocation. Constants may use each other in any order. They own no memory (`CMP006`: no `Vec`, and `str` only as the whole constant), and nothing changes them (`OWN003`).
+- `const N: usize = 16;`, `const NAME: str = "x";`, and tables as slices or arrays: `const PRIMES: []u32 = [2, 3, 5];`, `const NAMES: []str = ["a", "b"];`, `[str; N]`, `[][]str`, also of slices and of structs without owned fields. A table is part of the program: using it costs no allocation (for `[]str`, indexing, slicing, loops, comparisons, `contains`, `binary_search`, `starts_with`, `ends_with`, `join`, `iter` and `to_json` stay on static `&str` data; passing it to a function taking `[]str` materializes once on demand). `const` may stand at module level or inside a function or block, with the same rules in both places (no `pub` inside a function, `SYN004`). Module constants may use each other in any order; local constants are in lexical scope from their declaration onward. Constants own no memory (`CMP006`: no `Vec`, maps, or structs with `str` fields), and nothing changes them (`OWN003`).
 - `comptime { ... }` and `const` values run in the compiler, and can call `comptime fn`s: `const CRC: []u32 = crc_table();`. They use numbers, bools, strings, structs, arrays and `Vec`s (`vec_new`, `vec_filled`, `push`, `len`, `swap`, `reverse`, `clear`), `if`, `match`, loops, shifts, `wrapping_add/sub/mul`, and `min max clamp abs sqrt floor ceil round trunc fract`. Without I/O, and without functions whose result differs between platforms, such as `sin`, `pow` and `exp` (`CMP001`).
 - The value is the one the same code gives at run time: integers overflow at the end of their type (`CMP005`, where run time would trap), `f32` rounds like `f32`. `usize` counts as 64 bits.
 - A run may take 100,000 steps (`CMP002`). `@comptime_fuel(N)` on the function around it, or on a `comptime fn` it calls, allows more, up to 10,000,000.
 - A `comptime fn` can be called at run time as well, unless it returns a slice of its own (`OWN006`).
+- **Embedded files:** `embed_bytes("fonts/ui.ttf")` builds a file into the program as a read-only `[]u8` (no copy at run time), and `embed_text("help.txt")` as a UTF-8 `str`. Both work as the value of a top-level `const` (`const FONT: []u8 = embed_bytes("ui.ttf");`, `const HELP: str = embed_text("help.txt");`) and inside expressions across native programs, `smp test`, `rust-module`, `wasm`, and JS loaders, emitting standalone byte/string literals in the generated Rust. `len`, indexing, slicing, `for`, and read-only `[]u8` calls work; changing them is an error (`OWN003` / `TYP016`). The path must be a written string literal using `/` relative to the `.smp` file that contains the call, and may only reach files in that folder or below it: non-literal, empty, NUL, or backslash paths are `EMB001`, absolute paths (including Windows drive letters) `EMB002`, `..` segments `EMB003`, symlinks or junctions leading outside the folder `EMB004`, missing files or folders `EMB005`, and non-UTF-8 files passed to `embed_text` `EMB006`. Embedded files are tracked by SHA-256 in `Schrimp.lock` (`LOCK001`–`002`), the CAS build cache, Read-Trace Proof Cache v2, `.smp.cert.json` bundles, `rust-module` headers, and `smp dev --hot`, without dumping raw file contents into diagnostics, JSON output, or proof files.
 
 ### Methods
 
@@ -111,7 +137,8 @@ Lists of values, text, numbers, options and results have the methods in this lis
 
 - **Reading the list:** names with one signature stand together. `Self` is the type of the value and `T` that of an element, a lane or a content. `[T: Sort]` says what the type must be able to do, and a call without it is `TYP013`: `Sort` is an order of all values (not floats, structs or enums), `Key` is `Sort` or a float, `Hash` is a key of a `FastDetMap`, `Item` is a type that copies when used, or `str`, and `Places` is `U32x4` or `I32x4`. `Unsigned` is the unsigned type of the same size, `Bytes` is `[u8; N]` with the size of the number, `M` is the mask of a vector type. A `SoaVec[T]` has a list for each field of `T`, so `T` is a struct marked `@soa`, without type parameters (`TYP013`).
 - **Closures:** `Fn[A, B, R]` is a closure `|a, b| ..` that gets an `A` and a `B` and gives an `R`. It is written in the call. The name of a function does not fit there: `xs.iter().map(|x| double(x))`. A closure can have a name, `let f = |x| x + k;`, and each has a type of its own: the name cannot get another one later, and `if` and `match` cannot choose between two (`TYP001`). Choose inside: `|x| if c { .. } else { .. }`.
-- **What can change** is a variable or a part of one: `x`, `p.xs[i].y`, `v.x`, and several lanes of a `Vec2`, `Vec3` or `Vec4` that are set together, `v.xz = w` or `v.xz += w`, each lane once. The place is looked up once, also when an index in it calls a function. All else is `TYP016`: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys` (write `xs[a..b].copy_from_slice(ys)`, and for a text `s = s[..a] + new + s[b..];`), `xs[a..b][i] = x` (write `xs[a + i]`), and `f(mut v.xy)`, which would change a copy.
+- **What can change** is a variable or a part of one: `x`, `p.xs[i].y`, `m[k]`, `m[k, default: v]`, `v.x`, and several lanes of a `Vec2`, `Vec3` or `Vec4` that are set together, `v.xz = w` or `v.xz += w`, each lane once. The place is looked up once, also when an index in it calls a function. All else is `TYP016`: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys` (write `xs[a..b].copy_from_slice(ys)`, and for a text `s = s[..a] + new + s[b..];`), `xs[a..b][i] = x` (write `xs[a + i]`), and `f(mut v.xy)`, which would change a copy.
+- **Map indexing (`DetMap` and `FastDetMap`):** `m[k]` reads or mutates the entry in place without copying (`m[k] += 1`, `m[k].list.push(x)`, `let s: []u32 = m[k];`); `m[k] = v` inserts or overwrites `k`. Reading or mutating a missing `m[k]` stops the program with a message naming the key when its type has `Debug`. `m[k, default: v]` evaluates `v` lazily only when `k` is absent: in a mutating context (`m[k, default: 0] += 1`, `m[k, default: []].push(x)`) it inserts `v` and mutates the entry in place; in a read-only context (`let n = m[k, default: 0];`) it returns `v` without inserting into `m`. Like `Vec` elements, a borrowed map entry borrows the whole map (`OWN007`, `OWN008`, `OWN009`).
 - **Iterators:** a chain begins with a method that gives an `Iter[T]`, one value at a time, or `Pairs[K, V]`, two values, for which closures have two parameters. It ends with one that gives something else: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. An iterator is only a step of a chain. It cannot be kept in a variable, returned or used in a `for` (`TYP015`): `collect()` makes a `Vec` of an `Iter`, and a loop has the index with `for i, x in xs`. `iter()` works on elements that copy when used and on `str`. For other lists write a loop `for x in xs`. `rev()` needs a chain that can be read from its end, so not after `split(..)`, nor after a `filter` and a step that counts.
 - **A part of a text**, `s[a..b]`, `s[a..]`, `s[..b]` or `s[a..=b]`, is a `str` of its own. `a` and `b` count bytes, as `len`, `find` and `rfind` do. A bound past the end, an `a` after `b`, or a place inside of a character (`"hé"[0..2]`) stops the program, in `comptime` it is `CMP005`. Other than in a slice, no bound is cut off or counted from the back. `s[i]` is `TYP002`: one byte is `s.as_bytes()[i]`. Where the part is only compared, added, printed or searched, nothing is copied.
 - **Results are values**, never references: `first`, `last`, `get`, `min`, `max`, `find` and `nth` give a copy in a `T?`, `None` if there is nothing. `binary_search` gives `ok(i)`, or `err(i)` with the place where the value belongs. `copy_within(from, to, at)` copies `xs[from..to]` to the place `at`. `chars()` gives the characters as numbers.
@@ -154,6 +181,8 @@ Lists of values, text, numbers, options and results have the methods in this lis
 - `Net`: `get(url: str) str!str`, `send(request: HttpRequest) HttpReply!str`
 - `HttpRequest`: functions `get(url: str) HttpRequest`, `post(url: str, body: str) HttpRequest`, `new(method: str, url: str) HttpRequest`
 - `HttpReply`: `text() str!str`, `header(name: str) str?`; functions `new(code: u32, body: str) HttpReply`
+- `Screen`: `open(title: str, width: usize, height: usize) Window!str`
+- `Window`: `next() Event`, `next_in(ms: u32) Event?`, `show(pixels: []u32, width: usize)`, `width height() usize`, `scale() f32`, `set_title(title: str)`, `set_cursor(name: str)`, `clipboard() str`, `set_clipboard(text: str)`
 - `Task[T]`: `join() T`
 - `SmpScopeHandle[T]`: `join() T`
 - `SmpCpuScope`: `spawn[T](body: Fn[T]) SmpScopeHandle[T]`
@@ -201,7 +230,7 @@ Lists of values, text, numbers, options and results have the methods in this lis
 `&`, `|`, `^`, `<<` and `>>` work on every integer type, `&`, `|` and `^` also on `bool`. All of them, and `%`, have a compound assignment: `h ^= h << 13;`.
 
 - **Shifts:** `x << k` and `x >> k` have the type of `x`; `k` may have any other integer type. Bits that do not fit are dropped, and `>>` of a signed number copies the sign. A `k` that is negative or not below the width of `x` traps in a debug and in a `--release` build. A literal one is `TYP006`, in `comptime` it is `CMP005`. A literal `k` leaves no test behind. A GPU kernel uses the lowest 5 bits of `k`. `shl_T(x, k)` and `shr_T(x, k)` for `T` = `u32 i32 u64 i64` do the same with a `k` of type `u32`.
-- **Order, from loose to tight:** `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in C, `a & 1 == 0` means `a & (1 == 0)`, which is a type error: write `(a & 1) == 0`.
+- **Order, from loose to tight:** `||`, `&&`, `== !=`, `< <= > >=`, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %`, `as`, prefix `- !`. As in Rust, `a & 1 == 0` means `(a & 1) == 0`; write `(a < 3) & (b < 4)` when combining comparisons with `&`.
 - **Methods of every integer type** are in the list above. `rotate_left(k)` and `rotate_right(k)` take `k` modulo the width and never trap, and `leading_zeros()` and `trailing_zeros()` of `0` are the width.
 - **Float bits:** `x.to_bits()`, `f32::from_bits(u)`, `f64::from_bits(u)`. They keep every bit, those of a NaN included.
 - `let h = 5;` and `for i in 0..5` have the type their use gives them anywhere in the function, also after `h.wrapping_mul(3)`. A number that nothing fixes is an `i32` or an `f64`. Standing as an index fixes nothing: `xs[i]` takes an `i` of any integer type, so in `for i in 0..5 { s += xs[i]; }` it is an `i32`.
@@ -329,7 +358,7 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 1. **Second-class borrows:** Borrowed views (`[]T`, `View[...]`, read/`mut` params) **cannot** be stored inside heap structs or returned past their lexical scope. Subscript projections (`a[i]`) mutably borrow in place.
 2. **Explicit deep copy:** Numbers, `Vec2..4` and SIMD vectors copy when used. A struct or enum does so if it is marked `@copy`, which needs every field to be such a value (`OWN005`). Everything else needs `copy(x)`, so agents never hide accidental O(N) clones; `copy` of a slice or of `xs[a..b]` gives a `Vec`.
 3. **Opt-in `@linear` resources:** Standard values drop deterministically at scope end (RAII). Types marked `@linear` (e.g., `Fence`, `GpuGraph`, `Scope`, `Cap`) **must** be explicitly consumed—forbidding silent leaks and unlocking sound non-`'static` stack-borrowing concurrency.
-4. **Moves and slices are checked in the `.smp` file:** a value that does not copy is gone once it went into another name, a struct, a list, a `move` parameter, a parameter `x: T` of a function with the type parameter `T`, or a closure that is passed on (`OWN002`). It cannot be taken out of a parameter that only reads, out of a `Vec`, or out of a loop `for x in xs` (`OWN007`): write `copy(x)`, or let the loop take the list, `for x in move xs`. Nothing may change what a slice was made from while the slice is still used (`OWN008`), and the slice cannot outlive it (`OWN009`). The fields of a struct are places of their own: `f(mut p.all, p.one)` is fine, `f(mut p, p.one)` and `f(mut p.all, p.all)` are `OWN001`. That goes for the elements of a slice or an array too (`ps[i].all` and `ps[j].one`), but not for those of a `Vec`, which is lent as a whole (`OWN008`): give it to a function that takes `mut ps: []P`. A struct or enum cannot hold a slice, a view, a capability or a running job (`OWN004`). A closure borrows what it uses; one that is passed to `spawn` takes it, and what it only borrows must live longer than the job (`OWN009`).
+4. **Moves and slices are checked in the `.smp` file:** a value that does not copy is gone once it went into another name, a struct, a list, a `move` parameter, a parameter `x: T` of a function with the type parameter `T`, or a closure that is passed on (`OWN002`). It cannot be taken out of a parameter that only reads, out of a `Vec` or map (`m[k]`), or out of a loop `for x in xs` (`OWN007`): write `copy(x)`, or let the loop take the list, `for x in move xs`. Nothing may change what a slice was made from while the slice is still used (`OWN008`), and the slice cannot outlive it (`OWN009`). The fields of a struct are places of their own: `f(mut p.all, p.one)` is fine, `f(mut p, p.one)` and `f(mut p.all, p.all)` are `OWN001`. That goes for the elements of a slice or an array too (`ps[i].all` and `ps[j].one`), but not for those of a `Vec` or a map (`m[k]`), which are lent as a whole (`OWN008`): for a `Vec`, give it to a function that takes `mut ps: []P`. A struct or enum cannot hold a slice, a view, a capability or a running job (`OWN004`). A closure borrows what it uses; one that is passed to `spawn` takes it, and what it only borrows must live longer than the job (`OWN009`).
 
 ---
 
@@ -337,10 +366,10 @@ Schrimp uses **Mutable Value Semantics (MVS)** + **Second-Class Lexical Borrows*
 
 Schrimp has **zero ambient authority**: there are no global functions for time, random numbers, threads or the GPU, and a call like `fs_read` is `CAP001`.
 
-- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Net` (HTTP and HTTPS), `Exec` (other programs), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
+- What a program does outside of its own numbers goes through a `cap` parameter: `Fs` (files), `Io` (arguments, input, output, `sleep_ms`, `spawn`, and messages between the parts of one program with `send` and `recv`), `Env` (variables of the system, which often hold keys), `Net` (HTTP and HTTPS), `Exec` (other programs), `Screen` (windows), `Clock` (the time), `Rng` (random numbers), `CpuPool` (threads) and `Gpu`. Their methods are in section 2. `print(x)` and `println(x)` need none: they show a value to the one who writes the program, a `str` as it is and anything else in its debug form.
 - **Nothing makes a capability** (`CAP004`): `main` gets it from the system, a `test` from `dst_fs()`, `dst_io()` and the like, a library from its host. So a function without a `cap fs: Fs`, and without a parameter `cap` at all, cannot touch a file, and neither can what it calls. A parameter with such a type needs the word `cap`. Of Rust's own library a program has only `std::mem::swap(mut a, mut b)`, `std::mem::replace(mut a, b)` and `std::mem::take(mut a)`: any other path into it, such as `std::fs::read`, is `CAP004` as well.
 - **`Exec` is all of them at once:** another program does what the user may do, whatever the manifest says about files and the network. Allow it only where a program needs it.
-- **Not built yet:** windows and any other UI, a server, and connections that are not HTTP. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
+- **Not built yet:** a UI widget library, a server, and connections that are not HTTP. A program that needs one of these today is a Rust, C, Python or JavaScript program that calls Schrimp code (section 7).
 - Package manifests (`Schrimp.toml`) declare a static `[caps]` ceiling; the compiler rejects any dependency attempting undeclared capabilities.
 - **No `async`/`await` coloring and no `Send`/`Sync`:** The same function with a `cap io: Io` runs on threads of the system, or under `smp test --dst --seed=N` in a **simulation on one thread**, where time, random numbers, delays and lost messages come from the seed and each run can be repeated.
 - **`Rng`** gives other numbers in every run of a program, and in a test the ones of the seed. They are not made for keys and passwords. In a library it begins with the same number in every run.
@@ -382,6 +411,48 @@ test counts {
 
 `examples/dupes.smp` finds files with the same content. It is written in Schrimp alone, with SHA-256 and tests.
 
+### Windows
+
+```schrimp
+fn run_box(cap screen: Screen) u32!str {
+  let mut w = screen.open("Box", 40, 20)?;
+  let mut clicks: u32 = 0;
+  w.show(vec_filled(0x2060c0, w.width() * w.height()), w.width());
+  while let Some(e) = w.next_in(1000) {
+    match e {
+      Event::Close => break,
+      Event::Press(_) => {
+        clicks += 1;
+        w.set_title(clicks.to_string());
+        w.show(vec_filled(0xe02020, w.width() * w.height()), w.width());
+      }
+      _ => {}
+    }
+  }
+  ret ok(clicks);
+}
+test clicks_in_memory {
+  dst_click(10, 5);
+  assert(run_box(dst_screen()) == ok(1));
+  let f = dst_frame().unwrap();
+  assert(f.width == 40 && f.height == 20 && f.pixels[0] == 0xe02020);
+  assert(dst_title() == "1");
+}
+```
+
+A program with `cap screen: Screen` (`allow = ["Screen"]` in `Schrimp.toml`) opens a window with `screen.open(title, width, height)`. `width` and `height` are in logical pixels (1 to 16,384) and are scaled by `w.scale()`. A size outside that range, a machine without a screen, a missing `libX11` on Linux, or wasm returns `err("cannot open a window: ..")`.
+
+- **Drawing and size:** `w.width()` and `w.height()` give the inner size in physical pixels. `w.show(pixels, width)` draws a row-major `[]u32` of `0xRRGGBB` pixels (the top byte is ignored; `width` must divide `pixels.len` with `width > 0`, or it traps). Pixels outside the drawn image keep the color of its last pixel while resizing.
+- **Events:** `w.next()` waits for the next `Event`; `w.next_in(ms)` waits up to `ms` milliseconds and gives `None` if nothing arrives. `Event` is an enum with `Close`, `Resize`, `Focus(bool)`, `Key(KeyPress)`, `KeyUp(KeyPress)`, `Text(str)`, `Move(MouseMove)`, `Leave`, `Press(MouseButton)`, `Release(MouseButton)` and `Wheel(MouseWheel)`:
+  - `KeyPress { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool, again: bool }`: `key` follows browser names (`"Enter"`, `"Escape"`, `"Backspace"`, `"Tab"`, `"Delete"`, `"Insert"`, `"Home"`, `"End"`, `"PageUp"`, `"PageDown"`, `"ArrowLeft"`..`"ArrowDown"`, `"Shift"`, `"Control"`, `"Alt"`, `"Meta"`, `"CapsLock"`, `"F1"`..`"F12"`, or the unshifted lowercase character). `Text(str)` carries the typed text, including accented and input-method characters.
+  - `MouseMove { x: i32, y: i32 }` (physical pixels from top-left), `MouseButton { x: i32, y: i32, button: u32, times: u32 }` (`0` left, `1` middle, `2` right; `times` counts rapid clicks within 500 ms), `MouseWheel { x: f32, y: f32 }`.
+  - Consecutive `Move`, `Resize` and `Wheel` events coalesce so a slow program does not fall behind.
+- **Title, cursor and clipboard:** `w.set_title(title)`, `w.set_cursor(name)` (`"default"`, `"pointer"`, `"text"`, `"wait"`, `"crosshair"`, `"move"`, `"col-resize"`, `"row-resize"`, `"not-allowed"`; any other name traps), `w.clipboard() str`, `w.set_clipboard(text)`.
+- **Systems:** Windows uses Win32/GDI, macOS uses AppKit/CoreGraphics (the program runs on a worker thread while the first thread runs `NSApplication`; a library inside another macOS program cannot open a window), Linux/Unix loads `libX11` on demand so a program starts without X11 until `open` is called, and wasm returns an error.
+- **In tests:** every `smp test` runs windows in memory and opens no OS window. `dst_screen()` gives a `Screen`; `dst_event(e)`, `dst_key(key)`, `dst_typed(text)`, `dst_click(x, y)`, `dst_resize(w, h)` and `dst_quiet()` (makes `next_in` return `None`) queue events; after the queue is empty, `next()` and `next_in()` give `Event::Close`. `dst_frame()` returns `Frame?` (`struct Frame { width: usize, height: usize, pixels: Vec[u32] }`), `dst_title()` and `dst_cursor()` return the last title and cursor.
+
+`tests/programs/outside/window.smp` shows all of this in one program.
+
 ### JSON
 
 ```schrimp
@@ -403,10 +474,12 @@ test reads_and_writes {
 }
 ```
 
-`T::from_json(text)` makes a value from a text, `x.to_json()` a text from a value. Nobody writes code for that. These types have JSON: integers, floats, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal`, and every struct with only such fields; a slice has `to_json()`. The type of a list comes from where it goes: `let xs: Vec[User] = Vec::from_json(text)?;`. Any other type is `TYP013`: an enum, a `T??`, a struct that is `@linear`, one with an `inv` that computes something. An `inv` that only compares is tested for every value from a text.
+`T::from_json(text)` makes a value from a text, `x.to_json()` a text from a value. Nobody writes code for that. These types have JSON: integers, floats, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal`, and every struct and enum with only such fields or payloads; a slice has `to_json()`. The type of a list comes from where it goes: `let xs: Vec[User] = Vec::from_json(text)?;`. Any other type is `TYP013`: a `T??`, a struct or enum that is `@linear`, a struct with an `inv` that computes something, or a struct/enum containing a non-JSON type. An `inv` that only compares is tested for every value from a text.
 
 - **Right texts** are those of RFC 8259 and no others: no comma at the end, no comments, no `NaN`, nothing after the value. A wrong text is an `err` that names the field, what is wrong, and the place: ``field `user.tags[2]`: expected a text but found a number at line 3, column 14``. Four things are errors here though the RFC leaves them open: two fields with one name in an object, half a character such as `"\ud83d"` alone, a number too large for an `f64`, and more than 128 lists and objects in one another.
 - **Structs:** the order of the fields does not matter. A `T?` that is missing or `null` is `None`, and a `None` is not written; any other missing field is an error. A field that the struct does not have is read over. With `..rest` it is kept, with all that is in it: `rest` is a `DetMap[str, JsonVal]`, so these fields are written after the others, sorted by name. `..rest: str` takes only texts there, and so on for other types.
+- **Enums:** an arm without a value is a text (`"Dot"`), and an arm with a value is an object with one field (`{"Circle": 1.5}`), matching externally-tagged serde JSON. Reading is strict: a unit-only enum takes only a text, a payload-only enum takes only a single-field object, and a mixed enum rejects a bare text for a payload arm or an object for a unit arm, an empty object `{}`, an object with more than one field, or an unknown variant. Payload errors include the variant name in the path (``field `shape.Box.id`: ..``).
+- **Renamed fields and variants (`@json("...")`):** put `@json("content-type")` before a struct field or enum variant to use a JSON name that is not a Schrimp identifier (such as `"type"`, `"content-type"`, `"class"`): `struct Headers { @json("content-type") content_type: str, @json("type") kind: str }`. Open-record `..rest`, `get_extra`/`set_extra`, and error paths use the JSON name. Bad `@json` syntax or placement is `JSN001`; two fields of a struct or two variants of an enum with the same JSON name are `JSN002`.
 - **Numbers:** an integer field takes whole numbers that fit, `5` but not `5.0` or `5e0`. A float field takes every number, as the nearest value of its type, and is written with the fewest digits that give the same bits back. A NaN or an infinity has no JSON: `to_json()` stops the program, so ask `is_finite()` before.
 - **`JsonVal`** holds any value: `Null`, `Bool(bool)`, `Int(i64)`, `UInt(u64)`, `Float(f64)`, `Str(str)`, `List(Vec[JsonVal])`, `Object(Vec[JsonField])`, with `struct JsonField { name: str, value: JsonVal }` in the order of the text. A whole number is an `Int`, a `UInt` if only `u64` holds it, and a `Float` beyond that; `-0`, `1.0` and `1e3` are `Float`s. `get(name)`, `at(i)` and the `as_..()` methods copy what they give, and give `None` for another kind of value. To go through a large value without copies, take it apart with `match`. `set(name, value)` changes a field or adds one.
 

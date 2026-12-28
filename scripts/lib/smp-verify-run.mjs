@@ -4,6 +4,7 @@
 // `Wrong` is the finding: an index out of range, an overflow under `arith`, a contract that is false, at a
 // place where the compiler accepted the proof. It does not depend on what the program does afterwards.
 
+import { fits } from './smp-random.mjs';
 import { INT, STRUCTS, STRUCT_INV, highest, lowest } from './smp-verify-gen.mjs';
 
 /// A proof was wrong.
@@ -133,7 +134,7 @@ export function verifier(prog, word) {
         case 'idx': { const [data, i] = at(e.arr, e.ty, e.i); return data[i]; }
         case 'meth': { const x = ev(e.x); return method(e.m, e.ty, x, e.args.map(ev)); }
         case 'ifx': return ev(e.c) ? ev(e.a) : ev(e.b);
-        case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
+        case 'match': { const x = ev(e.x); return ev(e.arms.find(([fit, , c]) => fits(fit, x) && (!c || ev(c)))?.[1] ?? e.d); }
         case 'call': return call(e);
         case 'old': {
           const now = env;

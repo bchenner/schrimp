@@ -1,0 +1,6 @@
+mod local_const_syntax_errors;
+
+pub fn no_pub_inside() u32 {
+  pub const X: u32 = 1; //! SYN004 a `const` inside a function has no `pub`
+  ret X;
+}

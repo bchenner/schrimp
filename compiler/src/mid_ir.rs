@@ -254,6 +254,10 @@ impl FnLower<'_> {
     fn lower_stmt(&mut self, st: &Stmt) {
         match st {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
+            Stmt::Const(c) => {
+                let v = self.lower_expr(&c.value);
+                self.emit(MidType::Void, MidOp::StoreLocal(c.name.clone(), v));
+            }
             Stmt::Let { name, value, .. } => {
                 let v = self.lower_expr(value);
                 self.emit(MidType::Void, MidOp::StoreLocal(name.clone(), v));
@@ -468,6 +472,7 @@ impl FnLower<'_> {
             },
             ExprKind::Str(_) => self.missing("a string"),
             ExprKind::Path(_) => self.missing("a path"),
+            ExprKind::IndexOr { .. } => self.missing("a map entry"),
             ExprKind::SliceIndex { .. } => self.missing("a part of a slice"),
             ExprKind::StructLit { .. } => self.missing("a struct value"),
             ExprKind::ArrayLit(_) | ExprKind::Repeat(..) => self.missing("an array value"),
@@ -878,8 +883,11 @@ pub fn run_dev_hot(file: &str, max_ticks: Option<usize>, interval_ms: u64) {
 
     let limit = max_ticks.unwrap_or(usize::MAX);
     for tick in 0..limit {
-        let changed = |f: &SourceFile| fs::read_to_string(&f.path).is_ok_and(|text| text != f.text);
-        if files.files.iter().any(changed) {
+        let changed = |f: &SourceFile| !f.is_std && fs::read_to_string(&f.path).is_ok_and(|text| text != f.text);
+        let embed_changed = |e: &crate::sources::EmbeddedFile| {
+            e.disk_path.as_ref().is_some_and(|p| fs::read(p).is_ok_and(|b| b.as_slice() != &*e.bytes))
+        };
+        if files.files.iter().any(changed) || files.embed_files.iter().any(embed_changed) {
             match compile_file(file, &mut files) {
                 Ok((new_mod, comp_us)) => {
                     let swap_us = vm.hot_reload(new_mod);

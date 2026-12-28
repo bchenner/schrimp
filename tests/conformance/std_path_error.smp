@@ -1,0 +1,3 @@
+mod std_path_error;
+
+pub fn bad(px: []u32) usize { ret std::png::png_from_rgb(px, 1).len; } //! IMP004 use std::png::{png_from_rgb};

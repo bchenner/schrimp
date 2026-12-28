@@ -112,6 +112,9 @@ impl Uses<'_> {
 impl Visit for Uses<'_> {
     fn stmt(&mut self, st: &Stmt) -> bool {
         match st {
+            Stmt::Const(c) => {
+                self.bound.push(c.name.clone());
+            }
             Stmt::Let { name, value, .. } => {
                 walk_expr(self, value);
                 self.bound.push(name.clone());
@@ -190,10 +193,8 @@ impl Visit for Uses<'_> {
                 walk_expr(self, scrutinee);
                 for a in arms {
                     let names = self.bound.len();
-                    if let Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } = &a.pattern {
-                        self.bound.push(n.clone());
-                    }
-                    walk_expr(self, &a.body);
+                    self.bound.extend(a.pattern.names().into_iter().cloned());
+                    a.exprs().for_each(|e| walk_expr(self, e));
                     self.bound.truncate(names);
                 }
             }

@@ -1,0 +1,70 @@
+mod arm_statements;
+// An arm may be one statement without braces.
+
+fn half(x: i32) i32? { ret if x % 2 == 0 { some(x / 2) } else { None }; }
+fn small(x: i32) i32!str { ret if x < 10 { ok(x) } else { err("too large") }; }
+struct Sums { even: i32, odd: i32, seen: [i32; 3] }
+
+// Adds the halves of the even numbers up to the first 0.
+//= loops([4, 3, 8, 0, 10]) -> 6
+//= loops([5]) -> 0
+pub fn loops(xs: []i32) i32 {
+  let mut sum: i32 = 0;
+  for x in xs {
+    match half(x) {
+      None => cont,
+      Some(0) => break,
+      Some(h) => sum += h,
+    }
+  }
+  ret sum;
+}
+//= a_value(8) -> 4
+//= a_value(9) -> -1
+pub fn a_value(x: i32) i32 { let h = match half(x) { Some(h) => h, None => ret -1 }; ret h; }
+//= the_end(5) -> 5
+//= the_end(50) -> 9
+pub fn the_end(x: i32) i32 { match small(x) { Ok(n) => ret n, Err(e) => ret e.len as i32 } }
+//= an_error(5) -> 6
+//= an_error(12) -> -9
+pub fn an_error(x: i32) i32 { ret match more(x) { Ok(n) => n, Err(e) => 0 - e.len as i32 }; }
+fn more(x: i32) i32!str { match small(x) { Ok(n) => ret ok(n + 1), Err(e) => ret err(e), } }
+//= all_ways(2) -> 60
+//= all_ways(3) -> 10
+//= all_ways(7) -> 3
+//= all_ways(8) -> 9
+//= all_ways(9) -> 7
+pub fn all_ways(x: i32) i32 {
+  let mut n: i32 = 7;
+  let mut s = Sums { even: 0, odd: 0, seen: [0, 0, 0] };
+  let mut xs: Vec[i32] = [1, 2, 3];
+  match x {
+    2 => s.even = 60,
+    3 => s.seen[1] += 10,
+    4..=6 if x > 5 => n -= 1,
+    7 => { n = 3; }
+    8 => xs[0] *= 9,
+    _ => ret n,
+  }
+  ret if x == 7 { n } else { s.even + s.odd + s.seen[1] + if x == 8 { xs[0] } else { 0 } };
+}
+// Nothing comes back, so `ret` stands alone.
+fn nothing(x: i32, mut out: Vec[i32]) {
+  match x { 0 => ret, 1 => out.push(1), _ => out.push(2) }
+  out.push(3);
+}
+//= alone(0) -> 0
+//= alone(1) -> 13
+//= alone(5) -> 23
+pub fn alone(x: i32) i32 { let mut out: Vec[i32] = []; nothing(x, mut out); let mut n: i32 = 0; for v in out { n = n * 10 + v; } ret n; }
+//= one_in_another(8, 3) -> 7
+//= one_in_another(8, 30) -> 4
+//= one_in_another(7, 3) -> 0
+pub fn one_in_another(x: i32, y: i32) i32 {
+  let mut n: i32 = 0;
+  match half(x) {
+    Some(h) => match small(y) { Ok(s) => n = h + s, Err(_) => n = h },
+    None => n = 0,
+  }
+  ret n;
+}

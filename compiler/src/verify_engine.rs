@@ -4,9 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::ast::*;
+use crate::fmt::{FmtMode, pattern_text};
 use crate::sha256::sha256_hex;
+use crate::sources::Sources;
 use crate::span::{Diagnostic, Span, json_str};
 use crate::verify_gpu::{KernelProofReport, verify_gpu_program};
 use crate::verify_ir::{
@@ -59,6 +62,7 @@ pub struct ReadTraceIndex {
     enum_hashes: HashMap<String, String>,
     /// The names that an interface mentions: their meaning is part of its meaning.
     refs: HashMap<String, BTreeSet<String>>,
+    files: Arc<Sources>,
 }
 
 impl ReadTraceIndex {
@@ -69,6 +73,7 @@ impl ReadTraceIndex {
         let mut enum_hashes = HashMap::new();
         let mut refs: HashMap<String, BTreeSet<String>> = HashMap::new();
         let idx = ProgramIndex::build(prog);
+        let files = Some(prog.files.as_ref());
 
         for item in &prog.items {
             let mut names = BTreeSet::new();
@@ -79,7 +84,7 @@ impl ReadTraceIndex {
                     cycle.sort_unstable();
                     let sig = format!(
                         "{}|pure:{}|diverges:{}|cycle:{}",
-                        canon_fn_sig(&f.sig),
+                        canon_fn_sig(&f.sig, files),
                         idx.pure_fns.contains(n),
                         idx.diverges.contains(n),
                         cycle.join(",")
@@ -112,7 +117,7 @@ impl ReadTraceIndex {
                     }
                     for inv in &s.invariants {
                         sc.push_str("inv:");
-                        canon_expr(&inv.expr, &mut sc);
+                        canon_expr(&inv.expr, files, &mut sc);
                         sc.push(';');
                         collect_refs_expr(&inv.expr, &mut names);
                     }
@@ -121,7 +126,7 @@ impl ReadTraceIndex {
                 }
                 Item::Const(c) => {
                     let mut cc = format!("const:{}:{}:", c.name, c.ty.format());
-                    canon_expr(&c.value, &mut cc);
+                    canon_expr(&c.value, files, &mut cc);
                     const_hashes.insert(c.name.clone(), sha256_hex(cc.as_bytes()));
                     collect_type_refs(&c.ty, &mut names);
                     collect_refs_expr(&c.value, &mut names);
@@ -130,13 +135,14 @@ impl ReadTraceIndex {
                 _ => {}
             }
         }
-        Self { fn_sig_hashes, struct_hashes, const_hashes, enum_hashes, refs }
+        Self { fn_sig_hashes, struct_hashes, const_hashes, enum_hashes, refs, files: prog.files.clone() }
     }
 
     /// Computes a span-free, comment-free, verifier-fingerprinted proof key for `f`
     /// incorporating the FULL read-trace of opaque callee signatures, referenced structs
     /// (including their `inv`s), and referenced `const` values!
     pub fn decl_proof_key(&self, f: &FnDecl, backend: SolverBackend) -> String {
+        let files = Some(self.files.as_ref());
         let mut payload = String::with_capacity(512);
         payload.push_str(PROOF_CACHE_V2_SCHEMA);
         payload.push('|');
@@ -146,9 +152,9 @@ impl ReadTraceIndex {
             SolverBackend::Both => "solver:both",
         });
         payload.push('|');
-        payload.push_str(&canon_fn_sig(&f.sig));
+        payload.push_str(&canon_fn_sig(&f.sig, files));
         payload.push_str("|body:");
-        canon_block(&f.body, &mut payload);
+        canon_block(&f.body, files, &mut payload);
 
         // Everything that the body and the signature mention, and what that mentions in turn.
         let mut todo = BTreeSet::from([f.sig.name.clone()]);
@@ -175,7 +181,7 @@ impl ReadTraceIndex {
     }
 }
 
-fn canon_fn_sig(sig: &FnSig) -> String {
+fn canon_fn_sig(sig: &FnSig, files: Option<&Sources>) -> String {
     let mut s = String::new();
     s.push_str(if sig.is_gpu { "gpu:" } else { "cpu:" });
     s.push_str(&sig.name);
@@ -206,10 +212,10 @@ fn canon_fn_sig(sig: &FnSig) -> String {
         s.push('|');
         s.push_str(c.kind.as_kw());
         s.push(':');
-        canon_expr(&c.expr, &mut s);
+        canon_expr(&c.expr, files, &mut s);
         for ex in &c.extra_exprs {
             s.push(',');
-            canon_expr(ex, &mut s);
+            canon_expr(ex, files, &mut s);
         }
     }
     s
@@ -1001,12 +1007,12 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
         ExprKind::Match { scrutinee, arms } => {
             collect_refs_expr(scrutinee, out);
             for a in arms {
-                match &a.pattern {
-                    Pattern::Ident(n) => drop(out.insert(n.clone())),
-                    Pattern::EnumVariant { enum_name: Some(n), .. } => drop(out.insert(n.clone())),
-                    _ => {}
-                }
-                collect_refs_expr(&a.body, out);
+                a.pattern.walk(&mut |p| {
+                    if let PatternKind::Name(n) | PatternKind::Variant { enum_name: Some(n), .. } = &p.kind {
+                        out.insert(n.clone());
+                    }
+                });
+                a.exprs().for_each(|e| collect_refs_expr(e, out));
             }
         }
         ExprKind::Supervise { body, on_err } => {
@@ -1029,6 +1035,11 @@ fn collect_refs_expr(e: &Expr, out: &mut BTreeSet<String>) {
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
             collect_refs_expr(l, out);
             collect_refs_expr(r, out);
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            collect_refs_expr(base, out);
+            collect_refs_expr(key, out);
+            collect_refs_expr(default, out);
         }
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::Try(x) => {
             collect_refs_expr(x, out);
@@ -1065,21 +1076,30 @@ fn slice_parts(args: &[SliceArg]) -> Vec<&Expr> {
 }
 
 /// `(mode:a,mode:b)`
-fn canon_args(args: &[CallArg], out: &mut String) {
+fn canon_args(args: &[CallArg], files: Option<&Sources>, out: &mut String) {
     out.push('(');
     for (k, a) in args.iter().enumerate() {
         if k > 0 { out.push(','); }
         out.push_str(a.mode.as_kw());
         out.push(':');
-        canon_expr(&a.expr, out);
+        canon_expr(&a.expr, files, out);
     }
     out.push(')');
 }
 
-fn canon_block(blk: &Block, out: &mut String) {
+fn canon_block(blk: &Block, files: Option<&Sources>, out: &mut String) {
     out.push('{');
     for st in &blk.stmts {
         match st {
+            Stmt::Const(c) => {
+                out.push_str("c:");
+                out.push_str(&c.name);
+                out.push(':');
+                out.push_str(&c.ty.format());
+                out.push('=');
+                canon_expr(&c.value, files, out);
+                out.push(';');
+            }
             Stmt::Let { is_mut, is_ghost, name, ty, value, .. } => {
                 if *is_ghost { out.push('g'); }
                 out.push_str(if *is_mut { "lm:" } else { "l:" });
@@ -1089,63 +1109,63 @@ fn canon_block(blk: &Block, out: &mut String) {
                     out.push_str(&t.format());
                 }
                 out.push('=');
-                canon_expr(value, out);
+                canon_expr(value, files, out);
                 out.push(';');
             }
             Stmt::GhostBlock { body, .. } => {
                 out.push_str("gh");
-                canon_block(body, out);
+                canon_block(body, files, out);
             }
             Stmt::Assign { target, op, value, .. } => {
                 out.push_str("a:");
-                canon_expr(target, out);
+                canon_expr(target, files, out);
                 out.push_str(op.as_str());
-                canon_expr(value, out);
+                canon_expr(value, files, out);
                 out.push(';');
             }
             Stmt::If { cond, then_blk, else_blk, .. } => {
                 out.push_str("if(");
-                canon_expr(cond, out);
+                canon_expr(cond, files, out);
                 out.push(')');
-                canon_block(then_blk, out);
+                canon_block(then_blk, files, out);
                 if let Some(eb) = else_blk {
                     out.push_str("el");
-                    canon_block(eb, out);
+                    canon_block(eb, files, out);
                 }
             }
             Stmt::While { cond, invariants, decreases, body, .. } => {
                 out.push_str("wh(");
-                canon_expr(cond, out);
+                canon_expr(cond, files, out);
                 for i in invariants {
                     out.push_str("|i:");
-                    canon_expr(&i.expr, out);
+                    canon_expr(&i.expr, files, out);
                 }
                 for d in decreases {
                     out.push_str("|d:");
-                    canon_expr(d, out);
+                    canon_expr(d, files, out);
                 }
                 out.push(')');
-                canon_block(body, out);
+                canon_block(body, files, out);
             }
             Stmt::ForRange { lanes, var, start, end, inclusive, invariants, body, .. } => {
                 out.push_str(if lanes.is_some() { "lanes-for(" } else { "for(" });
                 out.push_str(var);
                 out.push(':');
-                canon_expr(start, out);
+                canon_expr(start, files, out);
                 out.push_str(if *inclusive { "..=" } else { ".." });
-                canon_expr(end, out);
+                canon_expr(end, files, out);
                 for i in invariants {
                     out.push_str("|i:");
-                    canon_expr(&i.expr, out);
+                    canon_expr(&i.expr, files, out);
                 }
                 out.push(')');
-                canon_block(body, out);
+                canon_block(body, files, out);
             }
             Stmt::Ret { value, .. } => {
                 out.push_str("ret");
                 if let Some(v) = value {
                     out.push('(');
-                    canon_expr(v, out);
+                    canon_expr(v, files, out);
                     out.push(')');
                 }
                 out.push(';');
@@ -1153,14 +1173,14 @@ fn canon_block(blk: &Block, out: &mut String) {
             Stmt::Break(_) => out.push_str("brk;"),
             Stmt::Cont(_) => out.push_str("cnt;"),
             Stmt::Expr(e) => {
-                canon_expr(e, out);
+                canon_expr(e, files, out);
                 out.push(';');
             }
         }
     }
     if let Some(t) = &blk.tail {
         out.push_str("t:");
-        canon_expr(t, out);
+        canon_expr(t, files, out);
     }
     out.push('}');
 }
@@ -1169,14 +1189,18 @@ fn canon_block(blk: &Block, out: &mut String) {
 pub fn same_code(a: &Expr, b: &Expr) -> bool {
     let text = |e| {
         let mut s = String::new();
-        canon_expr(e, &mut s);
+        canon_expr(e, None, &mut s);
         s
     };
     text(a) == text(b)
 }
 
 /// Two expressions with the same text here have the same meaning: no kind may be left out.
-fn canon_expr(e: &Expr, out: &mut String) {
+fn canon_expr(e: &Expr, files: Option<&Sources>, out: &mut String) {
+    if let Some((_, emb)) = files.and_then(|fs| fs.embed_at(e.span)) {
+        out.push_str(&format!("embed({},{},{})", if emb.is_text { "t" } else { "b" }, emb.bytes.len(), emb.sha256));
+        return;
+    }
     match &e.kind {
         ExprKind::Int(n) => out.push_str(&n.to_string()),
         ExprKind::Float(f) => out.push_str(&format!("{:x}", f.to_bits())),
@@ -1186,39 +1210,47 @@ fn canon_expr(e: &Expr, out: &mut String) {
         ExprKind::Path(segs) => out.push_str(&segs.join("::")),
         ExprKind::Binary(op, l, r) => {
             out.push('(');
-            canon_expr(l, out);
+            canon_expr(l, files, out);
             out.push_str(op.as_str());
-            canon_expr(r, out);
+            canon_expr(r, files, out);
             out.push(')');
         }
         ExprKind::Unary(op, x) => {
             out.push(match op { UnOp::Neg => '-', UnOp::Not => '!' });
-            canon_expr(x, out);
+            canon_expr(x, files, out);
         }
         ExprKind::Field(b, f) => {
-            canon_expr(b, out);
+            canon_expr(b, files, out);
             out.push('.');
             out.push_str(f);
         }
         ExprKind::Index(b, i) => {
-            canon_expr(b, out);
+            canon_expr(b, files, out);
             out.push('[');
-            canon_expr(i, out);
+            canon_expr(i, files, out);
+            out.push(']');
+        }
+        ExprKind::IndexOr { base, key, default } => {
+            canon_expr(base, files, out);
+            out.push('[');
+            canon_expr(key, files, out);
+            out.push_str(",default:");
+            canon_expr(default, files, out);
             out.push(']');
         }
         ExprKind::Call { callee, args } => {
-            canon_expr(callee, out);
-            canon_args(args, out);
+            canon_expr(callee, files, out);
+            canon_args(args, files, out);
         }
         ExprKind::MethodCall { receiver, method, args } => {
-            canon_expr(receiver, out);
+            canon_expr(receiver, files, out);
             out.push('.');
             out.push_str(method);
-            canon_args(args, out);
+            canon_args(args, files, out);
         }
         ExprKind::Cast(x, t) => {
             out.push('(');
-            canon_expr(x, out);
+            canon_expr(x, files, out);
             out.push_str(" as ");
             out.push_str(&t.format());
             out.push(')');
@@ -1230,24 +1262,24 @@ fn canon_expr(e: &Expr, out: &mut String) {
                 if k > 0 { out.push(','); }
                 out.push_str(fnm);
                 out.push(':');
-                canon_expr(fe, out);
+                canon_expr(fe, files, out);
             }
             if let Some(r) = rest {
                 out.push_str("..");
-                canon_expr(r, out);
+                canon_expr(r, files, out);
             }
             out.push('}');
         }
         ExprKind::IfExpr { cond, then_blk, else_blk } => {
             out.push_str("ife(");
-            canon_expr(cond, out);
+            canon_expr(cond, files, out);
             out.push(')');
-            canon_block(then_blk, out);
-            canon_block(else_blk, out);
+            canon_block(then_blk, files, out);
+            canon_block(else_blk, files, out);
         }
         ExprKind::Repeat(x, n) => {
             out.push('[');
-            canon_expr(x, out);
+            canon_expr(x, files, out);
             out.push(';');
             out.push_str(&n.format());
             out.push(']');
@@ -1256,31 +1288,31 @@ fn canon_expr(e: &Expr, out: &mut String) {
             out.push('[');
             for (k, x) in es.iter().enumerate() {
                 if k > 0 { out.push(','); }
-                canon_expr(x, out);
+                canon_expr(x, files, out);
             }
             out.push(']');
         }
-        ExprKind::Block(b) => canon_block(b, out),
+        ExprKind::Block(b) => canon_block(b, files, out),
         ExprKind::Comptime(b) => {
             out.push_str("comptime");
-            canon_block(b, out);
+            canon_block(b, files, out);
         }
         ExprKind::Try(x) => {
-            canon_expr(x, out);
+            canon_expr(x, files, out);
             out.push('?');
         }
         ExprKind::SliceIndex { base, args } => {
-            canon_expr(base, out);
+            canon_expr(base, files, out);
             out.push('[');
             for a in args {
                 match a {
-                    SliceArg::Index(x) => canon_expr(x, out),
+                    SliceArg::Index(x) => canon_expr(x, files, out),
                     SliceArg::Range { start, end, step, inclusive, .. } => {
-                        start.iter().for_each(|x| canon_expr(x, out));
+                        start.iter().for_each(|x| canon_expr(x, files, out));
                         out.push_str(if *inclusive { "..=" } else { ".." });
-                        end.iter().for_each(|x| canon_expr(x, out));
+                        end.iter().for_each(|x| canon_expr(x, files, out));
                         out.push_str("..");
-                        step.iter().for_each(|x| canon_expr(x, out));
+                        step.iter().for_each(|x| canon_expr(x, files, out));
                     }
                 }
                 out.push(',');
@@ -1289,24 +1321,74 @@ fn canon_expr(e: &Expr, out: &mut String) {
         }
         ExprKind::Match { scrutinee, arms } => {
             out.push_str("match(");
-            canon_expr(scrutinee, out);
+            canon_expr(scrutinee, files, out);
             out.push_str("){");
             for a in arms {
-                out.push_str(&format!("{:?}=>", a.pattern));
-                canon_expr(&a.body, out);
+                out.push_str(&pattern_text(&a.pattern, FmtMode::Compact));
+                if let Some(c) = &a.cond {
+                    out.push_str(" if ");
+                    canon_expr(c, files, out);
+                }
+                out.push_str("=>");
+                canon_expr(&a.body, files, out);
                 out.push(',');
             }
             out.push('}');
         }
         ExprKind::Supervise { body, on_err } => {
             out.push_str("supervise");
-            canon_block(body, out);
-            on_err.iter().for_each(|b| canon_block(b, out));
+            canon_block(body, files, out);
+            on_err.iter().for_each(|b| canon_block(b, files, out));
         }
         ExprKind::Closure { params, body } => {
             out.push_str(&format!("(|{}|", params.join(",")));
-            canon_expr(body, out);
+            canon_expr(body, files, out);
             out.push(')');
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolver::load_program;
+
+    #[test]
+    fn proof_cache_key_changes_when_embedded_file_changes() {
+        let dir = std::env::temp_dir().join(format!("smp-vcache-embed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let data = dir.join("tbl.bin");
+        let entry = dir.join("app.smp");
+        let src = "mod app;\nconst TBL: []u8 = embed_bytes(\"tbl.bin\");\n@verify(bounds) pub fn first() u8 { ret TBL[0]; }\n";
+        fs::write(&entry, src).unwrap();
+
+        fs::write(&data, [1u8, 2, 3, 4]).unwrap();
+        let (p1, d1) = load_program(entry.to_str().unwrap(), src);
+        assert!(d1.is_empty(), "{:?}", d1);
+        let idx1 = ReadTraceIndex::build(&p1);
+        let f1 = p1.items.iter().find_map(|i| match i { Item::Fn(f) if f.sig.name == "first" => Some(f), _ => None }).unwrap();
+        let k1 = idx1.decl_proof_key(f1, SolverBackend::Builtin);
+        let mut diags1 = Vec::new();
+        let rep1 = verify_program_v2(&p1, &mut diags1, false, SolverBackend::Builtin);
+        assert!(rep1.all_ok() && diags1.is_empty(), "{:?}", diags1);
+
+        fs::write(&data, [9u8, 8, 7, 6]).unwrap();
+        let (p2, d2) = load_program(entry.to_str().unwrap(), src);
+        assert!(d2.is_empty(), "{:?}", d2);
+        let idx2 = ReadTraceIndex::build(&p2);
+        let f2 = p2.items.iter().find_map(|i| match i { Item::Fn(f) if f.sig.name == "first" => Some(f), _ => None }).unwrap();
+        let k2 = idx2.decl_proof_key(f2, SolverBackend::Builtin);
+        assert_ne!(k1, k2, "changing embedded bytes must change proof cache key");
+
+        fs::write(&data, []).unwrap();
+        let (p3, d3) = load_program(entry.to_str().unwrap(), src);
+        assert!(d3.is_empty(), "{:?}", d3);
+        let mut diags3 = Vec::new();
+        let rep3 = verify_program_v2(&p3, &mut diags3, false, SolverBackend::Builtin);
+        assert!(!rep3.all_ok(), "emptying embedded file must falsify TBL[0]");
+        assert!(diags3.iter().any(|d| d.code == "BND001"), "{:?}", diags3);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

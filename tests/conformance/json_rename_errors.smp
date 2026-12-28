@@ -1,0 +1,29 @@
+mod json_rename_errors;
+
+@json("bad") //! JSN001 not a whole item
+struct OnStruct { x: u32 }
+
+struct BadArgs {
+  @json() a: u32, //! JSN001 needs one quoted name
+  @json(type) b: u32, //! JSN001 needs one quoted name
+  @json(name="c") c: u32, //! JSN001 needs one quoted name
+  @json("d", "e") d: u32, //! JSN001 needs one quoted name
+  @json("x") @json("y") dup: u32, //! JSN001 already has a `@json` name
+  @copy bad_attr: u32, //! JSN001 unknown attribute
+  @json("r") ..rest //! JSN001 cannot put `@json`
+}
+
+struct DupField {
+  @json("a") x: u32,
+  a: u32, //! JSN002 have the JSON name `a`
+}
+
+struct DupRenamedField {
+  @json("k") a: u32,
+  @json("k") b: u32, //! JSN002 have the JSON name `k`
+}
+
+enum DupVariant {
+  @json("v") A,
+  @json("v") B(u32), //! JSN002 have the JSON name `v`
+}

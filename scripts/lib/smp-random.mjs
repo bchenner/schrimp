@@ -12,6 +12,12 @@ export const lo = (t) => (INT[t][0] ? -(1n << BigInt(INT[t][1] - 1)) : 0n);
 export const hi = (t) => (1n << BigInt(INT[t][1] - INT[t][0])) - 1n;
 const wrap = (t, v) => (INT[t][0] ? BigInt.asIntN(INT[t][1], v) : BigInt.asUintN(INT[t][1], v));
 
+/// The pattern of an arm is a name, or some numbers: each from one to another, where null is no end. `half` is only
+/// how the second one is written.
+export const fitText = (fit) => (typeof fit === 'string' ? fit
+  : fit.map(({ from, to, half }) => (from === to ? `${from}` : `${from ?? ''}..${to === null ? '' : half ? to + 1n : `=${to}`}`)).join(' | '));
+export const fits = (fit, x) => typeof fit === 'string' || fit.some(({ from, to }) => (from === null || from <= x) && (to === null || x <= to));
+
 export function rng(seed) {
   let s = Math.imul(seed + 1, 2654435761) >>> 0 || 1;
   const next = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; };
@@ -236,7 +242,7 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     }
     if (c < 84 && cfg.match) {
       const x = anyExpr(sc, 0);
-      if (isInt(x.ty)) return { k: 'match', x, arms: [0n, 1n, 2n].slice(0, R.range(1, 3)).map((n) => [n, expr(sc, ty, d - 1)]), d: expr(sc, ty, d - 1), ty };
+      if (isInt(x.ty)) return match(sc, ty, x, d - 1);
     }
     if (c < 88 && R.chance(0.5)) {
       // The limits are mostly literals: they bound the result, so an overflow check may go.
@@ -252,6 +258,34 @@ function genFn(R, cfg, name, helpers, isHelper, structs) {
     const h = hs.length ? R.pick(hs) : null;
     const args = h && lent(sc, h);
     return args ? { k: 'call', fn: h.name, args: args.map((a, i) => a ?? expr(sc, h.params[i].ty, d - 1)), ty } : leaf();
+  }
+
+  // Each arm has numbers above those of the arms before it, or a name with a condition: an arm that can never run is
+  // an error. A gap below or above is left for the last arm.
+  function match(sc, ty, x, d) {
+    const arms = [];
+    const open = R.int(4);
+    let at = open === 0 ? 1n : 0n;
+    const some = () => {
+      const from = at + BigInt(R.int(2));
+      const to = from + BigInt(R.pick([0, 0, 1, 3]));
+      at = to + 1n;
+      return { from, to, half: R.chance(0.3) };
+    };
+    for (let i = R.range(1, 3); i > 0; i--) {
+      const fit = Array.from({ length: R.pick([1, 1, 1, 2, 3]) }, some);
+      if (open === 1 && !arms.length) fit[0].from = null;
+      if (open === 0 && i === 1) fit.at(-1).to = null;
+      const c = R.chance(0.2) ? cond(sc, d) : null;
+      arms.push([fit, expr(sc, ty, d), c]);
+      if (c && R.chance(0.5)) arms.push([fit, expr(sc, ty, d), null]);
+    }
+    if (R.chance(0.3)) {
+      const name = fresh('k');
+      const inner = [...sc, { name, ty: x.ty, kind: 'val', loose: x.loose }];
+      arms.splice(R.int(arms.length + 1), 0, [name, expr(inner, ty, d), cond(inner, d)]);
+    }
+    return { k: 'match', x, arms, d: expr(sc, ty, d), ty };
   }
 
   // `xs.iter().zip(ys.iter()).filter(|a, b| ..).map(|a, b| ..).sum()`, or the same over `rows[i]`. A parameter of a closure may hide a name of the
@@ -922,7 +956,7 @@ export function printProgram(prog) {
       case 'len': return `${e.arr}.len`;
       case 'whole': return e.arr;
       case 'ifx': return `(${choice(e)})`;
-      case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([n, a]) => `${n} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
+      case 'match': return `(match ${ex(e.x, 23)} { ${e.arms.map(([fit, a, c]) => `${fitText(fit)}${c ? ` if ${ex(c)}` : ''} => ${ex(a)}`).join(', ')}, _ => ${ex(e.d)} })`;
       case 'sat': return `${ex(e.l, 23)}.saturating_sub(${ex(e.r)})`;
       case 'wrap': return `${ex(e.l, 23)}.wrapping_${{ '+': 'add', '-': 'sub', '*': 'mul' }[e.op]}(${ex(e.r)})`;
       case 'abs': return `${ex(e.x, 23)}.abs()`;
@@ -1088,7 +1122,19 @@ export function interpreter(prog) {
         case 'idx2': { const a = row(e); return a.data[at(a, ev(e.j))]; }
         case 'whole': return e.struct ? struct(e.arr, e.struct) : find(e.arr, null, true).data;
         case 'ifx': return ev(e.c) ? ev(e.a) : ev(e.b);
-        case 'match': { const x = ev(e.x); return ev(e.arms.find(([n]) => n === x)?.[1] ?? e.d); }
+        case 'match': {
+          const x = ev(e.x);
+          const depth = env.length;
+          for (const [fit, body, c] of e.arms) {
+            if (!fits(fit, x)) continue;
+            if (typeof fit === 'string') env.push({ name: fit, ty: e.x.ty, box: { v: x } });
+            const taken = !c || ev(c);
+            const v = taken && ev(body);
+            env.length = depth;
+            if (taken) return v;
+          }
+          return ev(e.d);
+        }
         case 'call': step(); return run(callee(e.fn), e.args.map(ev));
         case 'comptime': return ev(e.x);
         case 'sum': {
@@ -1271,7 +1317,7 @@ export function* smallerFn(f) {
     slots.push([o, key]);
     for (const n of ['l', 'r', 'x', 'c', 'a', 'b', 'i', 'j', 'd']) visit(e, n);
     e.args?.forEach((_, j) => visit(e.args, j));
-    e.arms?.forEach((a) => visit(a, 1));
+    e.arms?.forEach((a) => { visit(a, 1); visit(a, 2); });
     e.steps?.forEach((s) => visit(s, 'e'));
   };
   for (const s of lists.flat()) {

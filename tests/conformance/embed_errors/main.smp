@@ -1,0 +1,12 @@
+mod embed_errors;
+
+const A: []u8 = embed_bytes(""); //! EMB001 empty
+const B: []u8 = embed_bytes("sub\\ok.txt"); //! EMB001 use `/`
+const C: []u8 = embed_bytes("/etc/passwd"); //! EMB002 absolute
+const D: []u8 = embed_bytes("C:/abs/file.bin"); //! EMB002 absolute
+const E: []u8 = embed_bytes("../embed_assets/data.bin"); //! EMB003 ..
+const F: []u8 = embed_bytes("sub/../../x.bin"); //! EMB003 ..
+const G: []u8 = embed_bytes("does_not_exist.bin"); //! EMB005 not found
+const H: []u8 = embed_bytes("."); //! EMB005 folder
+const I: str = embed_text("bad.bin"); //! EMB006 UTF-8
+fn non_lit(p: str) usize { ret embed_bytes(p).len; } //! EMB001 literal

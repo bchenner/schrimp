@@ -77,6 +77,20 @@ struct Fact {
     def: bool,
 }
 
+fn fact(label: String, formula: Formula, def: bool) -> Rc<Fact> {
+    let mut vars = BTreeSet::new();
+    formula.collect_vars(&mut vars);
+    Rc::new(Fact { a: NamedAssumption { label, formula }, vars, def })
+}
+
+/// What the patterns of one `match` asked already, by the way into the value: `Some::Ok`. Another arm that asks the
+/// same gets the same answer.
+#[derive(Default)]
+struct Seen {
+    tests: HashMap<String, Formula>,
+    held: HashMap<String, V>,
+}
+
 #[derive(Clone)]
 struct Env {
     slots: Vec<Slot>,
@@ -94,9 +108,7 @@ impl Env {
         if formula == Formula::True || (def && self.facts.iter().any(|f| f.def && f.a.formula == formula)) {
             return;
         }
-        let mut vars = BTreeSet::new();
-        formula.collect_vars(&mut vars);
-        self.facts.push(Rc::new(Fact { a: NamedAssumption { label, formula }, vars, def }));
+        self.facts.push(fact(label, formula, def));
     }
 
     fn assume(&mut self, label: impl Into<String>, formula: Formula) {
@@ -117,6 +129,8 @@ enum Step {
     Index(Term),
     /// `xs[a..b]`, with the value that it has.
     Part(V),
+    /// `m[k]` or `m[k, default: d]` on a map, with its value type.
+    Map(TypeExpr),
 }
 
 /// A variable and the way to a part of it.
@@ -280,6 +294,9 @@ fn of_fields(e: &Expr, p: &str, d: &StructDecl) -> Option<Expr> {
         ExprKind::Cast(x, t) => ExprKind::Cast(sub(x)?, t.clone()),
         ExprKind::Field(x, f) => ExprKind::Field(sub(x)?, f.clone()),
         ExprKind::Index(b, i) => ExprKind::Index(sub(b)?, sub(i)?),
+        ExprKind::IndexOr { base, key, default } => {
+            ExprKind::IndexOr { base: sub(base)?, key: sub(key)?, default: sub(default)? }
+        }
         ExprKind::Call { callee, args: xs } => ExprKind::Call { callee: callee.clone(), args: args(xs)? },
         ExprKind::MethodCall { receiver, method, args: xs } => {
             ExprKind::MethodCall { receiver: sub(receiver)?, method: method.clone(), args: args(xs)? }
@@ -486,7 +503,7 @@ fn path_of(e: &Expr) -> Option<(String, Vec<String>, bool)> {
             }
             Some((r, fs, ix))
         }
-        ExprKind::Index(b, _) => path_of(b).map(|(r, fs, _)| (r, fs, true)),
+        ExprKind::Index(b, _) | ExprKind::IndexOr { base: b, .. } => path_of(b).map(|(r, fs, _)| (r, fs, true)),
         ExprKind::SliceIndex { base, .. } => path_of(base).map(|(r, fs, _)| (r, fs, true)),
         ExprKind::MethodCall { receiver, .. } => path_of(receiver),
         _ => None,
@@ -1640,14 +1657,36 @@ impl<'a> VcGen<'a> {
             ExprKind::Index(b, i) => {
                 let p = self.place(b, env, m, false);
                 let iv = self.eval(i, env, m);
-                let i = self.as_int(&iv);
                 let base = match &p {
                     Some(p) => self.read(p, env),
                     None => V { ty: self.opaque_type(), val: Val::Other },
                 };
+                if let TypeExpr::Named(n, a) = self.norm(&base.ty) && (n == "DetMap" || n == "FastDetMap") && a.len() == 2 {
+                    let mut p = p?;
+                    p.steps.push(Step::Map(a[1].clone()));
+                    return Some(p);
+                }
+                let i = self.as_int(&iv);
                 self.check_index(&base, &i, e, b, env, m, witness);
                 let mut p = p?;
                 p.steps.push(Step::Index(i));
+                Some(p)
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                let p = self.place(base, env, m, false);
+                let _ = self.eval(key, env, m);
+                let mut d_env = env.clone();
+                let _ = self.eval(default, &mut d_env, m);
+                let bv = match &p {
+                    Some(p) => self.read(p, env),
+                    None => V { ty: self.opaque_type(), val: Val::Other },
+                };
+                let val_ty = match self.norm(&bv.ty) {
+                    TypeExpr::Named(n, a) if (n == "DetMap" || n == "FastDetMap") && a.len() == 2 => a[1].clone(),
+                    _ => self.opaque_type(),
+                };
+                let mut p = p?;
+                p.steps.push(Step::Map(val_ty));
                 Some(p)
             }
             ExprKind::SliceIndex { base, args } => {
@@ -1675,6 +1714,7 @@ impl<'a> VcGen<'a> {
                 Step::Field(f) => self.field(&v, f, env),
                 Step::Index(i) => self.element(&v, i, env),
                 Step::Part(part) => part.clone(),
+                Step::Map(val_ty) => self.unknown("map_val", val_ty, false),
             };
         }
         v
@@ -1888,16 +1928,30 @@ impl<'a> VcGen<'a> {
                 self.field(&v, f, env)
             }
             ExprKind::Index(b, i) => {
-                let (base, i) = if matches!(b.kind, ExprKind::Ident(_)) {
-                    let i = self.eval(i, env, m);
-                    (self.eval(b, env, m), i)
+                let (base, iv) = if matches!(b.kind, ExprKind::Ident(_)) {
+                    let iv = self.eval(i, env, m);
+                    (self.eval(b, env, m), iv)
                 } else {
                     let base = self.eval(b, env, m);
                     (base, self.eval(i, env, m))
                 };
-                let i = self.as_int(&i);
+                if let TypeExpr::Named(n, a) = self.norm(&base.ty) && (n == "DetMap" || n == "FastDetMap") && a.len() == 2 {
+                    return self.unknown("map_val", &a[1], m == Mode::Ghost);
+                }
+                let i = self.as_int(&iv);
                 self.check_index(&base, &i, e, b, env, m, true);
                 self.element(&base, &i, env)
+            }
+            ExprKind::IndexOr { base, key, default } => {
+                let bv = self.eval(base, env, m);
+                let _ = self.eval(key, env, m);
+                let mut d_env = env.clone();
+                let _ = self.eval(default, &mut d_env, m);
+                let val_ty = match self.norm(&bv.ty) {
+                    TypeExpr::Named(n, a) if (n == "DetMap" || n == "FastDetMap") && a.len() == 2 => a[1].clone(),
+                    _ => self.opaque_type(),
+                };
+                self.unknown("map_val", &val_ty, m == Mode::Ghost)
             }
             ExprKind::SliceIndex { base, args } => {
                 let b = self.eval(base, env, m);
@@ -2318,10 +2372,76 @@ impl<'a> VcGen<'a> {
         self.join(env, vec![(t, tv), (e, ev)], Some(&c))
     }
 
-    fn is_number(&mut self, v: &V, n: i128) -> Formula {
+    fn against_number(&mut self, op: BinOp, v: &V, n: i128) -> Formula {
         let lit = V { ty: self.tvar(true), val: Val::Int(Term::Const(ExactInt::from_i128(n))) };
         self.unify(&lit.ty, &v.ty);
-        self.compare(BinOp::Eq, v, &lit)
+        self.compare(op, v, &lit)
+    }
+
+    /// What it means that `v` fits a pattern. `names` gets the value of its name in each alternative, with the case in
+    /// which the name has it. `at` is the way into the value that the `match` looks at.
+    fn fits_pattern(&mut self, p: &Pattern, v: &V, at: &str, seen: &mut Seen, names: &mut Vec<(String, Formula, V)>, ghost: bool) -> Formula {
+        let mut same = |this: &mut Self, part: &str| {
+            let new = || Formula::BoolVar(this.fresh("matches", None));
+            seen.tests.entry(format!("{at}{part}")).or_insert_with(new).clone()
+        };
+        match &p.kind {
+            PatternKind::Wildcard => Formula::True,
+            PatternKind::Int(_) | PatternKind::Byte(_) | PatternKind::Range { .. } => match p.numbers().unwrap_or_default() {
+                (Some(a), Some(b)) if a == b => self.against_number(BinOp::Eq, v, a),
+                (from, to) => {
+                    let from = from.map_or(Formula::True, |n| self.against_number(BinOp::Ge, v, n));
+                    let to = to.map_or(Formula::True, |n| self.against_number(BinOp::Le, v, n));
+                    Formula::and_all(vec![from, to])
+                }
+            },
+            PatternKind::Bool(b) => {
+                let f = self.as_bool(v);
+                if *b { f } else { Formula::not(f) }
+            }
+            PatternKind::Str(s) => same(self, &format!("{s:?}")),
+            PatternKind::Variant { variant, of: None, .. } => same(self, variant),
+            PatternKind::Variant { enum_name, variant, of: Some(p) } => {
+                let below = format!("{at}{variant}::");
+                if !seen.held.contains_key(&below) {
+                    let ty = self.payload(enum_name.as_deref(), variant, &v.ty);
+                    let base = p.names().first().map_or("held", |n| n.as_str());
+                    let held = self.unknown(base, &ty, ghost);
+                    seen.held.insert(below.clone(), held);
+                }
+                let test = seen.tests.entry(format!("{at}{variant}")).or_insert_with(|| Formula::BoolVar(self.fresh("matches", None))).clone();
+                let held = seen.held[&below].clone();
+                let first = names.len();
+                let inner = self.fits_pattern(p, &held, &below, seen, names, ghost);
+                for (_, case, _) in &mut names[first..] {
+                    *case = Formula::and_all(vec![test.clone(), case.clone()]);
+                }
+                Formula::and_all(vec![test, inner])
+            }
+            // A constant is compared. Any other name fits everything.
+            PatternKind::Name(n) if self.idx.const_decls.contains_key(n) => {
+                let mut empty = Env { slots: Vec::new(), facts: Vec::new(), dead: false };
+                let c = self.name(n, &mut empty);
+                self.compare(BinOp::Eq, v, &c)
+            }
+            PatternKind::Name(n) if n.starts_with(|c: char| c.is_uppercase()) => same(self, n),
+            PatternKind::Name(n) => {
+                names.push((n.clone(), Formula::True, v.clone()));
+                Formula::True
+            }
+            PatternKind::Any(all) => {
+                let mut tests = Vec::new();
+                for p in all {
+                    let first = names.len();
+                    let test = self.fits_pattern(p, v, at, seen, names, ghost);
+                    for (_, case, _) in &mut names[first..] {
+                        *case = Formula::and_all(vec![test.clone(), case.clone()]);
+                    }
+                    tests.push(test);
+                }
+                Formula::or_all(tests)
+            }
+        }
     }
 
     fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &mut Env, m: Mode) -> V {
@@ -2331,46 +2451,53 @@ impl<'a> VcGen<'a> {
         }
         let s = self.bind("matched", s, env, m != Mode::Run);
         let mut out = Vec::new();
-        let mut earlier: Vec<Formula> = Vec::new();
+        let mut seen = Seen::default();
+        // What the later arms know: the ones before did not run, and what their conditions showed.
+        let mut not_taken: Vec<Formula> = Vec::new();
+        let mut later: Vec<Rc<Fact>> = Vec::new();
+        let mut written: Vec<Write> = Vec::new();
         for a in arms {
             let mut e = env.clone();
             let depth = e.slots.len();
-            let mut bound = None;
-            let test = match &a.pattern {
-                Pattern::Wildcard => Formula::True,
-                Pattern::Int(n) => self.is_number(&s, *n),
-                Pattern::Byte(b) => self.is_number(&s, i128::from(*b)),
-                Pattern::Bool(b) => {
-                    let f = self.as_bool(&s);
-                    if *b { f } else { Formula::not(f) }
-                }
-                Pattern::Str(_) => Formula::BoolVar(self.fresh("matches", None)),
-                Pattern::EnumVariant { enum_name, variant, bind } => {
-                    if let Some(b) = bind {
-                        let ty = self.payload(enum_name.as_deref(), variant, &s.ty);
-                        bound = Some((b.clone(), self.unknown(b, &ty, m != Mode::Run)));
+            e.facts.extend(later.iter().cloned());
+            self.havoc(&written, &mut e);
+            let mut names = Vec::new();
+            let test = self.fits_pattern(&a.pattern, &s, "", &mut seen, &mut names, m != Mode::Run);
+            let bound = match &names[..] {
+                [] => None,
+                [(n, _, v)] => Some((n.clone(), v.clone())),
+                [(n, ..), ..] => {
+                    let vals: Vec<V> = names.iter().map(|(.., v)| v.clone()).collect();
+                    let mut known = vec![Vec::new(); vals.len()];
+                    let v = self.merge(n, &vals, &mut known, None, m != Mode::Run);
+                    for ((_, case, _), known) in names.iter().zip(known) {
+                        e.push("match_name".to_string(), Formula::implies(case.clone(), Formula::and_all(known)), true);
                     }
-                    Formula::BoolVar(self.fresh("matches", None))
-                }
-                // A constant is compared, a variant without payload too. Any other name binds the value.
-                Pattern::Ident(n) if self.idx.const_decls.contains_key(n) => {
-                    let mut empty = Env { slots: Vec::new(), facts: Vec::new(), dead: false };
-                    let c = self.name(n, &mut empty);
-                    self.compare(BinOp::Eq, &s, &c)
-                }
-                Pattern::Ident(n) if n.starts_with(|c: char| c.is_uppercase()) => Formula::BoolVar(self.fresh("matches", None)),
-                Pattern::Ident(n) => {
-                    bound = Some((n.clone(), s.clone()));
-                    Formula::True
+                    Some((n.clone(), v))
                 }
             };
-            let mut all: Vec<Formula> = earlier.iter().map(|f| Formula::not(f.clone())).collect();
+            let mut all = not_taken.clone();
             all.push(test.clone());
             self.guard(&mut e, "match_arm", Formula::and_all(all));
-            earlier.push(test);
             if let Some((n, v)) = bound {
                 e.slots.push(Slot { ghost: m == Mode::Ghost, ..Slot::new(&n, v) });
             }
+            let mut taken = test.clone();
+            if let Some(c) = a.cond.as_ref().filter(|_| !e.dead) {
+                let before = e.facts.len();
+                let v = self.eval(c, &mut e, m);
+                // A condition that does not end leaves nothing for the later arms either.
+                if !e.dead {
+                    let holds = self.as_bool(&v);
+                    for f in e.facts.iter().skip(before) {
+                        later.push(if f.def { f.clone() } else { fact(f.a.label.clone(), Formula::implies(test.clone(), f.a.formula.clone()), false) });
+                    }
+                    written.extend(self.writes(|w| walk_expr(w, c)));
+                    self.guard(&mut e, "arm_condition", holds.clone());
+                    taken = Formula::and_all(vec![test, holds]);
+                }
+            }
+            not_taken.push(Formula::not(taken));
             let v = if e.dead { void() } else { self.eval(&a.body, &mut e, m) };
             e.slots.truncate(depth);
             out.push((e, v));
@@ -2801,6 +2928,18 @@ impl<'a> VcGen<'a> {
                 let data = Term::var(self.fresh("vec", None));
                 return V { ty, val: Val::Seq(data, Term::int(0)) };
             }
+            ("embed_bytes", 1) => {
+                let len = self
+                    .idx
+                    .files
+                    .embed_at(e.span)
+                    .map_or_else(|| self.fresh_len("embed", &named("u8")), |(_, emb)| Term::int(emb.bytes.len() as i64));
+                let data = Term::var(self.fresh("embed", None));
+                return V { ty: TypeExpr::Slice(Box::new(named("u8"))), val: Val::Seq(data, len) };
+            }
+            ("embed_text", 1) => {
+                return V { ty: named("str"), val: Val::Other };
+            }
             // The size may have any integer type: the generated code casts it.
             ("vec_filled", 2) => {
                 let elem = vals[0].0.ty.clone();
@@ -2947,14 +3086,14 @@ impl<'a> VcGen<'a> {
     fn method(&mut self, receiver: &Expr, method: &str, args: &[CallArg], e: &Expr, env: &mut Env, m: Mode) -> V {
         let p = match &receiver.kind {
             // A method that writes to the element needs the checked form.
-            ExprKind::Index(..) => self.place(receiver, env, m, m == Mode::Run && on_a_number(method)),
+            ExprKind::Index(..) | ExprKind::IndexOr { .. } => self.place(receiver, env, m, m == Mode::Run && on_a_number(method)),
             ExprKind::Ident(_) | ExprKind::Field(..) => self.place(receiver, env, m, false),
             _ => None,
         };
         let recv = match &p {
             Some(p) => self.read(p, env),
             // `place` has already run an expression that is no variable.
-            None if matches!(receiver.kind, ExprKind::Field(..) | ExprKind::Index(..)) => V { ty: self.opaque_type(), val: Val::Other },
+            None if matches!(receiver.kind, ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::IndexOr { .. }) => V { ty: self.opaque_type(), val: Val::Other },
             None => self.eval(receiver, env, m),
         };
         if method == "store" {
@@ -3264,6 +3403,15 @@ impl<'a> VcGen<'a> {
     /// The value of the statement, which only an `if` at the end of a block has.
     fn stmt(&mut self, st: &Stmt, env: &mut Env, m: Mode) -> V {
         match st {
+            Stmt::Const(c) => {
+                let v = self.eval(&c.value, env, m);
+                if env.dead {
+                    return void();
+                }
+                let v = self.typed(v, &c.ty, &c.name, m == Mode::Ghost);
+                let v = self.bind(&c.name, v, env, m == Mode::Ghost || m == Mode::Spec);
+                env.slots.push(Slot { ghost: m == Mode::Ghost, ..Slot::new(&c.name, v) });
+            }
             Stmt::Let { is_ghost, name, name_span, ty, value, .. } => {
                 let ghost = *is_ghost || m == Mode::Ghost;
                 let v = if *is_ghost {

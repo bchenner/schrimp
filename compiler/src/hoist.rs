@@ -497,6 +497,10 @@ impl<'a> Scanner<'a, '_> {
     fn stmt(&mut self, st: &'a Stmt) {
         match st {
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
+            Stmt::Const(c) => {
+                let index = self.index_poly(&c.value, self.lets.len(), false);
+                self.lets.push(Local { name: &c.name, index, value: Some(&c.value), round: false });
+            }
             Stmt::Let { is_mut, name, value, .. } => {
                 self.expr(value);
                 let index = if *is_mut { None } else { self.index_poly(value, self.lets.len(), false) };
@@ -589,6 +593,11 @@ impl<'a> Scanner<'a, '_> {
                 self.expr(idx);
                 self.access(base, idx, Some(1), e.span);
             }
+            ExprKind::IndexOr { base, key, default } => {
+                self.expr(base);
+                self.expr(key);
+                self.maybe(|s| s.expr(default));
+            }
             ExprKind::Binary(BinOp::And | BinOp::Or, l, r) => {
                 self.expr(l);
                 self.maybe(|s| s.expr(r));
@@ -604,11 +613,8 @@ impl<'a> Scanner<'a, '_> {
                 self.expr(scrutinee);
                 self.maybe(|s| {
                     for a in arms {
-                        let bound: &[&str] = match &a.pattern {
-                            Pattern::Ident(n) | Pattern::EnumVariant { bind: Some(n), .. } => &[n],
-                            _ => &[],
-                        };
-                        s.scoped(bound, |s| s.expr(&a.body));
+                        let bound: Vec<&str> = a.pattern.names().into_iter().map(|n| n.as_str()).collect();
+                        s.scoped(&bound, |s| a.exprs().for_each(|e| s.expr(e)));
                     }
                 });
             }

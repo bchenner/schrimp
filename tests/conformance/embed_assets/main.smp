@@ -1,0 +1,91 @@
+mod embed_assets;
+
+use sub::helper::{sub_text_len, sub_bytes_sum};
+
+const BIN: []u8 = embed_bytes("data.bin");
+const MSG: str = embed_text("sub/msg.txt");
+
+fn sum_bytes(xs: []u8) u32 {
+  let mut s: u32 = 0;
+  for b in xs {
+    s += b as u32;
+  }
+  ret s;
+}
+
+//= bin_len() -> 8
+pub fn bin_len() usize { ret BIN.len; }
+
+//= bin_at(0) -> 0
+//= bin_at(3) -> 128
+//= bin_at(5) -> 255
+//= bin_at(7) -> 90
+//= bin_at(8) -> trap
+pub fn bin_at(i: usize) u8 { ret BIN[i]; }
+
+// data.bin = [0, 1, 127, 128, 254, 255, 65, 90]; sum = 920; [1..5] = 1+127+128+254 = 510
+//= bin_total() -> 920
+pub fn bin_total() u32 { ret sum_bytes(BIN); }
+
+//= bin_slice_sum() -> 510
+pub fn bin_slice_sum() u32 { ret sum_bytes(BIN[1..5]); }
+
+//= bin_for_idx() -> 3950
+pub fn bin_for_idx() u32 {
+  let mut s: u32 = 0;
+  for i, b in BIN {
+    s += (i as u32) * (b as u32);
+  }
+  ret s;
+}
+
+//= expr_bytes_all() -> 1185
+pub fn expr_bytes_all() u32 {
+  let mut s: u32 = sum_bytes(embed_bytes("data.bin"));
+  s += embed_bytes("data.bin").len as u32;
+  s += embed_bytes("data.bin")[2] as u32;
+  let part = embed_bytes("data.bin")[1..3];
+  for b in part {
+    s += b as u32;
+  }
+  let mut k: u32 = 0;
+  for b in embed_bytes("data.bin") {
+    if b == 255 { k += 2; }
+  }
+  ret s + k;
+}
+
+//= copy_and_mutate() -> 962
+pub fn copy_and_mutate() u32 {
+  let mut own = copy(BIN);
+  own[0] = 42;
+  ret sum_bytes(own);
+}
+
+// sub/msg.txt = "héllo ✓" (10 UTF-8 bytes)
+//= msg_len() -> 10
+pub fn msg_len() usize { ret MSG.len; }
+
+//= msg_expr_len() -> 10
+pub fn msg_expr_len() usize { ret embed_text("sub/msg.txt").len; }
+
+//= msg_checks() -> true
+pub fn msg_checks() bool {
+  let t = embed_text("sub/msg.txt");
+  ret MSG == "héllo ✓" && t == MSG && MSG.contains("✓") && MSG.as_bytes()[0] == b'h';
+}
+
+//= sub_helper_len() -> 10
+pub fn sub_helper_len() usize { ret sub_text_len(); }
+
+// "héllo ✓" UTF-8 bytes: 104, 195, 169, 108, 108, 111, 32, 226, 156, 147 => sum = 1356
+//= sub_helper_sum() -> 1356
+pub fn sub_helper_sum() u32 { ret sub_bytes_sum(); }
+
+@verify(bounds)
+//= verified_first() -> 0
+pub fn verified_first() u8 { ret BIN[0]; }
+
+@verify(bounds)
+//= verified_last() -> 90
+pub fn verified_last() u8 { ret BIN[7]; }

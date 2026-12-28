@@ -1,0 +1,2 @@
+mod mine;
+pub fn secret() u32 { ret 42; }

@@ -42,6 +42,9 @@ impl Walk<'_> {
         for (i, st) in b.stmts.iter().enumerate() {
             match st {
                 Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } | Stmt::Break(_) | Stmt::Cont(_) => {}
+                Stmt::Const(c) => {
+                    self.env.bind_let(&c.name, false, Some(&c.ty), &c.value);
+                }
                 Stmt::Let { is_mut, name, ty, value, .. } => {
                     walk_expr(self, value);
                     self.env.bind_let(name, *is_mut, ty.as_ref(), value);

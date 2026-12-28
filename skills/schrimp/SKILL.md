@@ -30,16 +30,20 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `NAM007` | A name that is a word of Rust (`box`, `ref`, `type`, `final`, `loop`, ...) | Use another name |
 | `NAM008` | A parameter or local with the name of a constant | Use another name |
 | `NAM009` | Two functions, constants, types, fields, variants, parameters or tests with one name, also an own item and an imported one | Rename one of them |
+| `NAM010` | Alternatives with different names: `Circle(r) \| Dot` | The same name in each, `Circle(r) \| Square(r)`, or `_` in all and no name |
 | `IMP004` | `use shared;`, `use shared::twice;` or `shared::twice(x)` | List the name, `use shared::{twice};`, and use it alone: `twice(x)` |
 | `IMP002–003` | An imported name that the file does not have, or has without `pub` | Use one of the names the hint lists, or mark the item `pub` in its file |
+| `MOD003` | Local `std/` or `std.smp` ignored for `use std::...` | `std::` always means the compiler's bundled library; rename your local `std` folder/file if you meant to import it |
+| `EMB001–006` | Invalid `embed_bytes`/`embed_text` path, escape (`/`/drive, `..`, symlink/junction outside folder), missing file/dir, or non-UTF-8 text | Use a written literal relative path with `/` inside the `.smp` file's folder; use `embed_bytes` for binary data |
 | `TYP001–005`, `TYP007` | Type mismatch / bad operand / argument count / non-`bool` condition / missing return value / missing struct field | Numbers never convert by themselves: write `x as u32`, `2.0` for a float; wrap options in `some(..)`; end a value nobody uses with `;` |
 | `TYP006` | Literal does not fit its type | Use a wider type, or `u32::MAX` for the largest value |
-| `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..` |
+| `TYP008` | A `match` without an arm for some value | Add the arm it names, or `_ => ..`. An arm with a condition does not count |
+| `TYP018` | An arm or alternative that can never run, or an empty range | Put it before the arm that takes its values, or remove it. `Dot => ..` is a new name and takes everything: `Shape::Dot => ..` |
 | `TYP009` | Nothing tells the type: `let v = vec_new();` that nobody fills, `None` alone, a closure nobody calls | Write it: `let v: Vec[u32] = vec_new();` |
 | `TYP010` | Array length that is unknown, negative or above 256 KiB, or a literal index past the end | The length is a number or a `const` made of whole numbers; use `Vec[T]` for a length known at run time |
 | `TYP011` | A struct or enum that contains itself | Put it in a `Vec`, or keep an `Id[T]` |
 | `TYP012` | A type parameter of a struct or enum that no field uses | Remove it, or use it in a field |
-| `TYP013` | A type that cannot do what is asked: a float as map key or in `sort`, `<` or `sort` on structs, a call of `fn f[T: Ord]` with a struct | `sort_f64` for a `Vec[f64]`; an integer or `str` as the key; in a generic function add the bound: `[T: Ord]` for `<`, `Eq` for `==`, `Num` for `+ - * / %`, `Clone` for `copy(x)`, `Debug` for `println` |
+| `TYP013` | A type that cannot do what is asked: a float as map key or in `sort`, `<` or `sort` on structs, a call of `fn f[T: Ord]` with a struct | `sort_f64` for a `Vec[f64]`; an integer or `str` as the key; in a generic function add the bound: `[T: Sort]` for `DetMap` keys / `sort()`, `[T: Hash]` for `FastDetMap` keys, `Ord` for `<`, `Eq` for `==`, `Num` for `+ - * / %`, `Clone` for `copy(x)`, `Debug` for `println` |
 | `TYP014` | `break` or `cont` with no loop around it, also in a closure that is called in a loop | `ret` leaves a function or a closure |
 | `TYP015` | An iterator in a variable, a result or a `for` | End the chain: `collect()` makes a `Vec`. `for x in xs`, not `for x in xs.iter()` |
 | `TYP016` | A change that no variable keeps: `f(x) = 1`, `xs.len = 0`, `xs[a..b] = ys`, `f(mut v.xy)` | `let mut v = ..;` first; `xs.truncate(n)`; `xs[a..b].copy_from_slice(ys)`; `let mut p = v.xy; f(mut p); v.xy = p;` |
@@ -49,14 +53,15 @@ python scripts/verify-cert.py out/cert/<mod>.smp.cert.json # Independent zero-Sc
 | `OWN001` | Mut aliasing (`noalias`) | Two fields can go into one call (`f(mut p.all, p.one)`), a struct and its field, two elements or two parts of one list cannot: pass one `mut` owner |
 | `OWN002` | Use after `move` | Pass by read borrow or explicitly `copy(x)` if heap copy is intended |
 | `OWN003` | Mutating immutable binding | Run `smp fix --apply-safe` or mark `mut`; for a name in a `match` arm or a closure parameter write `let mut own = x;` first |
-| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `S { v: param }`, `v.push(s)` in `for s in names` over text) | `copy(x)`, or declare the parameter `move x`. `for x in xs` over `str`, lists or structs only looks at the elements; `for x in move xs` takes them out of a `Vec` that is yours. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
-| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later or a loop goes over it | Use the slice before that, or keep `copy(xs[a..b])`. Change the list after the loop, or go over `copy(v)`. An element borrows all of its `Vec`: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
+| `OWN007` | A value taken out of something that is only borrowed (`ret s`, `let w = all[0]`, `ret m[k]`, `S { v: param }`, `v.push(s)` in `for s in names` over text) | `copy(x)`, or declare the parameter `move x`. `for x in xs` over `str`, lists or structs only looks at the elements; `for x in move xs` takes them out of a `Vec` that is yours. `let Some(x) = p.field else { .. };` borrows in place if `x` is only read afterwards. A struct with only numbers, vectors and arrays of them: mark it `@copy struct Span { .. }`, then `let row = rows[y];` works |
+| `OWN008` | A place changes, moves or is lent as `mut` while a slice of it is used later or a loop goes over it | Use the slice before that, or keep `copy(xs[a..b])`. Change the list after the loop, or go over `copy(v)`. An element borrows all of its `Vec` or map: for `f(mut ps[i].all, ps[i].one)` give the `Vec` to a function with `mut ps: []P` |
 | `OWN009` | A slice of a local that is returned or leaves its block, or of a value without a name; a `spawn` that uses what is only borrowed | Return `Vec[T]`; give the value a name first; `let own = copy(x);` before the `spawn` |
 | `OWN004` | A slice, view, capability or running job stored in a struct or enum | Store owned `Vec[T]` or generational `Id[T]` inside `Arena[T]`/`DenseArena[T]` |
 | `OWN006` | A returned slice that not exactly one parameter can own | Return `Vec[T]`; call a `comptime fn` that makes a table in a `const` or `comptime` block |
 | `CMP001` | Code that cannot run in the compiler (I/O, `sin`/`pow`/`exp`, a function that is not `comptime fn`) | Mark the callee `comptime fn`, or write the values out |
 | `CMP005` | Overflow, division by zero, bad index or shift in compile-time code | The same code would trap at run time: use a wider type or `wrapping_mul` |
-| `CMP006` | A constant that owns memory (`Vec`, a struct with a `str`) | A table is a slice: `const T: []f32 = [1.0, 2.0];`, or `= make_table();` with a `comptime fn` |
+| `CMP006` | A constant that owns memory (`Vec`, a struct with a `str`) | A table is a slice or array: `const T: []f32 = [1.0, 2.0];`, `const NAMES: []str = ["a", "b"];`, or `= make_table();` with a `comptime fn`; `const` also works inside functions |
+| `JSN001–002` | Bad `@json("...")` attribute syntax/placement or duplicate JSON wire names on fields/variants | Write `@json("wire-name")` with one quoted string on a struct field or enum variant, with a distinct JSON name per member |
 | `OWN005` | `@copy` type with a field that cannot copy (`Vec`, `str`, a struct without `@copy`) | Drop `@copy` and use `copy(x)`, or mark the inner struct `@copy` |
 | `LIN001–004` | `@linear` leak / branch / `?` | Call `consume(move x)` on every exit path before returning or using `?` |
 | `CAP001–003` | Ambient I/O or manifest cap ceiling | Pass explicit `cap io: Io` / `cap c: Clock` / `cap r: Rng` within `Schrimp.toml` |
@@ -172,8 +177,10 @@ pub fn peak(xs: []f32) f32 {
 There are no others, whatever Rust has. Names with one signature stand together; `Fn[A, R]` is a closure `|a| ..`, written in the call.
 - Chains: `xs.iter().enumerate().filter(|i, x| x > 0).map(|i, x| i).max()`. Closures get values, so no `&`, `*`, `.copied()` or `.cloned()`. `min max find nth` give a `T?`: end with `.unwrap_or(0)`. `sum` and `product` trap on overflow.
 - `iter()` works on elements that copy when used and on `str`. For lists and structs write a loop `for x in xs { .. }`. With the index, a `usize`: `for i, x in xs { out[i] = x * 2.0; }`. To keep the elements, or to join jobs in order: `for job in move jobs { total += io.join(job); }`; `jobs` is gone then.
-- A `DetMap` in the order of its keys, without copies: `for name, price in prices { .. }`.
-- One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };`. No `&&` beside such a `let`. All cases: `match`.
+- A `DetMap` in the order of its keys, without copies: `for name, price in prices { .. }`. Update or read entries in place with `m[k] = v`, `m[k] += 1`, `m[k].push(x)`, `m[k, default: 0] += 1`, `m[k, default: []].push(x)` (works on `FastDetMap` too; generic keys use `[K: Sort + Clone]` or `[K: Hash + Clone]`).
+- Patterns: `1 | 2`, `0..=9`, `10.. =>`, `..=-1`, `b'a'..=b'z' | b'_'`, `Some(Ok(v))`, `Err("gone")`, `Circle(r) | Square(r)`, and a condition, `Some(n) if n > limit => ..`. Ranges may cover a whole integer type without `_`. Not there: `x @ 1..=5` (`x if x >= 1 && x <= 5`), `ref x`, `&x`, `Point { x, y }`, `[a, b]`, `(a, b)`.
+- An arm may be one statement without braces: `None => break,`, `Err(e) => ret err(e),`, `Some(n) => sum += n,`.
+- One pattern: `if let Some(x) = o { .. } else { .. }`, `while let Some(x) = todo.pop() { .. }`, `let Some(x) = o else { ret 0; };` (borrows in place when `x` is only read afterwards). No `&&` beside such a `let`. All cases: `match`.
 - Part of a text: `s[a..b]`, `s[a..]`, `s[..b]` give a `str`, counted in bytes like `find` and `len`. A bound past the end or inside of a character traps. Key and value: `match line.find("=") { Some(at) => add(line[..at], line[at + 1..]), None => .. }`.
 - Numbers in a table: `x.to_fixed(2).pad_left(10, " ")`, `name.pad_right(20, " ")`, `n.to_string().pad_left(4, "0")`. The width counts characters. A longer text is not cut.
 - Bytes of a text: `let b = s.as_bytes();`, then `b[i] == b'='`, `match b[i] { b'\n' => .., b'\'' => .., _ => .. }`, `(b[i] - b'0') as u32`.
@@ -218,6 +225,8 @@ pub fn dice(seed: u32) u32 { let mut r = Rng3 { state: seed }; ret next(mut r); 
 - Check, build and test the kernel file; the imported file comes along. Its own `test` blocks need `smp test shared.smp`.
 - A build exports the `pub fn`s of the kernel file only, so many kernels with `--target=rust-module --extern-c` can share one file in one crate.
 - A diagnostic names the file it is about: edit that one. `smp fix` changes only the file you give it.
+- Compiler-bundled library modules live under `std::` (e.g. `use std::png::{png_from_rgb, png_size, PngSize};`) and work from any folder without an install; `std::` always refers to the compiler's library.
+- Embed data files at compile time with `const FONT: []u8 = embed_bytes("ui.ttf");` or `embed_text("help.txt")` (literal `/` path inside the `.smp` file's folder or below; read-only).
 
 ## 7. Whole Programs: Files, Input, Other Programs, Network (full text: `SPEC.md` section 4)
 ```schrimp
@@ -247,12 +256,13 @@ test counts {
   if reply.code != 201 { ret err("no: " + reply.text()?); }
   ```
   `reply.header("Location")` gives a `str?`. Write parts of an address with `name.url_encode()`. An error never shows what follows the `?`, so do not print addresses with keys yourself.
-- Both need `allow = ["Exec"]` or `["Net"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
+- `Screen`: `let mut w = screen.open("Title", 640, 480)?;` opens a window (`allow = ["Screen"]` in `Schrimp.toml`). Draw with `w.show(pixels, width)` (`[]u32` of `0xRRGGBB`), read events with `w.next()` or `w.next_in(ms)` (`Event::Close`, `Resize`, `Focus`, `Key`, `KeyUp`, `Text`, `Move`, `Leave`, `Press`, `Release`, `Wheel`), and use `w.width()`, `w.height()`, `w.scale()`, `w.set_title`, `w.set_cursor`, `w.clipboard()`, `w.set_clipboard`. In tests everything is in memory: `dst_screen()`, `dst_click`, `dst_key`, `dst_typed`, `dst_resize`, `dst_quiet`, `dst_event`, `dst_frame()`, `dst_title()`, `dst_cursor()`.
+- `Exec`, `Net` and `Screen` need `allow = ["Exec"]`, `["Net"]` or `["Screen"]` in `Schrimp.toml`. That is for a human to decide, `Exec` above all: another program may do everything the user may.
 - Tests ask nobody: `dst_reply(url, HttpReply::new(200, "text"))`, `dst_no_reply(url, "no answer in time")` and `dst_program("git log", ExecOutcome::new(0, "..", ""))` say what comes back, `dst_requests()` and `dst_ran()` what was asked. Several answers for one address come one after the other: test the second try.
 - Tests: `dst_args([..]) dst_input(text) dst_set_env(name, value) dst_disk_room(bytes)` prepare, `dst_output()` and `dst_errors()` look. Test the errors too: a missing file, a full disk, an empty input.
 - Going through folders: ask `is_link` before `is_dir`, keep a `Vec[str]` of what is to do. `examples/dupes.smp` shows it all.
 - `println(x)` without `io` is for looking at a value while you work; a test cannot see it.
-- Not there yet: windows, servers.
+- Not there yet: servers, UI widget library.
 
 JSON needs no code of its own (full text: `SPEC.md` section 4, *JSON*):
 ```schrimp
@@ -269,7 +279,7 @@ test reads_and_writes {
   assert(first("{\"ids\": [5]}") == some(5) && first("[]").is_none());
 }
 ```
-- Numbers, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal` and structs of them have it: `let xs: Vec[User] = Vec::from_json(text)?;`. An enum has none (`TYP013`): keep it as a `str` in the struct for JSON.
+- Numbers, `bool`, `str`, `T?`, `Vec[T]`, `[T; N]`, `DetMap[str, T]`, `JsonVal`, structs and enums of them have it: `let xs: Vec[User] = Vec::from_json(text)?;`. Enums encode unit arms as `"Dot"` and value arms as `{"Circle": 1.5}`. Use `@json("content-type")` before a field or variant to rename it in JSON (`JSN001–002`).
 - `T?` for a field that can be missing or `null`; `..rest` keeps fields without a name here, and without it they are read over. An integer field does not take `5.0`.
 - A NaN or an infinity in `to_json()` stops the program: ask `is_finite()` first.
 - `JsonVal` for anything: `Null Bool(bool) Int(i64) UInt(u64) Float(f64) Str(str) List(Vec[JsonVal]) Object(Vec[JsonField])`. `get at as_list as_object` copy: go through a large value with `match` and `for f in fields { .. f.name .. f.value }`.

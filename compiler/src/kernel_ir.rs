@@ -945,6 +945,27 @@ impl<'a> Lower<'a> {
 
     fn stmt(&mut self, st: &Stmt) -> R<()> {
         match st {
+            Stmt::Const(c) => {
+                let v = self.expr(&c.value).and_then(|v| match KTy::written(&c.ty) {
+                    Some(want) if want != v.ty => self.mismatch(c.value.span, &want, &v.ty),
+                    None => self.no(c.value.span, format!("the type `{}`", c.ty.format()), "use numbers, `bool` and vectors (`Vec2`)"),
+                    Some(_) => Ok(v),
+                });
+                match v {
+                    Ok(v) => {
+                        let l = self.local(&c.name, v.ty.clone(), false);
+                        if let Some(n) = self.number(&v) {
+                            self.fixed.insert(l, n);
+                        }
+                        self.out.push(S::Let(l, v));
+                        self.bind(&c.name, Named::Local(l));
+                    }
+                    Err(e) => {
+                        self.bind(&c.name, Named::Broken);
+                        return Err(e);
+                    }
+                }
+            }
             Stmt::Let { is_ghost: true, .. } | Stmt::GhostBlock { .. } => {}
             Stmt::Let { is_mut, name, ty, value, .. } => {
                 let before = self.out.len();

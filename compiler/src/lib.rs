@@ -44,15 +44,18 @@ mod num_forms;
 mod num_ranges;
 mod ownership;
 mod parser;
+mod patterns;
 mod pixel_blocks;
 mod prelude_parts;
 mod proof_witness;
 mod resolver;
 mod runtime_prelude;
+mod runtime_screen;
 mod sha256;
 mod sources;
 mod span;
 mod stack_vecs;
+mod stdlib_std;
 mod table_loops;
 mod typeck;
 mod typed;
@@ -193,8 +196,9 @@ fn parse_and_check_mode(
     if diags.iter().any(is_syntax_error) {
         return (prog, diags);
     }
+    let load_failed = has_errors(&diags);
     evaluate_program(&mut prog, &mut diags);
-    let sem_diags = check_resolved(&prog, manifest, mode, &diags);
+    let sem_diags = check_resolved(&prog, manifest, mode, load_failed);
     diags.extend(sem_diags);
     if mode == CheckMode::Strict {
         check_cpu_verification_v2(&prog, &mut diags);
@@ -204,9 +208,9 @@ fn parse_and_check_mode(
 
 /// `check_program_with_options`, without type errors if the program could not be read or merged:
 /// they would come from the missing part.
-fn check_resolved(prog: &ast::Program, manifest: &SchrimpManifest, mode: CheckMode, earlier: &[Diagnostic]) -> Vec<Diagnostic> {
+fn check_resolved(prog: &ast::Program, manifest: &SchrimpManifest, mode: CheckMode, load_failed: bool) -> Vec<Diagnostic> {
     let mut diags = check_program_with_options(prog, manifest, mode);
-    if has_errors(earlier) {
+    if load_failed {
         diags.retain(|d| !typeck::is_typeck_code(&d.code));
     }
     diags
@@ -822,8 +826,9 @@ fn cmd_verify(args: &[String]) {
     let manifest = load_nearest_manifest(file);
     let (mut prog, mut diags) = load_program(file, &src);
     if !diags.iter().any(is_syntax_error) {
+        let load_failed = has_errors(&diags);
         evaluate_program(&mut prog, &mut diags);
-        diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, &diags));
+        diags.extend(check_resolved(&prog, &manifest, CheckMode::Strict, load_failed));
     }
     // The report below is only about proofs: say here why the command fails.
     for d in diags.iter().filter(|d| d.severity == Severity::Error) {
@@ -1057,16 +1062,29 @@ fn cmd_build(args: &[String]) {
             let p = out_dir.join(format!("{}.rs", stem));
             // Every file it was made from, as seen from the folder of the first one.
             let folder = file.rfind(['/', '\\']).map_or(0, |i| i + 1);
-            let made_from: Vec<String> = prog
+            let prefix = &file[..folder];
+            let mut made_from: Vec<String> = prog
                 .files
                 .files
                 .iter()
                 .enumerate()
                 .map(|(i, f)| {
-                    let name = if i == 0 { format!("{}.smp", stem) } else { f.path[folder..].to_string() };
+                    let name = if i == 0 {
+                        format!("{}.smp", stem)
+                    } else if f.is_std {
+                        f.path.clone()
+                    } else {
+                        f.path.strip_prefix(prefix).unwrap_or(&f.path).to_string()
+                    };
                     format!("{} (sha256 {})", name, &sha256_hex(f.text.replace("\r\n", "\n").as_bytes())[..16])
                 })
                 .collect();
+            let mut seen_embeds: BTreeSet<(&str, &str)> = BTreeSet::new();
+            for emb in &prog.files.embed_files {
+                if seen_embeds.insert((emb.path.as_str(), emb.sha256.as_str())) {
+                    made_from.push(format!("{} (sha256 {})", emb.path, &emb.sha256[..16]));
+                }
+            }
             let head = format!(
                 "// Do not edit: made from {} by `smp build {}.smp --target=rust-module{}`.\n",
                 made_from.join(", "),
